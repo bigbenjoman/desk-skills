@@ -45,15 +45,14 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
   t('AC2 and its report text says so', pick?.line, ' login=spare (fallback)');
   t('AC2 the signed-out repo login is not checked for it', checked.length, 0);
   t('AC2 and nothing stalls', stalls.length, 0);
-  const cloud = repoLogin(ctx, { fallback: false });
-  t('AC2 a cloud session never starts on the fallback: the signed-out repo login gives none', cloud, null);
-  t('AC2 and the stall names the repo login signed out', ctx.noLoginWhy, `this repo's subscription work@example.com (login work, ~/.claude-work) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(repo)}`);
+  t('AC2 its answer carries fallback: true, which a cloud start reads', pick?.fallback, true);
 }
 
 // AC2: the same logins with this pass still on the default: nothing falls back, and the stall is said once.
 {
   const { ctx, checked, stalls } = fakeCtx({ work: signedOutState, spare: fbIn });
   t('AC2 off the fallback, a signed-out repo login starts nothing', repoLogin(ctx), null);
+  t('AC2 and the stall names the repo login signed out', ctx.noLoginWhy, `this repo's subscription work@example.com (login work, ~/.claude-work) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(repo)}`);
   t('AC2 the stall goes to the person once, as at the merge-base', j(stalls), j([`${ctx.noLoginWhy}. Resumes carry on on their own logins`]));
   repoLogin(ctx);
   t('AC2 a second ask neither checks the login again nor says the stall again', `${checked.length} ${stalls.length}`, '1 1');

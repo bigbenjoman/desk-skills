@@ -103,7 +103,8 @@ closed after a week of clean main runs". Only an issue this PR closes, because i
 gets a closing keyword, on a line of its own: `Closes #<n>`. `opening.md`'s closing-keyword check
 holds every body to this, a task item (`- [ ] Close #<n>`) included: a box is a step for later.
 
-**With §4 Tracker `none`, the ticket is a GitHub issue, and its PR closes it.** An `issue-<n>` ticket's
+**With §4 Tracker `none`, the ticket is a GitHub issue, and its PR closes it.** So is an `issue-<n>`
+ticket from before §4 Tracker changed to `jira` (`desk-env ticket-kind` says `issue`). An `issue-<n>` ticket's
 body always carries `Closes #<n>` on a line of its own, so GitHub closes the issue at merge; nothing
 else does. A follow step left for after the merge does not keep the issue open: the step stays on
 needs-you, and the issue closes. Where the merge goes a way GitHub ignores the keyword (into a base

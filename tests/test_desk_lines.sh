@@ -50,6 +50,7 @@ config(){ cat > "$CREDS/config.md" <<EOF
 | Command prefix | \`none\` |
 | Install | \`none\` |
 | Unit tests | \`bash tests/run.sh\` |
+| Env files | \`.env\` \`config/app.secrets\` |
 EOF
 }
 # lines <args...> -> $out (stdout), $err, $rc, run in the repo as a worker runs it
@@ -118,6 +119,14 @@ check "AC2 in a worker, a symlink out of its directories is refused" '[ $rc -eq 
 rm "$R/out-link"
 wlines "$CREDS/jira-token" 1
 check "AC2 in a worker, the credentials directory is refused" '[ $rc -eq 1 ] && [[ "$err" == *"credentials directory"* ]]'
+mkdir -p "$R/config"; for f in .env .env.production config/app.secrets .env.example; do printf 'K=v\n' > "$R/$f"; done
+for f in .env .env.production config/app.secrets; do
+  wlines "$f" 1
+  check "DS-1179 AC2 in a worker, desk-env lines refuses the env file $f" '[ $rc -eq 1 ] && [ -z "$out" ] && [[ "$err" == *"is an env file"* ]]'
+done
+wlines .env.example 1
+check "DS-1179 AC2 in a worker, an example env file still reads" '[ $rc -eq 0 ] && [ "$out" = K=v ]'
+rm -f "$R/.env" "$R/.env.production" "$R/config/app.secrets" "$R/.env.example"
 out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 node "$B/desk-env.mjs" lines notes.txt 1 2>&1); rc=$?
 check "AC2 a worker with no settings named reads nothing"  '[ $rc -eq 1 ] && [[ "$out" == *"refused: DESK_WORKER_SETTINGS is not set"* ]]'
 out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 DESK_WORKER_SETTINGS="$T/none.json" node "$B/desk-env.mjs" lines notes.txt 1 2>&1); rc=$?

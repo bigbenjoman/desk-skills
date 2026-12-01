@@ -45,6 +45,10 @@ else echo "[spawn] ticket=$1"; fi\n`);
 // signed-out folder answers loggedIn false.
 // Every `auth` call is recorded.
 const AUTHS = join(T, 'auths');
+// A `--cloud` start records the folder it ran under, and fails for a folder listed in CLOUD_FAIL.
+const CLOUD_CALLS = join(T, 'cloud-calls');
+const CLOUD_FAIL = join(T, 'cloud-fail');
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'cloud');
 writeFileSync(join(W, 'stub', 'claude'), `#!/bin/sh
 d="\${CLAUDE_CONFIG_DIR:-${H}/.claude}"
 case "$1" in
@@ -52,6 +56,9 @@ case "$1" in
   auth) echo "$d" >> "${AUTHS}"
     if grep -qx "$d" "${SIGNED_OUT}" 2>/dev/null; then echo '{"loggedIn":false}'; exit 1; fi
     printf '{"loggedIn":true,"email":"%s@example.com"}\\n' "$(cat "$d/.account" 2>/dev/null || basename "$d")" ;;
+  --cloud) echo "$d" >> "${CLOUD_CALLS}"
+    if grep -qx "$d" "${CLOUD_FAIL}" 2>/dev/null; then cat "${join(FIXTURES, 'print-refused.txt')}" >&2; exit 1; fi
+    cat "${join(FIXTURES, 'created.txt')}" ;;
   -p) lim="$(grep -F "$d " "${LIMITED}" 2>/dev/null | head -n 1 | cut -d' ' -f2)"
     if [ "$lim" = none ]; then echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}}'; echo '{"type":"result","is_error":true}'; exit 1; fi
     if [ -n "$lim" ]; then printf '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":%s}}\\n' "$lim"; echo '{"type":"result","is_error":true}'; exit 1; fi
@@ -71,13 +78,15 @@ const state = join(H, '.desk-autopilot', slug);
 const config = join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
 mkdirSync(dirname(config), { recursive: true });
 // `sub` is the repo's §3b Subscription row, left out when null; `levers` sets the Phase 0 levers row to
-// auto; `pacing` is the Usage pacing headroom row (off unless a check turns it on).
-const writeConfig = (sub, to = config, levers = false, pacing = 'off') => writeFileSync(to, [
+// auto; `pacing` is the Usage pacing headroom row (off unless a check turns it on); `switchAt` is the
+// "Switch to the fallback login at %" row, left out when null.
+const writeConfig = (sub, to = config, levers = false, pacing = 'off', switchAt = null) => writeFileSync(to, [
   '## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
   '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${join(W, 'repo')}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, '',
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |', '',
   '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', `| Usage pacing headroom (points) | \`5\` | \`${pacing}\` |`,
-  ...(sub ? [`| Subscription | \`default\` | \`${sub}\` |`] : []), ...(levers ? ['| Phase 0 levers | `auto` | `auto` |'] : []), '',
+  ...(sub ? [`| Subscription | \`default\` | \`${sub}\` |`] : []), ...(levers ? ['| Phase 0 levers | `auto` | `auto` |'] : []),
+  ...(switchAt ? [`| Switch to the fallback login at % | \`100\` | \`${switchAt}\` |`] : []), '',
 ].join('\n'));
 const QF = join(process.env.DESK_HOME, 'repos', slug, 'queue.json');
 mkdirSync(dirname(QF), { recursive: true });
@@ -94,12 +103,12 @@ function writeSubs(logins) {
   const rows = logins.map(([n, r]) => `| \`claude\` | \`${n}\` | \`${n === 'default' ? '~/.claude' : `~/.claude-logins/${n}`}\` | \`${r}\` |`);
   writeFileSync(process.env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${rows.join('\n')}\n`);
 }
-function world(logins, tickets, { sub = null, levers = false, pacing = 'off' } = {}) {
+function world(logins, tickets, { sub = null, levers = false, pacing = 'off', switchAt = null } = {}) {
   for (const p of [state, process.env.DESK_USAGE_DIR, CALLS, AUTHS, SIGNED_OUT, LIMITED, process.env.DESK_SUBSCRIPTIONS, join(H, '.claude-logins'), join(H, '.claude.json')]) rmSync(p, { recursive: true, force: true });
   mkdirSync(join(state, 'logs'), { recursive: true });
   mkdirSync(join(state, 'workers'), { recursive: true });
   mkdirSync(process.env.DESK_USAGE_DIR, { recursive: true });
-  writeConfig(sub, config, levers, pacing);
+  writeConfig(sub, config, levers, pacing, switchAt);
   if (logins) {
     writeSubs(logins);
     for (const [n, , five, week] of logins) {
@@ -240,6 +249,16 @@ out = pass(env);
 t('issue-1490 a fallback past its pacing headroom takes no work mid-pass', `${row('Y-1').state} ${row('Y-2').state} ${batchOf().usage_hold?.preflight} ${batchOf().login_fallback ?? null}`, 'triaged triaged Y-1 null');
 t('issue-1490 nothing was preflighted on the fallback', readFileSync(CALLS, 'utf8').includes(dirOf('c')), false);
 t('issue-1490 and the report says why', out.includes('fallback login c is past its usage pacing headroom'), true);
+// issue-1890 AC1, AC2: the default's newest reading is past the 95% switch share (short of its limit) and
+// a ticket is ready: the pass makes the switch before its spawn, so the ticket's preflight and spawn
+// both run on the fallback, and no spawn line names the default.
+env = world([['b', 'default', 98, 10], ['c', 'fallback', 10, 10]], fresh, { switchAt: '95' });
+writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
+out = pass(env);
+t('issue-1890 AC1 the switch is made at the share', out.includes('login: new workers start on fallback login c, as default login b is at 98% of the 5-hour usage limit, past the switch to the fallback at 95%'), true);
+t('issue-1890 AC2 the ticket is preflighted and spawned on the fallback, never the default', `${row('Y-1').state} ${on('Y-1')} ${calls('Y-1').map(loginArg).join(' ')}`, `running c ${dirOf('c')} ${dirOf('c')}`);
+t('issue-1890 AC2 the spawn line names the fallback', /Y-1 port=.* login=c \(fallback\);/.test(out), true);
+t('issue-1890 AC2 no spawn line names the default', /Y-1 port=.* login=b[;\s]/.test(out), false);
 // A repo pinned to an email never falls back.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], TWO, { sub: 'b@example.com' });
 atLimit(dirOf('b'));
@@ -254,6 +273,59 @@ pass(env);
 out = pass(env);
 t('fallback on the default\'s own account holds as before', `${row('Y-1').state} ${row('Y-2').state} ${batchOf().login_fallback ?? null}`, 'triaged triaged null');
 t('fallback on the default\'s own account says why', out.includes('fallback login c is signed in to b@example.com, the default\'s own account, so it shares the default\'s limits'), true);
+
+// Cloud tickets while new work runs on the fallback. The last pass switched to c for b's
+// 5-hour limit, which still holds, so this pass starts new work on c from the outset. `trusted` are the
+// logins that have answered the folder-trust dialog for the checkout.
+const CLOUD = (key) => ({ ...NEW(key), lane: 'A', location: 'cloud' });
+const cloudCalls = () => (existsSync(CLOUD_CALLS) ? readFileSync(CLOUD_CALLS, 'utf8').trim().split('\n').filter(Boolean) : []);
+function cloudWorld(tickets, { trusted = ['b', 'c'], fallbackOn = true, logins = [['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], sub = null } = {}) {
+  for (const p of [CLOUD_CALLS, CLOUD_FAIL]) rmSync(p, { force: true });
+  const e = world(logins, tickets, sub ? { sub } : {});
+  for (const n of trusted) writeFileSync(join(dirOf(n), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: `${n}@example.com` }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
+  mkdirSync(join(state, 'tickets'), { recursive: true });
+  for (const k of Object.keys(tickets)) writeFileSync(join(state, 'tickets', `${k}.md`), `# ${k}\n\nSource: the user, in this conversation\n\nMake the widget save. AC1: it saves.\n`);
+  if (fallbackOn) {
+    const qd = batchOf();
+    qd.login_fallback = { since: new Date().toISOString(), login: 'c', why: 'at the 5-hour usage limit', type: 'five_hour', resets_at: RESET };
+    writeFileSync(QF, JSON.stringify(qd));
+    atLimit(dirOf('b'));
+  }
+  return e;
+}
+env = cloudWorld({ 'CL-1': CLOUD('CL-1') });
+out = pass(env);
+t('issue-1894 AC1 a cloud ticket starts its session under the fallback login', `${row('CL-1').state} ${row('CL-1').stage} ${cloudCalls().join(' ')}`, `running cloud ${dirOf('c')}`);
+t('issue-1894 AC1 the spawn line names the fallback login', out.includes('CL-1 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/'), true);
+t('issue-1894 AC1 the ticket keeps the fallback login it started on', `${row('CL-1').cloud.login.name} ${row('CL-1').cloud.login.fallback}`, 'c true');
+// AC2: c has not trusted the checkout, so no cloud session starts, on c or on b: the ticket goes to a
+// local worker on c, and one line says why.
+env = cloudWorld({ 'CL-2': CLOUD('CL-2') }, { trusted: ['b'] });
+out = pass(env);
+t('issue-1894 AC2 with the fallback untrusted no cloud session starts on either login', cloudCalls().length, 0);
+t('issue-1894 AC2 the ticket runs on this computer on the fallback', `${row('CL-2').state} ${on('CL-2')} ${row('CL-2').start_place?.where} ${loginArg(calls('CL-2').at(-1) ?? '|||')}`, `running c local ${dirOf('c')}`);
+t('issue-1894 AC2 one line says why', out.split('cloud sessions: none starts this pass on fallback login c, where new work runs, and none on the default instead, claude c has not answered the folder-trust dialog').length - 1, 1);
+// AC2: c's cloud start fails: the ticket is not parked or sent to b, but goes to this computer on c, and
+// the cloud-able ticket after it this pass runs here too.
+env = cloudWorld({ 'CL-3': CLOUD('CL-3'), 'CL-4': CLOUD('CL-4') });
+writeFileSync(CLOUD_FAIL, `${dirOf('c')}\n`);
+out = pass(env);
+t('issue-1894 AC2 a failed cloud start on the fallback is tried once, on the fallback only', cloudCalls().join(' '), dirOf('c'));
+t('issue-1894 AC2 the failed ticket is not parked, and waits for a local worker', `${row('CL-3').state} ${row('CL-3').stage ?? null} ${row('CL-3').start_place?.where} ${row('CL-3').location ?? null}`, 'triaged null local null');
+t('issue-1894 AC2 the failed start is said in one line', /CL-3: cloud worker did not start on fallback login c, where new work runs: .*--cloud cannot be combined with --print.*It runs on this computer on c instead, not in the cloud on the default/.test(out), true);
+t('issue-1894 AC2 the next cloud-able ticket runs on this computer on the fallback', `${row('CL-4').state} ${on('CL-4')} ${row('CL-4').start_place?.where}`, 'running c local');
+t('issue-1894 AC2 and the line says why it does', out.includes('cloud sessions: none starts this pass on fallback login c, where new work runs, and none on the default instead, a cloud start on claude c failed'), true);
+// AC2: b is past its 95% switch with c untrusted, so new work stays on b, which has room: its cloud-able
+// ticket runs on this computer rather than in a cloud session on b.
+env = cloudWorld({ 'CL-5': CLOUD('CL-5') }, { trusted: ['b'], fallbackOn: false, logins: [['b', 'default', 10, 98], ['c', 'fallback', 10, 10]] });
+writeFileSync(config, `${readFileSync(config, 'utf8')}| Switch to the fallback login at % | \`100\` | \`95\` |\n`);
+out = pass(env);
+t('issue-1894 AC2 with the default past its switch and the fallback unusable, no cloud session starts', `${cloudCalls().length} ${row('CL-5').start_place?.where} ${on('CL-5')}`, '0 local b');
+t('issue-1894 AC2 and one line says why', /cloud sessions: none starts this pass, default login b is at 98% of the weekly usage limit, past the switch to the fallback at 95% until .*, and fallback login c has not answered the folder-trust dialog.*so its cloud-eligible tickets run on this computer/.test(out), true);
+// While new work runs on the default, a cloud ticket starts there as before.
+env = cloudWorld({ 'CL-6': CLOUD('CL-6') }, { fallbackOn: false });
+out = pass(env);
+t('issue-1894 on the default a cloud ticket starts there as before', `${row('CL-6').state} ${cloudCalls().join(' ')} ${out.includes('CL-6 in a cloud session on b@example.com (login b): ')}`, `running ${dirOf('b')} true`);
 
 // AC8, AC9: a worker whose session ended at b's limit, c with room.
 const PAUSED = { key: 'K-2', state: 'running', open_questions: 0, session_id: 'sess-2', branch: 'fix/K-2', worktree: join(W, 'wt', 'K-2'), stage: '4/9', login: { name: 'b', config_dir: dirOf('b') } };
@@ -445,6 +517,61 @@ out = pass(env);
 t('DS-630 AC2 the login_move is gone from the queue', `${row('K-1').login_move ?? null} ${row('D-1').login_move ?? null} ${row('D-1').state}`, 'null null done');
 t('DS-630 AC2 it resumes its own session on the login it started on', calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
 t('DS-630 AC2 the report says so', out.includes('K-1: no longer moved off login b: it resumes its own session there'), true);
+// issue-1961: the pass's own model calls (triage and its challenge, the decider, epic planning) start
+// where new workers do: on the fallback login while the fallback rule has moved new work there.
+const FB = [['b', 'default', 98, 10], ['c', 'fallback', 10, 14]];
+const limitNote = (env2, type = 'seven_day', at = RESET) => spawnSync('node', [join(BIN, 'call-login.mjs'), 'limit-note', type, String(at)], { env: env2, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout.trim();
+// `c` has answered the first-run prompts for the checkout, as the pass asks of a fallback taking work
+// from a default only past its share (fallback-login.mjs fallbackUnusable).
+const trustC = () => writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
+// AC3: the default b past its 95% switch share, no pass having switched yet.
+env = world(FB, {}, { switchAt: '95' });
+trustC();
+got = calling(env);
+t('issue-1961 AC3 with the default over its fallback share, triage runs with the fallback\'s config folder', got.triage, dirOf('c'));
+t('issue-1961 AC1 so do the decider and epic planning', `${got.decider} ${got.line} ${got.epic}`, `${dirOf('c')} c ${dirOf('c')}`);
+// Short of the share, everything stays on the default.
+env = world([['b', 'default', 50, 10], ['c', 'fallback', 10, 14]], {}, { switchAt: '95' });
+got = calling(env);
+t('issue-1961 short of the share every call stays on the default', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
+// The switch a pass recorded stands, though the default's newest reading has room, until its limit resets.
+const SWITCH = (at = RESET) => ({ login_fallback: { since: new Date().toISOString(), login: 'c', why: 'at the weekly usage limit', type: 'seven_day', resets_at: at } });
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+preset(SWITCH());
+got = calling(env);
+t('issue-1961 AC1 while a pass has moved new work to the fallback, triage and the decider run there', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
+preset(SWITCH(Math.round(Date.now() / 1000) - 60));
+t('issue-1961 a switch whose limit has reset moves nothing', calling(env).triage, dirOf('b'));
+// The default's limit held in the queue (a refused preflight): new work and the calls go to the fallback.
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+preset({ usage_hold: holdRow(RESET, 'b') });
+got = calling(env);
+t('issue-1961 with the default held at its limit the calls run on the fallback, and the decider starts', `${got.triage} ${got.decider} ${got.wait}`, `${dirOf('c')} ${dirOf('c')} null`);
+// A fallback that could take no new work: the calls stay on the default, as workers do.
+env = world(FB, {}, { switchAt: '95' });
+trustC();
+signOut(dirOf('c'));
+t('issue-1961 a signed-out fallback takes no call', calling(env).triage, dirOf('b'));
+env = world(FB, {}, { switchAt: '95' });
+trustC();
+writeFileSync(join(dirOf('c'), '.account'), 'b');
+t('issue-1961 a fallback on the default\'s own account takes no call', calling(env).triage, dirOf('b'));
+env = world([['b', 'default', 98, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
+trustC();
+t('issue-1961 a fallback itself past the share takes no call', calling(env).triage, dirOf('b'));
+// As the pass: a default only past its share keeps the work while the fallback has first-run prompts
+// unanswered for this checkout, so the calls stay on the default with the workers.
+env = world(FB, {}, { switchAt: '95' });
+t('issue-1961 a fallback with prompts unanswered for the checkout takes no call from a default past its share', calling(env).triage, dirOf('b'));
+// A repo pinned to its subscription never moves.
+env = world(FB, {}, { sub: 'b@example.com', switchAt: '95' });
+t('issue-1961 AC4 a repo pinned to an email stays on it', calling(env).triage, dirOf('b'));
+// AC2: a call stopped at a limit names the login it ran on and the one the fallback rule picks.
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+t('issue-1961 AC2 a limit on the default names it and the fallback the rule now picks',
+  limitNote({ ...env, CLAUDE_CONFIG_DIR: dirOf('b') }), `on login b; the fallback rule now picks fallback login c, as default login b is at the weekly usage limit until ${resetText(RESET)}`);
+preset(SWITCH());
+t('issue-1961 AC2 a limit on the fallback itself says the rule picks it', limitNote({ ...env, CLAUDE_CONFIG_DIR: dirOf('c') }).startsWith('on login c, the login the fallback rule picks (default login b is'), true);
 // AC7 to AC9: one login and no subscriptions file, from a caller on ~/.claude and on a folder of its own.
 env = world(null, {});
 got = calling(env);

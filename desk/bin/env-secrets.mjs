@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+// Which environment variables hold a key: provider, cloud, chat or payment credentials a worker must
+// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none.
+//
+//   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
+//   env-secrets.mjs names [--keep-runtime|--keep-worker]
+//                                          print each variable in this environment that holds a key
+//   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
+//
+// A variable holds a key when its name says so (*_KEY, *_TOKEN, *_PASS, *_PWD, *_CREDENTIALS, *SECRET*,
+// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, `-` and `.` read as `_`), its value starts with a
+// known key prefix (SECRET_VALUE) or holds a private key or service account on any of its lines
+// (SECRET_ANYWHERE). A DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id),
+// though its value still can be. A value public by design (PUBLIC_VALUE: a publishable key) is not a
+// key under a _KEY or _TOKEN name, but is under a password, secret or credential name (STRONG_NAME).
+// Everything else in a file is copied as it is, so a file of non-secret settings comes through whole.
+//
+// --keep-runtime leaves out the credentials a dependency install runs on (RUNTIME): setup-worktree.sh
+// and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
+// credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
+// run or install clears those too (with-lock.sh).
+import { readFileSync, writeFileSync, statSync, lstatSync, unlinkSync, realpathSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
+const STRONG_NAME = /(_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE/i;
+const SECRET_NAME = /(_KEY|_TOKEN)$|APIKEY/i;
+// A key whatever its name or where in the value, its quotes escaped or not: a PEM private key, a cloud
+// service-account file.
+const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\\?"type\\?"\s*:\s*\\?"service_account/;
+const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
+const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];
+const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
+  'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-', ...WEBHOOKS]);
+// More provider prefixes, each a key only in a word shaped like a generated one (keyShaped), since a
+// short setting can start with one (`hf_transfer`, `secret_name`): SendGrid, npm, Hugging Face, Shopify,
+// Groq, Linear, Sentry, Square, Slack's other tokens, GitHub refresh tokens, Notion (legacy and current),
+// Replicate, Mapbox secret tokens, Figma, Grafana, PyPI.
+const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_',
+  'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'ghr_', 'secret_', 'ntn_', 'r8_', 'sk.', 'figd_', 'glc_', 'glsa_', 'pypi-']);
+// Keys whose prefix is too short, or whose body holds dots, for the prefix-and-shape rule, each matched
+// whole: an Airtable personal access token, a Doppler token (`dp.st.<config>.<token>`).
+const WHOLE_VALUE = [/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, /^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/];
+const WEBHOOK = prefixes(WEBHOOKS);
+// Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
+const NOT_BY_NAME = /^DESK_/;
+// A value public by design, which a bundler ships to every browser: a publishable key, a PostHog
+// project key, a Mapbox public token. Whatever its name, it is not a key; a client-side name alone
+// (NEXT_PUBLIC_*) is not enough, since a server key put under one is still a key.
+const PUBLIC_VALUE = /^(pk_live_|pk_test_|phc_|pk\.)/;
+// Only the Anthropic credentials Claude Code signs in with: any other ANTHROPIC_* key (an admin key) goes.
+const RUNTIME = /^CLAUDE_|^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_FOUNDRY_API_KEY|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_AUTH_TOKEN|YARN_NPM_AUTH_TOKEN)$/;
+// Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
+// (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
+const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
+
+const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
+export const isSecret = (name, value) => {
+  const raw = String(value ?? '');
+  const v = bare(raw);
+  // Each line of a multi-line value is checked for a key prefix, not only its first.
+  // A webhook URL anywhere in it too, so a labelled one (`Slack:https://hooks.slack.com/…`) is seen, and a
+  // key anywhere (`Bearer sk-…`, `--api-key=sk-…`): a word starting with a key prefix and shaped like a
+  // generated key (keyShaped), which a short lower-case host in a list (NO_PROXY's `sk-learn-inference`) is not.
+  if (raw.split('\n').some((l) => SECRET_VALUE.test(bare(l))) || SECRET_ANYWHERE.test(raw)
+    || words(raw).some((w) => WEBHOOK.test(w) || keyWord(w))) return true;
+  if (NOT_BY_NAME.test(name)) return false;
+  const n = name.replace(/[-.]/g, '_');
+  if (STRONG_NAME.test(n)) return true;
+  // A public value is not a key under a _KEY or _TOKEN name (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
+  return !PUBLIC_VALUE.test(v) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()));
+};
+
+// Whether free text (a comment, a line that is no assignment) holds a key: a private key or service
+// account anywhere, or a word of a key's length that starts with a known key prefix (so prose naming
+// Asia or sk-learn stays). A word is tried whole, so a webhook URL keeps its scheme, and from each point
+// in it a label could end (tails), so a labelled one (`Slack:https://hooks.slack.com/…`) is seen too.
+function tails(w) {
+  const out = [w];
+  // After every character that is not a letter or digit, so a label joined by any of them (`Slack:`,
+  // `Slack-`, `Slack|`) is seen. By UTF-16 index, as slice counts: an emoji must not shift the cut.
+  for (let k = 0; k < w.length - 1; k++) if (!/[A-Za-z0-9]/.test(w[k])) out.push(w.slice(k + 1));
+  return out;
+}
+// A generated key's shape: 16 characters or more, with a digit or capital past its prefix's first four,
+// or 24 or more of any kind.
+function keyShaped(w) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(4))); }
+function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); }
+// A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
+// or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
+// no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
+function keyWord(w) {
+  if (WHOLE_VALUE.some((r) => r.test(w))) return true;
+  const p =SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
+  if (!p) return false;
+  const cut = w.slice(p[0].length).search(/[.:/@]/);
+  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut));
+}
+const holdsKey = (text) => SECRET_ANYWHERE.test(text)
+  || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
+// A private key whose BEGIN line is here and whose END line is not.
+const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
+const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
+
+// The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
+// (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
+export const ENV_FILE_NAMES = Object.freeze(['.env', '.env.local', '.env.*.local', '.env.development', '.env.production',
+  '.env.test', '.env.staging', '.env.preview']);
+const ENV_FILE_RE = new RegExp(`^(${ENV_FILE_NAMES.map((n) => n.replace(/\./g, '\\.').replace(/\*/g, '.+')).join('|')})$`, 'i');
+export const isEnvFileName = (base) => ENV_FILE_RE.test(base);
+
+// `NAME=value`, `export NAME=value`, with spaces around `=` allowed, as dotenv readers take them.
+const ASSIGN = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/;
+
+// Whether a value opened with a quote is still open at the end of this line (a multi-line value).
+function opens(value) {
+  const q = value[0];
+  if (!['"', "'", '`'].includes(q)) return null;
+  for (let i = 1; i < value.length; i++) {
+    if (q === '"' && value[i] === '\\') { i++; continue; }
+    if (value[i] === q) return null;
+  }
+  return q;
+}
+const closes = (line, q) => {
+  for (let i = 0; i < line.length; i++) {
+    if (q === '"' && line[i] === '\\') { i++; continue; }
+    if (line[i] === q) return true;
+  }
+  return false;
+};
+
+// The file's text with every key variable left out, a multi-line quoted value whole, and the names
+// left out. A comment stands where each was, so a reader sees the variable exists and why it is empty.
+export function stripEnvText(text) {
+  const lines = text.split('\n');
+  const out = [];
+  const removed = [];
+  // 'var', 'comment' or 'pem' after a variable or line left out: the lines that follow it can only be
+  // the rest of its value (an unquoted PEM body, a commented-out one), so they go too.
+  let body = false;
+  // Whether a line of the current key's body has already been left out after the key's own line.
+  let continued = false;
+  for (let i = 0; i < lines.length; i++) {
+    // A CRLF file's lines end in \r, which `.` does not match: read each line without it, keep it on output.
+    const cr = lines[i].endsWith('\r') ? '\r' : '';
+    const plain = cr ? lines[i].slice(0, -1) : lines[i];
+    const t = plain.trim();
+    // A private key left open on a line already left out runs to its END line, whatever lies between
+    // (base64 lines, which can read as assignments, commented or not).
+    if (body === 'pem') { if (PEM_END.test(t)) { body = 'var'; continued = false; } continue; }
+    const m = ASSIGN.exec(plain);
+    if (!m) {
+      const comment = t.startsWith('#');
+      // A variable's body is its stray lines, up to the next assignment; a commented-out key's is every
+      // line after it, up to a blank line or an assignment.
+      if (!t) { if (body === 'comment') body = false; out.push(lines[i]); continue; }
+      // A dropped body line that opens a private key runs it to its END line.
+      // Only a variable's own body runs it on: a commented-out key's body is commented out, so an
+      // uncommented line after it is never that key's last line.
+      if ((body === 'var' && !comment) || body === 'comment') { if (pemOpen(t)) body = 'pem'; if (body === 'var') continued = true; continue; }
+      // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
+      const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
+      continued = false;
+      if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : 'comment'; }
+      else if (holdsKey(t)) { out.push(`# a line left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : comment ? 'comment' : 'var'; }
+      else out.push(lines[i]);
+      continue;
+    }
+    const [, name, value] = m;
+    // In a key's body, a padded base64 line reads as an assignment: `AbCd==` of `=`, a long `…AbC=` of
+    // nothing. It is the key's body, not a setting, so it goes too and the body goes on. Padded, only a
+    // line of base64 characters with no space in it whose length is a multiple of 4, as every padded line
+    // is (`AQ==` too), or whose name holds both cases; empty, only a long name holding a digit and letters
+    // in both cases: `FIELD_SEPARATOR==`, `FS = =`, `CI=` and `DEFAULTLOCALEPREFERENCE=` are settings.
+    // Once the key's value runs on past its own line (a body line has already gone, or the key's own
+    // line holds no value), a one-pad line of that shape of any case (`QUI=`) goes too; right after a
+    // key with a value on its line, `URL=` is a setting.
+    const b64 = /^[A-Za-z0-9]+$/.test(name);
+    const cases = /[a-z]/.test(name) && /[A-Z]/.test(name);
+    const shape = /^[A-Za-z0-9]+={1,2}$/.test(t) && t.length % 4 === 0;
+    const padded = (/^==?$/.test(value.trim()) && (cases || shape)) || (continued && shape);
+    const long = !value.trim() && name.length >= 16 && /[0-9]/.test(name) && cases;
+    if (body && b64 && (padded || long)) { continued = true; continue; }
+    const block = [lines[i]];
+    const q = opens(value.trimStart());
+    if (q) {
+      let j = i;
+      let closed = false;
+      while (j + 1 < lines.length) { block.push(lines[++j]); if (closes(lines[j], q)) { closed = true; break; } }
+      // A quote never closed is not a multi-line value: dotenv reads that line alone, so each later
+      // line is judged as its own variable rather than swallowed into this one.
+      if (closed) i = j; else block.length = 1;
+    }
+    // A later line of the block that reads as an assignment of a key is judged by its own name too: a
+    // reader that splits the value differently would take it as that variable.
+    const inner = block.slice(1).some((l) => {
+      const a = ASSIGN.exec(l.replace(/\r$/, ''));
+      return !!a && isSecret(a[1], a[2]);
+    });
+    // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
+    const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
+    body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
+    // A key with no value on its own line (`SIGNING_KEY=`) runs on to the next: its value is there.
+    continued = key && block.length === 1 && !value.trim();
+    if (key) {
+      removed.push(name);
+      out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
+    } else out.push(...block);
+  }
+  return { text: out.join('\n'), removed };
+}
+
+// The names in `env` whose variable holds a key, each a name a shell can unset; with keepRuntime, not
+// the credentials an install runs on (RUNTIME); with keepWorker, not those nor, on Bedrock, the AWS
+// credentials the worker process signs in with (BEDROCK_RUNTIME). An install never keeps the AWS
+// ones, since they may be any account's.
+export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWorker = false } = {}) => {
+  const bedrock = !!env.CLAUDE_CODE_USE_BEDROCK && !/^(0|false)?$/i.test(env.CLAUDE_CODE_USE_BEDROCK);
+  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && BEDROCK_RUNTIME.test(k));
+  return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
+};
+
+function cli([cmd, ...args]) {
+  if (cmd === 'strip' && args.length === 2) {
+    const [src, dest] = args;
+    // The copy is written only inside this directory (the worktree), never through a link: a link to
+    // the primary checkout's file would otherwise have its keys taken out of the original. A directory
+    // that resolves outside is exit 4, and the file is left alone.
+    const here = realpathSync(process.cwd());
+    const dir = realpathSync(dirname(resolve(dest)));
+    if (dir !== here && !dir.startsWith(`${here}${sep}`)) {
+      console.error(`env-secrets.mjs: ${dest} resolves outside ${here}; not writing it`);
+      return 4;
+    }
+    const { text, removed } = stripEnvText(readFileSync(src, 'utf8'));
+    const mode = statSync(src).mode & 0o777;
+    // A link, symbolic or hard, is replaced, not written through: a hard link shares the original's contents.
+    const was = lstatSync(dest, { throwIfNoEntry: false });
+    if (was && (was.isSymbolicLink() || was.nlink > 1)) unlinkSync(dest);
+    writeFileSync(dest, text, { mode });
+    for (const n of removed) console.log(n);
+    return 0;
+  }
+  if (cmd === 'names' && (!args.length || (args.length === 1 && ['--keep-runtime', '--keep-worker'].includes(args[0])))) {
+    const opts = { keepRuntime: args[0] === '--keep-runtime', keepWorker: args[0] === '--keep-worker' };
+    for (const n of secretEnvNames(process.env, opts)) console.log(n);
+    return 0;
+  }
+  if (cmd === 'pathspecs' && !args.length) {
+    // git pathspecs for every env file name at any depth, for copy-env.sh --existing with no §4 Env files row.
+    for (const n of ENV_FILE_NAMES) console.log(`:(glob,icase)**/${n}`);
+    return 0;
+  }
+  console.error('usage: env-secrets.mjs strip <src> <dest> | env-secrets.mjs names [--keep-runtime|--keep-worker] | env-secrets.mjs pathspecs');
+  return 2;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+if (isMain) process.exit(cli(process.argv.slice(2)));

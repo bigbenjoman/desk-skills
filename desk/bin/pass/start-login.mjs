@@ -10,6 +10,7 @@
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
 // meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `fallBackMidPass`, `usageHold` and `usageStop`.
 import { repoSlug } from '../desk-env.mjs';
+import { loginUnusable } from '../fallback-login.mjs';
 import { refusedIn } from '../health.mjs';
 import { signInCommand } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
@@ -22,12 +23,13 @@ export const loginVars = (ctx, dir) => (dir === ctx.ownLogin.configDir ? {} : { 
 // the subscription names no login here, or one set off, or its login is signed out: nothing falls back
 // to another.
 // A login that could not be checked goes on to its preflight, which says what is wrong with it.
-// A cloud session (`fallback: false`) never starts on the fallback: the repo's cloud environment lives
-// in its subscription's account.
-export function repoLogin(ctx, { fallback = true } = {}) {
+// A cloud session starts on it too, the fallback included (its answer then carries `fallback: true`), so
+// none starts on a default past its switch share; where the fallback cannot start one, the
+// ticket runs here on the fallback (cloudGap, spawnCloud).
+export function repoLogin(ctx) {
   if (ctx.inherits) return { login: ctx.ownLogin, email: ctx.ownLogin.account ?? null, vars: {}, row: 'login=null', line: '' };
   const sub = ctx.repoSub;
-  if (ctx.onFallback && fallback) {
+  if (ctx.onFallback) {
     const login = ctx.fallbackLogin;
     const refused = refusedOf(ctx, login);
     if (refused) {
@@ -35,7 +37,7 @@ export function repoLogin(ctx, { fallback = true } = {}) {
       return null;
     }
     const email = login.account ?? ctx.fallbackCheck?.email?.toLowerCase() ?? null;
-    return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)` };
+    return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)`, fallback: true };
   }
   const login = sub.login;
   if (!login && sub.off) {
@@ -64,16 +66,6 @@ export function repoLogin(ctx, { fallback = true } = {}) {
     return null;
   }
   return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}` };
-}
-// The email a checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
-export function liveEmail(check) { return check.state === 'signed in' ? check.email?.toLowerCase() ?? null : null; }
-// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
-// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
-// could not read is no other account: the preflight says what is wrong with such a login.
-export function loginUnusable(login, check) {
-  if (check.state === 'signed out') return { kind: 'signed out' };
-  const live = liveEmail(check);
-  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
 }
 export function noLogin(ctx, why) {
   if (ctx.noLoginWhy) return;
