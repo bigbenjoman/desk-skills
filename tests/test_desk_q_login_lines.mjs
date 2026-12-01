@@ -242,6 +242,8 @@ t('issue-1842 AC1 a recorded switch whose limit has reset: one line', lines().jo
 // time, keeps no fallback line.
 repos(null, null, { login: 'spare', type: 'pace', resets_at: null });
 t('DS-1209 AC2 a recorded pacing switch with no reset time: one line', lines().join('\n'), AC3_FB);
+repos(null, null, { login: 'spare', type: 'unknown', resets_at: null });
+t('DS-1209 AC2 a recorded switch for a limit with no reset time keeps the fallback\'s line', lines()[1], `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`);
 subscriptions(CLAUDE);
 repos();
 

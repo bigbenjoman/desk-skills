@@ -557,8 +557,11 @@ t('DS-1209 AC1 and so do the decider and epic planning', `${got.decider} ${got.e
 rmSync(dirname(IDLE), { recursive: true, force: true });
 preset(PACED);
 t('DS-1209 AC1 a pacing switch on the pinned batch pins nothing either', calling(env).triage, dirOf('b'));
-preset({ login_fallback: { ...SWITCH().login_fallback, resets_at: null } });
-t('DS-1209 AC1 nor does a switch whose limit has no reset time', calling(env).triage, dirOf('b'));
+// A switch for a limit whose reset was unread (a mid-pass fallback the probe could not name, with no
+// usage_hold written) still stands, as the pass holds it until a probe finds it lifted.
+preset({ login_fallback: { ...SWITCH().login_fallback, type: 'unknown', resets_at: null } });
+got = calling(env);
+t('DS-1209 a switch for a limit with no reset time still moves the calls, as the pass holds it', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
 // The default's limit held in the queue (a refused preflight): new work and the calls go to the fallback.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
 preset({ usage_hold: holdRow(RESET, 'b') });

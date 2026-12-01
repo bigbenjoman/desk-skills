@@ -45,14 +45,16 @@ function repoQueues() {
 }
 
 // The switch to fallback login `fb` a pass of this repo recorded (a queue's login_fallback, written by
-// fallback-login.mjs fallbackCall) whose limit resets after `now`, or null. A pass clears it once the
-// default has room again, but only on the batch it runs, so one with no reset time (a pacing switch, or
-// a limit whose reset was unread) stands for nothing here: it may be left on an idle batch, and
-// newWorkLogin judges the default's hold, reading and pacing afresh instead.
+// fallback-login.mjs fallbackCall) that still stands at `now`, or null: one whose limit resets later,
+// or one for a limit whose reset was unread, which the pass holds until a probe finds it lifted
+// (pass.mjs FALLBACK). A pacing switch (type 'pace', no reset time) stands for nothing here: the pass
+// clears it only on the batch it runs, so one may be left on an idle batch, and newWorkLogin judges
+// the default's pacing afresh instead.
 export function switchOn(queues, fb, now) {
   for (const q of queues) {
     const r = q?.login_fallback;
-    if (r?.login === fb.name && r.resets_at != null && now < r.resets_at * 1000) return r;
+    if (r?.login !== fb.name) continue;
+    if (r.resets_at != null ? now < r.resets_at * 1000 : !!r.type && r.type !== 'pace') return r;
   }
   return null;
 }
