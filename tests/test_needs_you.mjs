@@ -1556,11 +1556,13 @@ const dry = 'merge hold: skim the Confluence Sync dry-run comment first (AGENTS.
 qhl.tickets['Q-11'] = { key: 'Q-11', ...withHead(psiPr(151, { merge_blocked: dry })) };
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(qhl));
 const p503 = psi();
-t('DS-503 AC4 a hold an agent can check with no hold check reads as a config gap',
-  p503['Q-11']?.need, 'PR #151 is under a merge hold whose step an agent can check, but the hold names no check desk runs: "skim the Confluence Sync dry-run comment first (AGENTS.md)" (frontend/e2e/**, 1 file(s), e.g. frontend/e2e/auth.spec.ts). Give this hold one: /desk-update proposes it (`; desk checks: <handler id>` on its §4 Merge holds item, naming a hold check desk ships, with §3 merge-hold-routine yes); desk then runs it and merges.');
-t('DS-503 AC4 it never says to merge it on GitHub, nor that only you can do the step',
-  `${/merge it on GitHub/.test(p503['Q-11']?.need ?? '')} ${p503['Q-11']?.actions.some(([, why]) => /only you/.test(why ?? ''))} ${p503['Q-11']?.actions[0][1]}`,
-  'false false the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then');
+// DS-503 read it as a config gap; DS-1157 does so only once desk ships a hold check the item could name
+// (gate.mjs holdConfigGap, tested in test_gate.mjs). Desk ships none yet, so the step is the person's.
+t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can check is the person\'s step, with a way to merge',
+  p503['Q-11']?.need, 'PR #151 is under a merge hold, so desk never merges it itself: "skim the Confluence Sync dry-run comment first (AGENTS.md)" (frontend/e2e/**, 1 file(s), e.g. frontend/e2e/auth.spec.ts). Do what it asks first, then merge it on GitHub; the ticket is then done.');
+t('DS-1157 (DS-503 AC4) it never asks for a check in the config that nothing could name',
+  `${/needs a check in the config/.test(JSON.stringify(p503['Q-11']?.actions ?? []))} ${p503['Q-11']?.actions[0][1]}`,
+  'false only you can do this step; say done once you have, and the PR is checked on GitHub there and then');
 t('DS-503 AC4 negative control: a person\'s hold with no routine is still the person\'s step', /^PR #141 is under a merge hold, so desk never merges it itself: "touches billing"/.test(p503['Q-1']?.need ?? ''), true);
 delete qhl.tickets['Q-11'];
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(qhl));

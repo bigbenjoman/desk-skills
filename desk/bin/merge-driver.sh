@@ -1026,17 +1026,24 @@ EOF_CHECKS
   head=$(gh pr view "$n" --repo "$REPO" --json headRefOid 2>/dev/null | jq -r '.headRefOid // empty')
   if [ "$head" != "$sha" ]; then log "#$n head is ${head:-unreadable}, not ${sha:0:9} where its check ran — not merging"; return 1; fi
 }
-# held_green <key> <n> <sha> <gate state>: a PR held for a person records its head on the ticket while it
-# is green there (hold_green), for the pass's one push per head; any other state clears it.
+# held_green <key> <n> <sha> <gate state> [<hold>]: a PR held for a person records its head while it is
+# green there (hold_green), for the pass's one push per head; any other state clears it. A ticket's goes
+# on the ticket, the epic PR's on the queue's promotion, and a PR no ticket owns, which has no note,
+# under ticketless_hold_green by number with its hold (`merge hold: <first hold>`).
 held_green(){
-  [ -n "$1" ] && [ -z "$EPIC_KEY" ] || return 0
-  local was
-  was=$(jq -r --arg k "$1" '.tickets[$k].hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
+  local was rec field=""
+  if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then field=promotion.hold_green; was=$(jq -r '.promotion.hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
+  elif [ -n "$TICKETLESS" ]; then field="ticketless_hold_green.$2"; was=$(jq -r --arg n "$2" '(.ticketless_hold_green // {})[$n].head // ""' "$DESK_QUEUE" 2>/dev/null)
+  elif [ -n "$1" ]; then was=$(jq -r --arg k "$1" '.tickets[$k].hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
+  else return 0; fi
   if [ "$4" = pass ]; then
     [ "$was" = "$3" ] && return 0
-    node "$Q" set "$1" "hold_green=$(jq -nc --argjson n "$2" --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{pr: $n, head: $h, at: $at}')" >/dev/null 2>&1 || true
+    rec=$(jq -nc --argjson n "$2" --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg hold "${5:-}" '{pr: $n, head: $h, at: $at} + (if $hold == "" then {} else {hold: $hold} end)')
+    if [ -n "$field" ]; then node "$Q" set-batch "$field=$rec" >/dev/null 2>&1 || true
+    else node "$Q" set "$1" "hold_green=$rec" >/dev/null 2>&1 || true; fi
   elif [ -n "$was" ]; then
-    node "$Q" set "$1" hold_green=null >/dev/null 2>&1 || true
+    if [ -n "$field" ]; then node "$Q" set-batch "$field=null" >/dev/null 2>&1 || true
+    else node "$Q" set "$1" hold_green=null >/dev/null 2>&1 || true; fi
   fi
 }
 
@@ -1423,7 +1430,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
       | .[] | "\(.handler)\t\(.why) — \(.glob), \(.count) file(s), e.g. \(.files[0] // "?")"')
     if [ -n "$bare" ]; then
       log "#$n HELD by §4 Merge holds — a person merges it, after its step: $(printf '%s' "$holds" | paste -sd ';' -)"
-      held_green "$key" "$n" "$sha" "$state"
+      held_green "$key" "$n" "$sha" "$state" "merge hold: $(printf '%s' "$holds" | head -1)"
       # A check hold's step comes first in the note, so the person is never sent past it to the merge.
       if [ -n "$hold_checks" ]; then check_off_note "$key" "$hold_checks" "it also touches a hold no check clears: $(printf '%s' "$bare" | head -1)"
       else
@@ -1439,14 +1446,14 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
     fi
     if [ "$ROUTINE_PERM" != yes ]; then
       log "#$n HELD by §4 Merge holds — its check is not run, §3 merge-hold-routine is $ROUTINE_PERM: $(printf '%s' "$holds" | paste -sd ';' -)"
-      held_green "$key" "$n" "$sha" "$state"
+      held_green "$key" "$n" "$sha" "$state" "merge hold: $(printf '%s' "$holds" | head -1)"
       check_off_note "$key" "$hold_checks" "§3 merge-hold-routine is $ROUTINE_PERM"
       held_rerun "$n" "$sha" "$g" "$state" "$key"
       return 1
     fi
     if [ -f "$SD/hold-check-$n-$sha.failed" ]; then
       log "#$n HELD by §4 Merge holds — its check already failed at ${sha:0:9}; a person settles it (a new head runs it again)"
-      held_green "$key" "$n" "$sha" "$state"
+      held_green "$key" "$n" "$sha" "$state" "merge hold: $(printf '%s' "$holds" | head -1)"
       check_failed_note "$key" "$SD/hold-check-$n-$sha.failed" "$sha"
       held_rerun "$n" "$sha" "$g" "$state" "$key"
       return 1
@@ -1662,7 +1669,7 @@ EOF_RESOLVE
     ROUTINE_PERM="$(desk_perm_fresh merge-hold-routine)"
     if [ "$ROUTINE_PERM" != yes ]; then
       log "#$n HELD by §4 Merge holds — its check is not run, §3 merge-hold-routine is now $ROUTINE_PERM"
-      held_green "$key" "$n" "$sha" "$state"
+      held_green "$key" "$n" "$sha" "$state" "merge hold: $(printf '%s' "$holds" | head -1)"
       check_off_note "$key" "$hold_checks" "§3 merge-hold-routine is $ROUTINE_PERM"; rm -f "$SD/green-$n"; return 1
     fi
     if ! run_checks "$n" "$sha" "$key" "$hold_checks"; then

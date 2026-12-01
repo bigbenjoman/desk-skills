@@ -72,7 +72,7 @@
 //     also holds a failing state check, rerun by job instead, and stateFailing: the failing state checks,
 //     each { name, kind, listed?, runId, jobId, startedAt, why, rerunWith? } with why the first error its
 //     run annotated, or null),
-//     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
+//     holds (each { glob, why, handler, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
 //     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
@@ -101,6 +101,7 @@ import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON } from './config-schema.mjs';
+import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -428,6 +429,10 @@ export const holdNeedsPerson = (why) => {
   return s.startsWith(NO_REASON) || PERSON_STEP.test(s);
 };
 export const holdKind = (h) => (h.handler ? 'check' : h.refused ? 'refused' : holdNeedsPerson(h.why) ? 'person' : 'agent');
+// A held PR's hold (desk-q parseHoldNote) that waits on a config change rather than the person's step:
+// it names no check, an agent could check its step, and desk ships a hold check the item could name.
+// While `registry` ships none, the step is the person's like any other's.
+export const holdConfigGap = (h, registry = REGISTRY) => !!h && !h.handler && !h.failed && !holdNeedsPerson(h.why) && holdCheckIds(registry).length > 0;
 // The merge driver's note names the first hold with no check, so a person's step goes before an
 // agent's check: the person is never told a check alone would merge a PR their step still holds.
 // Otherwise the row's order is kept.

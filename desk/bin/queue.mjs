@@ -1785,6 +1785,8 @@ switch (cmd) {
         ...(foreign ? ['pr_status=null'] : []), `shipped_pr=${pr}`]);
     }
     t.merged_at ??= new Date(when).toISOString();
+    // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
+    if (t.hold_green) t.hold_green = null;
     // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
     // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
     if (pr != null || t.merge == null) {

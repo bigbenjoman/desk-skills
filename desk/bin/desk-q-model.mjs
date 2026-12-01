@@ -225,7 +225,7 @@ import {
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
-  holdNeedsPerson,
+  holdConfigGap,
   parseStateChecks,
   since,
   skippedOnly,
@@ -831,7 +831,7 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // one) and leaves it for a person, so the item says the hold's step.
   const hold = parseHoldNote(t.merge_blocked);
   if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold check failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
-  if (hold && !hold.handler && !holdNeedsPerson(hold.why)) return needs({ code: 'hold', ...hold }, [`merge hold with no check desk runs: ${hold.why}`, WARN], [' · give the hold a check (/desk-update)', null]);
+  if (holdConfigGap(hold)) return needs({ code: 'hold', ...hold }, [`merge hold with no check desk runs: ${hold.why}`, WARN], [' · give the hold a check (/desk-update)', null]);
   if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
   const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;

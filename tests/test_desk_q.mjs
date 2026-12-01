@@ -1560,8 +1560,10 @@ t('DS-218 AC1 (DS-279) a PR\'s own page says whether it needs you: a draft, one 
   ['hold B-DRAFT', 'hold B-READY', 'holdsup B-CONF', 'holdsup B-HOLD'].map((s) => rail217(...s.split(' '))).join(' / '),
   'Needs you: PR #175, draft · undraft it once it is reviewed. / Needs you: PR #176, tests running, 0m · 0 of 1 done · merge it once green. / '
   + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2. / Needs you: PR #180, only a person merges it: build and push the Lambda images first · take that step, then merge it.');
-t('DS-503 AC4 a hold an agent can check with no hold check asks for one, not the person\'s step', rail217('holdsup', 'B-DRY'),
-  'Needs you: PR #181, merge hold with no check desk runs: skim the Confluence Sync dry-run comment first · give the hold a check (/desk-update).');
+// DS-503 asked for a check for such a hold; DS-1157 asks it only once desk ships a hold check to name
+// (gate.mjs holdConfigGap, tested in test_gate.mjs), and desk ships none yet.
+t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can check is the person\'s step', rail217('holdsup', 'B-DRY'),
+  'Needs you: PR #181, only a person merges it: skim the Confluence Sync dry-run comment first · take that step, then merge it.');
 t('DS-1157 a merge hold note is read for its step, its check and why a failed check failed',
   JSON.stringify(['merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql',
     'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no',

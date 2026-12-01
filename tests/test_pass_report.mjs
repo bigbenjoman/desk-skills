@@ -514,11 +514,22 @@ const vsnap = (tickets, fields = {}) => {
     'base-red-main-20261201120000': { key: 'base-red-main-20261201120000', state: 'done', merge_blocked: hold, hold_green: { pr: 44, head: 'beefbeefbeef' } },
   };
   const isRepair = (k) => k.startsWith('base-red-main-');
-  const pushes = heldGreenPushes(tickets, 'acme__w', isRepair);
+  const pushes = heldGreenPushes({ tickets }, 'acme__w', isRepair);
   t('DS-1157 AC4 a held PR green at its recorded head is one push, keyed on that head', j(pushes[0]),
     j({ key: 'hold:acme__w:H-1:a1b2c3d4e5f60718', text: `H-1: PR #41 is green at a1b2c3d4e and waits on you to merge it, under its ${hold}` }));
   t('DS-1157 AC4 a held PR with no green head, or a green record under no merge hold, is not pushed', j(pushes.map((p) => p.key.split(':')[2])), j(['H-1', 'base-red-main-20261201120000']));
-  t('DS-1157 AC4 a new head is a new key, so it is pushed again once', heldGreenPushes({ 'H-1': { ...tickets['H-1'], hold_green: { pr: 41, head: '9999' } } }, 'acme__w')[0].key, 'hold:acme__w:H-1:9999');
+  t('DS-1157 AC4 a new head is a new key, so it is pushed again once', heldGreenPushes({ tickets: { 'H-1': { ...tickets['H-1'], hold_green: { pr: 41, head: '9999' } } } }, 'acme__w')[0].key, 'hold:acme__w:H-1:9999');
+  t('DS-1157 AC4 a held PR the person already merged or closed is not pushed', j(heldGreenPushes({ tickets: {
+    a: { ...tickets['H-1'], key: 'a', merged_at: '2026-12-01T11:00:00Z' },
+    b: { ...tickets['H-1'], key: 'b', pr_status: { pr: 41, state: 'MERGED' } },
+    c: { ...tickets['H-1'], key: 'c', pr_status: { pr: 41, state: 'CLOSED' } } } }, 'acme__w')), '[]');
+  const epic = { pr: 70, merge_blocked: hold, hold_green: { pr: 70, head: 'e1e1e1e1e1e1' } };
+  t('DS-1157 AC4 the epic PR held for a person and green is one push for its head', j(heldGreenPushes({ tickets: {}, promotion: epic }, 'acme__w')),
+    j([{ key: 'hold:acme__w:epic:e1e1e1e1e1e1', text: `The epic PR: PR #70 is green at e1e1e1e1e and waits on you to merge it, under its ${hold}` }]));
+  t('DS-1157 AC4 an epic PR already merged, or a record for an earlier one, is not pushed', j(heldGreenPushes({ tickets: {}, promotion: { ...epic, merged: [{ pr: 70 }] } }, 'acme__w').concat(heldGreenPushes({ tickets: {}, promotion: { ...epic, pr: 71 } }, 'acme__w'))), '[]');
+  const tl = { ticketless_hold_green: { 80: { pr: 80, head: 'abababababab', hold }, 81: { pr: 81, head: 'cdcdcdcd', hold } }, ticketless_prs: [{ pr: 80 }] };
+  t('DS-1157 AC4 a desk PR no ticket owns, held and green, is one push while it is still open', j(heldGreenPushes({ tickets: {}, ...tl }, 'acme__w')),
+    j([{ key: 'hold:acme__w:pr-80:abababababab', text: `A desk PR no ticket owns: PR #80 is green at ababababa and waits on you to merge it, under its ${hold}` }]));
   t('DS-1157 AC5 a red-main repair held for a person is one urgent push', j(pushes[1]),
     j({ key: 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef', text: `URGENT: base-red-main-20261201120000: PR #44 is green at beefbeefb and waits on you to merge it, under its ${hold}. It repairs the red base, so nothing else merges until it does` }));
   const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });

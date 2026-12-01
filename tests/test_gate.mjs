@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -348,7 +348,13 @@ t('DS-503 AC2 hold-kind names the config\'s hold an agent can check but no check
 t('DS-503 AC1 hold-kind sorts the items it is given', gcli(['a/**: legal sign-off', 'b/**: read the bot comment']).stdout, 'person\ta/**: legal sign-off\nagent\tb/**: read the bot comment\n');
 const update = readFileSync(new URL('../skills/desk-update/references/repo-drift.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
 t('DS-503 AC2 desk-update proposes a hold check for each agent line hold-kind prints', /gate\.mjs hold-kind/.test(update) && /\*\*Each `agent` line gets a hold check proposed\*\*/.test(update), true);
-t('DS-1157 desk-update proposes the handler-id rewrite for each refused line', /\*\*Each `refused` line is rewritten\.\*\*.*`` `<glob>: <why>; desk checks: <handler id>` ``/.test(update), true);
+// A held PR's hold that waits on a config change: only while desk ships a hold check the item could name.
+const agentHold = { why: 'read the dry-run comment' };
+t('DS-1157 a hold an agent can check is a config gap once desk ships a hold check', holdConfigGap(agentHold, holdReg), true);
+t('DS-1157 while desk ships none, it is the person\'s step, never a config change nothing could make',
+  `${holdConfigGap(agentHold, createRegistry([]))} ${holdConfigGap(agentHold)}`, 'false false');
+t('DS-1157 a hold that names a check, whose check failed, or that is a person\'s, is never a config gap',
+  [{ ...agentHold, handler: 'plan-read' }, { ...agentHold, failed: { sha: 'abc', step: 'x' } }, { why: 'legal sign-off' }, null].map((h) => holdConfigGap(h, holdReg)).join(), 'false,false,false,false');
 rmSync(gtmp, { recursive: true, force: true });
 // DS-1188 AC5: a §4 Merge extra checks check holds the merge until it completed with success on the head.
 {
