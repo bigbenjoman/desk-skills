@@ -85,10 +85,11 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   between 22:00 and 08:00: a park handed on then is pushed once they end, unless a digest lists it
   first. With the lever off, or on `batched`, nothing is pushed but as above;
 - at an idle check-in with no worker running in any of the repo's batches, pushes the one item
-  needing you that frees the most (`unblock-push.mjs`): of the repo's items in needs-you's order
-  (production broken, then the most tickets held behind it, then the oldest), the first that has
-  waited 2 hours or more. Each item is pushed once, recorded for the repo in
-  `<repo state>/unblock-pushed.json`, so a pass in between never sends it again;
+  needing you that frees the most (`unblock-push.mjs`): of the repo's items that have waited 2 hours
+  or more (a failed ticket counted from its failure), the one holding the most tickets, a stuck base
+  sync holding them all, ties in needs-you's order. Each wait is pushed once, recorded for the repo in
+  `<repo state>/unblock-pushed.json`, so a pass in between never sends it again, and a new park on
+  the same ticket is a new wait;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or

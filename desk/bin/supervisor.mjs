@@ -99,7 +99,7 @@ import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -826,16 +826,20 @@ function batchInterval(intake) {
 // check forgets them all.
 const CONFIG_CHECK_MS = 60 * 1000;
 const CONFIG_KEY = 'config-invalid:';
-const configPushedFile = (state) => join(E.repoStateOf(state), 'config-pushed.json');
-function readConfigPushed(state) {
-  try { const k = JSON.parse(readFileSync(configPushedFile(state), 'utf8')).keys; return Array.isArray(k) ? k : []; } catch { return []; }
+// Keys pushed for the whole repo, kept in <repo state>/<name> as { keys }.
+const repoKeysFile = (state, name) => join(E.repoStateOf(state), name);
+function readRepoKeys(state, name) {
+  try { const k = JSON.parse(readFileSync(repoKeysFile(state, name), 'utf8')).keys; return Array.isArray(k) ? k : []; } catch { return []; }
 }
-function writeConfigPushed(state, keys) {
-  const had = readConfigPushed(state);
+function writeRepoKeys(state, name, keys) {
+  const had = readRepoKeys(state, name);
   if (had.length === keys.length && keys.every((k) => had.includes(k))) return;
   mkdirSync(E.repoStateOf(state), { recursive: true });
-  writeFileSync(configPushedFile(state), `${JSON.stringify({ keys }, null, 2)}\n`);
+  writeFileSync(repoKeysFile(state, name), `${JSON.stringify({ keys }, null, 2)}\n`);
 }
+const CONFIG_PUSHED = 'config-pushed.json';
+const readConfigPushed = (state) => readRepoKeys(state, CONFIG_PUSHED);
+const writeConfigPushed = (state, keys) => writeRepoKeys(state, CONFIG_PUSHED, keys);
 // Config keys an earlier version kept in a batch's own notified list: nothing reads them now.
 const forgetRows = (s) => { s.notified = s.notified.filter((k) => !k.startsWith(CONFIG_KEY)); };
 function configRefused(state, s, log, intake) {
@@ -942,15 +946,14 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
 }
 
 // While no worker runs in any of the repo's batches, the item that frees the most, waiting 2 hours or
-// more (unblock-push.mjs step), is pushed once (DS-1130). Its key is recorded for the repo, in
+// more (unblock-push.mjs step), is pushed once. Its key is recorded for the repo, in
 // <repo state>/unblock-pushed.json, not in a batch's notified list, which a pass's own pushes replace:
-// so an item is pushed once whichever batch is idle and however many passes run in between.
+// so an item is pushed once whichever batch is idle and however many passes run in between. Every batch
+// the repo holds is read for a running worker, the round's and the rest, so a tick pinned to one batch
+// still sees a worker in another.
 const UNBLOCK_KEEP = 200;
-const unblockPushedFile = (state) => join(E.repoStateOf(state), 'unblock-pushed.json');
-function readUnblockPushed(state) {
-  try { const k = JSON.parse(readFileSync(unblockPushedFile(state), 'utf8')).keys; return Array.isArray(k) ? k : []; } catch { return []; }
-}
-const workersRunning = () => roundBatches.some((b) => {
+const UNBLOCK_PUSHED = 'unblock-pushed.json';
+const workersRunning = () => [...roundBatches, ...listBatches()].some((b) => {
   try { return Object.values(readQueue(b.queue).tickets ?? {}).some((t) => t.state === 'running'); } catch { return false; }
 });
 function idleUnblock(state, log, stamp) {
@@ -962,15 +965,12 @@ function idleUnblock(state, log, stamp) {
     return;
   }
   const p = m?.push;
-  if (!p?.key || !p.text || sentThisTick.has(p.key)) return;
-  const had = readUnblockPushed(state);
-  if (had.includes(p.key)) return;
-  const { err, said } = notify(title(), p.text);
-  log([`== ${stamp()} idle unblock: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
-  if (err) return;
-  sentThisTick.add(p.key);
-  mkdirSync(E.repoStateOf(state), { recursive: true });
-  writeFileSync(unblockPushedFile(state), `${JSON.stringify({ keys: [...had, p.key].slice(-UNBLOCK_KEEP) }, null, 2)}\n`);
+  if (!p?.key || !p.text) return;
+  const had = readRepoKeys(state, UNBLOCK_PUSHED);
+  const { sent, line } = pushFresh(state, { notified: had }, [p], () => p.key, 'tick');
+  if (!line || had.includes(p.key)) return;
+  log([`== ${stamp()} idle unblock: ${line}`]);
+  if (sent) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
 }
 
 // Sends one push unless its key went out already, and records the key once it has.

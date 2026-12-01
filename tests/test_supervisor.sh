@@ -512,7 +512,7 @@ verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"n
 echo '{"push":{"key":"unblock:widgets:B:failed","text":"Nothing is running. Answer B first"},"lines":[]}' > "$T/unblock.json"
 notified=$(count "$T/notify.calls")
 out=$(tick); out=$(tick)
-check "DS-1130 AC1: an idle tick with no worker running pushes the step's item" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Nothing is running. Answer B first|$" && grep -q "idle unblock: notification sent for unblock:widgets:B:failed$" "$LOG"'
+check "DS-1130 AC1: an idle tick with no worker running pushes the step's item" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Nothing is running. Answer B first|$" && grep -q "idle unblock: notification: sent for unblock:widgets:B:failed$" "$LOG"'
 out=$(tick)
 queue true '{}' "$DONE" b5
 out=$(tick); out=$(tick)
@@ -521,6 +521,15 @@ queue true '{}' "$RUNNING" b6
 echo '{"push":{"key":"unblock:widgets:C:parked","text":"Nothing is running. Answer C first"},"lines":[]}' > "$T/unblock.json"
 out=$(tick); out=$(tick)
 check "DS-1130 AC3: with a worker running, an idle tick pushes nothing" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && ! grep -q "unblock:widgets:C:parked" "$LOG"'
+# A tick pinned to an idle batch still sees a worker running in another of the repo's batches.
+queue true '{}' "$DONE" b7
+SIB="$T/desk/repos/acme__widgets/batches/SIB-1"
+mkdir -p "$SIB" && printf '{"version":1,"batch":"SIB-1","supervised":true,"approved":{},"tickets":%s}\n' "$RUNNING" > "$SIB/queue.json"
+out=$(tick); out=$(tick)
+check "DS-1130 AC3: a tick pinned to an idle batch pushes nothing while another batch runs a worker" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && ! grep -q "unblock:widgets:C:parked" "$LOG"'
+rm -rf "$SIB"
+out=$(tick); out=$(tick)
+check "DS-1130 AC1: once that worker is gone, the same idle batch pushes" '[ "$(count "$T/notify.calls")" = $((notified + 2)) ] && grep -q "idle unblock: notification: sent for unblock:widgets:C:parked$" "$LOG"'
 rm -f "$T/unblock.json"
 queue true '{}' "$DONE" b2
 

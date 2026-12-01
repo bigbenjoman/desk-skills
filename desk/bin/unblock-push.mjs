@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// The one item to push while nothing runs (DS-1130): of what needs the person in this repo (needs-you.mjs
-// collect, in its own order: production broken, then the most tickets held behind, then the oldest),
-// the first that has waited UNBLOCK_AFTER_MS or more. The supervisor's idle check-in runs the CLI only
-// while no worker runs in any of the repo's batches, and sends its push once per key, ever.
+// The one item to push while nothing runs: of what needs the person in this repo (needs-you.mjs collect),
+// those waiting UNBLOCK_AFTER_MS or more, the one holding the most tickets (a base sync, which freezes
+// every spawn, holds them all), ties in collect's own order. The supervisor's idle check-in runs the CLI
+// only while no worker runs in any of the repo's batches, and sends its push once per key.
 //   node unblock-push.mjs step     prints JSON { push: {key, text} | null, lines }
 // Nothing is read from GitHub: the list is built from the batches' own state.
 import { realpathSync } from 'node:fs';
@@ -11,28 +11,46 @@ import * as E from './desk-env.mjs';
 import { collect } from './needs-you.mjs';
 
 export const UNBLOCK_AFTER_MS = 2 * 60 * 60 * 1000;
-export const UNBLOCK_KEY = 'unblock:';
 const NEED_CHARS = 200;
 
-// The first of `items` (collect's, already ranked) in repo `slug` waiting UNBLOCK_AFTER_MS by `now`, or null.
+// When the item started waiting on the person: a failed ticket from its failure (collect dates it from
+// when it was added), unknown when that was not recorded; anything else from collect's `since`.
+const waitStart = (i) => {
+  if (i.t?.state !== 'failed') return i.since;
+  const at = Date.parse(i.t.failed?.at ?? '');
+  return Number.isFinite(at) ? at : null;
+};
+const held = (i) => (i.holdsAll ? Infinity : i.behind ?? 0);
+
+// Of `items` (collect's, already ranked) in repo `slug` waiting UNBLOCK_AFTER_MS by `now`, the first
+// holding the most tickets, or null.
 export function pickUnblock(items, slug, now) {
-  return items.find((i) => i.r?.slug === slug && Number.isFinite(i.since) && now - i.since >= UNBLOCK_AFTER_MS) ?? null;
+  let best = null;
+  for (const i of items) {
+    const since = waitStart(i);
+    if (i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
+    if (!best || held(i) > held(best)) best = i;
+  }
+  return best;
 }
 
-// Its push: keyed as needs-you's list --json keys the item, so the same item is the same key.
+// Its push, keyed by the item and when its wait started, so a new park on the same ticket is a new key.
 export function unblockPush(i, now) {
-  const hours = Math.floor((now - i.since) / 3600000);
+  const since = waitStart(i);
+  const hours = Math.floor((now - since) / 3600000);
   const behind = i.behind ?? 0;
-  const holds = behind ? `${behind} ticket${behind === 1 ? '' : 's'} held behind it` : 'no ticket held behind it';
+  const holds = i.holdsAll ? 'every ticket waiting to spawn held behind it'
+    : behind ? `${behind} ticket${behind === 1 ? '' : 's'} held behind it` : 'no ticket held behind it';
   const need = String(i.need ?? '').replace(/\s+/g, ' ').trim();
   const cut = need.length > NEED_CHARS ? `${need.slice(0, NEED_CHARS - 1)}…` : need;
+  const ticket = i.repoLevel || i.t.key.includes(':') ? null : i.t.key;
   return {
-    key: `${UNBLOCK_KEY}${i.r.word}:${i.t.key}:${i.kind}`,
-    text: `Nothing is running. Answer ${i.t.key} first (${holds}, waiting ${hours} h): ${cut}`,
+    key: `unblock:${i.r.word}:${i.t.key}:${i.kind}:${since}`,
+    text: `Nothing is running. Answer ${ticket ?? 'this'} first (${holds}, waiting ${hours} h): ${cut}`,
   };
 }
 
-export function step(now = Date.now()) {
+function step(now = Date.now()) {
   const slug = E.repoSlug();
   const i = pickUnblock(collect({ now, reads: null, ciRed: null }).items, slug, now);
   return i ? { push: unblockPush(i, now), lines: [] } : { push: null, lines: [] };
