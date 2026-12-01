@@ -878,7 +878,7 @@ export function approvalFiles(line) {
   return { files, more: Math.max(0, more) };
 }
 // An error line saying the gate reads no review verdict it accepts at the head: none posted (`No
-// PullBot review at <sha> yet` too), one for an older commit, or one in a form it does not parse (an
+// PullBot review at <sha> yet`, or `… review from <account> at <sha> yet`, too), one for an older commit, or one in a form it does not parse (an
 // old marker format). A verdict that is there and not clean is not one: that is a fix worker's. Nor is
 // a line asking an approval.
 export const staleVerdict = (line) => {
@@ -886,7 +886,7 @@ export const staleVerdict = (line) => {
   if (/\bnot clean\b|approv/i.test(s)) return false;
   const verdict = /\bverdict\b/i.test(s)
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
-  return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
+  return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
 export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });

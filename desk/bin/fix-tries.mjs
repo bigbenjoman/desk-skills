@@ -117,6 +117,15 @@ function splitFailing(failing, ctx) {
   return { mine, notMine };
 }
 
+// A try for an adopted PR (queue.mjs adopt) with no ticket (`ticketless`, desk-env.mjs
+// adoptedTicketless): no worker takes one, so the call is the person's instead, naming what the try was
+// for. One adopted with its ticket keeps the call, as any batch PR does, and so does any other call.
+export function adoptedCall(pr, c, ticketless) {
+  if (!ticketless || c?.call !== 'requeue') return c;
+  const items = [...(c.fix?.findings ?? []).map((f) => `${f.sev}: ${String(f.text ?? '').replace(/^-\s*/, '')}`), ...(c.fix?.gaps ?? []).map(String)];
+  return { call: 'stuck', why: `PR #${pr} was adopted with no ticket, so no worker takes its fix try and it needs you: ${c.fix?.what ?? 'what its fix try was for'}${items.length ? ` — ${items.join('; ')}` : ''}. Fix it on the PR itself, and the merge driver merges it once it is green` };
+}
+
 // A stuck reason's text: `lead` and the checks a worker could not fix, each with the step it failed at
 // where its run reports one (or that it could not be read, for a check a person clears by its job),
 // then each check a person clears with what clears it.
@@ -173,18 +182,23 @@ export const baseHeldAt = (t, head) => {
   const at = head && t?.base_red?.head === head ? t.base_red : null;
   return new Set([...(at?.checks ?? []), ...(at?.cleared ?? [])]);
 };
-// Of the named red checks, those red on the base where the PR branched that have passed on the base
-// since: held at this head and passed on the base's latest run, or red at the merge base and passed
-// since. read: failure-class.mjs baseSplit's reads.
+// Whether a split (againstBase) leaves a fix try a check the hold names at this head: it has passed on
+// the base, so the try is owed now, with no rerun first.
+const releasedIn = (t, head, split) => {
+  const held = baseHeldAt(t, head);
+  return !!split?.mine?.some((f) => held.has(f.name));
+};
+// Of the named red checks, those red at the PR's merge base that have passed on the base since. A check
+// its base red hold names at this head is never one: once it passes on the base it is the PR's own and
+// goes to a fix try at that head. read: failure-class.mjs baseSplit's reads.
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
-  return names.filter((n) => (held.has(n) ? read.latestOnBase(n, { held: true }) === 'pass'
-    : read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass'));
+  return names.filter((n) => !held.has(n) && read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass');
 }
-// A PR red on a check that was red on the base where it branched (at its merge base, or held as base
-// red at this head, failure-class.mjs baseSplit) and has passed on the base since is red on the base it
-// was built on, not on its own change: a re-run replays the same merge commit and fails the same way, and
-// a fix try has nothing of its own to fix. It gets its branch updated from the base instead (`refresh`),
+// A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
+// since is red on the base it was built on, not on its own change: a re-run replays the same merge commit
+// and fails the same way, and a fix try has nothing of its own to fix. It gets its branch updated from the
+// base instead (`refresh`),
 // so its checks run on the green base, ahead of any outage hold, re-run or fix try. Once per head: the
 // update, made by the pass (pass.mjs refreshBranch) or the merge driver (merge-driver.sh stale_base), is
 // recorded on the ticket as `base_refresh` { head, at, ok }. One that went through holds the PR at that
@@ -295,21 +309,21 @@ export const triesSpent = (done, head) => spent(done, fixedAt(done, head));
 // and renames tries, withdrawn and refunded tries, and the person's own tries (gaps, instruction, a
 // review sent back by the person: PERSON_GAPS are theirs) count toward nothing. Conflict, sync and
 // feedback tries keep their own caps, but count toward the ceiling. With the lever off nothing here runs.
-export const PROGRESS_LEVER = 'progress-budget';
+const PROGRESS_LEVER = 'progress-budget';
 export const PROGRESS_CEILING = 6;
 let rowLevers = null;
-// Whether the lever is on for ticket `t`; a pin that cannot be read reads as off, as pass.mjs leverFor does.
-export const budgetOn = (t) => {
-  try { return leverOnFor(PROGRESS_LEVER, t, (rowLevers ??= levers())); } catch { return false; }
+// Whether the lever is on for ticket `t`: its pin, else `row` (its repo's levers, as parseLevers gives
+// them), else this process's (levers()). A pin that cannot be read reads as off, as pass.mjs leverFor does.
+export const budgetOn = (t, row = null) => {
+  try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
-const BUDGET_OWN = new Set(['rereview', 'capture', 'protected', 'renames']);
 const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
-export const budgetCounts = (x) => !x.withdrawn && !x.refunded && !BUDGET_OWN.has(x.kind) && !byPerson(x);
+const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
-export const trySnapshot = (x) => ({
+const trySnapshot = (x) => ({
   findings: x.kind === 'review' ? (x.findings ?? []).filter((f) => P01.has(f.sev)) : null,
   failing: Array.isArray(x.failing) ? x.failing : null,
 });
@@ -376,7 +390,7 @@ const stateAfter = (done, x, now) => {
   return next ? trySnapshot(next) : now;
 };
 // One entry per counted try: its number, kind and head, and what it changed.
-export function budgetReport(done, now) {
+function budgetReport(done, now) {
   return budgetTries(done).map((x, i) => `try ${i + 1} (${x.kind ?? 'fix'}${x.head ? ` at ${String(x.head).slice(0, 12)}` : ''}): ${progressOf(trySnapshot(x), stateAfter(done, x, now)).said}`).join(' | ');
 }
 // A budget reason as a stuck reason carries it: its lead, then each try's report in brackets.
@@ -760,11 +774,14 @@ export function fixCall(t, s, ctx) {
     split = { ...split, mine, notMine };
     // Only the merge driver reruns a red check, and only where §3 ci-rerun lets it: with nothing to rerun
     // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
-    if (ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
+    // Nor is one waited on beside a released check (releasedIn): rerun.sh reruns none of a PR's checks
+    // once any has had its reruns, so that wait might never end.
+    base = baseHeldAt(t, s.head).size ? againstBase(t, s.head, mine, notMine, ctx) : null;
+    if (!releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
       if (!noTryLeft) return null;
       waiting = true;
     }
-    base = againstBase(t, s.head, mine, notMine, ctx);
+    base ??= againstBase(t, s.head, mine, notMine, ctx);
     if (base?.held) return waiting ? null : base.held;
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
@@ -1923,7 +1940,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   notMine = [...notMine, ...outageNotMine(held)];
   const base = againstBase(t, head, mine, notMine, ctx);
   if (base?.held) return base.held;
-  const classed = classedRerun(base?.mine ?? mine, checks, ctx);
+  const classed = releasedIn(t, head, base) ? null : classedRerun(base?.mine ?? mine, checks, ctx);
   if (classed?.call) return withRecord(classed, base?.record);
   const done = t.fix_tries ?? [];
   const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base), draft: true };

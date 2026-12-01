@@ -20,7 +20,8 @@
 //   - The comment box is found by role and placeholder, the classic id only as a fallback
 //     (pr-composer.mjs): GitHub's React PR page has no textarea#new_comment_field.
 //   - The file input is hidden (state:'attached', not 'visible') and IS multiple; so is the add-files
-//     button's file chooser, which the React page uses in its place (pr-composer.mjs).
+//     button's file chooser, which the React page uses in its place, and with neither the files are
+//     dropped or pasted on the textarea (pr-composer.mjs).
 //   - The box must be focused first or no POST to /upload/policies/assets ever fires.
 //   - Capture the URLs BEFORE clearing the box; there is no API to list these assets after.
 //   - Never delete a SingletonLock in the profile: it is very likely a peer's upload in flight.
@@ -39,13 +40,20 @@
 //   7 throttled: a batch stalled, which is GitHub's rate limit, so the run stopped there; or an earlier
 //     stall's retry_after has not passed, so nothing was uploaded. The links uploaded so far are in the
 //     tags file and their cells are filled, and the line printed says when it may run again. Also
-//     GitHub's PR page changed: signed in, but no comment composer (or no file input in it) was
-//     found, so nothing was uploaded; the line printed starts "GitHub's PR page changed".
+//     GitHub's PR page changed: signed in, but no comment composer was found, or it took no file by
+//     any route, so nothing was uploaded; the line printed starts "GitHub's PR page changed".
 //   8 paced: --max <n> was given and more images were left than that, so it uploaded n and stopped;
 //     their cells are filled and the rest wait for the next run.
 //
 // pass.mjs runs it through the machine's one upload queue (upload-queue.mjs), which sets --max to
 // what the pace leaves.
+//
+// --selftest <pr> opens PR <pr>'s page, focuses its composer and says which route a file takes,
+// submitting nothing: a file input or add-files button is named as found, uploading nothing; with
+// neither, a one-pixel probe image is dropped (else pasted) on the textarea to prove the route, and the
+// textarea is put back as it was. Exit 0 with a `selftest:` line naming the route, 7 where GitHub's
+// PR page changed (no composer, or one that took no probe), and the codes above for the rest. The pass runs it once after
+// each install, on the PR of the first job in the upload queue (upload-queue.mjs selfTest).
 import { existsSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { runUpload, shotIndex, UploadStop } from './upload-batches.mjs';
@@ -62,16 +70,18 @@ import { findPlaywright, importPlaywright, sessionFile, githubCookies, saveSessi
 const args = process.argv.slice(2);
 const flags = {};
 const rest = [];
+let selftest = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--max' || args[i] === '--state') flags[args[i].slice(2)] = args[++i];
+  else if (args[i] === '--selftest') selftest = true;
   else rest.push(args[i]);
 }
 const max = 'max' in flags ? Number(flags.max) : null;
 const [pr, dir] = rest;
-if (!pr || !dir || rest.length > 2 || (max != null && !(Number.isInteger(max) && max > 0)) || ('state' in flags && !flags.state)) {
-  console.error('usage: upload-images.mjs <pr-number> <image-dir> [--max <images>] [--state <batch state dir>]'); process.exit(1);
+if (!pr || (selftest ? rest.length > 1 || max != null : !dir || rest.length > 2) || (max != null && !(Number.isInteger(max) && max > 0)) || ('state' in flags && !flags.state)) {
+  console.error('usage: upload-images.mjs <pr-number> <image-dir> [--max <images>] [--state <batch state dir>]\n       upload-images.mjs --selftest <pr-number>'); process.exit(1);
 }
-if (!existsSync(dir)) { console.error(`no such directory: ${dir}`); process.exit(1); }
+if (!selftest && !existsSync(dir)) { console.error(`no such directory: ${dir}`); process.exit(1); }
 
 const perm = permission('pr-images');
 if (perm !== 'yes' && !process.env.DESK_UPLOAD_APPROVED) {
@@ -110,15 +120,15 @@ if (!playwright.entry) {
 }
 const { chromium } = await importPlaywright(playwright);
 
-if (!shotIndex(dir).size) { console.error(`no images in ${dir} or a folder under it`); process.exit(1); }
+if (!selftest && !shotIndex(dir).size) { console.error(`no images in ${dir} or a folder under it`); process.exit(1); }
 
 // A PR with a preview database posts only the files its last passing error-page check read, whichever
 // route queued this upload: the advance step, the undraft step, a crashed upload tried again, a paced job.
 // The record is read from --state; else, run by hand, from every batch of this repo (the one pinned by
 // DESK_BATCH or DESK_AUTOPILOT_STATE, or with none pinned each one listed), as the person's shell names
 // no batch while the PR's record may sit in a named one. Two batches holding a record for it is refused.
-let passed;
-try {
+let passed = null;
+if (!selftest) try {
   const states = flags.state ? [flags.state] : runBatches().map((b) => b.state);
   const found = states.map((s) => ({ s, shas: checkedShas(s, pr) })).filter((x) => x.shas);
   if (found.length > 1) throw new Error(`more than one batch holds a preview-database record for it (${found.map((x) => x.s).join(', ')}); name one with --state`);
@@ -143,7 +153,7 @@ if (holders) { console.error(`[upload] the shared profile is in use — refusing
 // The comment box, opened only once there is something to upload.
 let ctx = null;
 let user = '';
-async function openPage() {
+async function openComposer() {
   ctx = await chromium.launchPersistentContext(PROFILE, { headless: true, viewport: { width: 1400, height: 1200 } });
   // The profile drops GitHub's session cookies on exit; github-signin.mjs saved them alongside it.
   const saved = sessionFile(PROFILE);
@@ -160,7 +170,10 @@ async function openPage() {
   const composer = await findComposer(page);
   if (!composer) throw new UploadStop(EXIT_PAGE_CHANGED, NO_COMPOSER);
   if (!composer.setFiles) throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_INPUT);
-  const { textarea: ta, setFiles } = composer;
+  return composer;
+}
+async function openPage() {
+  const { textarea: ta, setFiles } = await openComposer();
   return {
     setFiles,
     value: () => ta.inputValue(),
@@ -174,6 +187,37 @@ const record = (file, result, at) => {
   try { logUpload({ repo: REPO, pr, file, result, at }); } catch (e) { console.error(`[upload] the upload log was not written: ${e.message}`); return; }
   if (result === 'throttled') console.error(`[upload] stalled on ${file}, logged as throttled in ${uploadLogFile()}`);
 };
+
+// The self-test: the route a file takes, with nothing submitted (and only a probe uploaded, for a drop or paste).
+const ROUTE_SAID = {
+  input: "the composer's file input",
+  chooser: "the composer's add-files button's file chooser",
+  drop: 'a drop on the textarea, as the composer shows no file input or add-files button (a one-pixel probe image proved it; nothing was posted)',
+  paste: 'a paste into the textarea, as the composer shows no file input or add-files button and took no drop (a one-pixel probe image proved it; nothing was posted)',
+};
+// A 1x1 transparent PNG: what the probe drops, as only a file the textarea answers proves a drop or paste route.
+const PROBE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+if (selftest) {
+  let code = 0;
+  try {
+    const { route, textarea, setFiles } = await openComposer();
+    let said = route;
+    if (route === 'drop') {
+      // Throws UploadStop NO_FILE_ROUTE (exit 7) where neither a drop nor a paste answers.
+      const saved = await textarea.inputValue();
+      said = await setFiles([{ name: 'desk-selftest.png', mimeType: 'image/png', buffer: PROBE_PNG }]);
+      await textarea.fill(saved);
+    }
+    console.log(`[upload] selftest: ${REPO} #${pr} signed in as ${user}: files go in by ${ROUTE_SAID[said]}${route === 'drop' ? '' : '; nothing was uploaded'}`);
+  } catch (e) {
+    if (!(e instanceof UploadStop)) throw e;
+    code = e.code;
+    console.error(`[upload] ${e.message}`);
+  } finally {
+    if (ctx) await ctx.close();
+  }
+  process.exit(code);
+}
 
 const readBody = () => execFileSync('gh', ['pr', 'view', pr, '--repo', REPO, '--json', 'body', '-q', '.body'], { encoding: 'utf8' });
 const writeBody = (body) => execFileSync('gh', ['pr', 'edit', pr, '--repo', REPO, '--body-file', '-'], { input: body });

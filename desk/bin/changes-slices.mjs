@@ -1,6 +1,7 @@
 // The Changes page's slices, written beside the view as view/changes-<n>.json: the change log
 // (desk-changes.mjs: merged PRs, settings rows, Claude Code versions) and the lever changes, as pages of
-// 7 calendar days in the view's time zone, page 1 ending today, each newest first.
+// 7 calendar days in the view's time zone, page 1 ending today, each newest first; a week of more than
+// PAGE_BYTES of changes takes several pages.
 //
 // Only changes with an effect: a settings row whose value reads the same either side (`none` and no row
 // read as empty) is left out, and several edits to one row in the same minute are one row with their
@@ -12,10 +13,15 @@ import { createHash } from 'node:crypto';
 import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
-import { changeWhat, claudeTitle } from './levers-page.mjs';
+import { changeBytes, changeWhat, claudeTitle } from './levers-page.mjs';
 
 const VERSION = 1;
 const PAGE_DAYS = 7;
+// The most bytes of changes one page holds, as levers-page.mjs renders them (changeBytes): a week with
+// more is split across pages, so with the page's own ~35 KB of styles, script and headings the busiest
+// page stays under the 300 KB a browser opens comfortably. A change is never split, but any one
+// change takes at most 120 KB as levers-page.mjs renders it (ENTRY_BYTES), so one alone stays under it.
+export const PAGE_BYTES = 200 * 1024;
 const DAY_MS = 86_400_000;
 // A time as the slices write it: to the second.
 const secs = (iso) => String(iso).replace(/\.\d{3}Z$/, 'Z');
@@ -151,8 +157,9 @@ const noteOf = (e) => (e.kind === 'override' ? e.reason ?? e.wording : e.wording
 const countsOf = (es) => Object.fromEntries([['all', es.length], ...KINDS.map((k) => [k, es.filter((e) => e.kind === k).length])]);
 
 // Every change in `view` (levers-view.mjs buildView) as its pages, page 1 first: [{ v, generated_at, tz,
-// window_days, page, pages, from_day, to_day, counts, totals, errors?, days: [{ day, counts, entries }] }],
-// `counts` this page's or day's by kind and `totals` every page's, each day and its entries newest first.
+// window_days, page, pages, week, part, parts, from_day, to_day, counts, totals, errors?, days: [{ day,
+// counts, entries }] }], `from_day` and `to_day` the page's week, `counts` this page's or day's by kind and
+// `totals` every page's, each day and its entries newest first.
 export function changesSlices(view, { now = Date.now() } = {}) {
   const tz = view.tz;
   const log = view.panels?.change_log ?? {};
@@ -181,22 +188,37 @@ export function changesSlices(view, { now = Date.now() } = {}) {
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1));
 
   const today = localDay(now, tz);
-  const pageOf = (e) => { const age = Math.round((keyMs(today) - keyMs(e.day)) / DAY_MS); return age < 0 ? null : Math.floor(age / PAGE_DAYS) + 1; };
-  const placed = entries.map((e) => [pageOf(e), e]).filter(([p]) => p != null);
-  const pages = Math.max(1, ...placed.map(([p]) => p));
+  const weekOf = (e) => { const age = Math.round((keyMs(today) - keyMs(e.day)) / DAY_MS); return age < 0 ? null : Math.floor(age / PAGE_DAYS) + 1; };
+  // Each change as its page will hold it, scrubbed and to the second, so it is measured as it renders.
+  const placed = entries.map((e) => [weekOf(e), e]).filter(([w]) => w != null).map(([w, e]) => [w, scrubAll({ ...e, at: secs(e.at) })]);
+  const weeks = Math.max(1, ...placed.map(([w]) => w));
   const all = placed.map(([, e]) => e);
   const errors = [...(log.errors ?? []), ...(levers.errors ?? [])];
-  return Array.from({ length: pages }, (_, i) => {
-    const page = i + 1;
-    const mine = placed.filter(([p]) => p === page).map(([, e]) => e);
+  // Each week is one page, or several of at most PAGE_BYTES of changes each, newest first, so a busy
+  // week never makes a page too big to open: `week` is the week's number, `part` of `parts` the page's
+  // place in it.
+  const chunks = [];
+  for (let week = 1; week <= weeks; week++) {
+    const parts = [[]];
+    let bytes = 0;
+    for (const [w, e] of placed) {
+      if (w !== week) continue;
+      const b = changeBytes(e, tz, now);
+      if (parts.at(-1).length && bytes + b > PAGE_BYTES) { parts.push([]); bytes = 0; }
+      parts.at(-1).push(e);
+      bytes += b;
+    }
+    parts.forEach((mine, i) => chunks.push({ week, part: i + 1, parts: parts.length, mine }));
+  }
+  return chunks.map(({ week, part, parts, mine }, i) => {
     const days = [];
     for (const { day, ...e } of mine) {
       if (days.at(-1)?.day !== day) days.push({ day, entries: [] });
-      days.at(-1).entries.push({ ...e, at: secs(e.at) });
+      days.at(-1).entries.push(e);
     }
     return scrubAll({
-      v: VERSION, generated_at: view.generated_at, tz, window_days: PAGE_DAYS, page, pages,
-      from_day: addDays(today, -(page * PAGE_DAYS - 1)), to_day: addDays(today, -(page - 1) * PAGE_DAYS),
+      v: VERSION, generated_at: view.generated_at, tz, window_days: PAGE_DAYS, page: i + 1, pages: chunks.length, week, part, parts,
+      from_day: addDays(today, -(week * PAGE_DAYS - 1)), to_day: addDays(today, -(week - 1) * PAGE_DAYS),
       counts: countsOf(mine), totals: countsOf(all), ...(errors.length ? { errors } : {}),
       days: days.map((d) => ({ day: d.day, counts: countsOf(d.entries), entries: d.entries })),
     });
