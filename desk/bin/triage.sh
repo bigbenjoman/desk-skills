@@ -234,15 +234,20 @@ if [ -z "$FORCE" ] && [ -n "$INPUTS_HASH" ] && [ -f "$OUT" ] && [ ! -f "$EARLIER
   node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" \
     || { echo "FAIL: could not record $TICKET's Jira facts in $OUT" >&2; exit 1; }
   drop_snapshot_asks
-  if UNCALLED=$(node --input-type=module - "$OUT" "$DESK_RUN_BIN" 2>&1 <<'KEPT_END'
+  # A lane a hard lane rule set (apply_hard_lane) is kept only while that rule still sets one: switched to
+  # off or shadow, or the rule no longer firing, the model's own lane is triaged again.
+  HARD_NOW=0
+  if [ "$RULES_MODE" = on ] && node -e 'process.exit(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).hard_lane?.lane ? 0 : 1)' "$RULES" 2>/dev/null; then HARD_NOW=1; fi
+  if UNCALLED=$(node --input-type=module - "$OUT" "$DESK_RUN_BIN" "$HARD_NOW" 2>&1 <<'KEPT_END'
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [out, bin] = process.argv.slice(2);
+const [out, bin, hardNow] = process.argv.slice(2);
 const { uncalledBlockers } = await import(pathToFileURL(join(bin, 'batch-state.mjs')).href);
 const d = JSON.parse(readFileSync(out, 'utf8'));
+if (String(d.lane_reason ?? '').startsWith('rule: ') && hardNow !== '1') { console.log('its lane was set by a rule that no longer sets it'); process.exit(1); }
 const missing = uncalledBlockers(d);
-if (missing.length) { console.log(missing.join(', ')); process.exit(1); }
+if (missing.length) { console.log(`open blocker(s) ${missing.join(', ')} have no call`); process.exit(1); }
 console.log(`[triage] ${d.ticket}  inputs unchanged since its triage at ${d.triaged_at ?? 'an unknown time'}: record kept, no triage run (lane ${d.lane})`);
 KEPT_END
   ); then
@@ -251,7 +256,7 @@ KEPT_END
     record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
     exit 0
   fi
-  echo "[triage] $TICKET  inputs unchanged, but open blocker(s) $UNCALLED have no call: triaging again"
+  echo "[triage] $TICKET  inputs unchanged, but $UNCALLED: triaging again"
 fi
 
 # What the earlier triage left open (its unknowns and person steps), so a re-triage carries them unless
