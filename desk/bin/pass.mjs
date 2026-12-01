@@ -789,6 +789,7 @@ import {
 } from './pass/spawn-loop.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import { decideTrackerDone } from './pass/tracker-done.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -7342,33 +7343,37 @@ for (const t of Object.values(queue().tickets)) {
   report.advanced.push(`${t.key} follow-on for after PR #${pr} merges → ticket comment`);
 }
 
+// The tracker reads and writes the tracker steps and the Done step share.
+const TRACKER_HANDLERS = {
+  ...PHASE_HANDLERS,
+  'post-once': (a) => postOnce(a.key, a.mark, a.body),
+  status: (a) => {
+    const r = shOut('desk-jira', ['get', a.key, '--json']);
+    let status = null;
+    try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
+    return { ok: r.ok, status, out: lastLine(r.out) };
+  },
+  transitions: (a) => {
+    const r = shOut('desk-jira', ['transitions', a.key]);
+    return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
+  },
+  transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
+};
+const onTracker = () => new Set(Object.keys(queue().tickets).filter((k) => { const kind = E.ticketKind(k); return onJira && kind.ok && kind.kind === 'tracker'; }));
+
 // ---- a cloud ticket's tracker steps ---------------------------------------
 // The decision is pass/tracker-steps.mjs decideTrackerSteps: the steps a cloud session could not make.
 runSteps({
   name: 'tracker steps',
   snapshot: () => ({
     tickets: queue().tickets, dry: DRY, repo: GH_REPO, now: new Date().toISOString(),
-    tracker: new Set(Object.keys(queue().tickets).filter((k) => { const kind = E.ticketKind(k); return onJira && kind.ok && kind.kind === 'tracker'; })),
+    tracker: onTracker(),
     comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
     move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
     review: String(E.configValue('review-state') ?? '').trim(), done: String(E.configValue('done-state') ?? '').trim(),
   }),
   decide: decideTrackerSteps,
-  handlers: {
-    ...PHASE_HANDLERS,
-    'post-once': (a) => postOnce(a.key, a.mark, a.body),
-    status: (a) => {
-      const r = shOut('desk-jira', ['get', a.key, '--json']);
-      let status = null;
-      try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
-      return { ok: r.ok, status, out: lastLine(r.out) };
-    },
-    transitions: (a) => {
-      const r = shOut('desk-jira', ['transitions', a.key]);
-      return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
-    },
-    transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
-  },
+  handlers: TRACKER_HANDLERS,
   report,
 });
 
@@ -7926,6 +7931,38 @@ runSteps({
       Object.assign(prStates, a.prStates); merges.push(...a.merges);
       for (const n of a.unread ?? []) prUnread.add(n);
       unknownMergers += a.unknownMergers ?? 0;
+    },
+  },
+  report,
+});
+
+// ---- a merged tracker ticket's Done step ----------------------------------
+// The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
+// outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done (DS-1216).
+runSteps({
+  name: 'tracker Done step',
+  snapshot: () => ({
+    tickets: queue().tickets, dry: DRY, repo: GH_REPO, now: new Date().toISOString(), tracker: onTracker(),
+    comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
+    close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
+    done: String(E.configValue('done-state') ?? '').trim(),
+  }),
+  decide: decideTrackerDone,
+  handlers: {
+    ...TRACKER_HANDLERS,
+    out: (a) => out.push(a.line),
+    // Every PR open on the key, by anyone, on any base, but the merged one: its title or branch names the key.
+    'open-prs': (a) => {
+      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--search', a.key, '--limit', '100', '--json', 'number,title,headRefName']);
+      if (!r.ok) return { ok: false, prs: [], out: lastLine(r.out) };
+      let list;
+      try { list = JSON.parse(r.out || '[]'); } catch { return { ok: false, prs: [], out: 'gh gave no JSON' }; }
+      const re = new RegExp(keyPattern(a.key));
+      return { ok: true, prs: list.filter((p) => p?.number !== a.pr && re.test(`${p.title ?? ''} ${p.headRefName ?? ''}`)).map((p) => p.number) };
+    },
+    ask: (a) => {
+      try { addAsk(E.repoStateOf(STATE), a.text); report.waiting.push(`${a.key}: ${a.text}; on needs-you`); }
+      catch (e) { report.waiting.push(`${a.key}: ${a.text}; it could not be put on needs-you (${lastLine(e.message)})`); }
     },
   },
   report,

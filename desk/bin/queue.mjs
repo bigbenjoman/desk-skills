@@ -1783,12 +1783,16 @@ switch (cmd) {
       applySet(t, [...shippedSet(foreign ? { ...t, pr_status: null } : t, `PR #${pr} merged by the merge driver`, Number(pr), new Date(when).toISOString()).slice(2),
         ...(foreign ? ['pr_status=null'] : []), `shipped_pr=${pr}`]);
     }
+    const first = t.merged_at == null;
     t.merged_at ??= new Date(when).toISOString();
     // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
     // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
     if (pr != null || t.merge == null) {
       t.merge = { by: got['--by']?.v ?? null, pr: pr == null ? null : Number(pr), head_sha: sha, base: got['--base']?.v ?? null, at: new Date(when).toISOString() };
     }
+    // Its first merge owes the ticket its tracker Done step (pass/tracker-done.mjs, DS-1216), unless the
+    // merge driver made it: the driver moves the tickets it merges itself (merge-driver.sh close_merged).
+    if (first && !/^merge-driver\b/.test(t.merge?.by ?? '')) t.tracker_done = 'due';
     t.updated_at = new Date().toISOString();
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);

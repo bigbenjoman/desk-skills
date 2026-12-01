@@ -1080,4 +1080,61 @@ check "DS-854 AC1 desk-jira accepts the body from the batch state dir and the fi
   'grep -q "^admit J-900 --by evidence --assign no$" "$T/admits" && echo "$out" | grep -q "evidence: filed J-900 .*admitted to the batch" && [ "$(field E-806 undraft.call)" = "\"evidence-fix\"" ] && ! echo "$out" | grep -q "DRAFT — PR #806"'
 check "DS-854 AC4 and once filed, the body file is removed" '[ "$(bodies)" = 0 ]'
 
+# ---- DS-1216: a tracker ticket whose PR merged outside the merge driver goes to Done on the next pass
+# DD-1's PR was merged by hand: the pass reads it merged. DD-2's was merged by a session relaying the merge
+# line, which recorded it (queue.mjs merged --by "session …"). DD-3's was the merge driver's, which moves its
+# own ticket (merge-driver.sh close_merged). DD-5 has another PR still open on its key. The fake desk-jira
+# logs each call: a ticket is In Progress until its transition to Done (id 31) is made.
+MC=abcdef0123456789abcdef0123456789abcdef01
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+case "\$*" in
+  "pr view 91"[0-9]" "*) n=\$(echo "\$*" | cut -d' ' -f3); echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/'"\$n"'","mergedAt":"2026-12-01T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
+  "pr list "*"--state open --search DD-5 "*) echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]' ;;
+  "pr list "*) echo '[]' ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$T/stub/desk-jira" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/dd-calls"
+case "\$1" in
+  comments) [ -f "$T/dd-said-\$2" ] && cat "$T/dd-said-\$2"; exit 0 ;;
+  comment) echo "\$3" > "$T/dd-said-\$2" ;;
+  get) [ -f "$T/dd-done-\$2" ] && s=Done || s="In Progress"; printf '{"key":"%s","fields":{"status":{"name":"%s"}}}\n' "\$2" "\$s" ;;
+  transitions) printf '21\tStart review\t-> In Review\n31\tClose\t-> Done\n' ;;
+  transition) touch "$T/dd-done-\$2"; echo "\$2 -> Done" ;;
+  search) echo '{"issues":[]}' ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/gh" "$T/stub/desk-jira"
+ddconfig(){
+  sed -e '/^## 4\. Tracker/,$d' -e "s#^\(| \`pr-images\` .*\)\$#\1\\
+| \`jira-comment\` | Comment | \`yes\` | \`yes\` |\\
+| \`jira-close-own-merged\` | Done on merge | \`yes\` | \`$1\` |#" "$T/config.md" > "$T/config-dd.md"
+  printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `DD-[0-9]+` |\n| Done state | `Done` |\n' >> "$T/config-dd.md"
+}
+ddconfig yes
+export DESK_CONFIG="$T/config-dd.md" DESK_QUEUE="$T/queue-dd.json" DESK_AUTOPILOT_STATE="$T/state-dd"
+mkdir -p "$T/state-dd/logs"; : > "$T/dd-calls"; q init dd
+for k in 1 2 3 5; do q add "DD-$k"; q set "DD-$k" state=done "result.pr=91$k"; done
+q merged DD-2 2026-12-01T02:48:00Z --pr 912 --by "session orchestrator"
+q merged DD-3 2026-12-01T02:48:00Z --pr 913 --by "merge-driver acme__widgets"
+check "DS-1216 a merge a session records owes the Done step; the merge driver's does not" '[ "$(field DD-2 tracker_done)" = "\"due\"" ] && [ "$(field DD-3 tracker_done)" = null ]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1216 AC1/AC3 a hand-merged tracker ticket is moved to Done on the next pass, with a comment naming the PR and merge commit" \
+  'grep -qx "transition DD-1 31" "$T/dd-calls" && grep -qF "PR #911 merged: https://github.com/acme/widgets/pull/911, merge commit $MC" "$T/dd-said-DD-1" && echo "$out" | grep -qF "DD-1 PR #911 merged → tracker: moved it from In Progress to Done, and commented the PR and merge commit (§3 jira-close-own-merged)" && [ "$(field DD-1 tracker_done)" != "\"due\"" ] || { echo "     calls: $(tr "\n" "," < "$T/dd-calls") said: $(cat "$T/dd-said-DD-1" 2>/dev/null)"; false; }'
+check "DS-1216 AC1/AC3 so is one whose merge a session relayed" 'grep -qx "transition DD-2 31" "$T/dd-calls" && grep -qF "PR #912 merged" "$T/dd-said-DD-2"'
+check "DS-1216 the merge driver's own merge is left to the driver" '! grep -qE "^(get|transitions|transition|comment|comments) DD-3" "$T/dd-calls"'
+check "DS-1216 a ticket with another PR open on its key is not moved" '! grep -q "^transition DD-5" "$T/dd-calls" && echo "$out" | grep -qF "DD-5: PR #915 merged, left in In Progress: #925 still open on the key" && [ "$(field DD-5 tracker_done)" = "\"none\"" ]'
+: > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1216 the next pass makes no Done step again" '! grep -qE "^(transition|comment|transitions) " "$T/dd-calls"'
+# AC2: §3 jira-close-own-merged is not yes, so the move is the person's: one needs-you item naming it.
+ddconfig ask; q add DD-4; q set DD-4 state=done result.pr=914; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1216 AC2 a ticket the pass may not move goes to needs-you as one item naming the transition" \
+  '! grep -q "^transition DD-4" "$T/dd-calls" && [ "$(jq "[.asks[] | select(.text | contains(\"desk-jira transition DD-4\"))] | length" "$T/state-dd/asks.json")" = 1 ] && echo "$out" | grep -qF "DD-4: PR #914 merged, and DD-4 is still In Progress: config §3 jira-close-own-merged is \"ask\": move it to Done with desk-jira transition DD-4"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1216 AC2 and it is asked once" '[ "$(jq "[.asks[] | select(.text | contains(\"DD-4\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
+
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
