@@ -3432,8 +3432,8 @@ function finishPush(t) {
 // A worker's committed branch pushed and opened as a draft PR into the default branch, recorded done on it
 // (doneOnPr, plus `fields`): finishPush's and pushRepairFix's one path. `refuse()` is a reason of the
 // caller's own not to, read after the §3 rows; `title` falls back to the branch's last commit subject.
-// -> { pr } | { why } (refused) | { wait } (a slot, or a push with no answer or a 5xx: try again later)
-//    | { unlisted } (its PRs could not be listed)
+// -> { pr } | { why } (refused; `pushed` where the branch went and only gh pr create failed) | { wait } (a
+//    slot, or a push with no answer or a 5xx: try again later) | { unlisted } (its PRs could not be listed)
 function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }) {
   const wt = t.worktree;
   const rows = pushRowsDenied();
@@ -3460,7 +3460,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
   writeFileSync(bodyFile, `${E.ticketPrBody(body, t.key)}\n`);
   const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile]);
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
-  if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})` };
+  if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})`, pushed: true };
   keepSlot(slot, n);
   q('set', t.key, ...doneOnPr(n, { draft: true, summary: summary(n) }), ...fields);
   return { pr: n };
@@ -3468,12 +3468,15 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
 // A red-base repair whose worker left its fix committed and unpushed, with the base still red: push the
 // branch and open the repair's draft PR, so it reaches the merge driver rather than a "push or discard"
 // for the person. -> { pr } | { why, cause } (not pushed, why, and whose that is: pass/causes.mjs) | null
-// (nothing of its own to push). Only a wait or an unlisted read clears on the next pass by itself. A
-// refusal of the push step's own (cause step) is kept on the repair as the head it refused
-// (push_refused), so willPushFix stops counting on that push until a new commit lands.
+// (nothing of its own to push). Only a wait, an unlisted read or a draft not opened after its push (tried
+// again) clears on the next pass by itself. Any other refusal (cause step) is kept on the repair as the
+// head it refused (push_refused): willPushFix stops counting on that push, so the red may go to a second
+// repair, and the push is not tried again at that head, so the two never both open a PR.
 function pushRepairFix(t) {
   const wt = ownFixTree(t);
   if (!wt) return null;
+  const head = branchHead(wt, t.branch);
+  if (head && t.push_refused === head) return { why: `its push was refused at ${head.slice(0, 12)}, so it is not tried again until a new commit lands`, cause: 'step' };
   const checks = (readBaseRed(STATE)?.checks ?? []).map((c) => `"${c.name}"`).join(', ') || 'a required check';
   const r = pushDraft(t, {
     body: `Repairs the red ${DEFAULT_BRANCH}: ${checks} failed on its latest run there.\n\n`
@@ -3484,8 +3487,8 @@ function pushRepairFix(t) {
   if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})`, cause: 'rerun' };
   if (r.pr) return { pr: r.pr };
   if (r.wait) return { why: `${r.wait}: the next pass tries again`, cause: 'rerun' };
+  if (r.pushed) return { why: `${r.why}: the next pass tries again`, cause: 'rerun' };
   if (r.grant) return { why: r.why, cause: 'grant' };
-  const head = branchHead(wt, t.branch);
   if (head) q('set', t.key, `push_refused=${head}`);
   return { why: r.why, cause: 'step' };
 }
