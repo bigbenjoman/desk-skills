@@ -312,7 +312,10 @@ export function postMergeIn(body) {
 // criterion needs is its gate (harvest.mjs FOLLOW_GATES): production waits on the production ref,
 // staging and a deploy on the default branch, anything else on the merge. Each keeps the criterion's
 // own step as written, marked `from: 'review'` so the pass tells it from a step the worker declared,
-// and its `gap` (AC7), so the person's list names the criterion it checks.
+// and its `gap` (the criterion's label, `AC7`), so the person's list names the criterion it checks.
+// A criterion the ticket typed ops or person keeps that `type`: only an operator or a person takes
+// the step, so no checker runs it (follow-steps.mjs followKind) and a worker's own steps never
+// stand in for it (pass/pr-status.mjs readPostMerge).
 // POST_MERGE_STEP opens a step an older pass recorded with the criterion's name and needs before it,
 // which reviewStep drops.
 const POST_MERGE_STEP = 'Check after the merge: ';
@@ -320,7 +323,9 @@ const OLD_PREFIX = new RegExp(`^${POST_MERGE_STEP}.*? \\(needs [^)]*\\): `);
 export const fromReview = (s) => s?.from === 'review' || String(s?.step ?? '').startsWith(POST_MERGE_STEP);
 export const reviewStep = (step) => String(step ?? '').replace(OLD_PREFIX, '');
 const NEEDS_GATE = { production: 'production', staging: 'main', deployed: 'main' };
+export const STEP_TYPES = ['ops', 'person'];
 export const postMergeSteps = (body) => postMergeIn(body).map((p) => ({ step: p.step, row: null, from: 'review', gap: p.gap,
+  ...(STEP_TYPES.includes(p.needs) ? { type: p.needs } : {}),
   ...(NEEDS_GATE[p.needs] ? { after: NEEDS_GATE[p.needs] } : {}) }));
 
 // lever-part: review reuse start

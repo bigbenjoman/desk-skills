@@ -59,7 +59,7 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
-import { fromReview, reviewStep } from '../undraft.mjs';
+import { fromReview, reviewStep, STEP_TYPES } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK } from '../gate.mjs';
@@ -172,7 +172,8 @@ export function* decidePrStatus(s) {
   function* readPostMerge(o, n, st, url, by = null) {
     const have = o.follow_on_done ? [] : o.follow_on ?? [];
     const declared = have.some((h) => !fromReview(h) && !deskStep(h));
-    const later = declared || by ? [] : st.post_merge.map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(x.after ? { after: x.after } : {}) })).filter((x) => !have.some((h) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null)));
+    // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it.
+    const later = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) })).filter((x) => !have.some((h) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null)));
     const steps = later.length ? [`follow_on=${JSON.stringify([...have, ...later])}`, ...(o.follow_on_done ? ['follow_on_done=null'] : [])] : [];
     // As read, or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
     const expect = [followState(o), later.length ? followState({ follow_on: [...have, ...later], follow_on_done: null }) : followState(o)];

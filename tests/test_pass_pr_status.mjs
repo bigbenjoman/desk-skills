@@ -118,6 +118,10 @@ const lists = (acts) => acts.at(-1);
   const dActs = run(snap([declared]));
   t('DS-787 a worker\'s declared step leaves the criteria out: only post_merge_read is written', j(ofType(dActs, 'follow-on').map((a) => a.fields)), j([['post_merge_read=15']]));
   t('DS-787 and no merge line names criteria', ofType(dActs, 'out').length, 0);
+  // DS-1159: a criterion typed ops or person is added beside a worker's declared step, keeping its type.
+  const typedBeside = { ...declared, key: 'E8', pr_status: { ...owedT.pr_status, post_merge: [{ step: 'check prod' }, { step: 'delete the Slack DM', gap: 'AC2', type: 'ops' }] } };
+  t('DS-1159 AC2 a typed criterion is a follow-on step even beside a worker\'s declared step; the untyped one is still left out',
+    ofType(run(snap([typedBeside])), 'follow-on')[0].fields[0], `follow_on=${j([...declared.follow_on, { step: 'delete the Slack DM', row: null, from: 'review', gap: 'AC2', pr: 15, type: 'ops' }])}`);
   const notWorkers = { ...owedT, key: 'E4', follow_on: [{ step: 'Issue link not made: DS-1 relates-to DS-2', row: 'jira-edit' }, { step: 'Check after the merge: AC1 (needs production): old', row: null }] };
   t('DS-787 a kept link step and an earlier PR\'s criterion are not declared steps: the criteria are added',
     ofType(run(snap([notWorkers])), 'follow-on')[0].fields[0], `follow_on=${j([...notWorkers.follow_on, { step: 'check prod', row: null, from: 'review' }])}`);

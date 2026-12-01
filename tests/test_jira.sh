@@ -719,6 +719,8 @@ typedac 'AC2: Given the old Slack DM, when the operator deletes it by hand, then
 check "DS-1159 AC1 lint: the same criterion untyped still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
 typedac 'AC2 (dev): Given the old Slack DM, when the operator deletes it by hand, then it is gone.'
 check "DS-1159 AC1 lint: a type other than ops or person is no type" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step"'
+typedac 'AC2 (ops): Given the old Slack DM, when it is deleted, then it is gone.\n- Given a park, when desk-q renders, then the operator signs it off by hand.'
+check "DS-1159 AC1 lint: the type ends with its criterion, so an unlabelled one after it still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step.*the operator signs it off by hand"'
 # Words that sit only in quoted copy, an example list or a note naming where a value comes from
 # leave nothing open and ask nobody to act; the same words in the ticket's own prose still block.
 # desk-jira reads a body only from inside the repo's worktree, so each fixture is copied into it first.

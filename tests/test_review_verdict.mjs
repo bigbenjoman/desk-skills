@@ -395,8 +395,8 @@ const typedBody = [render(typed), '', '### Requirement gaps', 'None', '', postMe
 const typedReview = { pr: 7, head: SHA, verdict: undraftVerdict(typedBody), body: typedBody, comments: [] }
 t('DS-1159 AC2 only ops and person criteria open: the verdict reads clean, so the PR undrafts', `${reads(typed)} ${verdictAt(typedReview.verdict, SHA, CLEAN).clean}`, 'true true')
 t('DS-1159 AC2 and neither a fix try nor a park holds it', `${reviewFix({ key: 'X-1' }, typedReview, { judgement: 'yes' })} ${personGapsCall(typedReview, { judgement: 'yes' })}`, 'null null')
-t('DS-1159 AC2 each typed criterion is a follow-on step on the merge, naming its criterion', JSON.stringify(postMergeSteps(typedBody)), JSON.stringify([
-  { step: 'delete the Slack DM', row: null, from: 'review', gap: 'AC2' }, { step: 'Ben signs off the copy', row: null, from: 'review', gap: 'AC3' }]))
+t('DS-1159 AC2 each typed criterion is a follow-on step on the merge, naming its criterion and keeping its type', JSON.stringify(postMergeSteps(typedBody)), JSON.stringify([
+  { step: 'delete the Slack DM', row: null, from: 'review', gap: 'AC2', type: 'ops' }, { step: 'Ben signs off the copy', row: null, from: 'review', gap: 'AC3', type: 'person' }]))
 t('DS-1159 AC2 the body section names each one\'s type', postMergeSection(typed).split('\n')[2], '- AC2 (needs ops): delete the Slack DM')
 t('DS-1159 AC3 a typed criterion beside an open untagged gap: not clean, so the PR stays in draft', reads(base({ gaps: 1, post_merge: [pm({ needs: 'ops' })] })), false)
 t('DS-570 AC2 a post-merge line whose count disagrees with its items keeps none', postMergeIn(laterBody.replace('post-merge v=1 gaps=2', 'post-merge v=1 gaps=3')).length, 0)
