@@ -1288,8 +1288,8 @@ const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.sou
 // inline comments, or counts only gaps and lists none under its gaps heading (null).
 // An inline finding the body also lists at the same file:line is quoted once, from the body.
 // review: { pr, head, verdict, body, comments } (comments as inlineFindings reads them, or a function
-// returning them, called only once a try is left; null when they could not be read, so only the body
-// counts).
+// returning them, called only once a try is left, or where the ticket has disputes or rulings to match;
+// null when they could not be read, so only the body counts).
 export function reviewFix(t, review, opts = {}) {
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
@@ -1317,22 +1317,29 @@ export function reviewFix(t, review, opts = {}) {
   const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
+  // The review's findings: its body's, then each inline one the body does not list at its file:line.
+  const readFindings = () => {
+    const body = counts ? openFindings(review.body, sevs) : [];
+    // A P2 is never posted inline.
+    const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
+    const inline = inlineFindings(comments).filter((x) => !body.some((b) => owns(b.text, x.at)));
+    return [...body, ...inline.map(({ sev, text }) => ({ sev, text }))];
+  };
   if ((!budget && room <= 0) || blind || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
-    // Only the body's: its inline comments are not read once no try is left.
-    const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
+    // Only the body's, unless the ticket has disputes or rulings: judgeDisputes matches those against
+    // `listed`, so a dispute of an inline-only finding is judged and an escalation of one keeps both sides.
+    const judged = !!(t?.disputes?.length || t?.rulings?.length);
+    const read = judged ? readFindings() : counts ? openFindings(review.body, sevs) : [];
+    const left = [...read.map((x) => `${x.sev}: ${x.text}`), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
       : !budget && made >= REVIEW_TRIES_CEILING && !blind
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
-    return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
+    return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}`, ...(judged ? { listed: read } : {}) };
   }
-  const listed = counts ? openFindings(review.body, sevs) : [];
-  // A P2 is never posted inline.
-  const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
-  const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
-  const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
+  const findings = readFindings();
   const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
