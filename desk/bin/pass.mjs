@@ -3888,14 +3888,16 @@ function willPushFix(t) {
   return !!wt && !pushRowsDenied().length && !dirtyTree(wt);
 }
 // Whether `sha` is in `head`'s history: GitHub's compare of the two reads `head` ahead of it, or the same.
-// Null where it could not be read. Kept for the pass, a commit's history being fixed once read.
-const historyRead = memo();
-const inHistory = (sha, head) => historyRead(`${sha}...${head}`, () => {
-  const r = shOut('gh', ['api', `repos/${GH_REPO}/compare/${sha}...${head}`, '--jq', '.status']);
-  return r.ok ? ['ahead', 'identical'].includes(r.out.trim()) : null;
-});
-const redIn = (head) => inHistory(BASE_RED.sha, head);
-// Whether a red check of the live red failed on a commit holding repair `t`'s fix: the base tip it was
+// Null where it could not be read. Kept for the pass, a commit's history being fixed once read. Function
+// declarations, its memo made on first use: the BASE_RED block above calls these at module load.
+function inHistory(sha, head) {
+  return (inHistory.read ??= memo())(`${sha}...${head}`, () => {
+    const r = shOut('gh', ['api', `repos/${GH_REPO}/compare/${sha}...${head}`, '--jq', '.status']);
+    return r.ok ? ['ahead', 'identical'].includes(r.out.trim()) : null;
+  });
+}
+function redIn(head) { return inHistory(BASE_RED.sha, head); }
+// Whether a red check of the live red failed on a commit holding repair `t`'s fix: the base commit it was
 // closed as superseded on (closed_tip) in the history of the commit that check's failing run is on. With
 // no closed_tip, or a history that could not be read, it has not: the repair holds the red as before.
 function redOnFix(t) {
@@ -3964,8 +3966,10 @@ const REPAIR_HANDLERS = {
       }
     } finally { if (head === ref) mainGit(['update-ref', '-d', ref]); }
     if (!green && !onBase) return null;
-    // The base tip just fetched, which holds whatever fixed it, kept on the closed repair (closed_tip).
-    const tip = mainGit(['rev-parse', `origin/${DEFAULT_BRANCH}`]);
+    // The base commit that holds its fix, kept on the closed repair (closed_tip): the newest first-parent
+    // commit on the base that touched its files, else the tip just fetched. Not the tip where it has files:
+    // a newer tip whose checks skip would leave a failure on the fix itself reading as below it.
+    const tip = mainGit(['log', '-1', '--first-parent', '--format=%H', `origin/${DEFAULT_BRANCH}`, ...(onBase && files.length ? ['--', ...files] : [])]);
     // Its own files, where it has any, name the commit that fixed it in either case.
     return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }),
       ...(tip.ok && /^[0-9a-f]{40}$/.test(tip.out.trim()) ? { tip: tip.out.trim() } : {}) };
