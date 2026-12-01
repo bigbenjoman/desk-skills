@@ -213,9 +213,10 @@ export function* decideRefunds(s) {
   }
 }
 
-// How the report names a try: "capture try", "extra review try", "protected files try 1 of 2".
+// How the report names a try: "capture try", "diagnosis try", "extra review try", "protected files try 1 of 2".
 export function tryLabel(f) {
   if (f.kind === 'capture') return 'capture try';
+  if (f.kind === 'diagnosis') return 'diagnosis try';
   if (f.extra) return `extra ${f.kind === 'rereview' ? 'review' : 'fix'} try`;
   return `${f.kind === 'rereview' ? 'review' : f.kind === 'protected' ? 'protected files' : 'fix'} try ${f.try} of ${f.of}`;
 }
