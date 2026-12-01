@@ -292,6 +292,7 @@ import { ALIAS } from './config-schema.mjs';
 import {
   conflictTimes,
   conflictsPath,
+  importOnly,
   loweredBy,
   readConflicts,
   recentCount,
@@ -1200,6 +1201,9 @@ const QUEUE_FILE = E.queueFile();
 const askLines = [];
 const GH_REPO = E.ghRepo();
 const DEFAULT_BRANCH = E.defaultBranch();
+// The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
+// phases before the fix tries (Stage 7 conflicts, undraft) call conflictFiles too.
+const CONFLICT_TREES = new Map();
 // --next <+seconds | ISO time>: when the caller plans the pass after this one. The heartbeat records
 // it, so desk-q counts the batch live through a wait longer than LIVE_MS.
 const NEXT_AT = process.argv.indexOf('--next');
@@ -4607,11 +4611,13 @@ const conflictRecord = readConflicts(CONFLICTS_FILE);
 const conflictsBy = conflictRecord.bad ? new Map() : conflictTimes(conflictRecord.entries);
 const PASS_MS = Date.parse(PASS_AT);
 // Records a merge-time conflict's files for `what` (a PR, or a base sync) -> a line for the report
-// when nothing could be recorded, else null. A dry run records nothing.
-function noteConflict(what, { files, ...entry }) {
+// when nothing could be recorded, else null. A PR's `branch` marks the files it conflicts on in
+// import lines only, which lower no file's places. A dry run records nothing.
+function noteConflict(what, { files, ...entry }, branch = null) {
   if (DRY) return null;
   if (!files?.length) return `conflicts: ${what} is in conflict, but its files could not be worked out, so none went on the conflict record`;
-  const r = recordConflicts(CONFLICTS_FILE, { files, ...entry, at: PASS_AT });
+  const imports = branch ? importOnlyIn(branch, files) : [];
+  const r = recordConflicts(CONFLICTS_FILE, { files, imports, ...entry, at: PASS_AT });
   return r.error ? `conflicts: ${what}'s conflicting files did not go on the conflict record: ${r.error}` : null;
 }
 const placesFor = (f) => {
@@ -8753,14 +8759,28 @@ function reviewComments(id) {
 // recorded as stuck and put to the person: pass/fix-tries.mjs decides, and the handlers below read
 // git, gh and the driver's per-head rerun record, and write the queue. A §4 Check builds check gets its
 // build here as a draft's does (startCheckBuild).
-// The files a PR conflicts on, as git works them out against the base; null when it cannot.
+// The files a PR conflicts on, as git works them out against the base; null when it cannot. The
+// merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
+// kept by branch (CONFLICT_TREES) for importOnlyIn.
 function conflictFiles(branch) {
   if (!branch) return null;
   if (!shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', DEFAULT_BRANCH, branch]).ok) return null;
   let o;
-  try { o = execFileSync('git', ['-C', MAIN, 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { o = execFileSync('git', ['-C', MAIN, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
-  return conflictFilesIn(o);
+  const files = conflictFilesIn(o);
+  if (files) CONFLICT_TREES.set(branch, o.split('\n')[0].trim());
+  return files;
+}
+// Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
+// (conflict-record.mjs importOnly). A file git will not show is not.
+function importOnlyIn(branch, files) {
+  const tree = CONFLICT_TREES.get(branch);
+  if (!tree) return [];
+  return files.filter((f) => {
+    const r = shOut('git', ['-C', MAIN, 'cat-file', 'blob', `${tree}:${f}`]);
+    return r.ok && importOnly(r.out);
+  });
 }
 // The files PR status s's head `head` conflicts on merged into its base's head `base` (fix-tries.mjs
 // confirmMergeable), [] where git merges them cleanly, null when it cannot say (a fetch or an object
@@ -8867,7 +8887,7 @@ const externalSeen = [], externalWaits = [];
     handlers: {
       ...OUT_HANDLERS,
       'conflict-files': (a) => conflictFiles(a.branch),
-      'note-conflict': (a) => noteConflict(a.what, a.entry),
+      'note-conflict': (a) => noteConflict(a.what, a.entry, a.branch),
       'gate-hold': (a) => { const { t, s } = fixTicket(a.key); markGateHold(t, s, a.on); },
       'human-seen': (a) => humanSeen(a.pr),
       reads: (a) => { const { t, s } = fixTicket(a.key); return fixReads(t, s, a.dirty, a.dirtyFiles); },
