@@ -141,6 +141,8 @@ out=$(node "$B/pass.mjs" 2>&1)
 gone=no; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$SPID" 2>/dev/null || { gone=yes; break; }; sleep 0.2; done
 check "a DONE log with a live session records the ticket done" '[ "$(field T-10 state)" = "\"done\"" ] && [ "$(field T-10 result.pr)" = 10 ]'
 check "the finished worker's hung session is stopped"   '[ "$gone" = yes ] && echo "$out" | grep -q "T-10: review read from the PR: [^;]*; its worker said: pr=10 jira=none (session still live after DONE — stopped pid $SPID)" && ! echo "$out" | grep -q "T-10: review read from the PR: unread ("'
+check "DS-1099 AC3 the reaper writes the stop row of the session it killed: done by its marker, reaped" \
+  'jq -e ".session == \"hung-1\" and .stop.class == \"done\" and .stop.end_marker_inferred == false and .stop.marker == \"AUTOPILOT_DONE\" and .stop.reaped == true and .stop.host_action == \"record-done\" and .stop.owner == \"desk\"" "$T/state/workers/T-10.exit.json" >/dev/null'
 kill "$SPID" 2>/dev/null
 
 # P-1: a live worker that opens its draft PR at Stage 7 and carries on. The stub gh has it open.
@@ -164,6 +166,20 @@ q set T-12 state=running branch=fix/T-12 session_id=live-1 idle_passes=5 "log_by
 out=$(node "$B/pass.mjs" 2>&1)
 check "the stall killer does not park a ticket whose log has DONE" '[ "$(field T-11 state)" = "\"done\"" ] && [ "$(field T-11 result.pr)" = 11 ] && ! echo "$out" | grep -q "T-11: no output"'
 check "the stall killer still parks a quiet ticket with no DONE" '[ "$(field T-12 state)" = "\"parked\"" ] && field T-12 park | grep -q wedged'
+check "DS-1099 AC1 each ended session's exit file holds its stop row: T-11 done, T-12 failed with no marker, parked" \
+  'jq -e ".stop.class == \"done\" and .stop.host_action == \"record-done\"" "$T/state/workers/T-11.exit.json" >/dev/null && jq -e ".session == \"live-1\" and .stop.class == \"failed\" and .stop.end_marker_inferred == true and .stop.reaped == false and .stop.left_running == true and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/T-12.exit.json" >/dev/null'
+# W-1: quiet with no marker, as T-12, but its session has a pid: the stall killer ends it.
+WPID=$( (sleep 300 >/dev/null 2>&1 & echo $!) )
+printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-w1\", \"pid\": $WPID}]'" > "$T/stub/claude"
+q add W-1; say "AUTOPILOT_STAGE: 3/9 implement" > "$T/state/logs/W-1.log"
+q set W-1 state=running branch=fix/W-1 session_id=hung-w1 idle_passes=5 "log_bytes=$(wc -c < "$T/state/logs/W-1.log" | tr -d ' ')"
+out=$(node "$B/pass.mjs" 2>&1)
+wgone=no; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$WPID" 2>/dev/null || { wgone=yes; break; }; sleep 0.2; done
+check "DS-1099 AC3 a session the stall killer ends leaves a killed stop row, written by the reaper" \
+  '[ "$wgone" = yes ] && [ "$(field W-1 state)" = "\"parked\"" ] && jq -e ".session == \"hung-w1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.left_running == false and .stop.host_action == \"park\"" "$T/state/workers/W-1.exit.json" >/dev/null && jq -se "map(.session) | index(\"hung-w1\") != null" "$T/state/workers/W-1.stops.jsonl" >/dev/null'
+kill "$WPID" 2>/dev/null
+printf '#!/bin/sh\necho %s\n' "'[{\"sessionId\": \"live-1\"}, {\"sessionId\": \"hung-1\", \"pid\": $SPID}]'" > "$T/stub/claude"
+q set W-1 state=done
 
 # T-13: an earlier round grepped for the marker, so AUTOPILOT_DONE: sits in a tool call and its
 # result but the worker never printed it: it respawns. T-14's worker printed it: it does not.
@@ -760,6 +776,10 @@ check "DS-554 AC1 a worker that ended after its preflight is failed naming that 
   '[ "$(field K-11 state)" = "\"failed\"" ] && field K-11 failed.why | grep -q "ended after its preflight with no output, exit code 1" && echo "$out" | grep -q "K-11: killed before it finished .*ended after its preflight with no output, exit code 1).* — check "'
 check "DS-554 AC1 the status table gives the reason" 'node "$B/queue.mjs" render | grep "K-11" | grep -q "FAILED .*ended after its preflight with no output, exit code 1"'
 check "DS-554 an exit code another session recorded is not quoted" 'field K-12 failed.why | grep -q "ended after its preflight with no output, exit code not recorded"'
+check "DS-1099 AC2 a session that died with no marker leaves an inferred killed row, its exit code kept" \
+  'jq -e ".session == \"sess-k11\" and .code == 1 and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.host_action == \"mark-failed\" and .stop.owner == \"person\"" "$T/state-k/workers/K-11.exit.json" >/dev/null'
+check "DS-1099 an earlier session's exit record is replaced by this session's stop row" \
+  'jq -e ".session == \"sess-k12\" and (has(\"code\") | not) and .stop.class == \"killed\"" "$T/state-k/workers/K-12.exit.json" >/dev/null'
 out=$(DESK_CONFIG="$T/config-k0.md" node "$B/pass.mjs" 2>&1)
 check "DS-554 AC3 a later pass's waiting line quotes the recorded reason" 'echo "$out" | grep -q "K-11: FAILED (killed before it finished .*ended after its preflight with no output, exit code 1"'
 q set K-11 state=done; q set K-12 state=done
@@ -923,6 +943,31 @@ check "DS-344 AC3 once a probe succeeds before the reset, the paused worker resu
 check "its resumed session starts its progress clock again: no earlier progress time, and nothing reported not progressing" '[ "$(field W-1 progress_at)" = null ] && ! echo "$out" | grep -q "W-1: NOT PROGRESSING"'
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
+
+# A started worker paused at a limit on a login that is not the repo's subscription moves onto the
+# default (its WIP committed, a fresh session from its handoff stage), as queue.mjs requeue moves one;
+# one paused on the default itself stays paused at the default's limit. The repo's subscription is
+# `own` (~/.claude), with login b beside it.
+mkdir -p "$HOME/.claude" "$HOME/.claude-logins/b"
+# shellcheck disable=SC2088
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `own` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n' > "$T/subs-move.md"
+probe_says limited "$wreset" seven_day
+# Both logins signed in, as a fresh session needs its login to be: the registry stub, answering auth too.
+cp "$T/stub/claude" "$T/claude.saved"
+{ head -n 1 "$T/claude.saved"; printf '[ "$1" = auth ] && { printf "{\\"loggedIn\\":true,\\"email\\":\\"t@example.com\\"}"; exit 0; }\n'; tail -n +2 "$T/claude.saved"; } > "$T/stub/claude"
+paused_on(){ killed "$1" "$2"; git init -q -b "fix/$1" "$T/wt/$1"; git -C "$T/wt/$1" config user.name t; git -C "$T/wt/$1" config user.email t@example.com; git -C "$T/wt/$1" commit -q --allow-empty -m start; q set "$1" "login={\"name\":\"$3\",\"config_dir\":\"$4\"}"; usage_exit "$1" "$wreset" seven_day; echo wip > "$T/wt/$1/wip.txt"; }
+paused_on M-1 sess-m1 b "$HOME/.claude-logins/b"; q set M-1 handoff_stage=5
+mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"; hfile M-1 5/9 "the suite passes"
+out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+check "a paused worker on a non-default login is moved to the default: its WIP committed and a fresh session from its handoff stage" \
+  'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b: moved to a fresh session on this repo.s subscription own" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && echo "$out" | grep -q "M-1: .*it starts again at Stage 5" && spawned_for M-1 | grep -q "^M-1 " && ! spawned_for M-1 | grep -q "resume=yes" && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
+q set M-1 state=done
+paused_on M-2 sess-m2 own "$HOME/.claude"
+out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+check "a paused worker already on the default stays paused at the default's limit" \
+  '[ "$(field M-2 state)" = "\"running\"" ] && [ "$(field M-2 session_id)" = "\"sess-m2\"" ] && [ "$(field M-2 usage_paused.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "^paused on the usage limit: M-2 on the weekly usage limit" && ! echo "$out" | grep -q "M-2: .*moved to a fresh session" && [ -n "$(git -C "$T/wt/M-2" status --porcelain)" ]'
+q set M-2 state=done
+cp "$T/claude.saved" "$T/stub/claude"
 
 # AC2: P-1's preflight is refused at the limit. It is not failed, P-2 is not preflighted, and the
 # batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
@@ -1258,8 +1303,12 @@ respawn R-2
 check "DS-156 AC3 a round that parked before Stage 3 starts at Stage 0 with no last-round summary" 'spawned_for R-2 | grep -q "stage= " && [ "$(field R-2 stage)" = "\"0/9\"" ] && ! brief R-2 | grep -q "## Last round"'
 notes_block(){ brief "$1" | sed -n '/^## What sibling workers/,$p'; }
 check "DS-362 AC1 notes over the cap: the briefing's sibling-notes block is within it" '[ "$(notes_block R-2 | wc -c | tr -d " ")" -le 16000 ]'
-check "DS-362 AC2 the cut block keeps the header and the newest note, drops the oldest, and names the full file" 'b=$(notes_block R-2); grep -q "^## MEMORY" <<< "$b" && grep -q "HEADER-RULE" <<< "$b" && grep -q "NOTE-600 " <<< "$b" && ! grep -q "NOTE-1 " <<< "$b" && grep -qF "every note is in $T/state-h/batch-notes.md: grep it" <<< "$b"'
+check "DS-362 AC2 the cut block keeps the header and the newest note, drops the oldest, and names the full file" 'b=$(notes_block R-2); grep -q "^## MEMORY" <<< "$b" && grep -q "HEADER-RULE" <<< "$b" && grep -q "NOTE-600 " <<< "$b" && ! grep -q "NOTE-1 " <<< "$b" && grep -qF "every note is in batch-notes.md in the batch" <<< "$b" && grep -qF "(desk-env paths prints it as DESK_STATE): grep it" <<< "$b"'
 check "DS-362 AC4 the cut keeps the binding answer" 'brief R-2 | grep -q "the badge is in scope"'
+# The same round again, with the state directory under a 200-character TMPDIR.
+L="$T/$(printf '%*s' $((199 - ${#T})) '' | tr ' ' d)"; mkdir -p "$L"; ln -s "$T/state-h" "$L/state-h"
+export DESK_AUTOPILOT_STATE="$L/state-h"; respawn R-2; export DESK_AUTOPILOT_STATE="$T/state-h"
+check "issue-1833 AC2 DS-362 AC1 and AC2 hold with the state directory under a 200-character TMPDIR" '[ "${#L}" -eq 200 ] && [ "$(notes_block R-2 | wc -c | tr -d " ")" -le 16000 ] && b=$(notes_block R-2) && grep -q "NOTE-600 " <<< "$b" && ! grep -q "NOTE-1 " <<< "$b" && grep -qF "(desk-env paths prints it as DESK_STATE): grep it" <<< "$b"'
 cp "$T/notes.keep" "$T/state-h/batch-notes.md"
 q set R-2 state=done
 respawn R-3

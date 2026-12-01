@@ -1,0 +1,107 @@
+// The behaviour registry: every on/off setting that changes how desk behaves, one row each. A fix to
+// wrong behaviour ships on; a new behaviour ships as a row here with `isNew: true` and default `off`,
+// so it reaches only the machines that turn it on, or that run the early release channel.
+//
+// A row is { name, where, what, shipped, default, isNew }:
+//   name     the setting: a repo config id (`desk-env get <name>`) or a machine profile key
+//   where    'repo' for a config row (config-schema.mjs takes its default from here), 'machine' for a
+//            machine profile row (`desk-env machine set <name>=on`)
+//   what     one line: what it does and why someone would turn it on
+//   shipped  the day it shipped, YYYY-MM-DD
+//   default  'on' or 'off': what it reads as wherever it is unset, on the stable channel
+//   isNew    true for a new behaviour, which reads as on on an early machine unless set where it lives
+//
+// This file imports nothing, so behaviour-change.mjs can load any commit's copy of it on its own.
+export const CHANNEL_KEY = 'release-channel';
+export const CHANNELS = Object.freeze(['stable', 'early']);
+export const DEFAULT_CHANNEL = 'stable';
+export const ON_OFF = Object.freeze(['on', 'off']);
+export const WHERE = Object.freeze(['repo', 'machine']);
+// What a new behaviour reads as on an early machine.
+export const EARLY_VALUE = 'on';
+
+export const BEHAVIOURS = Object.freeze([
+  { name: 'baseline-checks', where: 'repo', shipped: '2026-10-20', default: 'off', isNew: false,
+    what: 'workers fail only on typecheck and lint errors the base does not already have, for a repo whose base is not clean' },
+  { name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: false,
+    what: 'a batch borrows worker slots other live batches are not using, so one busy batch finishes sooner' },
+  { name: 'slot-candidates', where: 'repo', shipped: '2026-11-25', default: 'off', isNew: false,
+    what: 'a pass lists what could be admitted while the standing batch has a slot free and nothing ready, so the slot is not left idle unnoticed' },
+  { name: 'admit-candidates', where: 'repo', shipped: '2026-11-28', default: 'off', isNew: false,
+    what: 'with slot-candidates on, a pass admits one checked candidate itself, so a free slot fills without a person' },
+  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on', isNew: false,
+    what: 'a handoff whose next session has not started 15 minutes after it is requeued once, so a lost session does not strand its ticket' },
+  { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: false,
+    what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
+  { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,
+    what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
+  { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: false,
+    what: 'while the person uses this computer the local worker cap drops to its floor, so desk keeps out of their way' },
+  { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
+    what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
+  { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
+    what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
+].map((r) => Object.freeze(r)));
+
+export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;
+
+// What is wrong with the registry's rows, one line each; [] when every row reads.
+export function registryProblems(rows = BEHAVIOURS) {
+  const out = [];
+  const seen = new Set();
+  for (const r of rows) {
+    const at = `behaviour \`${r?.name}\``;
+    if (!/^[a-z][a-z0-9-]*$/.test(String(r?.name ?? ''))) out.push(`${at}: the name is not lowercase words joined by hyphens`);
+    if (seen.has(r?.name)) out.push(`${at}: named twice`);
+    seen.add(r?.name);
+    if (!WHERE.includes(r?.where)) out.push(`${at}: where is "${r?.where}", want ${WHERE.join(' or ')}`);
+    if (!String(r?.what ?? '').trim() || /[\r\n]/.test(r?.what ?? '')) out.push(`${at}: what is not one line`);
+    if (!isDay(r?.shipped)) out.push(`${at}: shipped is "${r?.shipped}", want a real YYYY-MM-DD`);
+    if (!ON_OFF.includes(r?.default)) out.push(`${at}: default is "${r?.default}", want on or off`);
+    if (typeof r?.isNew !== 'boolean') out.push(`${at}: isNew is not true or false`);
+    if (r?.isNew === true && r?.default !== 'off') out.push(`${at}: a new behaviour ships off, so its default is off`);
+  }
+  return out;
+}
+function isDay(s) {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s ?? ''));
+  if (!d) return false;
+  const at = new Date(Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3])));
+  return at.getUTCMonth() === Number(d[2]) - 1 && at.getUTCDate() === Number(d[3]);
+}
+
+// The machine's release channel from its profile value: unset is stable, and so is anything but
+// stable or early, which `bad` names, so a typo never turns new behaviour on. -> { channel, bad }
+export function channelOf(raw) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v) return { channel: DEFAULT_CHANNEL, bad: null };
+  if (CHANNELS.includes(v)) return { channel: v, bad: null };
+  return { channel: DEFAULT_CHANNEL, bad: `\`${CHANNEL_KEY}\` is "${String(raw).trim()}": want ${CHANNELS.join(' or ')}, so it reads as ${DEFAULT_CHANNEL}` };
+}
+// Why a value cannot be stored as the channel, or null when it can.
+export function channelProblem(raw) {
+  const v = String(raw ?? '').trim();
+  if (CHANNELS.includes(v.toLowerCase())) return null;
+  return `\`${CHANNEL_KEY}\` is ${v ? `"${v}"` : 'empty'}: want ${CHANNELS.join(' or ')}`;
+}
+
+// A behaviour's value on this machine and repo, and where it came from. `set` is its value where it
+// was set, or null where unset; `from` is where that is, 'repo' or 'machine' (a repo row unset in the
+// repo config falls back to the machine profile's row of the same name). -> { value, source }, source
+// one of 'repo config', 'machine config', 'early channel' or 'default'.
+export function resolveBehaviour(row, { set = null, from = row.where, channel = DEFAULT_CHANNEL } = {}) {
+  const v = set == null ? '' : String(set).trim();
+  if (v) return { value: v, source: from === 'repo' ? 'repo config' : 'machine config' };
+  if (row.isNew && channel === 'early') return { value: EARLY_VALUE, source: 'early channel' };
+  return { value: row.default, source: 'default' };
+}
+
+// `desk-env diff`'s lines: the channel when it is not the default, then each behaviour whose value
+// differs from its default, as `<setting>  <value>  (default <default>; from <source>)`, columns
+// padded. `values` is [{ name, value, default, source }]. -> [line]
+export function diffLines(values) {
+  const rows = values.filter((r) => r.value !== r.default);
+  const nameW = Math.max(0, ...rows.map((r) => r.name.length));
+  const valueW = Math.max(0, ...rows.map((r) => String(r.value).length));
+  return rows.map((r) => `${r.name.padEnd(nameW)}  ${String(r.value).padEnd(valueW)}  (default ${r.default}; from ${r.source})`);
+}

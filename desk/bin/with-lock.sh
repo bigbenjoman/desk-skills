@@ -146,6 +146,15 @@ case "$name" in
   install)  lock="$dir/desk-install.lock" ;;
   *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;;
 esac
+# An autopilot worker's command runs with no key in its environment (env-secrets.mjs names them): a
+# test it runs builds its environment from this one, and only fixed privileged handlers hold keys. An
+# install keeps the registry tokens it needs (--keep-runtime). A listing that fails refuses the run.
+if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ]; then
+  keep=; [ "$name" != install ] || keep=--keep-runtime
+  keys="$(node "$here/env-secrets.mjs" names $keep </dev/null)" \
+    || { echo "with-lock.sh: could not list the key variables to clear, so not running the command" >&2; exit 2; }
+  while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$keys"
+fi
 # A command equal to an item of config §4 "Local gate attestation" (none in most repos) runs under
 # local-gate.mjs, which records it passed on the worktree's tree when it exits 0 with the tree
 # unchanged, so the push can attest it. Matched on the words as given, before any bound is added; a run

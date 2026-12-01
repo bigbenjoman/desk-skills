@@ -237,9 +237,12 @@ export function decideBaseRed(s) {
   const same = was?.branch === s.red.branch && was.since === s.red.since;
   // The checks failing and the merges named are the driver's as it reads them now; the spell's start,
   // deadline and escalation are the batch's own.
-  const live = { check: s.red.checks.map((c) => c.name).join(', '), merges: (s.red.merges ?? []).map((m) => ({ pr: m.pr, ticket: m.ticket ?? null })) };
+  // `checks` keeps each name whole, as a matrix job's name may hold ", " (pass.mjs's red-base spells,
+  // fix-tries.mjs baseSpells); `check` is the line's.
+  const names = s.red.checks.map((c) => c.name);
+  const live = { check: names.join(', '), checks: names, merges: (s.red.merges ?? []).map((m) => ({ pr: m.pr, ticket: m.ticket ?? null })) };
   const rec = same ? { ...was, ...live }
-    : { branch: s.red.branch, check: live.check, since: s.red.since, deadline: new Date(Date.parse(s.red.since) + BASE_RED_MS).toISOString(), merges: live.merges };
+    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline: new Date(Date.parse(s.red.since) + BASE_RED_MS).toISOString(), merges: live.merges };
   if (!same) acts.push({ type: 'notice', line: s.line });
   const { rec: next, line } = baseRedWait(rec, s.at);
   if (line) acts.push(waiting(line));

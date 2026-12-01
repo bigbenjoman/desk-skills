@@ -4,10 +4,14 @@
 import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES } from '../handoff.mjs';
-import { FOLLOW_ON_MAX } from '../harvest.mjs';
+import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
+
+export { UPLOAD_STEP, uploadPr, staleUpload };
+import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
-import { evaluateGate, stateFailing, loginIn } from '../gate.mjs';
+import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
+import { blockersOf } from '../queue-states.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -119,10 +123,14 @@ export const LINKS_MADE = 'links-made';
 export const ownWords = (question) => String(question ?? '').split(`. ${LINKS_HEAD}`)[0];
 // A link the pass could not make, kept as a follow-on step under §3 jira-edit.
 export const LINK_STEP = 'Issue link not made: ';
-export const linkSteps = (steps) => (Array.isArray(steps) ? steps : []).filter((s) => String(s?.step ?? '').startsWith(LINK_STEP));
+// The follow-on steps desk made itself (link and upload steps): a worker's own steps are added to them,
+// never in place of them, and they are not the worker declaring steps of its own.
+export const deskStep = (s) => [LINK_STEP, UPLOAD_STEP].some((p) => String(s?.step ?? '').startsWith(p));
+// Desk's own steps, less any upload step for a PR other than `pr` where it is given.
+export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : []).filter((s) => deskStep(s) && !staleUpload(s, pr));
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
-// any link steps an earlier round kept (`had`, the ticket's follow_on).
-export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...linkSteps(had), { step: park.trim().slice(0, FOLLOW_ON_MAX), row: null }])}`;
+// any steps desk made in an earlier round (`had`, the ticket's follow_on).
+export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: park.trim().slice(0, FOLLOW_ON_MAX), row: null }])}`;
 // What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
 export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
@@ -150,10 +158,18 @@ export function conflictFilesIn(o) {
 // What a fix try's record on the ticket keeps beside its try, kind and head: a review try what it quoted,
 // so a later review can tell a finding it cleared from one that survived it; a protected-files try the
 // files it judged, so none is sent to a worker twice; a renames try its renames; a conflict try the base
-// it was read against.
-export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// it was read against; a red-checks try the checks it was sent for (and, as `own`, those failing tests
+// of the PR's own where the base is red too), and a feedback try on an outside
+// reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
+// reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
+// keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
+// (fix-tries.mjs budgetSpent).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
-    : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base } : {});
+    : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
+      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
+        : f.kind === 'feedback' && f.external?.login ? { external: { login: f.external.login } } : {});
 
 // ---- handoffs and resumes --------------------------------------------------
 // What a session stopped at the per-worker budget gets on top of that budget, once, to commit, push
@@ -278,13 +294,67 @@ export function cloudArchiveWait(t, archived) {
 // one the merged-tree check holds, a resume or handoff, or with the effort lever on. Otherwise it would
 // wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
 // its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
-export function cloudFixRoute(t, { effort = false } = {}) {
+// A ticket on a PR built on this computer (no cloud PR) whose unfinished fix try is a conflict try
+// goes 'new' too where localConflictCloud holds, `unpushed` its worktree's read. One that
+// conflict try put on the cloud (`cloud.local_pr`) sends only a conflict try there again, on the same
+// test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
+export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
   const f = t?.fix;
-  if (!cloudPrHere(t) || !f || f.finished) return null;
+  if (!f || f.finished) return null;
+  if (!cloudPrHere(t)) return !effort && localConflictCloud(t, unpushed) ? 'new' : null;
+  if (t.cloud?.local_pr && !(conflictOnly(t) && unpushed() === 0)) return null;
   if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
+// A conflict-only fix try: a conflict try a cloud session takes (cloudTakes: not one the
+// §4 Merged-tree check holds), on a PR whose last read (pr_status) shows no change requested by a review
+// and no check failed (gate.mjs FAILED, the gate's own set, on the conclusions readPrStatus normalised).
+// A conflict try is chosen whenever the PR conflicts, so a red check or a review asking for changes
+// beside it would go to a try of its own after this one: those PRs stay local.
+export const conflictOnly = (t) => {
+  const f = t?.fix, s = t?.pr_status;
+  if (!f || f.finished || f.kind !== 'conflict' || !cloudTakes(f)) return false;
+  if (s?.reviewDecision === 'CHANGES_REQUESTED') return false;
+  return !(s?.checks ?? []).some((c) => c?.status === 'completed' && FAILED.has(c.conclusion));
+};
+// What worktree `wt` holds that origin lacks: its commits on no origin ref, counted as a
+// park's note counts them, so a stale ref only counts more and keeps the try local, plus its uncommitted
+// files. `git(args)` -> { ok, out }, run in wt; `exists(wt)`. No worktree holds none; null where git
+// could not say.
+export function unpushedIn(wt, { git, exists }) {
+  if (!wt || !exists(wt)) return 0;
+  const ahead = git(['rev-list', '--count', 'HEAD', '--not', '--remotes=origin']);
+  const dirty = git(['status', '--porcelain']);
+  return ahead.ok && dirty.ok ? Number(ahead.out) + String(dirty.out).split('\n').filter(Boolean).length : null;
+}
+// Ticket t's place at start, as the spawn loop's `place` step records it, mutating t to match (pass.mjs):
+// location says where it runs from here on (a pin to this computer, pinnedLocal, stays until location=auto
+// clears it), cloud_ok keeps that it could run in the cloud, for a requeue, and start_place what desk-q
+// shows, with why. A conflict try on a PR built here placed in the cloud (cloudFix 'new' on a ticket with
+// no cloud PR) makes the ticket that PR's cloud ticket: `cloud.pr_at`, so cloudPrHere and
+// fromCloudPr hold (a start that stops before its session runs is never a fresh cloud start, and a later
+// local try works from the pushed branch), and `cloud.local_pr`, so its PR's later tries other than a
+// conflict's stay local (cloudFixRoute). -> the `queue.mjs set` fields to write.
+export function placeTicket(t, { where, why, cloudFix, at }) {
+  const cloudOk = startsInCloud(t);
+  const localPr = where === 'cloud' && cloudFix === 'new' && !cloudPrHere(t);
+  if (localPr) t.cloud = { ...(t.cloud ?? {}), pr_at: t.cloud?.pr_at ?? at, local_pr: true };
+  t.location = where === 'cloud' ? 'cloud' : (cloudPrHere(t) || pinnedLocal(t) ? t.location : null);
+  if (cloudOk) t.cloud_ok = true;
+  t.start_place = { where, why: localPr ? `${why}; a conflict-only try, from PR #${t.fix.pr}'s pushed branch` : why, at };
+  return [`location=${t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(t.start_place)}`,
+    ...(localPr ? [`cloud=${JSON.stringify(t.cloud)}`] : [])];
+}
+// A conflict-only try on a PR built on this computer that may run in a new cloud session, from the PR's
+// pushed branch: the ticket may run in the cloud by its triage record (cloud_ok, written at
+// admission under §3b "Worker location" `cloud`), is not pinned here, has no cloud PR of its own and was
+// never moved here from one (cloud.pr_at: such a ticket never goes back), is no resume or handoff
+// (which run here), and its worktree holds nothing origin lacks: `unpushed()` -> the count of its
+// commits not on origin and files not committed, or null where that could not be read. Anything else in
+// that worktree would be forked, so the try stays local.
+export const localConflictCloud = (t, unpushed = () => null) => t?.cloud_ok === true && !pinnedLocal(t) && !cloudPrHere(t)
+  && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
 // Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud
 // ticket whose session went idle on a WIP PR, pass.mjs cloudUnfinished): placement at start never
 // sends it to the cloud. Its work goes on from its cloud PR's branch where it has one (fromCloudPr).
@@ -297,6 +367,10 @@ export const fromCloudPr = (t) => cloudPrHere(t) || t?.cloud?.pr_at != null;
 // no local slot and the maintenance window neither waits for one nor stops it, in any repo, a fix try
 // sent to one included; a review try on a cloud ticket's PR runs here.
 export const runningHere = (t) => t?.state === 'running' && !runsInCloud(t);
+// A worker whose log was written this recently is one the session registry has not caught up with, not a
+// dead one: the pass leaves it running (advance.mjs), and desk-q counts it running too (desk-q-audit.mjs
+// workerLive), so neither drops a live worker the registry does not list yet.
+export const FRESH_LOG_MS = 120_000;
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
@@ -304,8 +378,63 @@ export const toHandoff = (r) => r.handoff === 'pending';
 export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // A ticket placed at the front of the queue that is a new start, as far as its own record says: the pass's
 // atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
-export const placedFront = (t) => !!t?.placed && t.state === 'triaged' && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t)
-  && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
+export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t);
+// What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
+// check: triaged, with no open question and no blocker cycle to settle.
+export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
+// A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
+// until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
+// alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.
+const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
+// A fronted start held for a free local slot at this many passes in a row (its `front_waits`) goes ahead
+// of every pending resume and handoff from the next pass, which wait a pass with their worktrees kept:
+// else resumes that take every freed slot in turn starve it.
+export const FRONT_WAITS_FIRST = 2;
+export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+// What a pass writes of a fronted start's waits, once its spawn loop is done: `started` its worker runs,
+// `tried` the loop picked it to start, `slotHeld` it was held for a free local slot, `everyHeld` a hold
+// on every spawn held the pass. A start, or a ticket running or finished, clears the mark and the count;
+// a slot hold adds one; a start the loop tried and could not make (a preflight refused, its memory share
+// refused) and a pass that held every spawn leave it; any other pass starts the count again, as does a
+// park or a question. -> { sets, waits } where `waits` is the new count of a slot hold, else null.
+export function frontWaitsAfter(t, { started = false, tried = false, slotHeld = false, everyHeld = false } = {}) {
+  if (!t?.fronted && t?.front_waits == null) return { sets: [], waits: null };
+  if (started || t.state === 'running' || FINISHED.includes(t.state)) return { sets: ['fronted=null', 'front_waits=null'], waits: null };
+  const again = t.front_waits != null ? ['front_waits=null'] : [];
+  if (!frontedStart(t)) return { sets: again, waits: null };
+  if (tried) return { sets: [], waits: null };
+  if (slotHeld) {
+    const waits = (Number(t.front_waits) || 0) + 1;
+    return { sets: [`front_waits=${waits}`], waits };
+  }
+  return { sets: everyHeld ? [] : again, waits: null };
+}
+// The writes and report lines a pass makes of its fronted starts once its spawn loop is done, over the
+// queue's `tickets` as the loop began: `spawnable` its candidates in order, `slotStopAt` where in them it
+// stopped for want of a local slot (null for none), `slotsHeld` whether that stop held them for slots
+// (every slot it took became a running worker), `everyHeld` a hold on every spawn, `running` the keys
+// running once it is done, `tried` those it picked to start, `holders` what fills the slots, as said.
+//   -> { writes: [{ key, sets }], lines }: one line for each fronted start held for a slot, with its count,
+//      and one for each that went ahead of pending resumes and handoffs and started, naming them.
+export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slotsHeld = false, everyHeld = false, running = new Set(), tried = new Set(), holders = '' }) {
+  const held = new Set(slotsHeld && !everyHeld && slotStopAt != null ? spawnable.slice(slotStopAt).map((t) => t.key) : []);
+  const behind = spawnable.filter((t) => (toResume(t) || toHandoff(t)) && !running.has(t.key)).map((t) => t.key);
+  const ahead = behind.length ? `the pending resume or handoff of ${behind.join(', ')}` : 'any pending resume or handoff';
+  const writes = [];
+  const lines = [];
+  for (const t of Object.values(tickets)) {
+    const started = running.has(t.key) && t.state !== 'running';
+    const { sets, waits } = frontWaitsAfter(t, { started, tried: tried.has(t.key), slotHeld: held.has(t.key), everyHeld });
+    if (sets.length) writes.push({ key: t.key, sets });
+    if (started && frontFirst(t) && behind.length) {
+      lines.push(`${t.key}: took a free local slot ahead of ${ahead} after ${t.front_waits} passes held at the front of the spawn order; they wait a pass with their worktrees kept`);
+    }
+    if (waits == null) continue;
+    const goes = `it takes the next free local slot ahead of ${ahead}`;
+    lines.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${holders} hold the slots); ${waits >= FRONT_WAITS_FIRST ? goes : `from ${FRONT_WAITS_FIRST} in a row ${goes}`}`);
+  }
+  return { writes, lines };
+}
 // A ticket that can run in a cloud session: its triage record needs nothing this computer has (admission
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
@@ -313,6 +442,23 @@ export const placedFront = (t) => !!t?.placed && t.state === 'triaged' && !toHan
 // (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
   && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
+// ---- trust pins ----
+// The reason a pin to this computer carries when it was made only because `login` (the one cloud
+// sessions start on) had not trusted this checkout: queue.mjs local <KEY> --reason login-trust:<name>.
+export const trustPinReason = (login) => (login?.name ? `login-trust:${login.name}` : null);
+// Not started: waiting or parked, with no session, no cloud record and no start placement (a requeued
+// ticket that ran before keeps its start_place, so it stays where it is).
+export const unstartedForPin = (t) => ['queued', 'triaged', 'parked'].includes(t?.state) && !t.session_id && !t.cloud && !t.start_place;
+// A pin the pass clears once `reason`'s login trusts the checkout.
+export const trustPinned = (t, reason) => !!reason && t?.pinned === reason && t.location === 'local' && unstartedForPin(t);
+// The guard on that clear (`set <KEY> location=auto pinned=null`), which queue-writer.mjs checks on
+// the ticket before the clear and again, with it applied, under the lock: before, the trust pin;
+// after, still unstarted with exactly the clear's own values (pinned null, no location). Another
+// writer's pin since keeps its own value through the merge (queue-store.mjs mergeFields), and fails
+// it: a pin with no reason leaves pinned absent, not null; another reason or location differs.
+export const trustPinClearHolds = (reason) => (t) => trustPinned(t, reason)
+  || (unstartedForPin(t) && t.pinned === null && t.location == null);
+
 // A ticket the spawn loop may start in a cloud session, taking one of §3b "Cloud sessions at once" and
 // no local slot: a resume or handoff of one runs here.
 export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t);
@@ -360,6 +506,10 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
   const pending = ahead.filter((x) => x.key !== t.key && !toResume(x) && !toHandoff(x) && !slotless(x) && (!toCloud || able(x)));
   return { where: place.where, free: toCloud ? cloud : local, pending: new Set(pending.map((x) => x.key)) };
 }
+// Whether a higher ticket `t` held anyway may start soon, so it holds a lower one for a shared file
+// (spawn-order.mjs priorityHold `soon`): eligible to spawn (readyToStart, and `collides(t)`, the pass's
+// collision with a running ticket, false), with no unmerged blocker. A park is not triaged.
+export const startsSoon = (t, collides) => readyToStart(t) && !blockersOf(t).length && !collides(t);
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

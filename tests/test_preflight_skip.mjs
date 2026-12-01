@@ -80,6 +80,8 @@ writeFileSync(stub, `#!/usr/bin/env bash
 if [ "$1" = --version ]; then cat "${T}/version"; exit 0; fi
 if [ "$1 $2" = "auth status" ]; then cat "${T}/account"; exit 0; fi
 printf '%s\\n' "\${FORCE_PROMPT_CACHING_5M-unset}" >> "${T}/cache"
+# Behind the endpoint proxy (worker-endpoint.mjs), where it runs and on which endpoint.
+if [ -n "\${ANTHROPIC_AUTH_TOKEN-}" ]; then printf '%s %s %s\\n' "\${CLAUDE_CONFIG_DIR-}" "\${ANTHROPIC_BASE_URL-}" "\${ANTHROPIC_API_KEY:-no-key}" >> "${T}/endpoint-env"; fi
 printf '%s' "$*" | tr '\\n' ' ' >> "${T}/calls"
 echo >> "${T}/calls"
 # While $T/write-w-in exists, the session really writes the W_IN file the prompt names.
@@ -337,6 +339,36 @@ r = drawnRun({ AUTOPILOT_MODEL: 'opus' });
 t('DS-1036 the row\'s worker model rejected is the preflight\'s own step', [r.status, r.drawnOnly, r.stepped], [1, false, 1]);
 rmSync(join(T, 'reject-model'));
 say('reply', result(GOOD));
+
+// DS-1200: a preflight on an endpoint model runs claude through the endpoint proxy, on the model after
+// the slash, in a fresh config folder of its own, with the key file denied in its settings and its
+// spend in the ledger; a missing key file refuses it.
+{
+  const EP = 'opencode-go/kimi-k3.1-pro';
+  const usage = join(T, 'home', '.desk-autopilot', 'usage');
+  mkdirSync(usage, { recursive: true });
+  const keyFile = join(usage, 'go.key');
+  writeFileSync(keyFile, 'sk-test-preflight\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(usage, 'bench-providers.json'), JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://opencode.example/anthropic', key_file: keyFile } } }));
+  const plans = join(usage, 'plans.json');
+  writeFileSync(plans, JSON.stringify({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+    windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: EP }] }] }));
+  const arm = (a, model, x) => ({ arm: a, model, ran: ['t1'], accepted: 1, rejected: 0, failed: 0, gbp_per_task: 1, ...x });
+  writeFileSync(join(usage, 'bench-results.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), report: '/r.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go', EP)] })}\n`);
+  rmSync(join(T, 'endpoint-env'), { force: true });
+  r = preflight({ AUTOPILOT_MODEL: EP, AUTOPILOT_MODEL_DRAWN: '1', DESK_CONFIG: OFF });
+  const where = existsSync(join(T, 'endpoint-env')) ? readFileSync(join(T, 'endpoint-env'), 'utf8').trim().split('\n')[0].split(' ') : [];
+  t('DS-1200 AC1 an endpoint model\'s preflight passes, its call on the model after the slash', [r.status, r.passed, /--model kimi-k3\.1-pro( |$)/.test(r.calls[0] ?? '')], [0, true, true]);
+  t('DS-1200 AC1 AC2 it runs behind the proxy, in its own fresh config folder, with no Claude key', [where[0], /^http:\/\/127\.0\.0\.1:\d+$/.test(where[1] ?? ''), where[2]], [join(T, 'state', 'endpoint', KEY, 'preflight'), true, 'no-key']);
+  const deny = JSON.parse(readFileSync(join(T, 'state', 'workers', `${KEY}.settings.json`), 'utf8')).permissions.deny;
+  t('DS-1200 AC5 its settings deny the key file and its folder', [deny.includes(`Read(/${keyFile})`), deny.includes(`Read(/${usage}/**)`)], [true, true]);
+  const ledger = readFileSync(join(usage, 'bench-quota.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.ticket === KEY);
+  t('DS-1200 AC4 its spend is a ledger line on the model\'s account', [ledger.at(-1)?.account, ledger.at(-1)?.session, !!ledger.at(-1)?.ended], [`opencode-go:${EP}`, 'preflight', true]);
+  chmodSync(keyFile, 0o644);
+  r = preflight({ AUTOPILOT_MODEL: EP, DESK_CONFIG: OFF });
+  t('DS-1200 AC3 a key file open to others refuses the spawn, naming why', [r.status, /the key file .* is open to group or others \(mode 644\)/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true]);
+}
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

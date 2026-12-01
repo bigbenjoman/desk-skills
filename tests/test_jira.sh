@@ -683,7 +683,7 @@ lint "$LD/sized.md"
 check "lint: a first-line Size counts as set" '[ $rc -eq 0 ]'
 lint "$LD/clean.md" Subtask
 check "lint: a subtask needs no Size (its parent is sized)" '[ $rc -eq 0 ]'
-for ac in 'then KAN-3 is linked to KAN-4' 'then the field is set in Jira' 'then the p95 is measured in production' 'then an operator restarts the service'; do
+for ac in 'then KAN-3 is linked to KAN-4' 'then link KAN-2289 to this ticket' "then set KAN-2289's status to Done" 'then KAN-3 moves to Done' 'then KAN-3 closes' 'then add a comment to KAN-3' 'then a link to KAN-4 is added' 'then this blocks KAN-4' 'then the KAN-3 link is added' 'then the link from KAN-3 to KAN-4 is added' 'then remove the link from KAN-3' 'then the labels of KAN-3 are updated' 'then KAN-3 and KAN-4 move to Done' 'then KAN-3 can close' 'then KAN-3 gets a comment' 'then KAN-3 has the needs-review label' "then KAN-3's block is removed" "then KAN-3's status is set to Done" 'then the field is set in Jira' "then KAN-3's label becomes needs-review" 'then a comment in KAN-3 is posted' "then KAN-3's comment is modified" "then KAN-3's block on KAN-4 is lifted" "then KAN-3's link should go" 'then KAN-3 is given a label' "then KAN-3's block on the parent is lifted" "then KAN-3's comment appears" 'then post a comment in KAN-3' "then post KAN-3's comment" "then KAN-3's block ceases to exist" "then lift KAN-3's block on KAN-4" 'then post it as a comment in KAN-3' "then post the result as KAN-3's comment" "then KAN-3's comment says the build passed" "then KAN-3's comment shows up" "then KAN-3's block does not exist" 'then the old dependency is replaced by a link from KAN-3 to KAN-4' 'then confirm by a comment in KAN-3' 'then notify the team by a comment in KAN-3' 'then the zero-row case is covered by a comment in KAN-3 posted at merge' "then the zero-row case is covered by KAN-3's block, lifted at release" 'then the p95 is measured in production' 'then an operator restarts the service'; do
   clean | awk -v a="$ac" '{ print } /^1\. AC1/ { print "2. AC2: Given a filed ticket, when it is picked up, " a "." }' > "$LD/ac.md"
   lint "$LD/ac.md" customfield_10208=M
   check "lint: a criterion the worker cannot do ($ac) is blocking" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do"'
@@ -691,6 +691,11 @@ done
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given a live session, when the link is created, then it is read back." }' > "$LD/acok.md"
 lint "$LD/acok.md" customfield_10208=M
 check "lint: a criterion about link code, or a live session, is one the worker can do" '[ $rc -eq 0 ]'
+for ac in "The zero-row case is already covered by the KAN-2289 'empty reads' block; don't duplicate it." "The zero-row case is already covered by KAN-2289's block; don't duplicate it." 'The block in KAN-2289 already handles the zero-row case.' "Given the zero-row case, when the suite runs, then KAN-2289's block covers it." 'Given the zero-row case, when the suite runs, then the block in KAN-2289 covers it.'; do
+  clean | awk -v a="$ac" '{ print } /^1\. AC1/ { print "2. AC2: " a }' > "$LD/acref.md"
+  lint "$LD/acref.md" customfield_10208=M
+  check "#1891 AC1 lint: a ticket key named only as a reference ($ac) is not a Jira write" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "a Jira write"'
+done
 acline(){ clean | awk -v a="$1" '{ print } /^1\. AC1/ { print "2. AC2: " a }' > "$LD/acq.md"; lint "$LD/acq.md" customfield_10208=M; }
 acline 'Given one shared server check, "is billing live?", when the account page loads, then it reads that one answer.'
 check "lint: a question mark only inside a quoted phrase is not an open question" '[ $rc -eq 0 ]'
@@ -736,6 +741,47 @@ for a in 'Given a fee, when Costs renders, then an operator enters it by hand (r
   'Given a fee, when it is saved, then it is kept (from then on the operator signs off).'; do
   acline "$a"
   check "DS-1014 AC3 lint: a person step in the criterion's own action still blocks ($a)" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+done
+# GitHub #1835: a Given clause sets up the fixture, so a person step named only there is not the
+# criterion's action. The first fixture is #1540's AC1 as first written, from its edit history.
+for a in 'Given a ticket with a live park file whose question names a person step (a script sign-off) and an open PR whose CI is red on that person-gated check plus other checks, when `needs-you list` runs for its repo, then the ticket is listed as an item needing the person' \
+  'Given a park whose question asks the operator to sign off the script, when desk-q renders, then it shows under Needs you.' \
+  'Given the then-current operator sign-off state, when desk-q renders, then it lists the ticket.'; do
+  acline "$a"
+  check "GH-1835 AC1 lint: a person step only in the Given clause is not a person step ($a)" '[ $rc -eq 0 ]'
+done
+# A markdown item's When/Then lines are joined onto its Given line when it is converted; a wiki
+# body (a .txt, sent unchanged, as a fetched issue reads) keeps them as lines of their own.
+clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given a park whose question asks the operator to sign off the script"; print "   When desk-q renders"; print "   Then it shows under Needs you." }' > "$LD/acgiven.md"
+lint "$LD/acgiven.md" customfield_10208=M
+check "GH-1835 AC1 lint: a markdown Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ]'
+# wikiac <line>...: the clean draft as a wiki body with these criterion lines under its AC1, linted.
+wikiac(){ printf '%s\n' "$@" > "$LD/acw.lines"; "$J" md2wiki "$LD/clean.md" | awk -v f="$LD/acw.lines" '{ print } /^# AC1/ { while ((getline l < f) > 0) print l }' > "$LD/acgiven.txt"; lint "$LD/acgiven.txt" customfield_10208=M; }
+wikiac '# AC2: Given a park whose question asks the operator to sign off the script' 'When desk-q renders' 'Then it shows under Needs you.'
+check "GH-1835 AC1 lint: a wiki Given line with its When/Then on the lines under it is not a person step" '[ $rc -eq 0 ] && grep -qx "When desk-q renders" "$LD/acgiven.txt"'
+wikiac '# AC2: Given a park whose question names a script sign-off' 'And the operator has not signed it off by hand' 'When desk-q renders' 'Then it shows under Needs you.'
+check "GH-1835 AC1 lint: an And line continuing a wiki Given is not a person step" '[ $rc -eq 0 ] && grep -qx "And the operator has not signed it off by hand" "$LD/acgiven.txt"'
+humanstep='[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+wikiac '# AC2: Given a park' 'When desk-q renders' 'Then it shows under Needs you' 'And the operator signs it off by hand.'
+check "GH-1835 AC2 lint: an And line after a wiki Then still blocks" "$humanstep"
+wikiac '# AC2: Given a draft when Avi signs off the script' 'Then the ticket is filed.'
+check "GH-1835 AC2 lint: a person step after a bare when on a wiki Given line still blocks" "$humanstep"
+wikiac '# AC2: Given a ticket, the worker drafts the script' 'And the operator signs it off by hand' 'Then it is filed.'
+check "GH-1835 AC2 lint: an And line after a wiki Given that ended at a stop still blocks" "$humanstep"
+wikiac '# AC2: Given a park whose question asks the operator to sign off the script.' 'When desk-q renders' 'Then it shows under Needs you.'
+check "GH-1835 AC1 lint: a wiki Given line ending in a stop with its When/Then under it is not a person step" '[ $rc -eq 0 ]'
+clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given the v37 call script"; print "   When it is drafted"; print "   Then the operator signs it off." }' > "$LD/acgiven.md"
+lint "$LD/acgiven.md" customfield_10208=M
+check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" "$humanstep"
+for a in 'Given the v37 call script, when it is drafted, then Avi signs off the script.' 'Avi signs off the script before it ships.' \
+  'Given a script awaiting sign-off, when it is drafted, then the operator approves it by hand.' \
+  'Given the drafted v37 script, the operator signs it off before release.' \
+  'Given a new fee, the operator enters it by hand.' \
+  'Given a draft when Avi signs off the script, then it is filed.' \
+  'Given a draft, the operator signs it off by hand, then it is filed.' \
+  'Given Avi signs off the script.'; do
+  acline "$a"
+  check "GH-1835 AC2 lint: a person step in the When/Then or an imperative still blocks ($a)" "$humanstep"
 done
 # Advisory findings do not fail the lint.
 clean | grep -v -e '^## Out of scope' -e '^\* None' -e '^## Verification' -e '^\* Unit' > "$LD/adv0.md"

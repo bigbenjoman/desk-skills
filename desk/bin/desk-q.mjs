@@ -27,24 +27,35 @@
 //   desk-q audit [<repo>]                renders every view, as JSON and as text at 175 columns, and
 //                                        checks what they show against the queue, passes.jsonl and the
 //                                        session registry (desk-q-audit.mjs): one line per break, exit 1
-//                                        on any; each pass runs it for its repo
+//                                        on any; each pass runs it for its repo, with --own-batch,
+//                                        which holds only that batch's header against its pass's line
+//   desk-q whats-new [--plain]           What's new as plain text: the behaviour settings shipped since the
+//                                        view was last opened, each with what it does and whether it is on
+//                                        here; it records nothing (whats-new.mjs)
+//   desk-q whats-new on <setting>        turns one on in this computer's machine profile, keeping the
+//                                        previous copy, reads it back and marks it seen
+//   desk-q gate-report [--baseline <from>..<to>] --current <from>..<to> [--cycle <s>] [--json]
+//                                        the Gate 0 to 1 report: test lock wait by caller class and
+//                                        repo, false NOT PROGRESSING flags, and the gate line (gate-report.mjs)
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
-// the same views open full-screen, with arrow keys, Enter and Esc, ←→, Tab or 1–6 for a place's Queue,
-// Timeline, By day and Epics, Costs on home and on a repo, and Usage, every Claude and Codex login on this
-// computer, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
+// the same views open full-screen, with arrow keys, Enter and Esc, ←→, Tab or 1–7 for a place's Queue,
+// Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
+// computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
 // the Levers page); piped output gets the plain text.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
 // of the repo named. Usage changes a login's rule or removes it with desk-env's logins set and remove,
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
-// is made then, with the label it is listed under. The supervisor command runs that repo's supervisor.mjs install, uninstall or
+// is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
+// machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
 // status, and changes no config row or approval. The one other write is a repo's <state>/eta.jsonl,
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it.
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
 import { describeCrash } from './batch-state.mjs';
+import { behaviourOf } from './behaviours.mjs';
 import {
   newBuild,
   oneBuild,
@@ -140,6 +151,8 @@ import {
   usageLines,
   usageOf,
   usageParts,
+  whatsNewCommand,
+  whatsNewParts,
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
@@ -159,6 +172,16 @@ import {
   PROBE_EVERY_MS,
   probe,
 } from './usage-probe.mjs';
+import {
+  alreadyOn,
+  detailText,
+  markOpened,
+  newRows,
+  optInArgs,
+  optInResult,
+  readSeen,
+  withValues,
+} from './whats-new.mjs';
 import {
   execFileSync,
   spawn,
@@ -196,13 +219,14 @@ export const LEAVE_SCREEN = `${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const PARTIAL_MS = 30;
 const REVERSE = '7';
-const VIEW_KEYS = '←→ or 1–6 view';
+const VIEW_KEYS = '←→ or 1–7 view';
 export const REORDER_HERE = 'Reorder on the Queue view (press 1). The dates follow.';
 // An epic's Queue hides the tickets a move steps past, so the order is set on the repo's.
 export const REORDER_IN_REPO = "Reorder on the repo's Queue (esc, then 1). The dates follow.";
 export const NO_EPICS_HERE = "An epic has no Epics view: you're already in one.";
 export const NO_COSTS_HERE = "An epic has no Costs view: its repo's is esc, then 5.";
 export const NO_USAGE_HERE = 'An epic has no Usage view: every login is on esc, then 6.';
+export const NO_WHATS_NEW_HERE = "An epic has no What's new view: it is on esc, then 7.";
 export const onlyCosts = (name) => `${name} isn't set up in desk here, so it has only Costs.`;
 
 function jiraUrlFor(slug, key) {
@@ -300,7 +324,7 @@ function step(rows, i, d) {
 // A keys line, each key bold: "↑↓ select · enter open · q quit". One wider than the terminal goes on
 // two, "move" (select, open, view, back, scroll) then "act" (the rest), each breaking between keys
 // rather than losing the last ones.
-const KEY = /^(←→ or 1–6|\+ −|\S+) (.+)$/;
+const KEY = /^(←→ or 1–7|\+ −|\S+) (.+)$/;
 const MOVES_ON = new RegExp(`^(select|choose|open(?! the bill|${Object.values(SUPPLIER_BILL).map((t) => ` ${t}`).join('|')})|view|back|scroll)\\b`);
 function keyLines(s, w) {
   const items = s.split(' · ').map((k) => { const m = KEY.exec(k); return m ? [m[1], m[2]] : [k, '']; });
@@ -367,7 +391,7 @@ export function interactive({
   };
   let repos = reload();
   if (scope != null) scope = repos[0].slug;
-  const inScope = () => view?.slug != null && !['costs', 'usage'].includes(tab) && repos.some((x) => x.id === view.slug);
+  const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
   function widen(always = false) {
     if (scope == null || (!always && inScope())) return;
     scope = null;
@@ -397,18 +421,22 @@ export function interactive({
   let drop = null;
   // While the Levers page rebuilds before it opens.
   let leversBusy = false;
+  // What's new's rows, fixed the first time it is shown: `since`, the day it was opened before, and the
+  // names listed then. Opening it records today, so the next session lists only what ships after.
+  let news = null;
   const stack = [];
   const width = () => Math.max(20, output.columns || 80);
   const height = () => Math.max(5, output.rows || 24);
   // A place's `slug` is its batch row's id: the repo's slug for its standing batch.
   const repoOf = (slug) => repos.find((r) => r.id === slug);
   const hasTabs = () => ['overview', 'repo', 'epic', 'cost', 'supplier'].includes(view.kind);
-  const tabOk = (id) => (view.kind === 'cost' || (view.kind === 'supplier' && !view.slug) ? id === 'costs' : view.kind !== 'epic' || !['epics', 'costs', 'usage'].includes(id));
+  const tabOk = (id) => (view.kind === 'cost' || (view.kind === 'supplier' && !view.slug) ? id === 'costs' : view.kind !== 'epic' || !['epics', 'costs', 'usage', 'whatsnew'].includes(id));
   // The supplier screen: Costs on a repo's place or a name's own.
   const bySupplier = () => tab === 'costs' && ['repo', 'cost'].includes(view.kind);
   const costName = () => (view.kind === 'cost' ? view.name : costNameOf(readCosts(costsPath()), repoOf(view.slug)?.slug));
-  // A view the new place lacks gives way to its nearest: Costs and Usage to the Queue, Epics to the Timeline.
-  const keepTab = () => { if (!tabOk(tab)) tab = tab === 'costs' || tab === 'usage' ? 'queue' : 'timeline'; };
+  // A view the new place lacks gives way to its nearest: Costs, Usage and What's new to the Queue, Epics
+  // to the Timeline.
+  const keepTab = () => { if (!tabOk(tab)) tab = ['costs', 'usage', 'whatsnew'].includes(tab) ? 'queue' : 'timeline'; };
   const epicFacts = () => { const r = repoOf(view.slug); return r?.q ? forecastOf(r, { now: clock(), checkin }) : null; };
   // The parked note is shown while any ticket in view waits on the user, or c is on: a check after merge
   // has no date for c to set, so it never shows the note.
@@ -455,6 +483,15 @@ export function interactive({
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? 'd make default · ' : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+    }
+    if (tab === 'whatsnew' && hasTabs()) {
+      if (!news) {
+        const s = readSeen();
+        news = { since: s.opened, names: newRows(s).map((r) => r.name) };
+        try { markOpened(); } catch (e) { msg = `Could not record that What's new was opened: ${describeCrash(e)}`; }
+      }
+      const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since });
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o opt in · enter details · ' : ''}${cmdKeys}` };
     }
     // The Claude usage line is pinned above the keys, not in the header: every repo shown on home,
     // one repo's own, or none for a repo with no batch.
@@ -628,7 +665,7 @@ export function interactive({
   // A view this place lacks leaves the view as it is and says why. A supplier's screen is Costs: another
   // view is its name's place's.
   function setTab(id) {
-    if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : NO_EPICS_HERE; return; }
+    if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : id === 'whatsnew' ? NO_WHATS_NEW_HERE : NO_EPICS_HERE; return; }
     if (view.kind === 'supplier') { if (id !== 'costs') { back(); setTab(id); } return; }
     tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; drop = null;
   }
@@ -882,6 +919,24 @@ export function interactive({
     if (k === 'x') removeKey(x);
   }
 
+  // ---- What's new's keys ----
+  const newsTab = () => hasTabs() && tab === 'whatsnew';
+  // o: the selected setting turned on in the machine profile by desk-env machine set, which keeps the
+  // previous copy, then read back from the file and marked seen (whats-new.mjs optInResult).
+  function optInKey(x) {
+    const r = x?.setting;
+    if (!r) return;
+    if (saving) { msg = 'Still saving the last change.'; return; }
+    try { const on = alreadyOn(r.name); if (on) { msg = on; return; } } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; return; }
+    saveStarted();
+    msg = 'Saving…';
+    deskEnvRun(optInArgs(r.name), (res) => {
+      try { msg = optInResult(r.name, res).said; } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; }
+      saveEnded();
+      if (!done) draw();
+    });
+  }
+
   // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers
   // line opens the Levers page as v does, on a row selects and opens it. The wheel moves the selection as the arrows do.
   function onMouse(b, x, y) {
@@ -1057,6 +1112,8 @@ export function interactive({
     } else if (usageTab() && ['d', 'x', 'u', 'y'].includes(str)) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
+    else if (newsTab() && str === 'o') optInKey(rows[sel]);
+    else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
@@ -1166,6 +1223,17 @@ if (isMain && process.argv[2] === 'rollback') {
     (r.code === 2 ? console.error : console.log)(r.text);
     process.exit(r.code);
   }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
+} else if (isMain && process.argv[2] === 'gate-report') {
+  // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
+  import('./gate-report.mjs').then((g) => { process.exitCode = g.cli(process.argv.slice(3)); })
+    .catch((e) => { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; });
+} else if (isMain && process.argv[2] === 'whats-new') {
+  // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
+  try {
+    const r = whatsNewCommand(process.argv.slice(3));
+    (r.code ? console.error : console.log)(r.text);
+    process.exitCode = r.code;
+  } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
 } else if (isMain && process.argv[2] === 'audit') {
   try {
     const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));

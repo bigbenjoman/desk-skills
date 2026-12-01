@@ -4,7 +4,7 @@
 import { scratch } from './scratch.mjs';
 import * as MS from '../desk/bin/merge-stages.mjs';
 import { outagesAfter } from '../desk/bin/gate-reviewer.mjs';
-import { renderPage } from '../desk/bin/levers-page.mjs';
+import { renderPages } from '../desk/bin/levers-page.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -117,16 +117,13 @@ t('#1378 the record keeps the latest line per PR', j(MS.readStages(S).map((x) =>
   t('#1378 an hour on, the unread PR is read again', j(reads), j([11]));
 }
 
-// The levers report shows the stages per repo, and nothing where none are recorded.
+// DS-1069 AC9: the Levers pages leave merge time by stage to desk-q, even with stages recorded.
 const view = (repos) => ({ v: 1, generated_at: H(13, 0), tz: 'UTC', repos: [], baseline: null, line: { state: 'today' },
-  panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, overhead: {}, data_quality: {}, trends: { metrics: {} }, merge_stages: { repos } } });
-let page = '';
-try { page = renderPage(view([{ name: 'desk-skills', ...sum }])); } catch (err) { page = `threw: ${err.message}`; }
-t('#1378 the levers report has a merge-time-by-stage table per repo, with the outage note',
-  j([/Merge time by stage/.test(page), /desk-skills · 4 merged PRs/.test(page), /<th scope="row" class="td">desk review<\/th><td class="td n">1.6h<\/td><td class="td n">1.8h<\/td>/.test(page), /1 external review wait inside a gate reviewer outage/.test(page)]), j([true, true, true, true]));
-let bare = '';
-try { bare = renderPage(view([])); } catch (err) { bare = `threw: ${err.message}`; }
-t('#1378 with no stages recorded the report has no such section', /Merge time by stage/.test(bare) || /^threw/.test(bare), false);
+  panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, change_log: { entries: [] }, overhead: {}, data_quality: {}, trends: { metrics: {} }, merge_stages: { repos } } });
+let pages = {};
+try { pages = renderPages(view([{ name: 'desk-skills', ...sum }])); } catch (err) { pages = { threw: err.message }; }
+t('DS-1069 AC9 with stages recorded, the Levers pages render and none has merge time by stage',
+  j([Object.keys(pages).includes('index.html'), Object.values(pages).some((h) => /Merge time by stage|desk-skills · 4 merged PRs/.test(h))]), j([true, false]));
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

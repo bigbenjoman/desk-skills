@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import * as ST from '../desk/bin/stuck-time.mjs';
 import { append as ledgerAppend, fold } from '../desk/bin/ticket-ledger.mjs';
-import { renderPage } from '../desk/bin/levers-page.mjs';
+import { renderPages } from '../desk/bin/levers-page.mjs';
 import { REGISTRY, GUARDRAILS, reasonWording } from '../desk/bin/lever-registry.mjs';
 
 let fails = 0;
@@ -246,8 +246,9 @@ t('the spawn holds the pass counts name their cause', j([
   const S = scratch('stuck-time-links-');
   const cwd = scratch('stuck-time-cwd-');
   const env = { ...process.env, DESK_AUTOPILOT_STATE: S, DESK_GH_REPO: 'acme/app', HOME: cwd };
-  for (const k of Object.keys(env)) if (/^DESK_BATCH$/.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^DESK_(BATCH|STUCK_NOW)$/.test(k)) delete env[k];
   const cli = (...a) => spawnSync('node', [BIN, ...a], { encoding: 'utf8', env, cwd });
+  const cliAt = (now) => spawnSync('node', [BIN], { encoding: 'utf8', env: { ...env, DESK_STUCK_NOW: now }, cwd });
   writeFileSync(join(S, 'stuck-intervals.jsonl'), [
     { key: 'A', batch: null, cause: 'usage', start: D(23, 0), end: D(23, 10) },
     { key: 'B', batch: null, cause: 'usage', start: D(23, 0), end: D(23, 5) },
@@ -264,21 +265,23 @@ t('the spawn holds the pass counts name their cause', j([
   t('the line names the week, its hours and tickets, and the top three causes with their tracking issues', ST.stuckLine(s),
     'time parked by cause, week 2026-W48: 20h over 5 tickets; top: usage limit 15h (2 tickets, #1377) · parked: question 3.0h (1 ticket, #88) · waiting on shared files 1.0h (1 ticket)');
   t('with nothing stuck that week there is no line', ST.stuckLine(ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 2 })), null);
-  t('the CLI prints this week\'s line and last week\'s', cli().stdout.split('\n')[1], 'time parked by cause, week 2026-W47: none recorded');
+  const none = (week) => `time parked by cause, week ${week}: none recorded`;
+  const weekLines = (now) => cliAt(now).stdout.split('\n').filter(Boolean);
+  t('the CLI prints this week\'s line and last week\'s, at the time it is given, across a year\'s end too', j([
+    weekLines(D(25, 12)), weekLines('2026-12-02T12:00:00.000Z'), weekLines('2026-12-30T12:00:00.000Z'), weekLines('2027-01-05T12:00:00.000Z'),
+  ]), j([[ST.stuckLine(s), none('2026-W47')], [none('2026-W49'), ST.stuckLine(s)], [none('2026-W53'), none('2026-W52')], [none('2027-W01'), none('2026-W53')]]));
+  t('a time that is no date is refused', cliAt('soon').status, 2);
   const un = cli('unlink', 'usage');
   t('unlink drops a cause\'s link', j([un.status, 'usage' in links(S), cli('unlink', 'usage').status]), j([0, false, 1]));
   cli('link', 'usage', '#1377');
 
   const view = (repos) => ({ v: 1, generated_at: D(25, 12), tz: 'UTC', repos: [], baseline: null, line: { state: 'today' },
-    panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, overhead: {}, data_quality: {}, trends: { metrics: {} }, stuck_time: { repos } } });
-  let page = '';
-  try { page = renderPage(view([{ name: 'app', weeks: [ST.weekSummary(S, { now: Date.parse(D(25, 12)) }), ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 1 })] }])); } catch (err) { page = `threw: ${err.message}`; }
-  t('the levers report has a time-parked-by-cause table per repo and week, each cause linked to its tracking issue',
-    j([/Time parked by cause/.test(page), /app · week 2026-W48 · 20h over 5 tickets/.test(page), /<th scope="row" class="td">usage<\/th><td class="td n">15h<\/td><td class="td n">2<\/td><td class="td"><a href="https:\/\/github.com\/acme\/app\/issues\/1377">#1377<\/a><\/td>/.test(page), /<th scope="row" class="td">lock<\/th><td class="td n">0.5h<\/td><td class="td n">1<\/td><td class="td">—<\/td>/.test(page), /week 2026-W47/.test(page)]),
-    j([true, true, true, true, false]));
-  let bare = '';
-  try { bare = renderPage(view([])); } catch (err) { bare = `threw: ${err.message}`; }
-  t('with nothing stuck the report has no such section', /Time parked by cause/.test(bare) || /^threw/.test(bare), false);
+    panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, change_log: { entries: [] }, overhead: {}, data_quality: {}, trends: { metrics: {} }, stuck_time: { repos } } });
+  // DS-1069 AC9: the Levers pages leave time parked by cause to desk-q, which keeps the line above.
+  let pages = {};
+  try { pages = renderPages(view([{ name: 'app', weeks: [ST.weekSummary(S, { now: Date.parse(D(25, 12)) }), ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 1 })] }])); } catch (err) { pages = { threw: err.message }; }
+  t('DS-1069 AC9 with time parked recorded, the Levers pages render and none has the time-parked table',
+    j([Object.keys(pages).includes('index.html'), Object.values(pages).some((h) => /Time parked by cause|app · week 2026-W48/.test(h))]), j([true, false]));
 }
 
 // ---- stalls apart from deliberate holds: each its own group and total, the repo's total their sum ------------------
@@ -304,18 +307,8 @@ t('the spawn holds the pass counts name their cause', j([
     j([side(s.groups.stalled), side(s.groups.held)]), j([[4.5, 3, ['park: question', 'usage', 'lock']], [14, 2, ['park: hold', 'park: hold (dependency wait)']]]));
   t('the repo\'s hours are the two groups\' summed', j([s.hours, s.tickets]), j([18.5, 4]));
   t('a cause like a hold that is not one stays a stall', j([ST.isHold('park: hold'), ST.isHold('park: hold (dependency wait)'), ST.isHold('park: holding'), ST.isHold('usage')]), j([true, true, false, false]));
-
-  const view = (repos) => ({ v: 1, generated_at: D(25, 12), tz: 'UTC', repos: [], baseline: null, line: { state: 'today' },
-    panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, overhead: {}, data_quality: {}, trends: { metrics: {} }, stuck_time: { repos } } });
-  let page = '';
-  try { page = renderPage(view([['both', both], ['only-hold', onlyHold], ['no-hold', noHold]].map(([name, S]) => ({ name, weeks: [ST.weekSummary(S, { now })] })))); } catch (err) { page = `threw: ${err.message}`; }
-  const repo = (name) => { const at = page.indexOf(`${name} · week`); const next = page.indexOf('<tr class="grp"', at); return page.slice(at, next < 0 ? page.indexOf('</tbody>', at) : next); };
-  const order = (h) => [...h.matchAll(/class="td sgrp">([^<]+)<|<th scope="row" class="td">([^<]+)<|class="td muted small">([^<]+)</g)].map((m) => m[1] ?? m[2] ?? m[3]);
-  t('a repo with holds and stalls: its total, then Stalled with its total and causes, then Waiting on purpose with its own',
-    j([/both · week 2026-W48 · 19h over 4 tickets/.test(page), order(repo('both'))]),
-    j([true, ['Stalled · 4.5h over 3 tickets', 'park: question', 'usage', 'lock', 'Waiting on purpose · 14h over 2 tickets', 'park: hold', 'park: hold (dependency wait)']]));
-  t('a repo with only holds says it had no stalls', j(order(repo('only-hold'))), j(['Stalled · 0.0h over 0 tickets', 'No stalls this week', 'Waiting on purpose · 2.0h over 1 ticket', 'park: hold']));
-  t('a repo with no holds has no Waiting on purpose group', j(order(repo('no-hold'))), j(['Stalled · 1.0h over 1 ticket', 'usage']));
+  t('a repo with only holds has no stalls', j(side(ST.weekSummary(onlyHold, { now }).groups.stalled)), j([0, 0, []]));
+  t('a repo with no holds has nothing waiting on purpose', j(side(ST.weekSummary(noHold, { now }).groups.held)), j([0, 0, []]));
 }
 
 // ---- the guardrail: parked hours per ticket is one, on every lever ------------------------------------------------

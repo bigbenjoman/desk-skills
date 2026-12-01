@@ -214,6 +214,36 @@ export function deskReviewEnabled(settingsText) {
   try { return JSON.parse(String(settingsText ?? ''))?.enabledPlugins?.[CLOUD_REVIEW_PLUGIN] === true; } catch { return false; }
 }
 
+// Where a cloud environment's setup script builds the desk marketplace (cloud-env.mjs reviewBlock), and
+// so the `directory` source a repo's `.claude/settings.json` names for it: a fixed path in the cloud
+// container, never one on this computer, which a cloud session cannot reach.
+export const CLOUD_MARKETPLACE_DIR = '/opt/desk-skills-marketplace';
+export const CLOUD_MARKETPLACE = CLOUD_REVIEW_PLUGIN.split('@')[1];
+// Why a cloud PR has no desk-review verdict when its repo turns the plugin off: said once per repo.
+export const selfReviewOff = (repo) => `cloud self-review is off: ${repo}'s .claude/settings.json doesn't enable ${CLOUD_REVIEW_PLUGIN}`;
+// The repo's `.claude/settings.json` text with the desk marketplace (CLOUD_MARKETPLACE_DIR) and
+// CLOUD_REVIEW_PLUGIN on, everything else in it kept. A file that is missing or not a JSON object
+// starts from {}.
+export function deskReviewSettings(settingsText) {
+  let s = {};
+  try { const p = JSON.parse(String(settingsText ?? '')); if (p && typeof p === 'object' && !Array.isArray(p)) s = p; } catch { /* starts empty */ }
+  return `${JSON.stringify({
+    ...s,
+    extraKnownMarketplaces: { ...(s.extraKnownMarketplaces ?? {}), [CLOUD_MARKETPLACE]: { source: { source: 'directory', path: CLOUD_MARKETPLACE_DIR } } },
+    enabledPlugins: { ...(s.enabledPlugins ?? {}), [CLOUD_REVIEW_PLUGIN]: true },
+  }, null, 2)}\n`;
+}
+// The reason a cloud PR's done line adds (selfReviewOff), where `line` (undraft.mjs doneVerdictLine)
+// says its head has no verdict and its repo does not enable the plugin, and `said` (the repos named so
+// far this pass, a Set it adds to) does not hold the repo yet; else ''. `enabled` is a boolean or a
+// function giving one, called only once the line has no verdict, so the settings are read only then.
+export function noVerdictReason({ line, enabled, repo, said }) {
+  if (!/has no review verdict/.test(String(line ?? '')) || said.has(repo)) return '';
+  if (typeof enabled === 'function' ? enabled() : enabled) return '';
+  said.add(repo);
+  return ` (${selfReviewOff(repo)}, so this PR needs a local review try)`;
+}
+
 // The step that has the session review its own PR with desk-review, given `review` ({ config, post }:
 // the review rows it is to read, as DESK_CONFIG_FILE takes them, and whether this repo's config §3
 // `pr-self-review-comment` is `yes`), or [] with none. DESK_CONFIG_FILE carries no §3 permission
@@ -250,6 +280,9 @@ export const CLOUD_ENV_VAR = 'DESK_CLOUD_ENV';
 const cmdText = (item) => { const { dir, cmd } = parseCommandItem(item); return `\`${cmd}\`${dir === '.' ? '' : ` in \`${dir}\``}`; };
 const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
+// A session restored from a checkpoint starts with the Docker daemon stopped.
+export const DOCKER_START = 'Before starting any local service, run `docker info`: if it fails, the Docker daemon is not running, so start it with `service docker start` (or `dockerd` in the background where there is no service), wait until `docker info` answers, and say in one line that you started it.';
+
 // How the session starts what the ticket needs in its cloud environment, and takes its screenshots.
 // `needs` is cloudNeeds' result; `setup` holds the §4 rows they come from, each a list of items:
 // { services, migrate, seed, dev, dbVars } (services as §4 Local services writes them, `<service> :<port>`).
@@ -263,7 +296,10 @@ function servicesSection({ branch, base, needs, setup, shots }) {
       `${s.dbVars?.length ? `, point ${andList(s.dbVars.map((v) => `\`${v}\``))} at it` : ''}${then.length ? `, then run ${then.join(' and then ')}` : ''}.`);
   }
   const names = (needs?.services ?? []).map((n) => (s.services ?? []).find((i) => parseServicePort(i).value?.service === n) ?? n);
-  if (names.length) lines.push(`- It needs the local service${names.length === 1 ? '' : 's'} ${andList(names.map((n) => `\`${n}\``))}: start ${names.length === 1 ? 'it' : 'them'} with \`docker compose up -d ${needs.services.join(' ')}\`.`);
+  if (names.length) {
+    lines.push(`- ${DOCKER_START}`,
+      `- It needs the local service${names.length === 1 ? '' : 's'} ${andList(names.map((n) => `\`${n}\``))}: start ${names.length === 1 ? 'it' : 'them'} with \`docker compose up -d ${needs.services.join(' ')}\`.`);
+  }
   if (needs?.browser) {
     const dev = (s.dev ?? []).map(cmdText);
     lines.push(`- It changes what a user sees, so its PR shows before and after screenshots. Start the dev server${dev.length ? ` (${dev.join(', ')})` : ''} ` +

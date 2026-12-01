@@ -190,9 +190,34 @@ check "issue-1780 AC2 the pass names the trust dialog and the command from the c
 check "issue-1780 AC2 the ticket is placed on this computer instead" '[ "$(field CW-0 start_place.where)" = "\"local\"" ]'
 check "issue-1642 AC2 the check writes nothing to the login .claude.json" '[ "$(cat "$HOME/.claude.json")" = "{\"projects\":{\"/elsewhere\":{\"hasTrustDialogAccepted\":true}}}" ]'
 q set CW-0 state=done session_id=null
-node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
-cloud_ticket CW-1
+# A pin made for the trust gap says so (pinned=login-trust:<login>) and is cleared once the
+# login trusts the checkout, on a ticket that has not started; a pin with no reason, another reason, or
+# on a started ticket is left. Its own queue, so the cloud start it lets go ahead holds no slot below.
+export DESK_QUEUE="$T/queue-tp.json"
+q init tp; q set-batch concurrency=0
+cloud_ticket TP-1; node "$B/queue.mjs" local TP-1 --reason login-trust:default >/dev/null
+cloud_ticket TP-2; node "$B/queue.mjs" local TP-2 >/dev/null
+cloud_ticket TP-3; node "$B/queue.mjs" local TP-3 --reason render >/dev/null
+cloud_ticket TP-4; node "$B/queue.mjs" local TP-4 --reason login-trust:default >/dev/null
+q park TP-4 "which colour?"; q set TP-4 session_id=sess-tp4 'start_place={"where":"local","why":"untrusted"}'
+check "issue-1840 AC1 a trust-gap pin records its reason on the ticket" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && [ "$(field TP-2 pinned)" = null ]'
 out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1840 while the login has not trusted the checkout, the trust-gap pin stays" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && ! echo "$out" | grep -q "cloud trust:"'
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1840 AC2 once the login trusts the checkout, the trust-gap pin on an unstarted ticket is cleared, so placement at start may send it to the cloud" '[ "$(field TP-1 location)" != "\"local\"" ] && [ "$(field TP-1 pinned)" = null ]'
+check "issue-1840 AC2 the pass says so in one line" '[ "$(echo "$out" | grep -c "cloud trust: claude default now trusts this checkout, so cleared the local pin it made on TP-1;")" -eq 1 ]'
+check "issue-1840 AC3 a pin with no reason, or another reason, is left" '[ "$(field TP-2 location)" = "\"local\"" ] && [ "$(field TP-3 location)" = "\"local\"" ] && [ "$(field TP-3 pinned)" = "\"render\"" ]'
+check "issue-1840 AC4 a started ticket keeps its location and its pin" '[ "$(field TP-4 location)" = "\"local\"" ] && [ "$(field TP-4 pinned)" = "\"login-trust:default\"" ] && [ "$(field TP-4 state)" = "\"parked\"" ]'
+node "$B/queue.mjs" set TP-2 location=auto >/dev/null; node "$B/queue.mjs" local TP-3 >/dev/null
+check "issue-1840 a location written without a reason drops the old one" '[ "$(field TP-3 pinned)" = null ] && [ "$(field TP-3 location)" = "\"local\"" ]'
+export DESK_QUEUE="$T/queue-cl.json"
+cloud_ticket CW-1
+# The default branch is on origin and has no .claude/settings.json, so the start reads self-review as off.
+git -C "$CL_MAIN" update-ref refs/remotes/origin/main HEAD
+out=$(node "$B/pass.mjs" 2>&1)
+git -C "$CL_MAIN" update-ref -d refs/remotes/origin/main
+check "issue-1895 AC1 AC2 with no .claude/settings.json on the default branch, the pass prints no git error and the session is not asked to self-review" '[ -e "$T/cloud-prompt" ] && ! grep -qF "review it with desk-review" "$T/cloud-prompt" && ! echo "$out" | grep -qF "does not exist in" && ! echo "$out" | grep -q "^fatal:"'
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'
 check "the cloud session is named <repo>-ticket-<KEY>, and the name is kept with it" '[ "$(cat "$T/cloud-name")" = "--name|widgets-ticket-CW-1" ] && [ "$(field CW-1 cloud.name)" = "\"widgets-ticket-CW-1\"" ]'
 check "DS-124 AC2 its prompt carries the ticket's text and its branch" 'grep -q "AC1: it saves" "$T/cloud-prompt" && grep -q "feat/CW-1" "$T/cloud-prompt"'
@@ -225,6 +250,7 @@ node -e 'const s = Date.parse(JSON.parse(process.argv[1])); console.log(JSON.str
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-124 AC2 its PR is its result, on the PR's own branch" '[ "$(field CW-1 state)" = "\"done\"" ] && [ "$(field CW-1 result.pr)" = 31 ] && [ "$(field CW-1 branch)" = "\"claude/cw-1-abc\"" ]'
 check "DS-124 AC2 the pass gives its session URL and its wall time to the PR" 'echo "$out" | grep -q "CW-1: review read from the PR: .*; PR #31 from cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj.from=cli&m=0 in 40m 00s"'
+check "issue-1857 AC3 a first cloud PR whose verdict is unread gets no self-review reason (a verdict unread is not one missing)" 'echo "$out" | grep -F "CW-1: review read from the PR: unread" | grep -qF "; PR #31 from cloud session" && ! echo "$out" | grep -qF "cloud self-review is off"'
 check "its tracker steps are the pass's to make, and with no tracker there are none" 'echo "$out" | grep -F "CW-1: review read from the PR: " | grep -qF "; PR #31 from cloud session" &&echo "$out" | grep -qF "its tracker steps are made by the pass" && [ "$(field CW-1 tracker_steps)" = "\"none\"" ]'
 all_done; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-124 AC2 issue-1553 AC1 the batch report shows its cost as cost unknown (cloud), never \$0" 'echo "$out" | grep -E "^  CW-1 " | grep -qF "cost unknown (cloud)" && ! echo "$out" | grep -E "^  CW-1 " | grep -q "\$0\.00" && echo "$out" | grep -q "cloud session: https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj"'
@@ -264,6 +290,7 @@ check "issue-1552 AC3 with the head unmoved the next pass waits on the session" 
 echo '{"number":40,"state":"OPEN","headRefOid":"bbbb2222","headRefName":"feat/CW-3","title":"feat: CW-3","url":"u","createdAt":"2026-11-20T10:00:00Z"}' > "$T/cloud-fixpr.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC3 once its push lands the pass reads the new head and the ticket is done on its PR again" '[ "$(field CW-3 state)" = "\"done\"" ] && [ "$(field CW-3 result.pr)" = 40 ] && field CW-3 result.summary | grep -qF "pushed its fix try 1 of 2" && [ "$(field CW-3 cloud.fix)" = null ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ]'
+check "issue-1857 AC3 the fix-push done line goes through the same reason, and an unread verdict gets none" 'echo "$out" | grep -F "CW-3: review read from the PR: unread" | grep -qF "; cloud session" && ! echo "$out" | grep -qF "cloud self-review is off"'
 check "issue-1552 AC4 the try is the one it was, of the same count" '[ "$(field CW-3 fix.try)" = 1 ] && [ "$(field CW-3 fix.of)" = 2 ]'
 # issue-1743 AC2: a send whose error does not say the session has ended (here the CLI's refusal; a
 # timeout is the same) may have reached a live session, so it is not recorded abandoned: the try stays
@@ -599,7 +626,18 @@ rm -f "$T/cloud-sent" "$T/cloud-send-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.mjs" 2>&1)
 check "issue-1553 a cloud session's retry follow-up is sent on the login it started on" '[ "$(field CW-12 cloud.retried_at)" != null ] && [ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ]'
 rm -f "$T/cloud-sent" "$T/cloud-send-login" "$T/state-cl/eta.jsonl"
-q set CW-12 state=done; rm -rf "$HOME/.claude-logins/b"
+q set CW-12 state=done
+# issue-1890 AC3: b, the default, is at its limit and c is the fallback, so the pass starts new work on c.
+# A cloud session starts on c too (issue-1894 AC1), so its spawn line names c and no line names b.
+mkdir -p "$HOME/.claude-logins/c" "$T/usage-fb"; cp "$HOME/.claude.json" "$HOME/.claude-logins/c/.claude.json"
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `unused` |\n| `claude` | `b` | `~/.claude-logins/b` | `default` |\n| `claude` | `c` | `~/.claude-logins/c` | `fallback` |\n' > "$T/subs-fb.md"
+node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+  five_hour: { utilization: 1, resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' > "$T/usage-fb/probe.b.log"
+cloud_ticket CW-40; rm -f "$T/cloud-login"
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "issue-1890 AC3 with new work on the fallback, a cloud session starts on the fallback login too" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/c" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
+check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qF "CW-40 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
+q set CW-40 state=done; q set-batch login_fallback=null; rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
 # The whole pass, so its loop goes on past a local ticket with no slot to the cloud one behind it.
 export DESK_QUEUE="$T/queue-cs.json"
@@ -920,8 +958,8 @@ pu_pass
 check "DS-1060 setup: the sibling batch X-1 has a local worker running" '[ "$(x1field X-9 state)" = "\"running\"" ]'
 check "issue-1587 AC3 DS-1060 AC1 with the person using the computer, two local workers start of three ready: the floor of 2, which the sibling batch's running one does not hold" \
   '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
-check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q" \
-  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
+check "issue-1587 AC3 AC4 the pass says the mode and why (the IDE counts, the desk worker does not), and records it for desk-q; DS-1064 AC3 with no cloud-able ticket, not cloud first" \
+  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2 — no input idle time on this computer, so memory and CPU decide: other processes hold 4 GB, 3 over the 1 GB baseline" && [ "$(bfield person_use.on)" = true ]'
 check "DS-1060 AC3 the line names only this batch's workers as holding the floor, not the sibling batch's" \
   'echo "$out" | grep -qF "this batch'"'"'s 0 local worker(s) hold it"'
 pu_audit "$DESK_AUTOPILOT_STATE"
@@ -980,8 +1018,20 @@ check "DS-1059 AC1 no input for 10 min, past person-idle-min 5, with the IDE ove
   '[ $(( $(spawns_of PI-1) + $(spawns_of PI-2) + $(spawns_of PI-3) )) -gt 1 ] && ! echo "$out" | grep -qiE "using this computer" && [ "$(bfield person_use.on)" != true ]'
 echo 30 > "$T/idle-pu.txt"; pu_pass
 check "DS-1059 AC2 input 30 s ago: the mode is on and its line names input as the reason" \
-  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2, cloud first — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
+  'echo "$out" | grep -qF "you'"'"'re using this computer: local cap 2 — keyboard or mouse input 30 s ago, within person-idle-min 5" && [ "$(bfield person_use.on)" = true ]'
 for k in PI-1 PI-2 PI-3; do q set "$k" state=done session_id=null; done
+# DS-1063: on for longer than person-use-max-h (2 unset), the mode stays on from its since but is
+# lifted: the local cap returns, and the record says so for needs-you.
+for k in PM-1 PM-2 PM-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+pm_since=$(node -e 'console.log(new Date(Date.now() - 3 * 3600000).toISOString())')
+q set-batch "person_use={\"on\":true,\"since\":\"$pm_since\",\"calm_since\":null,\"gb\":4,\"cpu\":0.1,\"floor\":2}"
+echo 30 > "$T/idle-pu.txt"; pu_pass
+check "DS-1063 AC1 on for 3 h, past person-use-max-h 2: all three start, over the floor of 2, and the pass says the cap is back" \
+  '[ $(( $(spawns_of PM-1) + $(spawns_of PM-2) + $(spawns_of PM-3) )) = 3 ] && echo "$out" | grep -qF "past person-use-max-h 2, so the local cap is back" && ! echo "$out" | grep -qF "local cap 2, cloud first"'
+check "DS-1063 AC1 the record stays on from the same since, lifted, with the reason and max" \
+  '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.since)" = "\"$pm_since\"" ] && [ "$(bfield person_use.lifted)" = true ] && [ "$(bfield person_use.max_h)" = 2 ]'
+for k in PM-1 PM-2 PM-3; do q set "$k" state=done session_id=null; done
+q set-batch person_use=null
 # DS-1061: the floor holds no near-done work. With it full (a floor of 0), a resume and a handoff
 # still start, and a new ticket still waits for it. A worker cap of 8 leaves the batch's 3 as the only
 # other limit, so the floor alone can hold the third start. Input 30 s ago keeps the mode on.
@@ -997,6 +1047,15 @@ check "DS-1061 AC1 with person-use on and its floor full, a pending handoff star
 check "DS-1061 AC2 and a pending resume starts its session" '[ "$(spawns_of PH-2)" = 1 ] && [ "$(field PH-2 state)" = "\"running\"" ]'
 check "DS-1061 AC4 while a new ticket still waits for the floor" '[ "$(spawns_of PH-1)" = 0 ] && [ "$(field PH-1 state)" = "\"triaged\"" ]'
 for k in PH-1 PH-2 PH-3; do q set "$k" state=done session_id=null; done
+# DS-1062: with person-use on and the baseline rows unset, the baseline is the formula, said once a batch.
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n| `person-use-floor` | `2` | test |\n' > "$T/machine-pu.md"
+q add PB-1; q set PB-1 state=triaged lane=A branch=fix/PB-1; q set-batch person_use=null
+pu_pass
+check "DS-1062 AC3 the pass says the baseline is a formula and names desk-env machine calibrate" \
+  'echo "$out" | grep -qF "person in use: person-baseline-gb and person-baseline-cpu are unset, so the baseline" && echo "$out" | grep -qF "not measured: desk-env machine calibrate measures it" && [ "$(bfield person_baseline_told)" != null ]'
+pu_pass
+check "DS-1062 AC3 and says it once: the next pass does not" '! echo "$out" | grep -qF "desk-env machine calibrate"'
+q set PB-1 state=done session_id=null
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"
@@ -1810,7 +1869,7 @@ q add MX-3; q set MX-3 state=triaged branch=fix/MX-3
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 ml=$(tail -n 1 "$T/state-mx/passes.jsonl" 2>/dev/null)
 check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, counts, spawns, duration and queue-write failures" \
-  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"usage\"]" >/dev/null'
+  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"priority\",\"usage\"]" >/dev/null'
 check "DS-758 AC2 a ticket held for memory counts under memory, not collision" \
   'echo "$ml" | jq -e ".held.memory == 1 and .held.collision == 1" >/dev/null'
 check "DS-758 the line names the held ticket, the running one holding it and the file" \
@@ -1833,6 +1892,26 @@ rm -f "$T/state-mx/passes.jsonl"; mkdir -p "$T/state-mx/passes.jsonl"
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1); code=$?
 check "DS-758 AC3 a metrics file that cannot be written: the pass completes and its report says so" \
   'echo "$out" | grep -q "metrics: this pass.s metrics line was not written to $T/state-mx/passes.jsonl" && echo "$out" | grep -q "^memory: vmmem=" && [ "$code" -ne 1 ] && [ "$(jq -r .pass.at "$DESK_QUEUE")" != null ]'
+
+# DS-1181: at strict priority, PR-3 (low) is held behind PR-2 (high), which cannot start as it collides
+# with the running PR-1. The hold waits on PR-2, not on the person.
+{ cat "$T/config-mx.md"; printf '| Queue order: priority | x | `strict` |\n'; } > "$T/config-pr.md"
+export DESK_CONFIG="$T/config-pr.md" DESK_QUEUE="$T/queue-pr.json" DESK_AUTOPILOT_STATE="$T/state-pr"; mkdir -p "$T/state-pr/logs" "$T/state-pr/triage"
+printf '{"files_in_scope":["src/a.ts"]}\n' > "$T/state-pr/triage/PR-1.json"
+printf '{"files_in_scope":["src/a.ts"],"priority":"high"}\n' > "$T/state-pr/triage/PR-2.json"
+printf '{"files_in_scope":["src/c.ts"],"priority":"low"}\n' > "$T/state-pr/triage/PR-3.json"
+q init pr; q set-batch concurrency=5 concurrency_by=user
+q add PR-1; q set PR-1 state=running branch=fix/PR-1 session_id=live-1
+q add PR-2; q set PR-2 state=triaged branch=fix/PR-2 collides_with=PR-1
+q add PR-3; q set PR-3 state=triaged branch=fix/PR-3
+out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
+ml=$(tail -n 1 "$T/state-pr/passes.jsonl" 2>/dev/null)
+check "DS-1181 AC1 the pass lists a priority hold under waiting with nothing for you to do, not WAITING ON YOU" \
+  'echo "$out" | grep -A5 "^waiting, nothing for you to do:" | grep -q "^  PR-3: waits for PR-2, a higher priority" && ! echo "$out" | grep -A5 "^WAITING ON YOU:" | grep -q "PR-3"'
+check "DS-1181 AC2 and prints no NOTIFY for it" '! echo "$out" | grep -q "NOTIFY"'
+check "DS-1181 AC4 passes.jsonl records it as priority in held_by and held, with the higher key" \
+  'echo "$ml" | jq -e ".held_by[\"PR-3\"] == \"priority\" and .held.priority == 1 and .priority == {\"PR-3\":\"PR-2\"}" >/dev/null'
+check "DS-1181 AC5 the pass stamps the held ticket waiting, from this pass's holds" '[ "$(field PR-3 group.g)" = "\"waiting\"" ]'
 
 # ---- a cloud ticket's tracker steps: made by the pass, since the session has no tracker access ------
 # The fake desk-jira logs each call: C-1 and C-2 are In Progress with a transition to In Review, C-3 is
@@ -2563,10 +2642,13 @@ mkdir -p "$T/state-s/images/P-7"; : > "$T/state-s/images/P-7/p-7.png"; : > "$T/u
 say "AUTOPILOT_IMAGES: $T/state-s/images/P-7/" "AUTOPILOT_DONE: pr=777 jira=Done" > "$T/state-s/logs/P-7.log"
 : > "$T/uploads"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-790 AC1 a page change spends no try and leaves the job in the queue" 'grep -q "^777 " "$T/uploads" && [ "$(field P-7 upload_crash)" = null ] && grep -qE "\"key\": ?\"P-7\"" "$T/desk/upload-queue.json"'
-check "DS-790 AC3 the PR stays in draft, waiting on the uploader, and is not put to the person" \
-  '! grep -q "^pr ready 777" "$T/gh-calls" && echo "$out" | grep -qF "P-7 images → #777 wait in the machine'"'"'s upload queue: desk'"'"'s screenshot uploader is broken: GitHub'"'"'s PR page changed" && ! echo "$out" | grep -q "P-7: DRAFT"'
+# #1982 AC2 reverses DS-790 AC3's hold: the PR leaves draft, saying its screenshots are queued with the
+# upload broken, while the job stays queued for an install with a fix. (config-s has no pr-edit, so the
+# body note is said as not written, and that holds no draft: no pass could write it.)
+check "#1982 AC2 the PR leaves draft past the broken uploader, its job still queued, and is not put to the person" \
+  'grep -q "^pr ready 777" "$T/gh-calls" && echo "$out" | grep -qF "P-7 images → #777 wait in the machine'"'"'s upload queue: desk'"'"'s screenshot uploader is broken: GitHub'"'"'s PR page changed" && echo "$out" | grep -qF "undraft: PR #777 (P-7) leaves draft with its screenshots queued: upload broken (" && echo "$out" | grep -qF "its body could not be given the names of the screenshots queued (config §3" && ! echo "$out" | grep -q "P-7: DRAFT"'
 : > "$T/uploads"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
-check "DS-790 AC3 the next pass under the same install tries no upload and still leaves it in draft" '! grep -q "^777 " "$T/uploads" && ! grep -q "^pr ready 777" "$T/gh-calls" && [ "$(field P-7 upload_crash)" = null ]'
+check "DS-790 AC3 the next pass under the same install tries no upload and spends no try" '! grep -q "^777 " "$T/uploads" && [ "$(field P-7 upload_crash)" = null ] && grep -qE "\"key\": ?\"P-7\"" "$T/desk/upload-queue.json"'
 # desk installed again with the fix: the install the pause recorded is no longer the one installed.
 rm -f "$T/upload-page-777"; : > "$T/upload-fills"
 node -e 'const f = process.argv[1]; const q = JSON.parse(require("fs").readFileSync(f, "utf8")); q.page.install = "/an/earlier/release/bin"; require("fs").writeFileSync(f, JSON.stringify(q))' "$T/desk/upload-queue.json"
@@ -2881,9 +2963,10 @@ if [ "\$3" = preflight ]; then
   if [ "\$1" = WM-2 ] && [ -n "\${AUTOPILOT_MODEL:-}" ]; then echo "[preflight] \$1"; echo "  MODEL  FAIL     (no check answered on --model \$AUTOPILOT_MODEL)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
   echo "[preflight] pass"; exit 0
 fi
-echo "\$1 model=\${AUTOPILOT_MODEL:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}\${AUTOPILOT_FINDER_FALLBACK:+ finder_fallback=\$AUTOPILOT_FINDER_FALLBACK}" >> "$T/wm-spawns"; echo "[spawn] ticket=\$1"
+echo "\$1 model=\${AUTOPILOT_MODEL:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}\${AUTOPILOT_FINDER_FALLBACK:+ finder_fallback=\$AUTOPILOT_FINDER_FALLBACK}" >> "$T/wm-spawns"
+echo "\$1 why=\${AUTOPILOT_MODEL_FALLBACK_WHY:-}" >> "$T/wm-whys"; echo "[spawn] ticket=\$1"
 EOF
-: > "$T/wm-spawns"; : > "$T/wm-preflights"
+: > "$T/wm-spawns"; : > "$T/wm-preflights"; : > "$T/wm-whys"
 # The repo's worker cap is 3 and X-1's running X-9 holds one: free it, so WM-1 to WM-3 all start, and
 # start WM-4 in a pass of its own once they are done.
 DESK_QUEUE="$X1Q" q set X-9 state=done session_id=null
@@ -2909,5 +2992,12 @@ check "DS-1036 AC5 a drawn finder model the CLI cannot start on: proved beside t
   'grep -qx "WM-4 model= drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model= drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model= fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
 check "DS-1036 a drawn finder model failing beside another check is no fallback: the preflight's failure stands and nothing starts" \
   '[ "$(grep -c "^WM-5 " "$T/wm-preflights")" = 1 ] && ! grep -q "^WM-5 " "$T/wm-spawns" && [ "$(field WM-5 state)" != "\"running\"" ] && [ "$(field WM-5 finder_fallback)" = null ]'
+# DS-1200: an endpoint value whose endpoint cannot be used (no providers file in this scratch HOME, so
+# no key file) is refused before any preflight on it, and the start runs on the row's model.
+for k in WM-4 WM-5; do q set "$k" state=done session_id=null; done
+q add WM-6; q set WM-6 state=triaged lane=A branch=feat/WM-6 "$(wm_pin opencode-go/kimi-k3.1-pro '"worker-model"')"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
+  'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

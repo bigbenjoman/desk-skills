@@ -112,11 +112,15 @@ case "\$1" in
 esac
 # Another Claude login's folder holding signed-out is signed out, whatever the default's mode.
 [ -n "\${CLAUDE_CONFIG_DIR:-}" ] && [ -f "\$CLAUDE_CONFIG_DIR/signed-out" ] && { echo "Not logged in" >&2; exit 1; }
+# Holding server-error, Claude answers its sign-in check with a 504.
+[ -n "\${CLAUDE_CONFIG_DIR:-}" ] && [ -f "\$CLAUDE_CONFIG_DIR/server-error" ] && { echo "API Error: 504 Gateway Timeout" >&2; exit 1; }
 case "\$(cat "$T/mode.$c" 2>/dev/null || echo ok)" in
   out) echo "You are not logged in to $c" >&2; exit 1 ;;
   # The last line gh auth status printed on 2026-11-22 with the token's API limit used up, as health.json kept it.
   limit) echo "- Error: HTTP 403: API rate limit exceeded for user ID 111733264. If you reach out to GitHub Support for help, please include the request ID FACA:317F01:1FC663D" >&2; exit 1 ;;
   net) printf '%s\n' "error connecting to api.example.com: dial tcp: lookup api.example.com: no such host" "- Active account: true" >&2; exit 1 ;;
+  # GitHub answering with a server error, which names a timeout but is the host's answer.
+  server) echo "- Error: HTTP 504: 504 Gateway Timeout (https://api.github.com/)" >&2; exit 1 ;;
   # Unreachable on the first try, then the API limit on the retry.
   netlimit) [ -f "$T/netl.$c" ] || { : > "$T/netl.$c"; echo "error connecting to api.example.com: dial tcp: lookup api.example.com: no such host" >&2; exit 1; }
             echo "- Error: HTTP 403: API rate limit exceeded for user ID 111733264." >&2; exit 1 ;;
@@ -220,13 +224,13 @@ q add H-L; q set H-L state=triaged branch=fix/H-L
 mode gh limit; : > "$T/calls.gh"
 pj
 check "DS-969 AC3 a used-up API limit holds no spawn"        '[ "$(field H-L state)" = running ] && grep -q "health: 1 check(s) failing — gh — not holding spawns" <<< "$out"'
-check "DS-969 AC3 it names the API limit and its reset"      'grep -qF "GitHub CLI: the GitHub API limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out"'
+check "DS-969 AC3 DS-1094 AC4 it names the API rate limit and its reset" 'grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out"'
 check "DS-969 AC3 no sign-in stall or push, so nothing is asked" '! grep -q "fix: gh auth login" <<< "$out" && ! grep -q "GitHub CLI (gh auth status --active) failed" <<< "$out" && [ -z "$(pushes)" ] && [ "$(calls gh)" = 1 ]'
 pj
 check "DS-969 AC3 a second run is still not told as a sign-out" '! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
 mode gh netlimit; : > "$T/calls.gh"; rm -f "$T/netl.gh"
 pj
-check "DS-969 AC3 a limit met on the network retry is still the limit" '[ "$(calls gh)" = 2 ] && grep -qF "the GitHub API limit is used up, not a sign-in" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
+check "DS-969 AC3 a limit met on the network retry is still the limit" '[ "$(calls gh)" = 2 ] && grep -qF "the GitHub API rate limit is used up, not a sign-in" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
 mode gh ok
 pj
 check "DS-969 AC4 once the limit resets, gh passes again"     'grep -q "recovered: gh" <<< "$out"'
@@ -237,7 +241,7 @@ q add H-A; q set H-A state=triaged branch=fix/H-A
 mode gh twolimited; : > "$T/calls.gh"
 pj
 check "DS-995 AC2 active limited, other revoked: the limit with its reset, no spawn held" \
-  '[ "$(field H-A state)" = running ] && grep -qF "GitHub CLI: the GitHub API limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out"'
+  '[ "$(field H-A state)" = running ] && grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out"'
 check "DS-995 it reads the active account only"              'grep -q -- "--active" "$T/calls.gh"'
 q set H-A state=done
 q add H-B; q set H-B state=triaged branch=fix/H-B
@@ -245,7 +249,7 @@ mode gh tworevoked
 pj
 check "DS-995 AC3 active revoked, other limited: spawns are held" '[ "$(field H-B state)" = triaged ] && grep -q "health: 1 check(s) failing — gh — holding new spawns" <<< "$out"'
 pj
-check "DS-995 AC3 it is told as not signed in"               'grep -qF "health: GitHub CLI (gh auth status --active) failed: - HTTP 401: Bad credentials" <<< "$out" && grep -q "fix: gh auth login" <<< "$out" && ! grep -q "API limit is used up" <<< "$out"'
+check "DS-995 AC3 it is told as not signed in"               'grep -qF "health: GitHub CLI (gh auth status --active) failed: - HTTP 401: Bad credentials" <<< "$out" && grep -q "fix: gh auth login" <<< "$out" && ! grep -q "rate limit is used up" <<< "$out"'
 mode gh ok
 pj
 q set H-B state=done
@@ -260,9 +264,36 @@ q set H-O state=done
 mode gh oldlimit
 pj
 check "DS-995 a gh without --active, limited: the limit with its reset, no spawn held" \
-  'grep -qF "GitHub CLI: the GitHub API limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out"'
+  'grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding spawns" <<< "$out"'
 mode gh ok
 pj
+
+# ---- DS-1094: a server error is retried after 5, 15 and 45 minutes, then one repo item ------------
+# due: make gh's retry due now, as if its backoff had passed. gap: minutes from now to its next retry.
+due(){ node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.backoff.gh.next = new Date(Date.now() - 1000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"; }
+gap(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(Math.round((Date.parse(h.backoff.gh.next) - Date.now()) / 60000))' "$T/state/health.json"; }
+q add H-S; q set H-S state=triaged branch=fix/H-S
+mode gh server; : > "$T/calls.gh"
+pj
+check "DS-1094 AC2 a server error holds no spawn and is no sign-in" \
+  '[ "$(field H-S state)" = running ] && grep -q "health: 1 check(s) failing — gh — not holding spawns" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out" && [ -z "$(pushes)" ]'
+check "DS-1094 AC2 its first try is retried after 5 minutes" 'grep -qF "GitHub CLI: a server error, not a sign-in (try 1); tried again at" <<< "$out" && [ "$(gap)" = 5 ] && [ "$(calls gh)" = 1 ]'
+pj
+check "DS-1094 AC2 a pass before the retry is due does not run it again" '[ "$(calls gh)" = 1 ] && grep -qF "(try 1, not due again yet)" <<< "$out" && [ -z "$(pushes)" ]'
+due; pj
+check "DS-1094 AC2 the second try is retried after 15 minutes, still untold" '[ "$(calls gh)" = 2 ] && [ "$(gap)" = 15 ] && [ -z "$(pushes)" ]'
+due; pj
+check "DS-1094 AC2 the third after 45 minutes, still untold" '[ "$(calls gh)" = 3 ] && [ "$(gap)" = 45 ] && [ -z "$(pushes)" ]'
+due; pj
+check "DS-1094 AC2 the third retry failing raises one health item for the repo and class" \
+  '[ "$(calls gh)" = 4 ] && [[ "$(pushes)" =~ ^health:[^\ ]+:server-error$ ]] && grep -q "health: GitHub CLI answered with a server error since .* — not a sign-in; tried again at" <<< "$out" && ! grep -q "fix: gh auth login" <<< "$out"'
+check "DS-1094 the backoff then grows threefold" '[ "$(gap)" = 135 ]'
+r=$(node --input-type=module -e "import { serverDelay } from '$B/health.mjs'; console.log([1, 2, 3, 4, 5, 6, 7, 20].map((n) => serverDelay(n) / 60000).join(' '))")
+check "DS-1094 the backoff caps at 24 hours" '[ "$r" = "5 15 45 135 405 1215 1440 1440" ]'
+mode gh ok; due; pj
+check "DS-1094 a server error that clears is recovered and its backoff dropped" \
+  'grep -q "recovered: gh" <<< "$out" && [ -z "$(pushes)" ] && ! grep -q "\"backoff\"" "$T/state/health.json"'
+q set H-S state=done
 q add H-3; q set H-3 state=triaged branch=fix/H-3
 DESK_FREE_DISK_GB=12 pj
 check "AC6 low disk holds spawns"                           '[ "$(field H-3 state)" = triaged ]'
@@ -428,6 +459,15 @@ check "DS-463 AC7 and pushed under its own key"             '[[ "$(pushes)" =~ h
 rm -f "$HOME/.claude-logins/b/signed-out"; rm -f "$T/state/health.json"
 pj
 check "DS-463 AC7 signed back in, nothing is said of it"    '! grep -q "Claude login b" <<< "$out" && [ -z "$(pushes)" ]'
+# ---- DS-1094: login b answering a server error is no sign-out, and waits a second run ----------
+: > "$HOME/.claude-logins/b/server-error"; rm -f "$T/state/health.json"
+pj
+check "DS-1094 a login's 504 is not told on its first run"   '! grep -qE "^ *health: Claude login b" <<< "$out" && [ -z "$(pushes)" ]'
+pj
+check "DS-1094 on the second it is told as a server error, with no sign-in command" \
+  'grep -qF "health: Claude login b (~/.claude-logins/b) got a server error from Claude, not a sign-in (" <<< "$out" && grep -qF "none needed: a later pass checks it again" <<< "$out" && ! grep -q "sign it in" <<< "$out" && ! grep -q "signed out" <<< "$out" && [[ "$(pushes)" =~ health:.+:claude:b ]]'
+rm -f "$HOME/.claude-logins/b/server-error" "$T/state/health.json"
+pj
 
 # ---- DS-602: a listed login whose folder does not exist ----------------------------------------
 # Login c is unused, at a folder never made. Another slot is the same health checks run with its
@@ -500,8 +540,9 @@ rm -f "$T/state/health.json"
 unset DESK_SUBSCRIPTIONS
 
 # ---- DS-589: the local Postgres container ------------------------------------------------------
-# docker answers pg_isready per $T/mode.docker (ok, down, or hang: the engine does not answer) and logs
-# each call. `docker ps` answers unless hung; `docker context show` always answers, $T/ctx.docker or orbstack.
+# docker answers pg_isready per $T/mode.docker (ok, down, stuck: down and `docker start` does not bring
+# it up, or hang: the engine does not answer) and logs each call. `docker ps` answers unless hung;
+# `docker start` brings a down container up; `docker context show` always answers, $T/ctx.docker or orbstack.
 cat > "$T/stub/docker" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/calls.docker"
@@ -509,7 +550,8 @@ echo "\$@" >> "$T/calls.docker"
 m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
 [ "\$m" = hang ] && { sleep 5; exit 0; }
 [ "\$1" = ps ] && exit 0
-[ "\$m" = down ] && { echo "/var/run/postgresql:5432 - no response"; exit 2; }
+[ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
+case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
 echo "/var/run/postgresql:5432 - accepting connections"
 EOF
 chmod +x "$T/stub/docker"
@@ -555,6 +597,41 @@ out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json")
 check "DS-589 AC6 no docker on PATH: the check fails saying so" 'grep -qF "health: local database (docker exec acme-pg pg_isready) failed: docker not found" <<< "$out"'
 mv "$T/docker.off" "$T/stub/docker"
 rm -f "$T/state/health.json"
+
+# ---- DS-1128: a stopped container is started again, at most twice a local day ---------------------
+starts(){ grep -c "^start acme-pg$" "$T/calls.docker"; }
+: > "$T/calls.docker"
+q add H-40; q set H-40 state=triaged branch=fix/H-40
+mode docker down
+pj
+check "DS-1128 AC1 the first failure starts nothing"            '[ "$(starts)" = 0 ] && [ "$(field H-40 state)" = triaged ]'
+pj
+check "DS-1128 AC1 the second failure in a row runs docker start" '[ "$(starts)" = 1 ]'
+check "DS-1128 AC1 spawns resume once it answers, that pass"     '[ "$(field H-40 state)" = running ] && grep -qF "health: all checks pass (checked now; started the container acme-pg, restart 1 of 2 today; recovered: database)" <<< "$out"'
+q set H-40 state=done
+mode docker down; pj; pj
+check "DS-1128 a second stop the same day: the second restart"    '[ "$(starts)" = 2 ] && grep -qF "restart 2 of 2 today" <<< "$out"'
+q add H-41; q set H-41 state=triaged branch=fix/H-41
+mode docker down; pj
+check "DS-1128 AC2 past the limit, a new stop's first failing run says so" '[ "$(starts)" = 2 ] && [ "$(field H-41 state)" = triaged ] && [[ "$(pushes)" =~ ^health:[^[:space:]]+:database$ ]] && grep -qF "restarts it again no sooner than tomorrow" <<< "$out"'
+pj
+check "DS-1128 AC2 two restarts already today: no third, held"   '[ "$(starts)" = 2 ] && [ "$(field H-41 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns (.*restarted 2 times today, its limit" <<< "$out"'
+check "DS-1128 AC2 one health item is raised"                    '[[ "$(pushes)" =~ ^health:[^[:space:]]+:database$ ]] && grep -qF "restarts it again no sooner than tomorrow" <<< "$out"'
+check "DS-1128 the day's restarts are kept in the repo's state, for every batch" '[ -f "$T/state/db-restarts.json" ] && ! grep -q db_restarts "$T/state/health.json"'
+node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.day = "2000-01-01"; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/db-restarts.json"
+pj
+check "DS-1128 the next local day starts it again"               '[ "$(starts)" = 3 ] && [ "$(field H-41 state)" = running ]'
+q set H-41 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+q add H-42; q set H-42 state=triaged branch=fix/H-42
+mode docker down; pj; AUTOPILOT_DRY_RUN=1 pj
+check "DS-1128 a dry-run pass starts nothing"                     '[ "$(starts)" = 3 ] && [ ! -f "$T/state/db-restarts.json" ]'
+rm -f "$T/state/health.json"
+mode docker stuck; pj; pj
+check "DS-1128 started but not answering: still held"            '[ "$(starts)" = 4 ] && [ "$(field H-42 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out"'
+mode docker ok; pj
+q set H-42 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 
 # AC3/AC4: health passes, then setup itself fails.
 q add H-8; q set H-8 state=triaged branch=fix/H-8
@@ -664,7 +741,7 @@ check "DS-577 AC6 a sign-in failure is a sign-in item, not a mismatch"   '[[ "$(
 check "DS-577 AC6 it names the sign-in error and its sign-in command"    'grep -qF "To get started with GitHub CLI" <<< "$out" && grep -qF "GH_CONFIG_DIR=$T/gh-pullbot gh auth login" <<< "$out"'
 mode ghuser limit
 hl
-check "DS-969 AC3 the reviewer's API limit used up is noted with its own reset, not told as a sign-in" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -q "gh auth login" <<< "$out" && grep -qF "reviewer: the GitHub API limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding review or fix tries" <<< "$out"'
+check "DS-969 AC3 the reviewer's API limit used up is noted with its own reset, not told as a sign-in" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -q "gh auth login" <<< "$out" && grep -qF "reviewer: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding review or fix tries" <<< "$out"'
 mode ghuser ok
 EXTRA='| Gate reviewers | `agent pullbot` |' config yes yes
 hl

@@ -16,10 +16,12 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript } from '../batch-state.mjs';
+import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText, heldBehindOf } from '../batch-state.mjs';
+import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
+import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
@@ -218,7 +220,8 @@ export function decideGroups(s) {
 // Everything that waits on the person: this pass's failures, WAITING ON YOU, the stalls only they can
 // clear, unanswered questions, and every ticket parked for its own reason (a hold is not one: it
 // releases by itself, nor is a park a pass settles: its live reads, or a clears-when a script reads,
-// unless the park carries a note saying the PR it waits on conflicts with its base or was closed).
+// unless the park carries a note saying the PR it waits on conflicts with its base or was closed, or has
+// waited past clearsWhenMaxMs on something no PR or CI run settles).
 // The snapshot adds:
 //   queue                    the queue as the pass ends
 //   report, blocked          the report lists, and blockedOf the pass's rows
@@ -229,13 +232,22 @@ export function decideGroups(s) {
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
 //   spawned                 how many tickets this pass spawned
+//   clearsWhenMaxMs          claims.mjs clearsWhenMaxMs, §3b's row (unset is its default)
 // -> { waiting, parked, idle, status, needsYou }
 // A park a pass settles by checking its recorded clears-when. One still to be restated is not: it stays
 // in `parked`, the only way the decider (decider.mjs deciderItems) is asked to restate it.
 const passChecks = (t) => settlesByScript(t) && !restating(t.park.clears_when);
+// The ageing marker of a park that has waited past the snapshot's clearsWhenMaxMs (agedPark), or null.
+const ageingOf = (t, s) => {
+  const now = s.now ?? Date.now();
+  return agedPark(t, s.clearsWhenMaxMs ?? DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3, now) ? ageingText(t, now) : null;
+};
 // Each park the person could be shown: its own reason, not put off, and no live read the pass is running.
 const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state === 'parked' && !isHeld(t) && !s.putOff.has(t.key) && !waitingOnRead(t))
-  .map((t) => ({ t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}) } }));
+  .map((t) => {
+    const ageing = ageingOf(t, s);
+    return { t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}), ...(ageing ? { ageing } : {}) } };
+  });
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -245,8 +257,9 @@ export function verdictOf(s) {
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
   // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
-  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || !passChecks(t)).map(({ p }) => p);
+  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold. So is one
+  // that has waited past §3b's limit on something no PR or CI run settles, whatever its note.
+  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t)).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
@@ -266,6 +279,19 @@ export function crashVerdict(message, report) {
   return { message: `${message}\n${lines.join('\n')}`, fields: Object.fromEntries(did.map(([, field, v]) => [field, v])) };
 }
 
+// Each item the verdict says needs the person (verdictOf's needsYou), once, with the held tickets of the
+// queue `q` that wait behind it (heldBehindOf): a root holding three tickets is one item, not four, and
+// not one beside three nobody counts. -> [{ key, behind: Set }]
+export const heldRoots = (q, needsYou) => [...new Set(needsYou)].map((key) => ({ key, behind: heldBehindOf(q, key) }));
+
+// The NOTIFY line naming each item that needs the person, and the held tickets behind them.
+function notifyLine(q, needsYou) {
+  const roots = heldRoots(q, needsYou);
+  const held = new Set(roots.flatMap((r) => [...r.behind]));
+  const named = roots.map((r) => (r.behind.size ? `${r.key} (holding ${r.behind.size})` : r.key));
+  return `NOTIFY: ${roots.length} item(s) need you${held.size ? `, holding ${held.size} ticket(s)` : ''} — ${named.join(', ')}`;
+}
+
 // The verdict's opening line, and the parks that are pushed now rather than shown in the session (a
 // park reading production broken, whatever it waits on), given the snapshot verdictOf takes plus `slug`.
 // An idle batch still holding a park a pass settles is not finished: the line says how many wait.
@@ -273,7 +299,7 @@ export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
   const waits = Object.values(s.queue.tickets).filter((t) => passChecks(t) || waitingOnRead(t)).length;
-  if (v.needsYou.length) acts.push(line(`NOTIFY: ${v.needsYou.length} item(s) need you — ${[...new Set(v.needsYou)].join(', ')}`));
+  if (v.needsYou.length) acts.push(line(notifyLine(s.queue, v.needsYou)));
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
   for (const p of urgentParks(ownParks(s).map(({ p }) => p), s.slug)) acts.push({ type: 'push', push: p });
@@ -407,8 +433,8 @@ function eligibilityAction(text, bins) {
 
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
-//   cause    test-lock, machine, repo-cap, base, memory, harm, collision, concurrency, or for an
-//            eligibility hold maintenance, usage, budget, health or config
+//   cause    test-lock, person, machine, repo-cap, base, memory, harm, collision, concurrency, or for
+//            an eligibility hold maintenance, usage, budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])
@@ -418,7 +444,10 @@ function eligibilityAction(text, bins) {
 //            eligibility hold's words), where heldText says it as it is
 // `s.heldBack` (keys) are the tickets a collision held; a collision is the hold only when no ticket was
 // eligible. The report says it in its own line (decideReportLines), and its `held` stays null as it
-// always was. `s.bins` { queue, pass } name the scripts an action runs.
+// always was. `s.bins` { queue, pass } name the scripts an action runs. `s.person` is the person using
+// this computer (pass.mjs PERSON), { floor, used, since, slots }, or null while the mode is off: it
+// holds the batch once its own local workers fill the floor while the batch still had ticket slots
+// (`slots`, pass.mjs ticketSlots) for the floor to take, and the machine and repo caps have room too.
 export function holdOf(s) {
   if (s.spawned) return null;
   if (!s.eligible) {
@@ -437,6 +466,13 @@ export function holdOf(s) {
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
+  // Only where the floor is what binds: the batch's own workers fill it, and the slots the pass gave new
+  // tickets before the floor (`slots`, borrowed ones included) are not all gone.
+  const p = s.person;
+  if (p && p.used >= p.floor && p.slots > 0) {
+    return h('person', 'batch', { numbers: { floor: p.floor, used: p.used, since: p.since ?? null },
+      action: { text: 'turn person-use off on this computer', cmd: PERSON_OFF } });
+  }
   if (s.concurrency <= 0) {
     return h('concurrency', 'batch', { numbers: { concurrency: s.concurrency }, action: { text: 'set the batch\'s worker count above 0', cmd: `node ${s.bins?.queue ?? 'queue.mjs'} set-batch concurrency=1 concurrency_by=user` } });
   }
@@ -459,6 +495,66 @@ export function heldText(hold) {
     case 'machine': return `the machine budget: ${hold.detail}`;
     case 'repo-cap': return `the repo's shared cap: ${hold.detail}`;
     case 'concurrency': return `the batch's worker count is ${hold.numbers.concurrency}`;
+    case 'person': return `you're using this computer: its local cap of ${hold.numbers.floor} is held by this batch's ${hold.numbers.used} local worker(s)`;
     default: return hold.detail;
   }
 }
+
+// ---- why idle ------------------------------------------------------------------
+// Why a pass that had eligible work spawned nothing, or null where it spawned or left no eligible ticket
+// unstarted (each one it started a try on and parked or failed has its own line). The snapshot:
+//   spawned       how many tickets this pass spawned
+//   unspawned     the eligible keys still triaged as the pass ends
+//   hold          holdOf's hold, or null; a test-lock hold names only the tickets it held (`lockQueue`)
+//   usage, mem    the usage limit met mid-pass, or a local start refused its memory share, after `hold`
+//   login         { why, keys }: why the repo had no login to start a new session on (pass.mjs
+//                 noLoginWhy), and the keys the spawn loop stopped at its login step; or null
+//   priority      { key: the higher key } the spawn loop held behind a higher priority
+//   archive       keys waiting for the person to archive their cloud PR's session
+//   lockQueue     keys the test-lock queue held
+//   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
+//   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
+//   slotted       keys the spawn loop refused a local slot, deferred retries included
+//   slotsStarted  false where some of those slots went to starts that never came up
+//   said          the pass's report lines (report.waiting, report.waits, report.stalled)
+//   running, concurrency   the batch's workers running, and its cap
+// -> { line, unexplained }: `unexplained` the keys no hold, wait or line of the pass accounts for, which
+// the line says have no reason recorded.
+const keyed = (said, key) => said.some((l) => String(l).startsWith(`${key}: `));
+export function whyIdle(s) {
+  if (s.spawned || !s.unspawned?.length) return null;
+  const n = s.unspawned.length;
+  const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
+  const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started' : null);
+  if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
+  const groups = new Map();
+  const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
+  const unexplained = [];
+  const slots = s.slotsStarted === false
+    ? `this pass's start slots went to starts that did not come up: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`
+    : `every slot is taken: ${s.running ?? 0} worker(s) running against the batch's cap of ${s.concurrency ?? 0}`;
+  for (const key of s.unspawned) {
+    if (s.priority?.[key]) add(`behind ${s.priority[key]} by priority`, key);
+    else if (s.archive?.includes(key)) add('waiting for the person to archive its cloud PR\'s session', key);
+    else if (s.lockQueue?.includes(key)) add('held by the test lock queue', key);
+    else if (s.collisions?.includes(key)) add('held on a file\'s budget beside a running ticket', key);
+    else if (s.cloud?.includes(key)) add('placed in the cloud, where no session could start this pass', key);
+    else if (s.login?.keys.includes(key)) add(`no login could start a new session: ${s.login.why}`, key);
+    else if (keyed(s.said ?? [], key)) add('its own line above says why', key);
+    else if (s.slotted?.includes(key)) add(slots, key);
+    else unexplained.push(key);
+  }
+  const parts = [...groups].map(([why, keys]) => `${keys.join(', ')}: ${why}`);
+  if (unexplained.length) parts.push(`${unexplained.join(', ')}: no reason recorded`);
+  return { line: `${lead} — ${parts.join('; ')}`, unexplained };
+}
+
+// The desk finding for eligible tickets a pass left unspawned with no reason recorded (whyIdle's
+// `unexplained`), as desk-findings.mjs findingEntry takes it. The same tickets give the same finding,
+// so a pass that meets them again logs nothing new.
+export const unexplainedFinding = (keys) => ({
+  what: `a pass left ${keys.length} eligible ticket(s) unspawned with no hold, wait or line of its own saying why`,
+  evidence: [`unspawned with no reason recorded: ${keys.join(', ')}`, 'desk/bin/pass/report.mjs whyIdle'],
+  fix: 'Find the spawn-loop path that skips these tickets silently and have it record why (a hold, a wait line, or a slot stop).',
+});

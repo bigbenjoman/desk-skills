@@ -72,7 +72,9 @@ const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when:
 
 // The models each model lever tries against its baseline.
 const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
-const WORKER_MODELS = Object.freeze(['sonnet']);
+// An endpoint model (`<provider>/<model>`) among them is drawn only once its bench row passes and while
+// its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
+const WORKER_MODELS = Object.freeze(['sonnet', 'opencode-go/kimi-k3.1-pro']);
 const MODEL_KINDS = Object.freeze(['finder', 'worker']);
 
 // A lever's code: a whole file, or with `part` only the lines its file marks for that part (partBlocks),
@@ -153,7 +155,8 @@ export const ENTRIES = Object.freeze({
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
-  // the CLI cannot start on runs the start on the row's model instead, recorded as model_fallback.
+  // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
+  // row's model instead, recorded as model_fallback.
   'worker-model': {
     layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE,
     mechanism: metric('dollars per ticket', null),
@@ -161,7 +164,7 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the model is set on the local claude launch; a cloud worker never takes it' }),
-      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: `workers already on ${WORKER_MODELS.join('/')}`, why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
+      Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: 'workers already on a tried model', why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
     ],
   },
   // How a parked ticket's question reaches the person (question-arms.mjs): `batched` waits for the
@@ -216,6 +219,16 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/pass/advance.mjs'), code('desk/bin/worker-cost.mjs')],
     preconditions: [],
   },
+  // A ticket's red checks and review findings get fix tries while each makes progress, up to a ceiling
+  // of 6 (fix-tries.mjs budgetSpent), in place of the fixed caps. Pinned on by hand, never trialled, until
+  // the escalation steps and the replay proof (issue-1922 parts 2 and 3) land.
+  'progress-budget': {
+    layer: 'low-risk', trialled: false,
+    mechanism: metric('fix tries and parks per ticket', null),
+    trips: [POST_MERGE_REVERT, ownStepError('the pass')],
+    code: [code('desk/bin/fix-tries.mjs')],
+    preconditions: [],
+  },
 });
 
 // The closed list of reason codes a lever log event may carry (lever-log.mjs refuses any other), each
@@ -251,7 +264,7 @@ export const REASON_CODES = Object.freeze({
   not_evaluated: 'the lever is settled, frozen, overridden or off here, so it is not weighed',
   fp_reset: 'the lever\'s own code changed, so evidence from before the change was dropped',
   recount: 'the evidence already recorded was counted again on the code each ticket ran on',
-  recount_review: 'the lever was turned off, and counting its evidence again changed it, so Ben decides whether to test it again',
+  recount_review: 'counting the lever\'s evidence again changed it (one turned off) or left a trial under half its tickets, so Ben decides',
   evidence_incomplete: 'some outcomes the evaluation reads weren’t recorded',
   frozen_second_revert: 'the lever was reverted a second time in this repo, so it is frozen there',
   no_figure_yet: 'a guardrail has no figure yet, so the maximum sample holds rather than reverts',
@@ -420,6 +433,8 @@ export const partOf = (text, part) => { const b = partBlocks(text, part); return
 
 // A whole file's bytes added to a lever's hash `h`, as every fingerprint was taken before parts were.
 export const hashWhole = (h, path, body) => h.update(`${path}\0${body.length}\0`).update(body);
+// A declared part's text added to a lever's hash `h`, as fingerprints are taken since parts.
+export const hashPart = (h, path, part, text) => h.update(`${path}\0${part}\0${Buffer.byteLength(text)}\0`).update(text);
 
 // One lever's hash over its `code` entries in registry order: a whole file's bytes, or a part's text
 // alone, so an edit outside a declared part leaves it unchanged. `read(path)` gives a file's bytes (null
@@ -437,7 +452,7 @@ export function codeFingerprint(code, read) {
     if (c.part) {
       const text = partOf(body.toString('utf8'), c.part);
       if (text == null) { missing.push(c.path); lost = true; continue; }
-      h.update(`${c.path}\0${c.part}\0${Buffer.byteLength(text)}\0`).update(text);
+      hashPart(h, c.path, c.part, text);
     } else hashWhole(h, c.path, body);
     hashed++;
   }

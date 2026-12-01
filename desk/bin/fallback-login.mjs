@@ -12,14 +12,29 @@ import { untilText } from './pass/shared.mjs';
 //            once it has lifted
 //   reading  the default's newest reading (usage-pace.mjs newestReading), or null
 //   pace     usage-pace.mjs usagePace on that reading, or null
+//   at       config §3b "Switch to the fallback login at %" (usage-pace.mjs fallbackAt): a window at this
+//            share of its limit or more counts as full until it resets; 100 is the window full
 //   now      the time, in ms
-//   -> { full, why, limit: { type, resetsAt } | null }; `type` is a window, 'unknown', or 'pace'
-export function defaultFull({ hold = null, reading = null, pace = null, now = Date.now() } = {}) {
+//   -> { full, why, limit: { type, resetsAt } | null, share }; `type` is a window, 'unknown', or 'pace';
+//      `share` is true when a window past `at` but short of its limit made it full, so it still has room
+export function defaultFull({ hold = null, reading = null, pace = null, at = 100, now = Date.now() } = {}) {
   if (hold) return { full: true, why: `at ${limitName(hold.type)}${untilText(hold)}`, limit: { type: hold.type ?? 'unknown', resetsAt: hold.resetsAt ?? null } };
-  const w = fullWindow(reading, now);
-  if (w) return { full: true, why: `at ${limitName(w.type)}${untilText(w)}`, limit: w };
+  const w = fullWindow(reading, now, at);
+  if (w) return { full: true, why: `${shareText(w, at)}${untilText(w)}`, limit: { type: w.type, resetsAt: w.resetsAt }, share: !atLimit(w, at) };
   if (pace?.hold && !pace.bad) return { full: true, why: `past the usage pacing headroom (${String(pace.line).replace(/^usage: /, '')})`, limit: { type: 'pace', resetsAt: null } };
   return { full: false, why: null, limit: null };
+}
+// A window fullWindow found at `at`: at its limit, else its share against the switch.
+const atLimit = (w, at) => at >= 100 || w.pct >= 100;
+const shareText = (w, at, past = 'the switch to the fallback') => (atLimit(w, at) ? `at ${limitName(w.type)}` : `at ${w.pct}% of ${limitName(w.type)}, past ${past} at ${at}%`);
+
+// Why the fallback login has no room at the switch share `at`, from its newest reading, or null: a
+// fallback at or past the share the default switches at would only switch back. At 100 this is never
+// asked.
+export function fallbackPast({ reading = null, at = 100, now = Date.now() } = {}) {
+  if (at >= 100) return null;
+  const w = fullWindow(reading, now, at);
+  return w ? `is itself ${shareText(w, at, 'the switch')}${untilText(w)}` : null;
 }
 
 // Which login this pass's new sessions start on, and what the report says. Snapshot:
@@ -39,7 +54,40 @@ export function fallbackCall({ def, fallback, full, usable = null, record = null
     const line = kept ? null : `login: new workers start on fallback login ${name(fallback)}, as default login ${name(def)} is ${full.why}; workers already running stay on their own login`;
     return { on: 'fallback', record: rec, line };
   }
-  if (full.full) return { on: 'default', record: record ? null : undefined, held: true, line: `login: default login ${name(def)} is ${full.why}, and fallback login ${name(fallback)} ${usable}, so new workers wait for the default as before` };
+  if (full.full) return { on: 'default', record: record ? null : undefined, held: true, line: `login: default login ${name(def)} is ${full.why}, and fallback login ${name(fallback)} ${usable}, so new workers ${full.share ? 'stay on the default, which has room still' : 'wait for the default as before'}` };
   if (record) return { on: 'default', record: null, line: `login: new workers start on default login ${name(def)} again, as it has room; workers on fallback login ${record.login} finish there` };
   return { on: 'default', record: undefined, line: null };
+}
+
+// The email a logins.mjs checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
+export const liveEmail = (check) => (check?.state === 'signed in' ? check.email?.toLowerCase() ?? null : null);
+// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
+// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
+// could not read is no other account: the preflight says what is wrong with such a login.
+export function loginUnusable(login, check) {
+  if (check.state === 'signed out') return { kind: 'signed out' };
+  const live = liveEmail(check);
+  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
+}
+
+// Why fallback login `fallback` cannot take new work, or null: the one rule the pass's workers and the
+// pass's own model calls (call-login.mjs) both decide on. It runs nothing; what it needs is passed in,
+// the costly parts as functions asked only when the answer turns on them. Snapshot:
+//   check      checkLogin's answer for the fallback
+//   defEmail   () -> the default's account, lower-cased, or null
+//   full       defaultFull's answer, or null: where the default only reached the switch share
+//              (`full.share`) and so still has room, a fallback with first-run prompts unanswered for
+//              this checkout takes no work either, as its workers would stall on them
+//   untrusted  () -> logins.mjs untrustedRepos' entry for the fallback and this checkout, or null
+//   reading    () -> the fallback's newest reading, for fallbackPast at the switch share `at`
+//   signIn     the command that signs the fallback in, named when it is signed out, or null
+export function fallbackUnusable({ fallback, check, defEmail = () => null, full = null, untrusted = () => null, reading = () => null, at = 100, now = Date.now(), signIn = null }) {
+  const no = loginUnusable(fallback, check);
+  if (no?.kind === 'signed out') return `is signed out${signIn ? ` (sign it in, in another terminal: ${signIn})` : ''}`;
+  if (no) return `is signed in to ${no.live} instead of ${fallback.account}`;
+  const live = liveEmail(check);
+  if (live && live === defEmail()) return `is signed in to ${live}, the default's own account, so it shares the default's limits`;
+  const gap = full?.share ? untrusted() : null;
+  if (gap) return `has not answered ${gap.names} for this checkout (run this once in a terminal: ${gap.fix})`;
+  return fallbackPast({ reading: reading(), at, now });
 }

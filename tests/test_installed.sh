@@ -197,6 +197,35 @@ check "DS-313 AC1: it keeps its own repo root and state" 'grep -qx "DESK_REPO_DI
 kill "$new" 2>/dev/null; pkill -P "$new"
 i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 
+# ---- a restart run from an older release starts the driver from the installed one ----
+# A tick loaded from release relOld while `current` names relNew (an install landed mid-tick): the
+# driver it starts again runs relNew's merge-driver.sh, for a batch's driver and for the repo's one.
+for r in relOld relNew; do
+  mkdir -p "$T/desk/releases/$r/bin"; cp "$T/bin/installed.mjs" "$T/bin/merge-driver.sh" "$T/desk/releases/$r/bin/"
+  link_bin "$T/bin" "$T/desk/releases/$r/bin"
+done
+ln -sfn releases/relNew "$T/desk/current"
+args_of(){ ps -o args= -p "$1" 2>/dev/null; }
+rm -rf "$ST/merge-driver.lock.d"
+(cd "$T/repo" && DESK_AUTOPILOT_STATE="$ST" "$T/desk/releases/relOld/bin/merge-driver.sh" --tickets "A" --log </dev/null >/dev/null 2>&1 &)
+i=0; while { [ -z "$(held)" ] || ! pgrep -P "$(held)" >/dev/null; } && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+old="$(held)"
+out=$(node "$T/desk/releases/relOld/bin/installed.mjs" restart 2>&1); new="$(held)"
+check "issue-1727 AC1: the batch driver a restart from release A starts runs release B's merge-driver.sh" '[ -n "$new" ] && [ "$new" != "$old" ] && grep -q "/releases/relNew/bin/merge-driver.sh --tickets A --log" <<< "$(args_of "$new")"'
+check "issue-1727 AC3: and the line that says it restarted on the new code names that driver" 'grep -q "restarted on the new code (pid $old -> $new)" <<< "$out"'
+kill "$new" 2>/dev/null; pkill -P "$new"
+i=0; while [ -n "$(held)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+RLK="$ST/merge-driver/repo.lock.d"; rheld(){ cat "$RLK/pid" 2>/dev/null; }
+rm -rf "$RLK"
+(cd "$T/repo" && DESK_AUTOPILOT_STATE="$ST" "$T/desk/releases/relOld/bin/merge-driver.sh" --all-batches --log </dev/null >/dev/null 2>&1 &)
+i=0; while { [ -z "$(rheld)" ] || ! pgrep -P "$(rheld)" >/dev/null; } && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+old="$(rheld)"
+out=$(node "$T/desk/releases/relOld/bin/installed.mjs" restart 2>&1); new="$(rheld)"
+check "issue-1727 AC1: the repo's one driver (restartRepo) is started again from release B too" '[ -n "$new" ] && [ "$new" != "$old" ] && grep -q "/releases/relNew/bin/merge-driver.sh --all-batches --log" <<< "$(args_of "$new")" && grep -q "restarted on the new code (pid $old -> $new), as the repo.s one driver" <<< "$out"'
+kill "$new" 2>/dev/null; pkill -P "$new"
+i=0; while [ -n "$(rheld)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+rm -rf "$RLK" "$T/desk/current" "$T/desk/releases/relOld" "$T/desk/releases/relNew"
+
 # ---- DS-670: a process list over Node's 1 MB default cap, and ps failing --------------------------
 # A stub ps prints over 2 MB of rows (a dozen workers' prompts) ahead of the real list, or fails.
 REALPS="$(command -v ps)"

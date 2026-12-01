@@ -37,6 +37,18 @@ that ended. desk-q's repo screen and the levers report show the week's hours per
 affected and the top causes, each with the tracking issue `node stuck-time.mjs link <cause> <issue>`
 set; parked hours per ticket is a lever guardrail.
 
+**A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
+§3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
+work and no spawn or merge, the pass logs one diagnosis in `stall-sentinel.jsonl`: each held ticket's
+hold and the row behind it, and whether a hold on slots disagrees with the workers running. A soft hold
+(priority, the per-file collision budget, a slot reservation while slots are free) is relaxed once,
+for the highest ranked ticket it held: at `on` the next pass starts it past those holds where a slot
+and its hard holds allow; at `shadow` (the default) the pass only logs the release it would make. A
+hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, a
+question for the person) is never relaxed. Two passes after the release with still no spawn or merge,
+or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
+and a line in the check-in digest; the same rule is not pushed again in that stall.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
@@ -148,8 +160,11 @@ machine profile's `person-baseline-gb` and `person-baseline-cpu` by `person-use-
 `cpu-cores`, and the threshold 10% of `memory-gb` and 25% of `cpu-cores`. The mode is off unless the
 machine's own profile has `person-use=on` (`desk-env machine set person-use=on`): unset or `off`, and
 with no machine profile, it never reads and says nothing. Set any of the rows with
-`desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1, cloud first"
-while it is on, and the pass adds how many of this batch's local workers hold the floor.
+`desk-env machine set`. desk-q and the pass say "you're using this computer: local cap 1" while it is on, with ", cloud
+first" only while cloud-able tickets wait to start, and the pass adds how many of this batch's local
+workers hold the floor. A batch the floor holds records it as its hold, so desk-q's note for the stall
+names the mode, since when, and `desk-env machine set person-use=off`, and its LAST PASS reads
+`person-use` rather than `no progress`.
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
@@ -171,10 +186,17 @@ check results; with no push an hour after that, a second; and an hour after the 
 push, it is moved to this computer: pinned local and requeued, a local worker carrying on from the
 PR's branch, and the pass names the session URL. A push starts the count over. **A pin to this
 computer**: `queue.mjs set <KEY> location=local` (or `queue.mjs local <KEY>`) keeps a ticket off the
-cloud whatever its `runs:` line said, until `location=auto` clears it; `location=null` is refused, and so
+cloud whatever its `runs:` line said, until `location=auto` clears it. A pin made only because the
+repo's login has not trusted the checkout says so: `queue.mjs local <KEY> --reason login-trust:<login>`
+(`pinned=login-trust:<login>` on a `set`); once that login trusts it, the next pass clears every such
+pin on a ticket that has not started and says so in one line. A pin with no reason or any other is
+left for you to clear. `location=null` is refused, and so
 is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
-Subscription row and never the fallback, and the spawn line and the desk-q row name its account.
-A start that fails parks with the CLI's error and is never run locally without asking; one that does
+Subscription row or, while new work runs there, its fallback, and the spawn line and the desk-q row
+name its account (the spawn line says `fallback login`). Where the fallback has not trusted the
+checkout, or its cloud start fails, the ticket runs on this computer on the fallback instead, never in
+the cloud on the default, and the pass says why in one line.
+Any other start that fails parks with the CLI's error and is never run locally without asking; one that does
 not answer within its timeout parks naming the login and the one-time `claude --cloud` to run on it
 in a terminal, since a first start on a login asks a question nothing answers in the background.
 Cloud starts have their own limit, §3b "Cloud sessions at once" (unset is 4): a cloud session takes
@@ -244,6 +266,21 @@ cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that 
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
+
+**The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
+computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
+back unseen: the mode stays on, counting from when it went on, and `/desk-needs-you` lists one item
+for the repo naming the hours held, the reason, and the ways out (raise `person-baseline-gb` and
+`person-baseline-cpu` where memory and CPU decide, or `desk-env machine set person-use=off`). The
+floor returns once the mode has gone off and on again.
+
+**`desk-env machine calibrate` measures the person-use baseline** rather than leaving it a formula of
+memory size. It reads what processes other than desk's hold every 10 seconds for 5 minutes with no
+keyboard or mouse input, starting again (and saying so) whenever input is seen, then sets
+`person-baseline-gb` and `person-baseline-cpu` to the median plus 10% of it, at least 0.5 GB and 0.25
+cores, with the date in each row's Why. `--minutes`, `--every` and `--margin` change those figures.
+Where no idle time can be read it says so and writes nothing. While person-use is on and either row is
+unset, the pass says once per batch that the baseline is a formula and names the command.
 
 **A ticket admitted mid-batch is placed the same way.** `queue.mjs admit`, which every mid-batch
 route admits through (intake, `/desk-admit`, an approved epic plan's children, a ticket handed over

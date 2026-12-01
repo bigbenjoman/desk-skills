@@ -23,7 +23,7 @@ export const PARK_RULES = Object.freeze([
   { class: 'missing decision', rule: 'a spine or feature plan waiting on the person to approve it or answer it', test: starts(SPINE_APPROVAL_PREFIX, FEATURE_PLAN_PREFIX) },
   { class: 'application defect', rule: 'acceptance specs a spine or child PR left undone or failing', test: starts(SPINE_SPECS_PREFIX, CHILD_SPECS_PREFIX) },
   { class: 'quota', rule: 'a usage limit, a budget or a spend cap stopped it', test: matches(/\busage limit\b|\bbudget\b|\bspend cap\b|\bout of (?:usage|credits)\b|\brate[- ]limit/i) },
-  { class: 'runner or resource', rule: 'the machine or the runner failed it: a wedged or killed worker, a worktree that would not set up, a cloud session that did not start, memory, disk or a service it could not reach', test: matches(/^wedged\b|^killed (?:again|before)\b|worktree setup failed|cloud worker did not start|\bnot reachable\b|could not be reached|\bout of memory\b|\bOOM\b|\bENOSPC\b|\bdisk (?:full|floor)\b|\brunner\b/i) },
+  { class: 'runner or resource', rule: 'the machine or the runner failed it: a wedged or killed worker, a worktree that would not set up, a cloud session that did not start, memory, disk, a service it could not reach, or GitHub or Jira answering with a server error', test: matches(/^wedged\b|^killed (?:again|before)\b|worktree setup failed|cloud worker did not start|\bnot reachable\b|could not be reached|\bout of memory\b|\bOOM\b|\bENOSPC\b|\bdisk (?:full|floor)\b|\brunner\b|\b5xx\b|\b(?:GitHub|gh|Jira|desk-jira)\b[^\n]{0,60}?\b(?:HTTP:? 5\d\d|5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out))\b/i) },
   { class: 'base red', rule: 'a check red on the default branch too, not only on the PR', test: matches(/\bred on (?:the )?(?:base|default branch|main|origin\/[\w./-]+)\b|\b(?:main|the base|the default branch) is red\b/i) },
   { class: 'agent mistake', rule: 'the worker broke its own contract: it ended with no marker, left stray commits or files, or never posted what it had to', test: matches(/\bno marker\b|\bstray (?:commit|file|sha)s?\b|\bstage section missing\b|\b(?:never|did not) (?:post|push|open)(?:ed)?\b/i) },
   { class: 'dependency wait', rule: 'waiting on another PR, ticket, run or live read, which a pass sees settle', test: matches(/\bwait(?:s|ing)? (?:on|for) (?:PR\s*#?\d+|#\d+|[A-Z][A-Z0-9]*-\d+|run \d+)|\bblocked by [A-Z][A-Z0-9]*-\d+|^need live read\b/i) },
@@ -122,6 +122,17 @@ export function baseSplit(failing, head, held, read) {
   const late = checks.filter((x) => latest.some((f) => f.name === x) || at?.latest?.includes(x));
   const record = checks.length || cleared.length ? { class: 'base red', head, merge_base: at?.merge_base ?? read.mergeBase(), checks, cleared, ...(late.length ? { latest: late } : {}) } : null;
   return { red, latest, unknown, mine, record };
+}
+
+// A base red hold ({ checks, cleared, latest, held }) read again for `head`, the PR's own: each held
+// check whose job's latest completed run on the base passes moves to `cleared`, and the hold ends with
+// the last. -> the new record, or null where it names no check at this head or none has passed.
+export function releasedHold(was, head, read) {
+  if (!head || was?.head !== head) return null;
+  const { record } = baseSplit((was.checks ?? []).map((name) => ({ name })), head, was, read);
+  if (!record || record.cleared.length === (was.cleared ?? []).length) return null;
+  const { latest, ...rest } = was;
+  return { ...rest, ...record, held: was.held === true && record.checks.length > 0 };
 }
 
 // The base runs a check red at the merge base is compared with. A PR's run tests its head merged onto

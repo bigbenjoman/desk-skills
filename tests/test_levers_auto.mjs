@@ -580,7 +580,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const wm = REGISTRY['worker-model'];
   // Loaded as the registry loads, so the endpoint value passes its value check.
   const withValues = (values) => loadRegistry({ ...ENTRIES, 'worker-model': { ...ENTRIES['worker-model'], values } });
-  const reg = withValues([...wm.values, EP]);
+  const reg = withValues([...new Set([...wm.values, EP])]);
   const only = withValues([wm.baseline, EP]);
   const LOCAL = { 'worker-location': 'local' };
   const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
@@ -594,7 +594,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const PLANS = join(T, 'plans.json');
   writeFileSync(PLANS, JSON.stringify({ plans: [{ provider: 'opencode-go', plan: 'go', price: 10, currency: 'USD', read: '2026-11-10', url: 'https://opencode.ai/docs/console/go',
     windows: [{ name: 'monthly', hours: 720, size: 12, unit: 'usd' }, { name: 'weekly', hours: 168, size: 100, unit: 'weekly points' }], serves: [{ model: EP }] }] }));
-  const allowance = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'opencode-go-responses.json'), 'utf8')).good.opencode.allowance;
+  const allowance = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'opencode-go-responses.json'), 'utf8')).good.usage.opencode.allowance;
   const EMPTY = join(T, 'ledger-empty.jsonl');
   const SPENT = join(T, 'ledger-spent.jsonl');
   writeFileSync(EMPTY, '');
@@ -612,6 +612,10 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 no worse on £ and pass rate: passed', benchStanding(EP, passing).passed, true);
   t('DS-1038 not the same tasks as the baseline arm: not passed', benchStanding(EP, [line({ pass_rate: 1, gbp_per_task: 1, ran: ['t1'] })]).why, 'it and the baseline arm opus did not run the same tasks in /bench/report.md');
   t('DS-1038 the newest report that ran it stands: a later fail undoes an earlier pass', benchStanding(EP, [...passing, { ...line({ pass_rate: 0.1, gbp_per_task: 1 }), at: daysAgo(0) }]).passed, false);
+  // Both arms accepted 1 and rejected 1; the endpoint arm's third run timed out, so it passed 1 of 3.
+  const counted = (failed) => ({ accepted: 1, rejected: 1, failed, pass_rate: 0.5 });
+  t('DS-1200 a failed run counts against the pass rate, so a timeout cannot match the baseline\'s',
+    benchStanding(EP, [line({ ...counted(1), gbp_per_task: 1 }, { ...counted(0), gbp_per_task: 2 })]).why, 'its pass rate, 33%, is below the baseline arm opus\'s 50%');
 
   // AC1: no passing row, so no ticket draws it; sonnet is still drawn, and with no other value every
   // ticket is on the baseline.
@@ -638,6 +642,16 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const fell = read('ds1038-spent', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
   t('DS-1038 AC4 a ticket that would draw it draws the baseline', fell.length > 0 && fell.every((e) => e.arms['worker-model'] === 'config' && e.values['worker-model'] === 'config' && !e.set.includes('worker-model')), true);
   t('DS-1038 AC4 its assign record names the model and why', [fell[0]?.fallbacks['worker-model'].value, /worker-model runs on config instead of opencode-go\/kimi-k3\.1-pro: the bench has used 12\.5% of OpenCode Go model opencode-go\/kimi-k3\.1-pro's 5-hour allowance/.test(fell[0]?.reason ?? '')], [EP, true]);
+
+  // DS-1200 AC3: passed, but its key file is missing: the baseline instead, and the assign record says why.
+  const KEY_WHY = 'the key file /keys/go.key does not exist: write the provider\'s key into it, then chmod 600 /keys/go.key';
+  const keyGate = endpointGate({ rows: passing, ledger: EMPTY, settings, now: NOW.getTime(), endpointWhy: (v) => (v === EP ? KEY_WHY : null) });
+  t('DS-1200 AC3 a passed model whose key file is missing is refused by the gate, naming why', keyGate(EP), { kind: 'endpoint', why: KEY_WHY });
+  wmOnly('ds1200-key', reg);
+  admit('ds1200-key', 100, reg, keyGate);
+  const keyFell = read('ds1200-key', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
+  t('DS-1200 AC3 a ticket that would draw it runs on the baseline, its assign record saying why',
+    [keyFell.length > 0 && keyFell.every((e) => e.arms['worker-model'] === 'config'), keyFell[0]?.fallbacks['worker-model']], [true, { value: EP, why: KEY_WHY }]);
 
   // A bench arm spelled in capitals spends the ledger under its own spelling, and the gate reads that.
   const CAPS = 'OpenCode-Go/Kimi-K3.1-Pro';

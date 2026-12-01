@@ -71,7 +71,10 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   a park on a take call: answered, requeued and logged as the decider's) and hands the rest to the check-in digest, which lists it (`<state>/handed.json`).
   A lane C park, a lane D parked at triage on its design, and anything needing a §3 row that is not `yes` go to the digest without a
   session; an item handed on and not answered since starts none, and an answer to one (`answer.mjs`,
-  the digest's included) runs a pass again even in an idle batch. A decider still running after 15
+  the digest's included) runs a pass again even in an idle batch. An item is its ticket, class and
+  subject (the PR it names, else its specific terms), so a wait reworded stays one item; one the pass
+  stops listing that comes back within 24 hours, unanswered, goes back on the digest without being
+  handed on again, its repeat count one more (`<state>/handed-gone.json`). A decider still running after 15
   minutes is stopped and its items handed on as `decider timed out`. What each session cost, settled
   and handed on goes in the next report in `<state>/supervisor.log` and in the batch notes;
 - where a ticket's pin sets the `question-handling` lever (`question-arms.mjs`), pushes a park it
@@ -87,6 +90,12 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   `DESK_RUN_RECHECK_MS` (2 minutes) while a park waits on an Actions run or a PR's checks. A pass asks
   GitHub whether a held ticket's outside blockers landed at most once in that interval, busy batch or
   idle.
+
+On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet idle,
+or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the
+display may still sleep), renewed before it lapses and recorded in `<repo state>/keep-awake.json`. A
+tick that finds none of those stops it; a supervisor that stops lets it lapse by itself. Linux is
+unchanged.
 
 A batch not handed over gets no pass, so the supervisor never runs one before Stage 3 has asked; the
 log says so once per batch.

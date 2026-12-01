@@ -20,11 +20,34 @@ held (`local` for a new config), and you say so.
    adds its install above the block. Show the script, then say:
    - paste it into the environment's **Setup script** field, in claude.ai/code's environment
      settings, on the account this repo's Subscription row names (`desk-env subscription`);
-   - **set the environment selector in claude.ai/code to Auto**: `claude --cloud` cannot name a
-     hosted environment, and Auto picks one by repository. One environment may still serve several
-     desk repos: where it already holds another repo's block, add this one after it, guards and all;
-     replace only the block between this repo's own guard lines on a re-run. Each other repo's block
-     is in its own `<config folder>/cloud-setup.sh`.
+   - one environment may serve several desk repos: where it already holds another repo's block, add
+     this one after it, guards and all; replace only the block between this repo's own guard lines on
+     a re-run. Each other repo's block is in its own `<config folder>/cloud-setup.sh`.
+   The script ends with the `desk plugin desk@desk-skills` block, the same for every repo: it clones
+   bigbenjoman/desk-skills (public) and builds the desk plugin at `/opt/desk-skills-marketplace`, the
+   path a cloud session can fetch it from. An environment that serves several desk repos holds that
+   block once.
+1a. **Each login's default environment.** `claude --cloud` starts in the environment `/remote-env`
+   saved for the login it runs under; with none it runs in the Anthropic-hosted Default environment,
+   which has no setup script. The claude.ai/code environment selector does not set it, and
+   `--environment` refuses a hosted `env_` id. Run `$CE default-env`: it prints one line per login desk
+   starts this repo's cloud sessions on, the repo's Subscription login and, where the repo's
+   Subscription follows the default, the machine's fallback login, each with its own
+   `CLAUDE_CONFIG_DIR`. For each `MISSING` line, have the person run the
+   command it names in their own terminal, type `/remote-env` and pick the environment holding the
+   script, then run `$CE default-env` again until every line reads `OK`.
+1b. **Cloud self-review.** Run `$CE review`. It reads the default branch's committed
+   `.claude/settings.json`. `ON`: cloud sessions review their own PRs; go on. `OFF`: say its line and
+   its `NEED` line as they read (cloud PRs in this repo will each need a local review try). With an
+   `OPEN <url>` line, an earlier offer's PR is still open: name it, say self-review starts once it
+   merges, and ask nothing. Otherwise one
+   `AskUserQuestion`: "Open a PR to <repo> that enables desk@desk-skills?", options *Open the PR
+   (Recommended)* and *Leave it off*, the `SETTINGS` file (the `extraKnownMarketplaces` source at
+   `/opt/desk-skills-marketplace` and the `enabledPlugins` entry, the rest of the file kept) as the
+   first option's description. On yes, run `$CE review --pr`: it commits the file on
+   `desk/enable-cloud-self-review`, cut from origin's default branch in a worktree of its own, pushes
+   that branch and opens a draft PR, and prints `PR <url>`. Never commit it on, or push, the default
+   branch. Self-review starts once that PR merges.
 2. **Network and variables.** Run `$CE hosts`. Name each `HOST` line's host and the variables that
    point at it: on Limited network access, the person adds those hosts (the Clerk API host among
    them) or the dev server and tests cannot reach them. Then name every `VARS` name as one the
@@ -46,4 +69,5 @@ held (`local` for a new config), and you say so.
    config's §4 rows name them, and reads its results from a scratch branch it then deletes. Show
    every line it prints. Exit 0: write Worker location `cloud`. Otherwise: keep the row, name each
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
-   the smoke again once it is changed.
+   the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
+   means the session ran without the script: go back to 1a.
