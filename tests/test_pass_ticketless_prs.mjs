@@ -21,11 +21,12 @@ const PRS = [
 const TICKETS = [{ key: 'DS-5', state: 'running' }, { key: 'DS-6', branch: 'feat/recorded-branch' }, { key: 'DS-7', result: { pr: 15 } }];
 const snap = (o = {}) => ({ prs: PRS, tickets: TICKETS, handle: 'DeskBot', base: 'main', recorded: null, dry: false, ...o });
 
-t('DS-836 AC1 the desk-opened PR no ticket owns is the only one listed', j(ticketlessPrs(snap()).map((p) => p.pr)), '[10]');
+t('DS-836 AC1 the PRs under desk\'s handle no ticket owns are the ones listed', j(ticketlessPrs(snap()).map((p) => p.pr)), '[10,12]');
 t('DS-836 AC1 it is recorded with its title, branch and opening time', j(ticketlessPrs(snap())[0]),
   j({ pr: 10, title: 'fix: change 10', branch: 'fix/change-10', since: '2026-11-20T10:00:00Z' }));
 t('DS-836 AC3 a PR a person opened under another handle is not listed', ticketlessPrs(snap({ prs: [PRS[1]] })).length, 0);
-t('DS-836 AC3 a PR under desk\'s handle without desk\'s body fence is a person\'s, and not listed', ticketlessPrs(snap({ prs: [PRS[2]] })).length, 0);
+t('DS-1121 AC2 a PR under desk\'s handle without desk\'s body fence is listed only, marked fence false', j(ticketlessPrs(snap({ prs: [PRS[2]] }))),
+  j([{ pr: 12, title: 'fix: change 12', branch: 'fix/change-12', since: '2026-11-20T10:00:00Z', fence: false }]));
 t('DS-836 AC4 a PR whose title names a queued ticket is owned', ownerOf(PRS[3], TICKETS), 'DS-5');
 t('DS-836 AC4 a PR on a ticket\'s recorded branch is owned', ownerOf(PRS[4], TICKETS), 'DS-6');
 t('DS-836 AC4 a ticket\'s recorded PR is owned', ownerOf(PRS[5], TICKETS), 'DS-7');
@@ -35,16 +36,18 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
 // The decision: the record written when it changes, and a report line only for a PR listed for the first time.
 {
   const first = decideTicketless(snap());
-  t('DS-836 AC1 the first pass records it and says so once', j(first.map((a) => a.type)), '["set-batch","out"]');
+  t('DS-836 AC1 the first pass records them and says so once each', j(first.map((a) => a.type)), '["set-batch","out","out"]');
   t('DS-836 AC1 the record is the list, as JSON', first[0].fields[0], `ticketless_prs=${j(ticketlessPrs(snap()))}`);
-  t('DS-836 AC1 the report line names the PR and why nothing merges it', first[1].line,
-    'PR #10 (fix/change-10) into main was opened by a desk session and no ticket owns it, so nothing will merge it: listed in needs-you');
+  t('DS-1121 AC1 the report line names the fenced PR and that the merge driver merges it', first[1].line,
+    'PR #10 (fix/change-10) into main was opened by a desk session and no ticket owns it: the merge driver merges it once green and clean-reviewed at its head; listed in needs-you');
+  t('DS-1121 AC2 the report line names the unfenced PR and that nothing merges it', first[2].line,
+    'PR #12 (fix/change-12) into main has no desk fence and no ticket owns it, so nothing will merge it: listed in needs-you');
   t('DS-836 AC5 a second pass with the same PR writes nothing and says nothing', j(decideTicketless(snap({ recorded: ticketlessPrs(snap()) }))), '[]');
   t('DS-836 AC2 once the PR is merged or closed, the next pass drops the record', j(decideTicketless(snap({ prs: [], recorded: ticketlessPrs(snap()) }))),
     j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));
   t('a PR list gh could not read leaves the record as it is', j(decideTicketless(snap({ prs: null, recorded: ticketlessPrs(snap()) }))), '[]');
   t('no GitHub handle: nothing is listed or dropped', j(decideTicketless(snap({ handle: null, recorded: ticketlessPrs(snap()) }))), '[]');
-  t('a dry run writes no record', j(decideTicketless(snap({ dry: true })).map((a) => a.type)), '["out"]');
+  t('a dry run writes no record', j(decideTicketless(snap({ dry: true })).map((a) => a.type)), '["out","out"]');
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
