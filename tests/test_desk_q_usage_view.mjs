@@ -4,7 +4,7 @@
 // login's session logs, each repo's Subscription row and a queue's usage hold, on a fixed clock, under
 // a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and
 // codex binaries the account check calls. The default, undo and remove keys run desk-env's logins
-// commands. Drawn at 104 columns under NO_COLOR. One check or more per acceptance criterion of DS-472,
+// commands. Drawn at 108 columns under NO_COLOR. One check or more per acceptance criterion of DS-472,
 // DS-623 and DS-624, and for DS-625's drawn states.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -117,9 +117,9 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
 
-// desk-q open at `columns` (104) under NO_COLOR (in colour with `color`), its account check and keys
+// desk-q open at `columns` (108, the tables' 107 since DS-1227's label column) under NO_COLOR (in colour with `color`), its account check and keys
 // running desk-env for real. `raw` is the frame with its colours.
-function open(start = { kind: 'overview', all: false }, columns = 104, color = false) {
+function open(start = { kind: 'overview', all: false }, columns = 108, color = false) {
   if (color) delete process.env.NO_COLOR; else process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
@@ -145,11 +145,15 @@ async function usage(start, columns, color) {
   return u;
 }
 const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `)) ?? null;
-// A row as the canvas lays it out: a 2-column lead, then NAME 25, PLAN 9, USE 14, 5H 21, 7D 25 and
-// WORKERS 7 on the right. `windows` given alone is one cell across 5H and 7D.
+// A row as the canvas lays it out: a 2-column lead, then NAME 25, PLAN 9, USE 14, 5H 21, the long
+// window's label 4 ("7d" where its cell draws a bar, DS-1227), Limit 25 and WORKERS 7 on the right.
+// `windows` given alone is one cell across 5H, the label and Limit.
 // (A Codex PLAN comes from its auth.json id_token alone, DS-532: none here, so —.)
 const cellPad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-const row = (sel, name, plan, use, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(use, 14)}${d7 == null ? cellPad(h5, 46) : cellPad(h5, 21) + cellPad(d7, 25)}${w.padStart(7)}`;
+const limit = (d7, label = /^[█·]/.test(d7) ? '7d' : '') => cellPad(label, 4) + cellPad(d7, 25);
+const row = (sel, name, plan, use, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(use, 14)}${d7 == null ? cellPad(h5, 50) : cellPad(h5, 21) + limit(d7)}${w.padStart(7)}`;
+// A table's header: the long window's label column has a blank header, then Limit.
+const head = (name) => `  ${cellPad(name, 25)}${cellPad('PLAN', 9)}${cellPad('USE', 14)}${cellPad('5H', 21)}${cellPad('', 4)}${cellPad('Limit', 25)}WORKERS`;
 const useOf = (f, name) => rowOf(f, name)?.slice(36, 50).trimEnd() ?? null;
 // The footer line, which can wrap onto the next.
 const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 ? `${f[i]} ${f[i + 1]}` : f[i]; };
@@ -179,15 +183,16 @@ f = await S.until((x) => !!rowOf(x, 'spare@example.test'));
 // Its pin is desk-env run in the background, which outlives this screen: wait for it to reach the file,
 // or it lands in a later section and changes the file and the rows under it.
 await S.until(() => ruleIn('claude', 'spare') === 'unused');
-const HEAD = '  SUBSCRIPTION             PLAN     USE           5H                   7D                       WORKERS';
-t('AC1 the Claude table\'s columns are SUBSCRIPTION, PLAN, USE, 5H, 7D and WORKERS', f.includes(HEAD), true);
+const HEAD = head('SUBSCRIPTION');
+t('AC1 the Claude table\'s columns are SUBSCRIPTION, PLAN, USE, 5H, a blank label column, Limit and WORKERS', f.includes(HEAD), true);
+t('DS-1227 AC2 no header reads 7D or MONTH', f.some((l) => /^ {2}(SUBSCRIPTION|CODEX) /.test(l) && /7D|MONTH/.test(l)), false);
 t('AC1 the default reads ◉ default, with its plan, both windows and its 2 workers', rowOf(f, 'me@example.test'),
   row(1, 'me@example.test', 'Ultra', '◉ default', '███······· 31% 14:05', '██████···· 61% Tue 06:00', '2'));
 t('AC1 a subscription one repo is pinned to reads ● 1 repo', rowOf(f, 'work@example.test'),
   row(0, 'work@example.test', 'Max 5x', '● 1 repo', '██████···· 58% 13:20', '███████··· 72% Mon 09:00', '0'));
 t('AC1 a subscription no repo runs on reads ○ unused', rowOf(f, 'spare@example.test'),
   row(0, 'spare@example.test', 'Pro', '○ unused', '·········· 0% 15:00', '██········ 18% Thu 22:00', '0'));
-t('the Codex table keeps its layout, with USE in place of RULE', f.includes('  CODEX                    PLAN     USE           5H                   7D                       WORKERS'), true);
+t('the Codex table keeps its layout, with USE in place of RULE', f.includes(head('CODEX')), true);
 t('AC12 the Codex default reads ◉ default', rowOf(f, 'codexmain'), row(0, 'codexmain', '—', '◉ default', '██········ 16% 16:40', '███······· 27% Mon 09:00', '—'));
 t('AC12 the other Codex login reads ○ unused', rowOf(f, 'alt'), row(0, 'alt', '—', '○ unused', '·········· 0% 12:00', '█········· 9% Fri 18:00', '—'));
 t('AC3 the headline names the default and says pinned repos run elsewhere', f[3], "Workers run on me@example.test, this computer's default, unless their repo is pinned.");
@@ -240,7 +245,7 @@ t('DS-624 AC5 ↑ on the first repo row selects the last subscription row', rowO
 
 // ---- DS-625 AC13, AC15, AC1, AC2, AC3: a repo row's keys, the hint under the table, and its dropdown
 const HINT = '  Select a repo and press enter, or click its subscription, to change which one it runs on.';
-const CODEX_HEAD = '  CODEX                    PLAN     USE           5H                   7D                       WORKERS';
+const CODEX_HEAD = head('CODEX');
 f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(CODEX_HEAD) - 2], HINT);
 await S.pick('pr-ninja');
@@ -465,7 +470,7 @@ t('DS-626 AC6 a repo row selected: the act line is the one with no limit', L.fra
 L.done();
 // AC4 in colour: the waiting repos' RUNS ON in red, and no other repo's.
 const RED = '\x1b[38;5;210m';
-L = await usage(undefined, 104, true);
+L = await usage(undefined, 108, true);
 const runsRed = (name) => { const l = L.raw().find((x) => plain(x).slice(2).startsWith(`${name} `)) ?? ''; return l.includes(`${RED}me@example.test`) || l.includes(`${RED}work@example.test`); };
 t('DS-626 AC4 pr-ninja\'s and forewatt\'s RUNS ON are red, and solo\'s, api\'s and web\'s are not',
   ['pr-ninja', 'forewatt', 'solo', 'api', 'web'].map(runsRed).join(' '), 'true true false false false');
@@ -590,6 +595,24 @@ await One.press('d');
 await sleep(300);
 t('AC17 d on its row writes no subscriptions file', existsSync(env.DESK_SUBSCRIPTIONS), false);
 One.done();
+
+// ---- DS-1227: the long window's label in its own column, a monthly window reading "Mth"
+// A login row drawn from a reading as given: no source on this computer writes a monthly window yet.
+const M = await import(join(BIN, 'desk-q-model.mjs'));
+const nov = (d, h, m) => Math.round(new Date(2026, 10, d, h, m).getTime() / 1000);
+const login = (name) => ({ tool: 'claude', account: `${name}@example.test`, configDir: join(T, name), dir: join(T, name), name, rule: 'unused' });
+const drawn = (name, reading) => M.loginRow({ tool: 'claude', login: login(name), plan: 'Pro', reading, workers: null, check: null, use: { pinned: [] }, multi: false }, FIXED, false).line;
+// The label column runs from 71 to 75 and Limit from 75 to 100.
+const cells = (line) => `${line.slice(71, 75)}|${line.slice(75, 100)}`;
+const MONTHLY = { five_hour: { utilization: 0.05, resetsAt: at(24, 13, 0) }, seven_day: null, monthly: { utilization: 0.14, resetsAt: nov(23, 6, 0) }, at: FIXED - MIN, none: ['seven_day'] };
+const WEEKLY = { five_hour: { utilization: 0.31, resetsAt: at(24, 14, 5) }, seven_day: { utilization: 0.25, resetsAt: at(27, 6, 0) }, at: FIXED - MIN, none: [] };
+t('DS-1227 AC1 a seven-day row\'s label is 7d in its own column, its bar at column 75', cells(drawn('week', WEEKLY)), `7d  |${cellPad('███······· 25% Tue 06:00', 25)}`);
+t('DS-1227 AC1 AC3 AC4 a monthly row\'s label is Mth, its bar at the same column, its reset a date in full', cells(drawn('kimi', MONTHLY)), `Mth |${cellPad('█········· 14% 23 Nov', 25)}`);
+t('DS-1227 AC4 a reset of 100% and a weekday still fits the Limit column', cells(drawn('full', { ...WEEKLY, seven_day: { utilization: 1, resetsAt: at(27, 6, 0) } })), '7d  |██████████ 100% Tue 06:00');
+t('DS-1227 AC5 no reading: the label is blank, Limit says so', cells(drawn('none', { five_hour: null, seven_day: null, at: null, none: [] })), `    |${cellPad('no reading yet', 25)}`);
+t('DS-1227 AC5 no limit for the window: the label is blank, Limit says so', cells(drawn('nolimit', { ...WEEKLY, none: ['seven_day'] })), `    |${cellPad('no 7d limit', 25)}`);
+const picker = M.dropdownRows({ options: [{ value: 'kimi@example.test', label: 'kimi@example.test', plan: 'Pro', reading: MONTHLY }], at: null, now: FIXED }).map((r) => r.line);
+t('DS-1227 AC3 the picker names a monthly window Mth, never month', `${picker.some((l) => l.includes('5h 5% · Mth 14%'))} ${picker.some((l) => /month/i.test(l))}`, 'true false');
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage view checks passed');

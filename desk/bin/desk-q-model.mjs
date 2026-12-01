@@ -3013,7 +3013,12 @@ export const PACE_NOTE = '▲ ahead of pace: no new workers until it slows';
 // The note names the repos it holds: "▲ pranicuk ahead of pace: …".
 const paceNote = (heldBy) => (heldBy?.length ? PACE_NOTE.replace('▲ ', `▲ ${heldBy.join(', ')} `) : PACE_NOTE);
 const usageSgr = (pct, held) => (pct >= 85 ? FAIL : pct >= 60 || held ? WARN : GOOD);
-const resetText = (t, now) => (calendarDays(t, now) === 0 ? clock(t) : `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(t)}`);
+// Today a time, the next 6 days "Tue 06:00", 7 days or more (a monthly window's) "23 Dec".
+function resetText(t, now) {
+  const days = calendarDays(t, now);
+  if (days === 0) return clock(t);
+  return days < 7 ? `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(t)}` : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
 // A window's bar and its use: the used part in `sgr`, the rest as the track, then the percentage.
 function barRun(pct, sgr, solid) {
   const used = Math.min(USAGE_BAR, Math.round((pct * USAGE_BAR) / 100));
@@ -3085,7 +3090,12 @@ const defaultOutNote = (s, now) => ({ tag: '▲ usage', sgr: WARN, text: [...def
 // the account check's (`desk-env logins check`), which the screen runs in the background: `checked` maps
 // `<tool> <folder>` to each login it lists, and a found folder it leaves out is signed out. Until a check
 // has run, every login reads as signed in.
-const U_NAME = 25, U_PLAN = 9, U_USE = 14, U_5H = 21, U_7D = 25, U_WORKERS = 7;
+// The long window is two columns: its label ("7d", or "Mth" for a monthly limit) under a blank header,
+// then its bar, use and reset under "Limit", so every row's bar starts at the same column.
+const U_NAME = 25, U_PLAN = 9, U_USE = 14, U_5H = 21, U_WIN = 4, U_LIMIT = 25, U_WORKERS = 7;
+const U_WINDOWS = U_5H + U_WIN + U_LIMIT;
+// A reading's long window: the monthly one where it carries that in place of the seven-day one.
+const longWindow = (r) => (r?.monthly != null && r?.seven_day == null ? 'monthly' : 'seven_day');
 // A WORKERS cell split as the repo header splits it: the workers here, then "· ☁ n" for the cloud
 // sessions on it, where any run.
 const workersCell = (w) => (w == null ? ['—', GREY] : !w.cloud ? [String(w.local), w.local ? null : GREY] : [`${w.local} · ☁ ${w.cloud}`, null]);
@@ -3230,6 +3240,12 @@ function windowCell(x, k, now, solid) {
   if (r?.at == null) return [['no reading yet', GREY]];
   return barCell(r[k] ?? { utilization: 0, resetsAt: 0 }, now, solid, x.login.rule === 'off');
 }
+// The long window's two cells: its label, blank where no bar is drawn, then its window cell.
+function longCells(x, now, solid) {
+  const r = x.reading, k = longWindow(r);
+  const label = r?.at != null && !r.none?.includes(k) ? [[WINDOW_LABELS[k], GREY]] : [];
+  return [...fitCell(label, U_WIN), ...fitCell(windowCell(x, k, now, solid), U_LIMIT)];
+}
 // What a login is used for: the tool's default (at its limit too: the limit shows in its bars), else
 // Claude's fallback, else how many repos are pinned to it, else unused.
 function useCell(x) {
@@ -3253,17 +3269,17 @@ function unusable(x) {
 const fixCommand = (x) => (x?.login && unusable(x) ? signInParts(x.login).shell : null);
 // A row's name: with accounts pinned a not set up folder has no account, so its folder's name.
 const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.name : loginLabel(x.login));
-function loginRow(x, now, solid) {
+export function loginRow(x, now, solid) {
   const no = unusable(x);
-  const windows = no ? fitCell([[no, YOU]], U_5H + U_7D)
-    : [...fitCell(x.login.rule === 'off' ? [['not used', GREY]] : windowCell(x, 'five_hour', now, solid), U_5H), ...fitCell(windowCell(x, 'seven_day', now, solid), U_7D)];
+  const windows = no ? fitCell([[no, YOU]], U_WINDOWS)
+    : [...fitCell(x.login.rule === 'off' ? [['not used', GREY]] : windowCell(x, 'five_hour', now, solid), U_5H), ...longCells(x, now, solid)];
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
   const plan = no && x.multi ? null : x.plan;
   const segs = [['  ', null], ...fitCell([[cut(rowLabel(x), U_NAME - 1), null]], U_NAME), ...fitCell([[cut(plan ?? '—', U_PLAN - 1), no || !plan ? GREY : null]], U_PLAN),
     ...fitCell([useCell(x)], U_USE), ...windows, ...fitCell([workersCell(x.workers)], U_WORKERS, true)];
   return { id: `login ${checkKey(x.tool, x.login.configDir)}`, segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: fixCommand(x) };
 }
-const tableHead = (name) => bold(`  ${pad(name, U_NAME)}${pad('PLAN', U_PLAN)}${pad('USE', U_USE)}${pad('5H', U_5H)}${pad('7D', U_7D)}${rpad('WORKERS', U_WORKERS)}`);
+const tableHead = (name) => bold(`  ${pad(name, U_NAME)}${pad('PLAN', U_PLAN)}${pad('USE', U_USE)}${pad('5H', U_5H)}${pad('', U_WIN)}${pad('Limit', U_LIMIT)}${rpad('WORKERS', U_WORKERS)}`);
 
 // The repo table under the subscriptions: each repo, the subscription it runs on, whether its row pins
 // it (an email that is no subscription here still pins it) or it follows the default, and its running
@@ -3302,7 +3318,7 @@ function repoDropdown(x, claude, at, now) {
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
 // The dropdown's lines, boxed in blue under the RUNS ON column, and the line of keys under the box.
 const DROP_IN = 2 + R_REPO, DROP_W = 58;
-function dropdownRows(d) {
+export function dropdownRows(d) {
   const lead = [' '.repeat(DROP_IN), null];
   const edge = (l, r) => ({ segs: [lead, [`${l}${'─'.repeat(DROP_W)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(DROP_W)}${r}` });
   const pct = (o, k) => {
@@ -3315,7 +3331,7 @@ function dropdownRows(d) {
     const name = [[cut(o.label, 23), k(on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
     const rest = o.value === 'default' ? fitCell([[o.def ? `→ ${o.def}` : '', k(GREY)]], 28)
       : [...fitCell([[o.plan ?? '—', k(o.plan ? null : GREY)]], 9),
-        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [' · 7d ', k(GREY)], [pct(o, 'seven_day'), k(null)]], 19)];
+        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [` · ${WINDOW_LABELS[longWindow(o.reading)]} `, k(GREY)], [pct(o, longWindow(o.reading)), k(null)]], 19)];
     const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]]
       .map(([s, c]) => [s, c ?? (on ? OPT_ON : null)]);
     const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]];
@@ -3372,7 +3388,7 @@ function addingRow(a) {
   const claude = a.tool === 'claude';
   const name = claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
   const segs = [['  ', null], ...fitCell([[cut(name, U_NAME - 1), null]], U_NAME), ...fitCell([['—', GREY]], U_PLAN), ...fitCell([UNUSED_CELL], U_USE),
-    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_5H + U_7D), ...fitCell([[claude ? '0' : '—', GREY]], U_WORKERS, true)];
+    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_WINDOWS), ...fitCell([[claude ? '0' : '—', GREY]], U_WORKERS, true)];
   return { id: 'adding', segs: segs.filter(([s]) => s), line: segText(segs) };
 }
 // Lines of coloured runs wrapped to `w`, the first after `lead` and the rest under it.
