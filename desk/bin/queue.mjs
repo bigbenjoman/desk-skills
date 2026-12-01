@@ -28,7 +28,7 @@ import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './di
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, stuckAtHead, stuckFindings } from './fix-tries.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
@@ -451,9 +451,8 @@ function doneOnOpenPr(t) {
 // `fix`: one more review try. Any other open PR is the pass's: it sends a conflict or check fix try itself
 // while the PR has tries left, and needs-you lists it once it needs the person.
 function openPrRefusal(t, key, pr) {
-  const s = t.stuck;
-  const head = Number(t.pr_status?.pr) === pr ? t.pr_status.head : null;
-  const onReview = s && !Array.isArray(s.checks) && !(s.head && head && s.head !== head) && stuckFindings(s.why).length > 0;
+  const s = stuckAtHead(t, pr);
+  const onReview = s && stuckFindings(s.why).length > 0;
   // Review gaps the person settles (a person's call, a measurement) take their answer on the PR.
   const held = gapsOnOpenPr(t);
   const gaps = held ? `PR #${pr} is held on review gaps only the person settles (a person's call or a measurement): ${gapsRoute(key, pr, held, { repo: hereRepo() })}` : null;

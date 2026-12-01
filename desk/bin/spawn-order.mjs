@@ -280,13 +280,13 @@ export const resortLine = (r) => (r.changed
 
 // ---- priority: §3b "Queue order: priority" ----------------------------------------------------------
 export const PRIORITY_MODES = ['strict', 'soft', 'off'];
-// The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `soft`, the template's
-// default; anything else is said and read as `soft`. -> { mode, bad: null | message }
+// The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `off`, so priority holds
+// nothing until the row is set; anything else is said and read as `off`. -> { mode, bad: null | message }
 export function priorityMode(raw, row = 'Queue order: priority') {
   const v = rowValue(raw).toLowerCase();
   if (PRIORITY_MODES.includes(v)) return { mode: v, bad: null };
-  if (unsetRow(v)) return { mode: 'soft', bad: null };
-  return { mode: 'soft', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as soft` };
+  if (unsetRow(v)) return { mode: 'off', bad: null };
+  return { mode: 'off', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as off` };
 }
 
 // Where a triage record's tracker priority (`priority`, ticket-facts.mjs) sits in `order`, §4 Priority's
@@ -423,6 +423,20 @@ export function* deferringOrder(list, keyOf = (x) => x, cap = list.length) {
     };
     yield { item, ahead: order.slice(at + 1), deferred: count.has(key), defer };
   }
+}
+
+// The tickets ready to start that priorityHold would hold behind `key` once raised, as a dry pass:
+// `key` counts as held anyway, never as pending for a slot. At strict that is every ready ticket it
+// outranks; at soft, those of them sharing a file with it while `key` may start soon, less any whose hold
+// behind it has lapsed; at off, none. `rank` is the rank after the raise, inherited (inheritedRank);
+// `ready` the other keys ready to start; `files`, `blocks` and `soon` as priorityHold's; `released(k, h)`
+// whether k's hold behind h has lapsed (its priority_holds). -> [{ key, why }]
+export function raiseHolds(key, { mode, rank, ready, files, blocks = () => false, soon = () => true, released = () => false }) {
+  return ready.flatMap((k) => {
+    if (k === key) return [];
+    const hold = priorityHold(k, { mode, rank, waiting: [key], files, blocks, soon, released: (h) => released(k, h) });
+    return hold ? [{ key: k, why: hold.why }] : [];
+  });
 }
 
 // The pass's line for a ticket priorityHold holds. It waits on that ticket, not on the person.
