@@ -47,8 +47,11 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
 - **With the `codex` lever on** (`desk-env levers codex` prints `on`), every codex call in this
   review goes through `desk-codex`, never `codex exec`, and the probe is `desk-codex probe`. It
   answers `CODEX_OK` from a passing probe or codex call under an hour old without running a new
-  one, and probes again after any failure. `desk-codex settings` prints the model and effort each
-  role runs at (config §3b Codex review, `desk-env get codex-models`): record them in the results file's `codex` (the core's
+  one, and probes again after any failure. `desk-codex settings [--cd <the PR's worktree>] --base
+  origin/<base>` (Phase 1's `<base>` and worktree, so run it once Phase 1 has them) prints the model
+  and effort each role runs at (config §3b Codex review, `desk-env get codex-models`), and, where §3b
+  Codex risky paths (`desk-env list codex-risky-paths`) names globs, `risky=<the file that chose the
+  finder's effort>` or `risky=no`: record them in the results file's `codex` (the core's
   *The verdict*). With more than one Codex login, each call and the probe run on this computer's Codex
   default and name it on stderr (`desk-codex: on Codex login <name>`); a default at its limit fails
   as a sole login does, and no call moves to another login. Where its calls printed that line, add `"login": "<name>"` to the results file's

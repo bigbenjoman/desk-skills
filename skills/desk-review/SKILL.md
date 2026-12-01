@@ -222,7 +222,8 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
 ```
 
 - `codex`: with the codex lever on, `{"finder": "<model>:<effort>", "refuter": "<model>:<effort>"}`
-  as `desk-codex settings` prints them, and `login` (Phase 0); left out otherwise.
+  as `desk-codex settings` prints them, `risky` where it prints one (the risky path that chose the
+  finder's effort, or `"no"`), and `login` (Phase 0); left out otherwise.
 - `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3).
 - `reason`, on a seat that died, says why, where known (`"timed out"`).
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not
