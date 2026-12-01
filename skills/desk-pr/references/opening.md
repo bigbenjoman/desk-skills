@@ -58,7 +58,7 @@ the unit with the `desk-env lease renew` that section gives.
 
 ```bash
 gh pr create --repo <§0 GitHub repo> --draft --base <default> --head <your branch> \
-  --body-file <path> --title "<title in the §5 PR title format>" [--label <desk-env ticketless-label <TICKET>>]
+  --body-file <path> --title "<title in the §5 PR title format>"
 ```
 
 Gated on config §3 `pr-open`. Always pass `--repo`, `--head` and `--title` explicitly, and keep
@@ -114,16 +114,16 @@ default branch, and it is often the only thing a Jira integration parses for a k
   commonly fails and reports itself as a *type* error**, so check the scope's case before you doubt
   the type. Take scopes from the repo's instructions or recent merged titles; omit one rather than
   invent it for a change spanning several.
-- Genuinely ticketless work with no desk ticket id, in a repo with a tracker, in an interactive
-  session, takes whatever §5 PR title says waives the key (a label, a marker). That is the user's
-  call — ask. With §4 Tracker `none`, titles carry no key.
+- Genuinely ticketless work, in a repo with a tracker, takes whatever §5 PR title says waives the
+  key (a label, a marker). That is the user's call — ask. With §4 Tracker `none`, titles carry no key.
 - **A PR desk opens with no ticket key** (a red-base repair `base-red-*`, a slug: `desk-env
   ticket-kind <TICKET>` is not `tracker`) is titled in §5 PR title's form with the key left out
   (`fix(scope): pin the clock in the date spec`), and carries §4 Ticketless PR label (`desk-env get
   ticketless-label`) from
   `gh pr create`: add `--label <label>` with what `desk-env ticketless-label <TICKET>` prints. It
   prints nothing for a ticketed key or a row `none`; short of §3 `pr-edit` `yes` it says why and
-  exits 3, so open without it and say so. Never ask: an unattended repair cannot wait on a person. The
+  exits 3, so open without it and say so. This one is never asked, unlike the bullet above, which is
+  for work with no desk ticket id: an unattended repair cannot wait on a person. The
   label rides on GitHub's `labeled` event, not `opened`, so the gate must run on `labeled` too.
 - §5 Repo instructions win on anything the repo's own files say about titles.
 

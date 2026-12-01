@@ -261,13 +261,13 @@ import {
   repoConfigValues,
   repoDirs,
   repoPermission,
-  ticketlessWaiver,
-  ticketlessTitle,
   repoPermissionUnset,
   repoPortClaims,
   repoVerdictLogins,
   slugOf,
   subscriptionsPath,
+  ticketlessTitle,
+  ticketlessWaiver,
   untrustedByLogin,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
