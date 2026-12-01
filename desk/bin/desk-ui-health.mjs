@@ -64,18 +64,18 @@ function holdsOf(id, r, names) {
   return `holds every spawn in ${names.join(', ')}`;
 }
 
-// A failing check's fix: health.mjs's, except where it cannot know this row's repos (a database
-// recorded before its container was kept) or where nothing is to be done (a used-up API limit).
+// A failing check's fix: health.mjs's, naming this row's database containers (every repo's, not this
+// server's config's), or nothing to do where an API limit is used up.
 function fixFor(id, failing) {
   const r = failing[0].r;
   if (r.kind === 'limit') return `nothing to do: it is no sign-in, and the GitHub API limit resets${r.reset ? ` at ${r.reset}` : ' by itself'}`;
   if (id === 'reviewer') return r.fix ?? null;
-  if (id === 'database' && !r.engine) {
+  let which;
+  if (id === 'database') {
     const containers = [...new Set(failing.map((f) => f.r.container).filter(Boolean))];
-    const which = containers.length ? `the container${containers.length > 1 ? 's' : ''} ${containers.join(', ')}` : `the database container of ${failing.map((f) => f.name).join(', ')}`;
-    return `start Docker and ${which}; the queued tickets spawn on the first pass it answers`;
+    which = containers.length ? `the container${containers.length > 1 ? 's' : ''} ${containers.join(', ')}` : `the database container of ${failing.map((f) => f.name).join(', ')}`;
   }
-  try { return fixOf(id, r); } catch { return null; }
+  try { return fixOf(id, id === 'database' ? { ...r, capped: failing.some((f) => f.r.capped) } : r, which); } catch { return null; }
 }
 
 // Whether the pass holds something on this failure: a used-up limit holds nothing; the reviewer holds

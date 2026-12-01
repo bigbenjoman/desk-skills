@@ -422,11 +422,14 @@ async function engineName(timeoutMs) {
   return !ctx || ctx === 'default' ? 'Docker' : /^orbstack$/i.test(ctx) ? 'OrbStack' : ctx;
 }
 const notResponding = (r) => `Docker not responding: restart ${r.engine}`;
-export const fixOf = (id, r) => {
+// `which` names the database container(s) where the caller knows better than this repo's config (the
+// Health screen, one row for several repos).
+export const fixOf = (id, r, which) => {
   if (id === 'disk') return `free space on ${r.path ?? 'the worktrees disk'}`;
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
-  if (id === 'database' && r.capped) return `start Docker and the container ${r.container ?? perTicketDb().container}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
-  if (id === 'database') return `start Docker and the container ${r.container ?? perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
+  const container = () => which ?? `the container ${r.container ?? perTicketDb().container}`;
+  if (id === 'database' && r.capped) return `start Docker and ${container()}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
+  if (id === 'database') return `start Docker and ${container()}; the queued tickets spawn on the first pass it answers`;
   if (r.kind === 'network') return `check this machine's connection to ${byId[id].name}; it is not reaching it, which is not a sign-in`;
   if (r.kind === 'server') return `none needed: ${byId[id].name} answered with a server error, which is not a sign-in, and a later pass checks it again`;
   if (r.refused) return `${byId[id].fix}; ${REFUSED_ELSE}`;

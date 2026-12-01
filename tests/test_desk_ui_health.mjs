@@ -104,6 +104,10 @@ h = await read('/api/health');
 t('a database record with no container names the repo, not this server\'s config', row(h, 'database').fix,
   'start Docker and the database container of studia-web; the queued tickets spawn on the first pass it answers');
 t('a told reviewer holds review and fix tries', row(h, 'reviewer').holds, 'holds review and fix tries on PRs red only on a verdict check, not spawns');
+health(WEB, { at: iso(10, 7), failing: ['database'], results: ALL({ database: { ok: false, why: 'no such container', container: 'web-pg', capped: true } }) });
+h = await read('/api/health');
+t('a database past its daily restarts says desk will not restart it until tomorrow', row(h, 'database').fix,
+  'start Docker and the container web-pg; desk restarted it 2 times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers');
 health(WEB, { at: iso(10, 7), failing: ['gh'], results: ALL({ gh: { ok: false, why: 'HTTP 503: Service Unavailable', kind: 'server' } }) });
 h = await read('/api/health');
 t('a server error holds nothing and offers no sign-in, as the pass applies it', [row(h, 'gh').holds, row(h, 'gh').run, row(h, 'gh').fix],
