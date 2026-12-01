@@ -4,6 +4,7 @@
 import { Inbox } from './inbox.jsx';
 import { Settings } from './settings.jsx';
 import { TicketPage } from './ticket.jsx';
+import { Usage } from './usage.jsx';
 import { Workers } from './workers.jsx';
 
 export const SCREENS = [
@@ -25,7 +26,7 @@ export const PAGES = [
 
 // The ticket page is read when a screen draws, not as this module loads: it imports the frame, which
 // imports this.
-export const ROUTES = { inbox: Inbox, settings: Settings, workers: Workers, get ticket() { return TicketPage; } };
+export const ROUTES = { inbox: Inbox, workers: Workers, usage: Usage, settings: Settings, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>

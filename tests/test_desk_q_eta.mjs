@@ -291,8 +291,9 @@ const output = { buf: '', columns: 160, rows: 40, write(s) { this.buf += s; }, o
 const ui = Q.interactive({ input, output, start: { kind: 'repo', slug: 'acme__alpha' }, exit: () => {}, refreshMs: 600000, clock: () => FIXED, probeWith: async () => ({ ran: false }) });
 const frame = () => output.buf.split('\x1b[H').at(-1).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\r\n');
 const a6 = () => frame().find((l) => /\sA-6\s/.test(l)) ?? '';
-// The note follows the tab line, under the breadcrumb.
-const note = () => frame()[1];
+// The note follows the tab line, under the breadcrumb, or takes the line below it when the tabs leave
+// no room (at 160 columns, with seven tabs, it does).
+const note = () => frame().slice(1, 3).find((l) => l.includes('Tickets that need your answer'))?.trimEnd() ?? '';
 await sleep(20);
 const UNDATED = 'Tickets that need your answer have no date · c: date them as if answered at the next check-in';
 t('DS-161 AC12 (DS-188 AC3): before c, the header says tickets that need your answer have no date', note().endsWith(UNDATED) && /no date/.test(a6()), true);

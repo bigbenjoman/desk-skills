@@ -610,6 +610,19 @@ tl_queue b836c ''
 out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+
+# ---- DS-1121: a batch idle on its tickets still starts the merge driver for a fenced PR no ticket owns
+n=$(started); tl_queue b1121 '"ticketless_prs":[{"pr":11,"title":"t","branch":"fix/y","since":null}],'
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1121 AC1 an idle batch recording a fenced PR no ticket owns starts the merge driver for it" '[ "$(started)" = $((n + 1)) ] && grep -q "is idle: a merge driver only for #11, which no ticket owns" "$LOG"'
+n=$(started); tl_queue b1121b '"ticketless_prs":[{"pr":12,"title":"t","branch":"fix/z","since":null,"fence":false}],'
+out=$(tick)
+check "DS-1121 AC2 one with no desk fence starts none" '[ "$(started)" = "$n" ]'
+config yes ask; n=$(started); tl_queue b1121c '"ticketless_prs":[{"pr":13,"title":"t","branch":"fix/w","since":null}],'
+sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
+out=$(tick)
+check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
+config yes yes
 queue true '{}' "$DONE" b836b
 
 # ---- DS-783 AC2: an idle batch whose blind audit has exited runs a pass, which records it -----------
@@ -938,13 +951,13 @@ attempted 11; b0=$(built); out=$(tick)
 check "DS-654: no input changed but the last build 11 minutes ago, the tick builds" '[ "$(built)" = $((b0 + 1)) ]'
 printf '{"at":"%s","kind":"transition","lever":"preflight","from":"trial","to":"adopted","actor":"evaluate","ticket":"WID-654"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LS/levers.jsonl"
 b0=$(built); out=$(tick)
-check "DS-654 AC2: a new levers.jsonl line, the next tick builds, and the page and its view model show it" '[ "$(built)" = $((b0 + 1)) ] && grep -q WID-654 "$LV/view.json" && grep -q WID-654 "$LV/index.html"'
+check "DS-654 AC2: a new levers.jsonl line, the next tick builds, and the Changes page and its view model show it" '[ "$(built)" = $((b0 + 1)) ] && grep -q WID-654 "$LV/view.json" && grep -q WID-654 "$LV/changes.html"'
 # A folder where view.json goes makes the build's write throw.
 pageview(){ grep -o 'id="levers-view">[^<]*' "$LV/index.html" | cksum; }
 page0=$(pageview); rm "$LV/view.json"; mkdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 out=$(tick); rc=$?
 check "DS-654 AC3: a build that throws leaves index.html on the last good build, build.json holds the error, and the tick succeeds" '[ $rc -eq 0 ] && [ "$(pageview)" = "$page0" ] && grep -q "\"failed\"" "$LV/build.json" && grep -q "view.json" "$LV/build.json" && grep -q "levers: couldn.t update the page" "$LOG"'
-check "DS-1067 AC4: and the page names the failure" 'grep -q "Levers couldn.*t update at" "$LV/index.html" && grep -q "The build stopped with an error: " "$LV/index.html"'
+check "DS-1067 AC4: and every page names the failure" '[ "$(grep -l "Levers couldn.*t update at.*the build stopped with an error: " "$LV/index.html" "$LV/levers.html" "$LV/trends.html" "$LV/changes.html" | wc -l | tr -d " ")" = 4 ]'
 rmdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 b0=$(built)
 for _ in 1 2 3 4; do tick > /dev/null & done; wait
@@ -968,7 +981,7 @@ pm0=$(mtime "$LV/index.html")
 out=$(DESK_LEVERS_TIMEOUT_MS=1500 tick); rc=$?
 field(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(process.argv[2].split(".").reduce((o,k)=>o?.[k],r)??"")' "$LV/build.json" "$1"; }
 check "DS-1067 AC2: a build stopped at the time limit records failed_at, the reason and the last good build's time" '[ $rc -eq 0 ] && [ -n "$(field failed_at)" ] && [ "$(field failed.reason)" = timeout ] && [ "$(field last_good_at)" = "$good" ]'
-check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn.*t update at" "$LV/index.html" && grep -q "The build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
+check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn.*t update at" "$LV/index.html" && grep -q "the build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
 check "DS-1067 AC2: the log names the timeout" 'grep -q "levers: couldn.t update the page: the build ran out of time after" "$LOG"'
 check "DS-1067 AC2: the marked page keeps its file time, so it still reads as built when the last good build was" 'samemtime "$LV/index.html" "$pm0"'
 check "DS-1067 AC3: the lock the stopped build left is cleared" '[ ! -e "$LV/build.lock" ]'

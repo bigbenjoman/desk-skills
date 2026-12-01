@@ -1227,7 +1227,7 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
 // ---- A Review gate failure a change on the branch may clear goes to a worker before the person. The
 // protected lines are the recorded studia-web ones and those desk's own review-gate.mjs writes.
 {
-  const { failureLines, approvalFiles, staleVerdict } = await import('../desk/bin/gate.mjs');
+  const { failureLines, approvalFiles, staleVerdict, stateFailing } = await import('../desk/bin/gate.mjs');
   const failureLine = (notes) => failureLines(notes)[0] ?? null;
   const { checkApproval, checkVerdict } = await import('../desk/templates/scripts/desk/review-gate.mjs');
   const NOTES = JSON.parse(readFileSync(new URL('./fixtures/review-gate-annotations.json', import.meta.url), 'utf8'));
@@ -1259,6 +1259,13 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-583 AC2 once the review tries at its head are spent, it is stuck naming the verdict step',
     gateTry(tk({ fix_tries: [r1.fix, r1.fix] }), pr([ok('tests'), gateRed(noReviewLine)]), APPROVAL)?.why,
     `no review verdict readable at its head after 2 review tries at it: its "${GATE}" check says: ${noReviewLine}`);
+  // The line studia-web's gate gives when the review must come from one account.
+  const fromLine = 'No PullBot review from agent-pullbot at ee373afa2 yet. The Mac mini posts one by itself, or run /pullbot 3836 signed in as that account; a verdict posted from any other account does not count. This check re-runs when it lands.';
+  t('DS-1205 AC1 a line saying no review from an account is at the head reads stale', staleVerdict(fromLine), true);
+  const f1 = gateTry(tk(), pr([ok('tests'), gateRed(fromLine)]), APPROVAL);
+  t('DS-1205 AC2 a gate listed as approval red on that line goes to a review try', `${f1?.call} ${f1?.fix.kind} ${f1?.fix.try}/${f1?.fix.of}`, 'requeue rereview 1/2');
+  t('DS-1205 AC2 and stateFailing takes it as its verdict step, not an approval', JSON.stringify(stateFailing([{ name: GATE }], [{ name: GATE, kind: 'approval' }], () => fromLine)), JSON.stringify([{ name: GATE, kind: 'verdict', listed: 'approval' }]));
+  t('DS-1205 AC3 a line asking an approval stays an approval', stateFailing([{ name: GATE }], [{ name: GATE, kind: 'approval' }], () => deskLine)[0]?.kind, 'approval');
 
   // AC1: a protected file the criteria may not need goes to a worker, with the files in its brief.
   const p1 = gateTry(tk(), pr([ok('tests'), gateRed(pkgLine)]), gctx());
@@ -1656,6 +1663,15 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const other = { sev: 'P0', text: '`src/tax.ts:3` `vatRate` reads the wrong country' };
   t('issue-1922 AC1 a finding moved by a refactor is the same finding', sameFinding(total10, total40), true);
   t('issue-1922 AC1 one on another symbol is not', sameFinding(total10, elsewhere), false);
+  // DS-1211 AC2: the symbol rule: naming the same symbol, a reworded claim sharing half its words is the
+  // same finding, and one sharing fewer is not; naming none, a reworded claim is not.
+  const reworded = { sev: 'P1', text: '`src/cart.ts:52` `cartTotal` returns NaN when the cart is empty' };
+  const another = { sev: 'P1', text: '`src/cart.ts:12` `cartTotal` drops the discount on gift cards' };
+  const bare = (f) => ({ ...f, text: f.text.replace(/ `cartTotal`/, '') });
+  t('DS-1211 AC2 naming the same symbol, a reworded claim sharing half its words is the same finding', sameFinding(total10, reworded), true);
+  t('DS-1211 AC2 naming the same symbol, a claim sharing under half its words is not', sameFinding(total10, another), false);
+  t('DS-1211 AC2 naming no symbol, the same reworded claim is not', sameFinding(bare(total10), bare(reworded)), false);
+  t('DS-1211 AC2 a reworded finding on the same symbol is matched as moved', JSON.stringify(Object.values(matchFindings([total10], [reworded])).map((x) => x.length)), JSON.stringify([0, 1, 0, 0]));
   t('issue-1922 AC1 a moved finding is matched as moved, not fixed and new', JSON.stringify(Object.values(matchFindings([total10], [total40])).map((x) => x.length)), JSON.stringify([0, 1, 0, 0]));
   t('issue-1922 AC1 a moved finding is no progress', progressOf({ findings: [total10] }, { findings: [total40] }).progress, false);
   t('issue-1922 AC1 its report says it moved', progressOf({ findings: [total10] }, { findings: [total40] }).said.includes('moved: P1 carttotal returns nan'), true);
