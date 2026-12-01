@@ -51,5 +51,12 @@ writeFileSync(clean, assistant('Read env-secrets.mjs: prefixes sk-, xoxb-, AKIA;
 t('a session with no key, prefixes named in prose included, asks nothing', [scanSession({ stateDir: state, key: 'AA-61', session: 'abc123', log: clean, ask }), asks.length], [null, 2]);
 t('a session with no log is skipped, and read once it has one', scanSession({ stateDir: state, key: 'AA-62', session: 'nolog', log: join(state, 'none.log'), ask }), null);
 
+const flaky = join(state, 'AA-63.log');
+writeFileSync(flaky, assistant(`Bearer ${GATEWAY}`));
+let threw = false;
+try { scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask: () => { throw new Error('asks.json locked'); } }); } catch { threw = true; }
+const retried = scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask });
+t('an ask that throws leaves the log to be read again, so the next pass still asks', [threw, retried?.prefixes, asks.length], [true, ['sk-'], 3]);
+
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);

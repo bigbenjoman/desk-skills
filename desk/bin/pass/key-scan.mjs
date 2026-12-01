@@ -1,4 +1,4 @@
-// A key in a finished worker's transcript (DS-1144): workers hold no key, so one in a session's log
+// A key in a finished worker's transcript: workers hold no key, so one in a session's log
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
 // when it finds the worker exited (pass.mjs recordWorkerHead), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket and each key's prefix only: never
@@ -50,7 +50,8 @@ function readFrom(path, from) {
 
 // Reads session `session`'s log `log` past where it was last read, and asks once (`ask(text)`) where
 // it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
-// and is read again next time.
+// and is read again next time. The ask goes before what was read is saved, so an ask that throws leaves
+// the log to be read again rather than lost.
 export function scanSession({ stateDir, key, session, log, ask }) {
   if (!session || !log) return null;
   let seen = {};
@@ -64,13 +65,12 @@ export function scanSession({ stateDir, key, session, log, ask }) {
   } catch { return null; }
   if (read.size === Number(seen[session]?.bytes)) return null;
   const prefixes = transcriptKeys(read.text);
+  const text = prefixes.length ? securityText(session, key, prefixes) : null;
+  if (text) ask(text);
   delete seen[session];
   seen[session] = { key, bytes: read.size, ...(prefixes.length ? { prefixes } : {}) };
   const names = Object.keys(seen);
   for (const n of names.slice(0, Math.max(0, names.length - KEPT))) delete seen[n];
   writeJsonAtomic(keyScanPath(stateDir), seen);
-  if (!prefixes.length) return null;
-  const text = securityText(session, key, prefixes);
-  ask(text);
-  return { prefixes, text };
+  return text ? { prefixes, text } : null;
 }

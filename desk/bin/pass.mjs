@@ -6815,7 +6815,7 @@ function recordWorkerHead(t) {
   try {
     const found = scanSession({ stateDir: STATE, key: t.key, session: t.session_id, log: join(STATE, 'logs', `${t.key}.log`), ask: (text) => addAsk(E.repoStateOf(STATE), text, Date.now(), { kind: 'security' }) });
     if (found) report.waiting.push(`${t.key}: ${found.text}; on needs-you`);
-  } catch (e) { report.waiting.push(`${t.key}: its transcript was not scanned for keys (${e.message}); the next pass tries again`); }
+  } catch (e) { report.waiting.push(`${t.key}: its transcript's key scan did not finish (${e.message}); the next pass reads it again`); }
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
   const head = workerHeadRecord(wt, t.worker_head, PASS_AT);

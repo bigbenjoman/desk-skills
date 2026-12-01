@@ -157,7 +157,9 @@ if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] || [ "${DESK_NO_KEYS:-}" = 1 ]; then
     || { echo "with-lock.sh: could not list the key variables to clear, so not running the command" >&2; exit 2; }
   while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$keys"
   # A cloud SDK with no profile or credentials path set reads the user's default files (~/.aws,
-  # gcloud's, Azure's, kubectl's) or the instance metadata, so each is pointed at nothing instead.
+  # gcloud's, Azure's, kubectl's) or the instance metadata, so its lookup is pointed at nothing instead.
+  # This only stops the SDK finding them: code that opens one by its path can still read it, until the
+  # command runs in a filesystem sandbox (deferred).
   export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
     CLOUDSDK_CONFIG=/dev/null AZURE_CONFIG_DIR=/dev/null KUBECONFIG=/dev/null
 fi
