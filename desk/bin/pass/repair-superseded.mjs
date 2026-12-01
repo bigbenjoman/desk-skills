@@ -30,6 +30,7 @@
 import { say, waitOn } from './shared.mjs';
 import { doneByFields } from './parks.mjs';
 import { untestedChecks, untestedWords } from '../base-red.mjs';
+import { shippedSet } from '../batch-state.mjs';
 
 // What the driver's own reads of the base say of a repair begun at `began` (ms): { untested: words } where
 // the base is red only on passes that tested nothing, so the failure was never exercised and it is kept
@@ -95,9 +96,8 @@ export function* decideSupersededRepairs(s) {
       const st = c?.ok ? null : yield { type: 'pr-state', pr: String(pr) };
       if (st?.state === 'MERGED') {
         const at = st.mergedAt ?? null;
-        const fields = ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', 'fix=null', `result.pr=${pr}`,
-          `result.summary=its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}, which repaired ${s.base}`,
-          ...(t.pr_status && String(t.pr_status.pr ?? pr) === String(pr) ? ['pr_status.state=MERGED', ...(at ? [`pr_status.merged_at=${at}`] : [])] : [])];
+        // Recorded as any ticket shipped outside its worker is (batch-state.mjs shippedSet), its fix try cleared.
+        const fields = [...shippedSet(t, `its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}, which repaired ${s.base}`, pr, at).slice(2), 'fix=null'];
         if (!(yield { type: 'write', key: t.key, fields })) continue;
         if (!(yield { type: 'merged', key: t.key, pr: String(pr), at })) continue;
         const wt = yield { type: 'drop-worktree', key: t.key };
