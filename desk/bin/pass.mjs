@@ -422,6 +422,7 @@ import {
   hostSpells,
   parseOperatorChecks,
   prInConflict,
+  rebuildPush,
   redraftable,
   resumesAtSeven,
   stageSevenConflictPark,
@@ -7897,6 +7898,27 @@ const foldedNow = () => {
     return Object.fromEntries(Object.values(st.tickets).filter((t) => t.batch === LEDGER_AT.batch).map((t) => [t.key, t.merge_log ?? -1]));
   } catch { return null; }
 };
+// A rebuild try's worker leaves the rebuild on its own local branch (fix-tries.mjs rebuildSteps): once it
+// has finished, the pass force-pushes that branch with lease to the PR's head branch, leased on the head
+// the try was made at, then points the worktree's branch at it. A refused push leaves the PR as it was,
+// and the next read of it judges the try as one that made no progress.
+function landRebuild(t) {
+  const p = rebuildPush(t);
+  if (!p || DRY) return;
+  const g = (args) => spawnSync('git', ['-C', p.cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const what = `${tryLabel(t.fix)} on PR #${t.fix.pr}`;
+  if (g(['rev-parse', '--verify', '-q', p.ref]).status !== 0) {
+    report.waiting.push(`${t.key}: its ${what} left no ${p.ref.replace('refs/heads/', '')} branch in its worktree, so nothing was pushed to the PR`);
+    return;
+  }
+  const push = g(p.args);
+  if (push.status !== 0) {
+    report.waiting.push(`${t.key}: its ${what} was not pushed to the PR: the force-push with lease was refused (${String(push.stderr).trim().split('\n').pop()})`);
+    return;
+  }
+  const reset = g(p.reset);
+  out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.status === 0 ? '' : `, but its worktree was not moved onto it (${String(reset.stderr).trim().split('\n').pop()})`}`);
+}
 let unknownMergers = 0;
 runSteps({
   name: 'PR status',
@@ -7907,6 +7929,7 @@ runSteps({
     ...OUT_HANDLERS,
     'fix-finished': (a) => {
       const t = qNow.tickets[a.key];
+      landRebuild(t);
       q('set', a.key, `fix.finished=${a.at}`); t.fix.finished = a.at;
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },

@@ -458,6 +458,22 @@ function conflictEscalation(t, done, { pr, head, fix, now, stuck }) {
   if (last.escalate === 'rebuild' || escalated(done, 'rebuild')) return { call: 'stuck', why: b(`fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left`) };
   return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
 }
+// A park under the budget that budgetSpent does not make (a conflict's own caps, a finding spent at its
+// head) names the tries that counted and each escalation step among them, as budgetReport does, once a
+// step has been made: '' with the lever off, or with no step made.
+const budgetNamed = (t, done) => (budgetOn(t) && budgetTries(done).some((x) => x.escalate) ? `; ${budgetText({ lead: 'progress budget: the tries so far', report: budgetReport(done, null) })}` : '');
+// A rebuild try's worker (rebuildSteps) builds on the local branch REBUILD_REF names and pushes nothing;
+// once it has finished, the pass force-pushes that branch with lease to the PR's head branch, leased on
+// the head the try was made at, so a push by anyone else since refuses it. -> { cwd, args, reset } for git
+// in the ticket's worktree (`reset`: then point the worktree's branch at the rebuild), or null.
+export const REBUILD_REF = (pr) => `rebuild-${pr}`;
+export function rebuildPush(t) {
+  const f = t?.fix;
+  if (!f || (f.escalate !== 'rebuild' && f.escalate !== 'clean') || !t.worktree || !t.branch || !f.head || f.pr == null) return null;
+  const ref = `refs/heads/${REBUILD_REF(f.pr)}`;
+  return { cwd: t.worktree, ref, args: ['push', `--force-with-lease=refs/heads/${t.branch}:${f.head}`, 'origin', `${ref}:refs/heads/${t.branch}`],
+    reset: ['checkout', '-B', t.branch, ref] };
+}
 // A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
 // its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
 const budgetStuck = (done, mine, notMine, ctx, checks, base, b) => withRecord(checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), base?.record);
@@ -734,7 +750,10 @@ export function resumeConflict(t, s, { base, files, notes }) {
   if (!dirty && !noted) return null;
   const why = dirty ? `PR #${s.pr} conflicts with ${base}` : `its requeue note names a conflict with ${base}`;
   const done = t.fix_tries ?? [];
-  if (conflictSpent(done, s.head)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null)}`, noted };
+  // Under the budget a stalled conflict try is followed by its rebuild here too (conflictEscalation).
+  const esc = conflictEscalation(t, done, { pr: s.pr, head: s.head, fix: conflictTry(base, files, s.isDraft !== false, null), now: undefined, stuck: `${why}, and it is ${stillInConflict(t, done, base, null)}` });
+  if (esc) return { ...esc, why: esc.call === 'stuck' ? esc.why : why, noted };
+  if (conflictSpent(done, s.head)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null)}${budgetNamed(t, done)}`, noted };
   return { ...nextConflictTry(done, s.pr, s.head, conflictTry(base, files, s.isDraft !== false, null)), why, noted };
 }
 // A merged-tree failure goes the conflict's way, as a base's does (base-fix.mjs), with the check's output.
@@ -840,7 +859,7 @@ export function fixCall(t, s, ctx) {
   if (conflict) {
     const esc = !tree && conflictEscalation(t, done, { pr: s.pr, head: s.head, fix, now, stuck: stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check) });
     if (esc) return esc;
-    return conflictSpent(done, s.head, now) ? { call: 'stuck', why: stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check) } : nextConflictTry(done, s.pr, s.head, fix, now);
+    return conflictSpent(done, s.head, now) ? { call: 'stuck', why: `${stillInConflict(t, done, ctx.base, undefined, now, fix.files, fix.check)}${budgetNamed(t, done)}` } : nextConflictTry(done, s.pr, s.head, fix, now);
   }
   // A try beside a check the pass builds tells its worker to leave that check red. With no try left the
   // head is final, so its build runs beside the stuck answer (besideStuck).
@@ -1402,7 +1421,7 @@ export function reviewFix(t, review, opts = {}) {
     if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}` };
   }
   const spentItems = step ? [] : items.filter((x) => x.spent);
-  if (spentItems.length) return { call: 'stuck', why: `${after} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
+  if (spentItems.length) return { call: 'stuck', why: `${after}${budgetNamed(t, done)} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
   const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
   if (budget) return budgetTry({ call: 'requeue', fix: { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } }, done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
@@ -2022,7 +2041,7 @@ export function conflictFix(t, { pr, head, base, files, baseAt }) {
   const now = baseAt ? { head, ...baseAt } : undefined;
   const esc = conflictEscalation(t, done, { pr, head, fix: conflictTry(base, files, true, baseAt), now, stuck: stillInConflict(t, done, base, files, now) });
   if (esc) return esc;
-  return conflictSpent(done, head, now) ? { call: 'stuck', why: stillInConflict(t, done, base, files, now) } : nextConflictTry(done, pr, head, conflictTry(base, files, true, baseAt), now);
+  return conflictSpent(done, head, now) ? { call: 'stuck', why: `${stillInConflict(t, done, base, files, now)}${budgetNamed(t, done)}` } : nextConflictTry(done, pr, head, conflictTry(base, files, true, baseAt), now);
 }
 
 // A draft whose §4 Check builds build failed at a head behind its base (undraft.mjs `sync`) goes to a
@@ -2303,15 +2322,14 @@ export function fixBrief(t, review = null) {
 }
 
 // How a rebuild try (escalationStep's rebuild and clean) builds its change on a fresh branch from the
-// base and lands it on the PR's own branch: one commit whose tree is the rebuild's and whose parents are
-// the PR's head and the base, so the PR's branch moves forward with no rebase or force push and its diff
-// against the base is the rebuild's alone. `how` says what to build.
+// base. The worker pushes nothing: once it has finished, the pass force-pushes that branch with lease to
+// the PR's head branch (rebuildPush), so the PR's head is the rebuild alone. `how` says what to build.
 function rebuildSteps(f, how) {
   const base = f.base ? `origin/${f.base}` : 'origin/HEAD';
-  return ['', `1. \`git fetch origin\`, then start a fresh branch from ${base} (the base, as it is now) beside yours: \`git switch -c rebuild-${f.pr} ${base}\`.`,
+  return ['', `1. \`git fetch origin\`, then start a fresh branch from ${base} (the base, as it is now) beside yours: \`git switch -c ${REBUILD_REF(f.pr)} ${base}\`.`,
     `2. ${how}`,
-    `3. Run the repo's checks on it (desk-ticket Stage 4) and commit.`,
-    `4. Land it on the PR's branch: \`git switch -\`, then \`git merge --ff-only $(git commit-tree rebuild-${f.pr}^{tree} -p HEAD -p ${base} -m "Rebuild on ${base.replace(/^origin\//, '')} (fix try ${f.try})")\`, and push the branch as usual. Never force-push, and do not open a new PR: this one carries the rebuild.`, ''];
+    `3. Run the repo's checks on it (desk-ticket Stage 4) and commit it on ${REBUILD_REF(f.pr)}, staying on that branch.`,
+    `4. Push nothing, and do not touch the PR's own branch: once you have finished, the pass force-pushes ${REBUILD_REF(f.pr)} with lease to the PR's head branch, so this PR carries the rebuild. Do not open a new PR.`, ''];
 }
 // The section of a Fable or clean-rebuild escalation try's brief (escalationStep).
 function escalationLines(f) {
