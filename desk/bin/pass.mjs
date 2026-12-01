@@ -997,7 +997,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
-import { recordSessionStop } from './stop-row.mjs';
+import { recordBaseStop, recordSessionStop } from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
@@ -3680,8 +3680,15 @@ const MAINT = await maintenance({
       },
     });
     // One already gone, with no pid to end, died: it reads as killed. A base conflict fix is no ticket,
-    // so it has no queue row to record a stop against.
+    // so its row reads the resume its base_fix now waits on (stop-row.mjs recordBaseStop).
     if (r.ok && !t.base_fix) recordStopRow(t, advanceLog(t) ?? { h: '' }, [r.pid ? { type: 'kill', key: t.key, pid: r.pid } : { type: 'stop', key: t.key, killed: true }]);
+    else if (r.ok && !DRY) {
+      try {
+        let text = '';
+        try { text = readFileSync(join(STATE, 'logs', `${t.key}.log`), 'utf8'); } catch { /* no log: no marker */ }
+        recordBaseStop(STATE, t.key, t.session_id, { resume: 'maintenance', reaped: !!r.pid, killed: !r.pid, pairs: workerMarkers(text) });
+      } catch (e) { report.recovered.push(`${t.key}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`); }
+    }
     return r;
   },
 });
@@ -5079,6 +5086,18 @@ function endTry(outcome, path, extra = {}) {
   q('set-batch', `base_fix=${JSON.stringify(bf)}`);
   if (path) dropTryMerge(path, bf.tries[n - 1]);
 }
+// The stop row of base fix session `sid` (stop-row.mjs recordBaseStop), in the base fix's exit file,
+// with the end markers its log holds: `o` is what became of its try.
+function recordBaseStopRow(sid, o) {
+  if (DRY || !sid) return;
+  try {
+    let text = '';
+    try { text = readFileSync(join(STATE, 'logs', `${BASE_FIX_KEY}.log`), 'utf8'); } catch { /* no log: no marker */ }
+    recordBaseStop(STATE, BASE_FIX_KEY, sid, { ...o, pairs: workerMarkers(text) });
+  } catch (e) {
+    report.recovered.push(`${BASE_FIX_KEY}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`);
+  }
+}
 // An epic PR review try runs Stage 4b and posts the epic PR's review, so its log's review rounds go to
 // the findings file as a ticket worker's do (findings.mjs), keyed by the epic: read as its try ends.
 // Recorded once each however often it is read.
@@ -5200,7 +5219,13 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       },
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
       landed: (a) => sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${a.sha}`], quiet) === '0',
-      'end-try': (a) => { endTry(a.outcome, a.path, a.extra); return bf; },
+      'end-try': (a) => {
+        const sid = bf?.running;
+        endTry(a.outcome, a.path, a.extra);
+        recordBaseStopRow(sid, { outcome: a.outcome, extra: a.extra, reaped: a.reaped === true });
+        return bf;
+      },
+      'stop-row': (a) => { recordBaseStopRow(bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => lifted(a.limit, a.login),
       // A fix worker paused on the default, with a fallback that takes new work over: nothing holds.
@@ -6581,6 +6606,7 @@ async function resumeBaseFix({ wt, why, ended, clear }) {
   const fail = (reason) => {
     const outcome = `could not be resumed after it ${ended}: ${reason}`;
     endTry(outcome, wt);
+    recordBaseStopRow(sid, { outcome, killed: true });
     report.failed.push(`${key}: ${ended}, and ${outcome}`);
   };
   if (!wt) return fail(why ?? 'the base worktree is gone');
