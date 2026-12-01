@@ -102,6 +102,8 @@ const lists = (acts) => acts.at(-1);
   t('a write skipped because the steps changed under it names none', ofType(skipped, 'out').length, 0);
   const gated = done('E2', 26, { merged_at: 'x', pr_status: status(26, 'MERGED', { merged_at: 'x', post_merge: [{ step: 'check live', after: 'production' }] }) });
   t('a criterion gated on production keeps its gate', ofType(run(snap([gated])), 'follow-on')[0].fields[0], 'follow_on=[{"step":"check live","row":null,"from":"review","after":"production"}]');
+  const typed = done('E7', 27, { merged_at: 'x', pr_status: status(27, 'MERGED', { merged_at: 'x', post_merge: [{ step: 'delete the Slack DM', gap: 'AC2' }] }) });
+  t('DS-1159 AC4 a criterion\'s step keeps the criterion and the PR that left it', ofType(run(snap([typed])), 'follow-on')[0].fields[0], 'follow_on=[{"step":"delete the Slack DM","row":null,"from":"review","gap":"AC2","pr":27}]');
   // DS-788: a kept criterion is that criterion only under the same gate, and an old pass's prefix is dropped.
   // Its merge commit kept, so a gated kept step does not send the PR to be read again for it.
   const committed = { ...gated, pr_status: { ...gated.pr_status, merge_commit: 'c' } };
@@ -116,6 +118,17 @@ const lists = (acts) => acts.at(-1);
   const dActs = run(snap([declared]));
   t('DS-787 a worker\'s declared step leaves the criteria out: only post_merge_read is written', j(ofType(dActs, 'follow-on').map((a) => a.fields)), j([['post_merge_read=15']]));
   t('DS-787 and no merge line names criteria', ofType(dActs, 'out').length, 0);
+  // DS-1159: a criterion typed ops or person is added beside a worker's declared step, keeping its type.
+  const typedBeside = { ...declared, key: 'E8', pr_status: { ...owedT.pr_status, post_merge: [{ step: 'check prod' }, { step: 'delete the Slack DM', gap: 'AC2', type: 'ops' }] } };
+  t('DS-1159 AC2 a typed criterion is a follow-on step even beside a worker\'s declared step; the untyped one is still left out',
+    ofType(run(snap([typedBeside])), 'follow-on')[0].fields[0], `follow_on=${j([...declared.follow_on, { step: 'delete the Slack DM', row: null, from: 'review', gap: 'AC2', pr: 15, type: 'ops' }])}`);
+  // A worker's step worded as a typed criterion, under the same gate, takes its type, so no checker settles it for the person.
+  const signOff = 'the release manager reviews the GitHub Actions run and signs off';
+  const sameAsTyped = { ...owedT, key: 'E9', follow_on: [{ step: signOff, row: null }], pr_status: { ...owedT.pr_status, post_merge: [{ step: signOff, gap: 'AC3', type: 'person' }] } };
+  const sActs = run(snap([sameAsTyped]));
+  t('DS-1159 AC2 a worker step worded as a typed criterion takes its type, criterion and PR, and is not added twice',
+    ofType(sActs, 'follow-on')[0].fields[0], `follow_on=${j([{ step: signOff, row: null, type: 'person', gap: 'AC3', pr: 15 }])}`);
+  t('DS-1159 and the merge line counts it', ofType(sActs, 'out')[0]?.line, 'merge recorded: E9 (PR #15): 1 criterion its review left for after the merge, now follow-on steps');
   const notWorkers = { ...owedT, key: 'E4', follow_on: [{ step: 'Issue link not made: DS-1 relates-to DS-2', row: 'jira-edit' }, { step: 'Check after the merge: AC1 (needs production): old', row: null }] };
   t('DS-787 a kept link step and an earlier PR\'s criterion are not declared steps: the criteria are added',
     ofType(run(snap([notWorkers])), 'follow-on')[0].fields[0], `follow_on=${j([...notWorkers.follow_on, { step: 'check prod', row: null, from: 'review' }])}`);
