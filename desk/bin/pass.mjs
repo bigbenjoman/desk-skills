@@ -393,6 +393,7 @@ import {
   WAITING_CLASSES,
   fixClass,
   keptHold,
+  releasedHold,
 } from './failure-class.mjs';
 import {
   defaultFull,
@@ -674,6 +675,7 @@ import {
 } from './pass/eligibility.mjs';
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
+  decideBaseRelease,
   decideFixTries,
   decideOutage,
   decideRefunds,
@@ -8366,6 +8368,20 @@ runSteps({
     refund: (a) => {
       q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`);
       for (const e of [...drafts, ...undrafted]) if (e.t.key === a.key) e.t.fix_tries = a.tries;
+    },
+  },
+  report,
+});
+runSteps({
+  name: 'base red release',
+  snapshot: () => ({ prs: [...drafts, ...undrafted], dry: DRY }),
+  decide: decideBaseRelease,
+  handlers: {
+    ...OUT_HANDLERS,
+    'base-release': (a) => releasedHold([...drafts, ...undrafted].find((e) => e.t.key === a.key).t.base_red, a.head, BASE_READS.forHead(a.head)),
+    'base-red': (a) => {
+      q('set', a.key, `base_red=${JSON.stringify(a.record)}`);
+      for (const e of [...drafts, ...undrafted]) if (e.t.key === a.key) e.t.base_red = a.record;
     },
   },
   report,
