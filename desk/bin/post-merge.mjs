@@ -161,8 +161,9 @@ export function findRecords({ merges, commits, runs, at }) {
 
 const lastScan = (have) => Math.max(-Infinity, ...have.filter((r) => r.kind === 'scan').map((r) => Date.parse(r.at)).filter(Number.isFinite));
 // A merge a day older than the watch is still read, so a scan a day late misses nothing in it.
-// A batch child's code reaches the default branch with its promotion, so its watch runs from that merge.
-const watched = (queue, now) => mergedTickets(queue).filter((m) => now - Date.parse(m.promotion?.merged_at ?? m.merged_at) <= (WATCH_DAYS + 1) * DAY_MS);
+// A batch child's code reaches the default branch with its promotion, so its watch runs from that merge:
+// the one that carried its current PR, once reworked.
+const watched = (queue, now) => mergedTickets(queue).filter((m) => now - Date.parse(m.shipPromotion?.merged_at ?? m.promotion?.merged_at ?? m.merged_at) <= (WATCH_DAYS + 1) * DAY_MS);
 
 // Whether a scan is due and has a merge to watch: the supervisor runs a pass for it on an idle batch,
 // which would otherwise run none, so the watch lasts its WATCH_DAYS after the batch's last merge. A

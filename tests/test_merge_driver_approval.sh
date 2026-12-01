@@ -113,7 +113,7 @@ jq --arg s "$SHA34" '. + { "134": { head: "fix/T-34", base: "main", sha: $s, sta
 cloop "$T/config-noclose.md"; cloop "$T/config-noclose.md"
 check "DS-336 AC3: with jira-close-own-merged not yes, a merge moves nothing" '[ "$(merged)" = "131 132 134" ] && ! grep -q "T-34" "$T/jira-close.log" && echo "$out" | grep -q "#134 T-34 left as it is: config §3 jira-close-own-merged is ask"'
 mpj "$T/config-close.md"
-check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log" && [ "$(grep -c "^transition" "$T/jira-close.log")" = 1 ]'
+check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log" && [ "$(grep -c "^transition " "$T/jira-close.log")" = 1 ]'
 
 # ---- DS-1166: §4 Done when decides whether the merge or a production deployment makes a ticket Done ----
 awk '{ print } /^\| `pr-ready`/ { print "| `jira-transition` | Transition | `yes` | `yes` |" } /^\| Tracker/ { print "| Review state | `In Review` |"; print "| Done when | `production` |"; print "| Production | `https://example.com` |" }' "$T/config-close.md" > "$T/config-prod.md"

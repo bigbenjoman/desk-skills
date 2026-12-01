@@ -926,6 +926,7 @@ import {
   mergedNaming,
   parkRecommends,
   prTitleIn,
+  prsNaming,
   pushPark,
   recommendedAnswer,
   takeable,
@@ -9178,12 +9179,10 @@ runSteps({
     ...PHASE_HANDLERS, ...JIRA_STATUS_HANDLERS,
     // Every author's open PRs on any base whose branch or title names the key, as the merge driver lists them.
     'open-prs': (a) => {
-      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--limit', '200', '--json', 'number,title,headRefName']);
-      let list = null;
-      try { list = JSON.parse(r.out); } catch { /* unread */ }
-      if (!r.ok || !Array.isArray(list) || list.length >= 200) return { ok: false, out: r.ok ? 'the list was not read whole' : lastLine(r.out) };
-      const re = new RegExp(keyPattern(a.key), 'i');
-      return { ok: true, open: list.filter((p) => Number(p.number) !== Number(a.pr) && (re.test(p.headRefName ?? '') || re.test(p.title ?? ''))).map((p) => p.number) };
+      try {
+        const list = prsNaming(GH_REPO, 'open', a.key, { fields: 'title', inTitle: true, search: false, limit: 500 });
+        return { ok: true, open: list.filter((p) => Number(p.number) !== Number(a.pr)).map((p) => p.number) };
+      } catch (e) { return { ok: false, out: lastLine(String(e?.stderr || e?.message || e)) }; }
     },
     'linked-issues': (a) => {
       const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);

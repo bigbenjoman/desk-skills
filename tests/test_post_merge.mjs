@@ -217,6 +217,9 @@ t('a scan is not due once every merge is past the watch', postMergeDue({ state, 
 const childQ = (promotion) => ({ base: 'epic/x', ...(promotion ? { promotion } : {}), tickets: { 'T-C': { key: 'T-C', state: 'done', merged_at: iso(mergedA), result: { pr: 3 } } } });
 t('DS-1166: a batch child promoted late is watched from its promotion', postMergeDue({ state: join(tmp, 'state8c'), queue: childQ({ pr: 50, merged_at: iso(mergedA + 16 * 24 * H) }), now: mergedA + 20 * 24 * H }), true);
 t('DS-1166: and an unpromoted one past its merge\'s watch is not', postMergeDue({ state: join(tmp, 'state8d'), queue: childQ(null), now: mergedA + 20 * 24 * H }), false);
+const reworked = childQ({ pr: 51, merged_at: iso(mergedA + 30 * 24 * H), merged: [{ pr: 50, merged_at: iso(mergedA + 24 * H) }] });
+reworked.tickets['T-C'].pr_status = { pr: 3, merged_at: iso(mergedA + 25 * 24 * H) };
+t('DS-1166: a child reworked after an old promotion is watched from the promotion that carried its rework', postMergeDue({ state: join(tmp, 'state8e'), queue: reworked, now: mergedA + 35 * 24 * H }), true);
 
 // A merged ticket is archived within a pass of its merge (queue-store.mjs archiveDone): it is still watched.
 const { attachArchive, archiveDone } = await import('../desk/bin/queue-store.mjs');
