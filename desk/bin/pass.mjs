@@ -498,6 +498,13 @@ import {
   markFailed as markHealthFailed,
   refusedIn,
 } from './health.mjs';
+import {
+  actionRecord,
+  admitRequest,
+  handleRequest,
+  hostActionPark,
+  parseHostActions,
+} from './host-actions.mjs';
 import { readInstalled } from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
@@ -543,13 +550,6 @@ import {
   linkRequests,
   linkThere,
 } from './link-requests.mjs';
-import {
-  actionRecord,
-  admitRequest,
-  handleRequest,
-  hostActionPark,
-  parseHostActions,
-} from './host-actions.mjs';
 import {
   MAX_BYTES,
   capRefusal,
