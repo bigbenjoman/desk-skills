@@ -133,9 +133,9 @@ const FIXED = new Date(2026, 9, 27, 11, 5).getTime();
 const Q = await import('../desk/bin/desk-q-model.mjs');
 const bills = Q.billsJson({ now: FIXED });
 t('AC7 the header reads the month\'s charge and each supplier\'s', bills.header, 'Charged $899.97 in October, 1-26 · GitHub $620.52 · AWS $175.88 · Vercel $103.57');
-const costs = Q.costsParts([], { now: FIXED, use: null, subs: { logins: [] } });
-const charged = costs.head[0].replace(/\x1b\[[0-9;]*m/g, '');
-t('AC7 the same figures desk-q\'s Costs screen shows for that cache', charged, 'charged $899.97 in October, 1–26 │ GitHub $620.52 · AWS $175.88 · Vercel $103.57');
+const charges = Q.costsJson([], {}, { now: FIXED }).charges;
+t('AC7 the same figures desk-q\'s Costs screen shows for that cache (desk-q --json costs)', [bills.total, bills.suppliers.map((s) => [s.supplier, s.total])],
+  [charges.total, charges.suppliers.map((s) => [s.supplier, s.total])]);
 t('AC8 a supplier not read today says since when and how old its figures are', bills.stale.map((s) => s.text), ["AWS hasn't answered since 25 Oct, so 1 figure is 2 days old."]);
 t('the rows are Costs\' rows, a stale one marked', bills.rows.filter((r) => ['forewatt', 'fansurge', 'shared', 'pranicuk'].includes(r.name)).map((r) => [r.name, r.total, r.note, r.stale]), [
   ['forewatt', 119.42, '◌ AWS last read 25 Oct, 2 days ago', true], ['fansurge', 55.19, 'AWS only, no repo in desk', false],

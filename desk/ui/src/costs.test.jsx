@@ -145,7 +145,7 @@ describe('the Bills tab', () => {
 
   it('the tabs move between Usage and Bills', async () => {
     const { go } = openUsage({ path: '/usage/bills' });
-    await screen.findByText(/Charged/);
+    await screen.findByText(/Charged \$/);
     expect(screen.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
     expect(go).toHaveBeenCalledWith('/usage');

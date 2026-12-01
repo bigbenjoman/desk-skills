@@ -164,8 +164,8 @@ describe('Usage & costs', () => {
 
   it('draws no subscription write: no add, default, off or remove control', () => {
     draw(subscriptions());
-    expect(screen.queryAllByRole('button')).toEqual([]);
-    expect(screen.queryByRole('tab', { name: 'Bills' })).toBe(null);
+    // The only buttons are the Usage and Bills tabs (DS-750).
+    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Usage', 'Bills']);
   });
 
   it('a reading that rounds to 100% with no limit holding reads Tight, never Limit reached', () => {
