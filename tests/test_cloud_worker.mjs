@@ -13,7 +13,7 @@ import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflict
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
 import { execFileSync } from 'node:child_process';
-import { attributionForbidden } from '../desk/bin/desk-env.mjs';
+import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
@@ -64,7 +64,7 @@ t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_ser
   'local: it needs the local service typesense, which cloud environment widgets does not provide (config §3b "Cloud environment")');
 t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets: browser'), 'local: stub binaries');
 t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
-  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh to place it against widgets)');
+  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
 t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
 t('issue-1550 a lane D ticket needs the browser', cloudNeeds(rec({ lane: 'D' })).browser, true);
 
@@ -615,6 +615,11 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '3 true');
   recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
   t('issue-1621 one the person has since recorded archived leaves the ended list, an abandoned one too', `${readEnded(ed).size} ${readEnded(ed).has('session_e')} ${readEnded(ed).has('session_w')}`, '1 false false');
+  // DS-1192: a file no retry can read is flagged, so the pass says it as the person's step.
+  writeFileSync(join(repoStateOf(ed), 'cloud-archived.json'), '{not json');
+  let thrown = null;
+  try { recordEnded(ed, [{ session: 'session_a', pushed_head: 'ccc' }], now); } catch (e) { thrown = e; }
+  t('DS-1192 an unreadable record file refuses the write, flagged unreadable', `${thrown?.unreadable} ${/fix or remove it first/.test(thrown?.message ?? '')}`, 'true true');
 }
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------

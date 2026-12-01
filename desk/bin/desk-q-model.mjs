@@ -8,6 +8,7 @@
 import { readAsks } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
+  HOST_ACTION,
   badLabelText,
   bareHold,
   bareHoldText,
@@ -167,6 +168,8 @@ import {
   auditViews,
   baseFixLive,
   homeNeedsOf,
+  logFresh,
+  logWrittenAt,
   workerLive,
 } from './desk-q-audit.mjs';
 import {
@@ -223,7 +226,6 @@ import {
 } from './gate.mjs';
 import {
   STAGE_TAIL,
-  endedNormally,
   logStage,
   saidDone,
   tailText,
@@ -278,6 +280,7 @@ import {
   shortSha,
 } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
+import { andList } from './needs-you-contract.mjs';
 import {
   followCheckText,
   itemKey,
@@ -1107,16 +1110,6 @@ const liveSessions = () => {
   if (!Array.isArray(g?.live)) return null;
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
-};
-// When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
-const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
-// Whether it was written in the last FRESH_LOG_MS and has not ended: the pass leaves such a worker
-// running whatever the registry lists, and harvests one whose log ended (pass/advance.mjs, its
-// `killed` test). Read against the clock, as the registry is read live; the text only when fresh.
-const logFresh = (stateDir, key, now = Date.now()) => {
-  const at = logWrittenAt(stateDir, key);
-  if (at == null || now - at >= FRESH_LOG_MS) return false;
-  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
 };
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
 // (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
@@ -2299,7 +2292,7 @@ function staleReads(x, now) {
     .map((r) => ({ ...r, days: -calendarDays(r.at, now), failedToday: r.failedAt != null && r.failedAt > r.at && calendarDays(r.failedAt, now) === 0 }))
     .sort((a, b) => b.days - a.days);
 }
-export const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+export { andList };
 
 // What a row's figure leaves out, one tag: a bill that can't be read, a figure not read today, use
 // AWS credits covered, a name with no repo, CI minutes GitHub discounted in full, a Neon org on the
@@ -3748,6 +3741,9 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else if (h) out.push(h.grey ? greyNote(r.repo, `${what}: ${h.what} ${h.then}`) : note(`${what}: ${h.what} `, h.then));
     else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
     else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
+    // The repo's §3b cap, shared by its batches (borrow.mjs repoBudget, whose line opens with the count):
+    // say so, not that "every worker" is busy. The no-lock hold (pass/eligibility.mjs) is not the cap.
+    else if (/^repo workers: \d/.test(why)) out.push(greyNote(r.repo, `${what}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`));
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
@@ -3918,12 +3914,21 @@ function runsOnOf(claude) {
 // put off after it, and widens to fit.
 const NUM_COLS = [['RUN', 'running', 4], ['READY', 'ready', 7], ['MERGING', 'merging', 9], ['WAIT', 'waiting', 6], ['NEEDS YOU', 'needs', 11], ['DONE', 'done', 6]];
 const needsCell = ({ shown, putOff }) => `${shown}${putOff ? ` (+${putOff} put off)` : ''}`;
+// The lines the repo's last pass listed under WAITING ON YOU (pass-metrics `waiting_on_you`, each of a
+// person cause), summed over its batches; null where no batch's last pass recorded the count. NEEDS YOU
+// counts tickets, and this counts the pass's lines, so the row says it apart, when there are any.
+export const waitingOnYou = (r) => {
+  const n = (r.batches ?? [r]).map((b) => b.passLine?.waiting_on_you).filter(Number.isInteger);
+  return n.length ? n.reduce((a, x) => a + x, 0) : null;
+};
+const onYouText = (r) => (waitingOnYou(r) > 0 ? ` · ${waitingOnYou(r)} waiting on you` : '');
 function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
+  // The compact cell is the last step, so it leaves the WAITING ON YOU count out rather than lose the cell.
   const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${onYouText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },
@@ -4565,6 +4570,9 @@ const placedMoved = (x) => {
   const m = !x.pr && unstarted(x.t) ? x.t.placed_move : null;
   return m && typeof m === 'object' ? `${m.from}→${m.to}, ${gainText(m.gain_min)} sooner` : null;
 };
+// A sweep with no PR yet (pass.mjs sweep, spawn-order.mjs isSweep): it holds no other ticket, and waits
+// for its files to be quiet before it starts.
+const sweepRow = (x) => !x.pr && !!x.t.sweep;
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
@@ -4837,7 +4845,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
-    fitSegs((gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    // A sweep says so first, where a long reason cannot cut it.
+    fitSegs((sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -4853,6 +4862,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
+  if (list.some(sweepRow)) foot.push('', 'sweep: a change across many files; it holds no other ticket and starts once its files are quiet (§3b Sweep: files in scope)');
   if (list.some(resortedWhy)) foot.push('', '^ moved up by the pass\'s re-sort, so the whole queue finishes soonest');
   if (list.some(placedMoved)) foot.push('', '~ placed by you, then moved by the pass from the place you gave it to this one, so the whole queue finishes that much sooner (§3b Queue order: placed tickets is move-and-say)');
   return { head: fit, rows, foot };
@@ -4960,7 +4970,11 @@ function moveOf(r, row, k, t, h, now) {
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
-  if (readPark(t, r.ctx)) return { text: `Moves without you: a pass runs its live read ${(t.park.clears_when.reads ?? []).join(', ')} on this computer, then requeues it with what it printed.` };
+  if (readPark(t, r.ctx)) {
+    const c = t.park.clears_when;
+    const what = c.kind === HOST_ACTION ? `desk's host action ${c.handler}` : `its live read ${(c.reads ?? []).join(', ')}`;
+    return { text: `Moves without you: a pass runs ${what} on this computer, then requeues it with what it printed.` };
+  }
   if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };
