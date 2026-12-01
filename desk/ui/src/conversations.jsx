@@ -5,6 +5,7 @@
 // conversation (POST /api/sessions login), and the repo's own Subscription row never changes here.
 import { useEffect, useState } from 'react';
 import { usePrefsContext } from './color-scheme.js';
+import { waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime } from './system.jsx';
 import { useNow } from './usage-figures.js';
@@ -12,14 +13,9 @@ import { useNow } from './usage-figures.js';
 // A repo's name as the copy owns it: desk-skills’ subscription, studia-web’s subscription.
 const owns = (name) => (name.endsWith('s') ? `${name}’` : `${name}’s`);
 const WINDOW_SHORT = { five_hour: '5h', seven_day: '7d' };
-
-// How long until `at`: 2d 22h, 5h 3m, 12m.
-export function untilText(at, now) {
-  const m = Math.max(0, Math.round((at - now) / 60000));
-  if (m >= 1440) return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
-  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
-  return `${m}m`;
-}
+// How long until `at`: 1d 22h, 5h 3m, 12m.
+const untilText = (at, now) => waited(new Date(now).toISOString(), at);
+const LIST_REFRESH_MS = 15000;
 
 // The repo `slug` and the Claude subscription it runs on, from the snapshot's `subscriptions`
 // (desk-q-model subscriptionsJson): { name, repo, sub, others }. `sub` is null where no subscription
@@ -34,13 +30,18 @@ export function repoSubscription(snapshot, slug) {
 
 // A subscription's 7-day use as the sheet writes it, 100 while a limit holds it, or null unread.
 const weekPct = (s) => (s?.limit ? 100 : s?.reading?.seven_day?.pct ?? null);
-const usedText = (s) => (s?.limit ? `${WINDOW_SHORT[s.limit.type] ?? '7d'} 100%` : weekPct(s) == null ? '7d not read' : `7d ${weekPct(s)}%`);
+// A limit whose window desk could not tell (type `unknown`) names no window and no share.
+const usedText = (s) => (s?.limit ? (WINDOW_SHORT[s.limit.type] ? `${WINDOW_SHORT[s.limit.type]} 100%` : 'window not known')
+  : weekPct(s) == null ? '7d not read' : `7d ${weekPct(s)}%`);
 
-// The subscriptions the at-limit sheet offers, recommended first: each not off and not at a limit of
-// its own, the least used first; then the ones it cannot pick, each with why.
-export function offered(others) {
-  const free = others.filter((s) => !s.off && !s.limit).sort((a, b) => (weekPct(a) ?? 101) - (weekPct(b) ?? 101));
-  return [...free.map((s, i) => ({ s, ok: true, recommended: i === 0 })), ...others.filter((s) => s.off || s.limit).map((s) => ({ s, ok: false }))];
+// The subscriptions the at-limit sheet offers, recommended first: each not off, not at a limit of its
+// own and, where the server said which a start may name (`startable`, names), one of those, the least
+// used first; then the ones it cannot pick, each with why.
+export function offered(others, startable = null) {
+  const signedOut = (s) => Array.isArray(startable) && !startable.includes(s.name);
+  const can = (s) => !s.off && !s.limit && !signedOut(s);
+  const free = others.filter(can).sort((a, b) => (weekPct(a) ?? 101) - (weekPct(b) ?? 101));
+  return [...free.map((s, i) => ({ s, ok: true, recommended: i === 0 })), ...others.filter((s) => !can(s)).map((s) => ({ s, ok: false, signedOut: signedOut(s) }))];
 }
 
 const PLACE = { desk: 'desk', terminal: 'terminal', iterm: 'terminal' };
@@ -84,7 +85,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   const [error, setError] = useState(null);
   const { name, repo, sub, others } = repoSubscription(snapshot, slug);
   const limit = sub?.limit ?? null;
-  const choices = limit ? offered(others) : [];
+  const choices = limit ? offered(others, plan?.startable) : [];
   const chosen = pick !== undefined ? pick : choices.find((c) => c.recommended)?.s.name ?? 'wait';
   const other = limit && chosen !== 'wait' ? others.find((s) => s.name === chosen) ?? null : null;
   const resetAt = limit?.at != null ? dayTime(limit.at) : null;
@@ -121,15 +122,42 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   const folder = (
     <>
       <dt className="text-muted-fg">Folder</dt>
-      <dd data-where="">
-        {plan ? (where ?? <span className="font-mono text-[12px]">{plan.folder}</span>)
-          : planFailed ? <span className="text-muted-fg">Couldn't read where it runs from Desk's server.</span>
-            : <span aria-busy="true" className="block h-4 w-48 animate-pulse rounded bg-muted" />}
+      <dd>
+        <span data-where="">
+          {plan ? (where ?? <span className="font-mono text-[12px]">{plan.folder}</span>)
+            : planFailed ? <span className="text-muted-fg">Couldn't read where it runs from Desk's server.</span>
+              : <span aria-busy="true" className="block h-4 w-48 animate-pulse rounded bg-muted" />}
+        </span>
+        {plan?.copy && plan.copies && (
+          <span className="block text-[12.5px] text-muted-fg" data-copies="">{`The copy is made in ${plan.copies} and removed when the conversation ends.`}</span>
+        )}
       </dd>
     </>
   );
   const waiting = limit && chosen === 'wait';
   const desk = openIn === 'desk';
+  const runs = other ?? sub;
+  const openInRow = (
+    <>
+      <dt className="text-muted-fg">Open in</dt>
+      <dd>
+        <span role="radiogroup" aria-label="Open in" className="inline-flex rounded-md border border-border bg-muted p-0.5">
+          {OPEN_IN.map((o) => (
+            <button key={o.id} type="button" role="radio" aria-checked={openIn === o.id} onClick={() => setOpenIn(o.id)}
+              className={`h-6 rounded-[5px] px-2.5 text-[12.5px] ${openIn === o.id ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{o.label}</button>
+          ))}
+        </span>
+      </dd>
+    </>
+  );
+  const notes = (
+    <>
+      <p className="text-[12.5px] text-muted-fg" data-capacity="">
+        {`Not counted in the machine's ${cap != null ? `${cap} ` : ''}worker slots.${runs ? ` Uses ${runs.name}'s usage window.` : ''}`}
+      </p>
+      {!desk && <p className="text-[12.5px] text-muted-fg" data-open-in="">Desk starts conversations in its own chat for now. Choose Desk (chat) to start this one.</p>}
+    </>
+  );
   const label = busy ? 'Starting…' : other ? `Start on ${other.email ?? other.label}` : waiting ? `Start after ${resetAt ?? 'the reset'}` : 'Start conversation';
 
   return (
@@ -144,11 +172,12 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
           <div className="flex flex-col gap-2">
             <span id="run-on" className="text-xs font-medium text-muted-fg">Run this conversation on</span>
             <div role="radiogroup" aria-labelledby="run-on" className="flex flex-col gap-2">
-              {choices.map(({ s, ok, recommended }) => (
+              {choices.map(({ s, ok, recommended, signedOut }) => (
                 <RadioCard key={s.name} on={chosen === s.name} disabled={!ok} recommended={recommended} onPick={() => setPick(s.name)}
-                  title={`${s.name} · ${s.email ?? s.label}`} aside={s.off ? 'off' : usedText(s)}>
+                  title={`${s.name} · ${s.email ?? s.label}`} aside={s.off ? 'off' : signedOut ? 'not signed in' : usedText(s)}>
                   {s.off ? 'Off: desk won’t pick it for new work.'
                     : s.limit ? `At its limit too${s.limit.at != null ? `, until ${dayTime(s.limit.at)}` : ''}.`
+                      : signedOut ? 'Not signed in on this computer.'
                       : `This conversation only. ${name} stays on ${repo?.source === 'default' ? 'the default' : sub.name}, and its workers still wait for ${resetAt ?? 'its limit to lift'}.`}
                 </RadioCard>
               ))}
@@ -160,8 +189,10 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
           <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
             <dt className="text-muted-fg">Start from</dt><dd>Fresh, with the ticket's briefing</dd>
             {folder}
+            {openInRow}
           </dl>
           <p className="text-[12.5px] text-muted-fg">{`${owns(name)} pin doesn’t change. To move the whole repo, use Usage & costs.`}</p>
+          {notes}
         </>
       ) : (
         <>
@@ -183,27 +214,16 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
               {sub ? <>{`${sub.name} · ${sub.email ?? sub.label}`}<span className="text-muted-fg">{` · ${owns(name)} subscription · ${usedText(sub)}`}</span></>
                 : `${repo?.email && !repo.unread ? `${repo.email} · ` : ''}${owns(name)} subscription`}
             </dd>
-            <dt className="text-muted-fg">Open in</dt>
-            <dd>
-              <span role="radiogroup" aria-label="Open in" className="inline-flex rounded-md border border-border bg-muted p-0.5">
-                {OPEN_IN.map((o) => (
-                  <button key={o.id} type="button" role="radio" aria-checked={openIn === o.id} onClick={() => setOpenIn(o.id)}
-                    className={`h-6 rounded-[5px] px-2.5 text-[12.5px] ${openIn === o.id ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{o.label}</button>
-                ))}
-              </span>
-            </dd>
+            {openInRow}
           </dl>
           {weekPct(sub) > 85 && <p className="text-[12.5px] text-needs">{`This subscription is at ${weekPct(sub)}% of its 7-day window.`}</p>}
-          <p className="text-[12.5px] text-muted-fg" data-capacity="">
-            {`Not counted in the machine's ${cap != null ? `${cap} ` : ''}worker slots.${sub ? ` Uses ${sub.name}'s usage window.` : ''}`}
-          </p>
-          {!desk && <p className="text-[12.5px] text-muted-fg" data-open-in="">Desk starts conversations in its own chat for now. Choose Desk (chat) to start this one.</p>}
+          {notes}
         </>
       )}
       {error && <p role="alert" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
       <div className="flex justify-end gap-2">
         <Button variant="outline" onClick={onClose}>Keep reading</Button>
-        <WriteButton variant="primary" disabled={busy || waiting || (!limit && !desk) || (!plan && !planFailed)} onClick={start}>{label}</WriteButton>
+        <WriteButton variant="primary" disabled={busy || waiting || !desk || (!plan && !planFailed)} onClick={start}>{label}</WriteButton>
       </div>
     </section>
   );
@@ -226,11 +246,9 @@ export function grouped(items, now = Date.now()) {
   };
 }
 
-const since = (iso, now) => untilText(now, Date.parse(iso));
-
 function Row({ c, name, on, now, onOpen }) {
   const live = c.state !== 'ended';
-  const parts = [c.ticket ?? name, ...(c.ticket ? [name] : []), live ? STATE[c.state] ?? c.state : `ended ${dayClock(endOf(c), '')}`, ...(live ? [since(c.startedAt, now)] : [])];
+  const parts = [c.ticket ?? name, ...(c.ticket ? [name] : []), live ? STATE[c.state] ?? c.state : `ended ${dayClock(endOf(c), '')}`, ...(live ? [waited(c.startedAt, now)] : [])];
   return (
     <li>
       <button type="button" onClick={onOpen} aria-current={on ? 'true' : undefined} data-conversation={c.id}
@@ -249,19 +267,23 @@ export function conversationAt(path) {
   return a ? { id: a } : {};
 }
 
+// Every conversation, read when the route changes and again every LIST_REFRESH_MS while the screen is
+// open, so one the broker ends moves out of Live.
 function useSessions(get, path) {
   const [state, setState] = useState({ items: null, failed: false });
   useEffect(() => {
     let live = true;
-    (async () => {
+    const read = async () => {
       try {
         const r = await get('/api/sessions');
         if (r.status !== 200) throw new Error(String(r.status));
         const data = await r.json();
         if (live) setState({ items: Array.isArray(data?.items) ? data.items : [], failed: false });
       } catch { if (live) setState((s) => ({ ...s, failed: true })); }
-    })();
-    return () => { live = false; };
+    };
+    read();
+    const timer = setInterval(read, LIST_REFRESH_MS);
+    return () => { live = false; clearInterval(timer); };
   }, [get, path]);
   return state;
 }
@@ -287,7 +309,7 @@ export function Conversations({ path, go, snapshot, get, routes }) {
     <div className="flex h-full min-h-0">
       <nav aria-label="Conversations" className="flex w-80 shrink-0 flex-col overflow-auto border-r border-border">
         {items == null && !failed && <div aria-busy="true" aria-label="Loading" className="m-3 h-9 animate-pulse rounded-md bg-muted" />}
-        {failed && <p role="alert" className="m-3 text-[13px] text-muted-fg">Couldn't read conversations from Desk's server. It tries again when you open the page.</p>}
+        {failed && <p role="alert" className="m-3 text-[13px] text-muted-fg">Couldn't read conversations from Desk's server. It tries again every few seconds.</p>}
         {items?.length === 0 && <p className="m-3 text-[13px] text-muted-fg">No conversations yet.</p>}
         {section('Live', g.live)}
         {section('Ended today', g.today)}

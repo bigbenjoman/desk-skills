@@ -90,9 +90,11 @@
 //        clone of it, removed once the conversation ends. With no worktree, in the repo's checkout.
 //   GET /api/sessions                      { items }: every conversation, open and ended
 //   GET /api/sessions/start?repo=<slug>[&ticket=<KEY>]   what a start would do now, read with nothing
-//        claimed: { folder, copy, branch, busy, worker, parked }. `folder` is the worktree, or with
-//        `copy` the repo's checkout a fresh copy is made beside, on `branch`; `busy` says who works in
-//        the worktree (worker, process or conversation); `worker` that the ticket's worker runs.
+//        claimed: { folder, copy, copies, branch, busy, worker, parked, startable }, `startable` the names
+//        of the subscriptions a start may name as `login` (signed in here, not off). `folder` is where it runs: the
+//        worktree, or the checkout. With `copy` it runs in a fresh clone of the worktree, on `branch`,
+//        made under `copies` and removed once it ends, and `folder` names the repo's checkout; `busy`
+//        says who works in the worktree (worker, process or conversation); `worker` that the ticket's worker runs.
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 //
@@ -127,7 +129,7 @@ import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
-import { tryLock, unlock } from './dir-lock.mjs';
+import { alive, lockPid, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader } from './desk-ui-ticket.mjs';
@@ -138,7 +140,7 @@ import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
-import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.mjs';
+import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -341,15 +343,36 @@ const sessionsFile = () => registryPath(E.HOME);
 const copiesDir = () => join(logDir(), 'copies');
 const possessive = (name) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
 
-// Who works in `ticket`'s worktree `wt` now, other than this server, as text, or null: its queue
-// worker while it runs on this computer or is recorded running in `wt` (a cloud ticket the pass placed
-// here keeps its cloud location until its worker has started), or any process whose working directory it is.
+// `ticket`'s worktree in the repo `slug`, or null when it has none (no ticket, or no folder there).
+function ticketWorktree(slug, ticket) {
+  const dir = ticket ? E.repoDirs(slug).worktrees : null;
+  const wt = dir ? join(dir, ticket) : null;
+  return wt && existsSync(wt) ? wt : null;
+}
+
+// Who works in `ticket`'s worktree `wt` now, other than this server: its queue worker while it runs on
+// this computer or is recorded running in `wt` (a cloud ticket the pass placed here keeps its cloud
+// location until its worker has started), or any process whose working directory it is.
+// -> { kind: 'worker' | 'process', text } | null
 function worktreeUser(wt, ticket, batches) {
   const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
-  if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return `${ticket}'s worker is running in its worktree`;
+  if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return { kind: 'worker', text: `${ticket}'s worker is running in its worktree` };
   const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
-  return users.length ? `its worktree is the working directory of ${usersText(users)}` : null;
+  return users.length ? { kind: 'process', text: `its worktree is the working directory of ${usersText(users)}` } : null;
 }
+
+// Whether `wt`'s claim lock is held now, read without taking it: by the pass starting a worker there, or
+// by another conversation's start.
+function claimHeld(wt) {
+  const lock = claimLock(E.HOME, wt);
+  if (!existsSync(lock)) return false;
+  const pid = lockPid(lock);
+  return pid == null || alive(pid);
+}
+
+// The queue record of `ticket` while desk has it parked on a question, or undefined.
+const parkedTicket = (ticket, batches) =>
+  batches.map((b) => b.q?.tickets?.[ticket]).find((x) => x?.state === 'parked' && typeof x.park?.question === 'string');
 
 // Whether a conversation may put its child in `ticket`'s worktree `wt` now, read from the queue as it is
 // (`batchesNow()`) under the worktree's claim lock, which the pass takes to record a worker running
@@ -361,7 +384,7 @@ async function worktreeClaim(wt, ticket, batchesNow) {
   try { got = tryLock(lock); } catch (e) { return { why: `its worktree's claim lock could not be taken (${e.message})` }; }
   if (got !== true) return { why: `the pass is starting ${ticket}'s worker in its worktree` };
   let why;
-  try { why = worktreeUser(wt, ticket, await batchesNow()); } catch (e) { why = `desk's queue could not be read (${e.message})`; }
+  try { why = worktreeUser(wt, ticket, await batchesNow())?.text; } catch (e) { why = `desk's queue could not be read (${e.message})`; }
   if (why) { unlock(lock); return { why }; }
   return { release: () => unlock(lock) };
 }
@@ -370,9 +393,8 @@ async function worktreeClaim(wt, ticket, batchesNow) {
 // pass, when one exists and nobody works in it; a fresh clone of it when somebody does; with no ticket
 // or no worktree, the repo's checkout. -> { cwd, copy?, release? } | { error }, `release` as worktreeClaim's
 async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder }) {
-  const dir = ticket ? E.repoDirs(slug).worktrees : null;
-  const wt = dir ? join(dir, ticket) : null;
-  if (!wt || !existsSync(wt)) return { cwd: checkout };
+  const wt = ticketWorktree(slug, ticket);
+  if (!wt) return { cwd: checkout };
   if (!inFolder(wt)) {
     const claim = await worktreeClaim(wt, ticket, batchesNow);
     if (claim.release) return { cwd: wt, release: claim.release };
@@ -408,7 +430,7 @@ async function conversationFolder({ slug, ticket, batchesNow, checkout, inFolder
 // -> [{ source, text }]
 function parkSeed({ ticket, batches }) {
   if (!ticket) return [];
-  const t = batches.map((b) => b.q?.tickets?.[ticket]).find((x) => x?.state === 'parked' && typeof x.park?.question === 'string');
+  const t = parkedTicket(ticket, batches);
   return t ? [{ source: 'desk park', text: t.park.question }] : [];
 }
 
@@ -821,6 +843,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return { login: o.login, email: o.email };
   }
 
+  // The Claude subscriptions a start may name as `login`, by name: those chooseLogin resolves, signed in
+  // here and not set off. null when the subscriptions file cannot be read.
+  function startableLogins() {
+    try {
+      const subs = readSubscriptions(E.subscriptionsPath());
+      return toolLogins('claude', subs).filter((l) => {
+        const email = l.account ?? claudeAccount(l).email;
+        return !!email && repoSubscription(subs, { value: email, source: 'request' }).login?.dir === l.dir;
+      }).map((l) => l.name);
+    } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return null; }
+  }
+
   // Opens `/<skill> [ticket]` in a terminal the pty daemon hosts, on the repo's subscription: in the
   // ticket's worktree (the one the queue recorded, else <§2 Worktrees directory>/<ticket>) where it has
   // one, else the repo's checkout;
@@ -855,6 +889,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return r.ok ? { ...r, cwd: tilde(cwd), subscription: chosen.email } : r;
   }
 
+  // The repo `slug` as a conversation about it reads it: its queue batches, its checkout and its name.
+  // -> { Q, all, batches, at, name } | { refuse }
+  async function repoState(slug) {
+    try {
+      const { Q, all } = await loadAll();
+      const batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
+      if (!batches.length) return { refuse: [400, 'repo', 'That is not a configured repo.'] };
+      const main = batches.find((r) => r.batch == null) ?? batches[0];
+      try { return { Q, all, batches, at: Q.checkoutOf(main, 'talk about it'), name: main.repo }; } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
+    } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return { refuse: [500, 'read', "Could not read desk's state; see the server log."] }; }
+  }
+
   // POST /api/sessions: what the conversation is about, checked; the subscription it runs on; then the broker.
   async function startConversation(req, res, query) {
     const body = await jsonOnly(req, res, query, START_FIELDS);
@@ -866,15 +912,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return refuse(res, 400, 'ticket', purpose === 'blank' ? 'A blank conversation names no ticket.' : 'ticket is a ticket key.');
     }
     if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return refuse(res, 400, 'login', 'login is the email of one of this computer\'s subscriptions.');
-    let Q, all, at, batches;
-    try {
-      const loaded = await loadAll();
-      ({ Q, all } = loaded);
-      batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
-      if (!batches.length) return refuse(res, 400, 'repo', 'That is not a configured repo.');
-      try { at = loaded.Q.checkoutOf(batches.find((r) => r.batch == null) ?? batches[0], 'talk about it'); } catch (e) { return refuse(res, 409, 'checkout', e.message); }
-    } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
-    const name = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
+    const loaded = await repoState(slug);
+    if (loaded.refuse) return refuse(res, ...loaded.refuse);
+    const { Q, all, at, batches, name } = loaded;
     const chosen = chooseLogin(Q, all, slug, name, other, 'conversation');
     if (chosen.refuse) return refuse(res, ...chosen.refuse);
     const { login, email } = chosen;
@@ -902,33 +942,25 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return send(res, 201, { id: e.id, sessionId: e.sessionId, subscription: email, cwd: tilde(e.cwd), state: e.state });
   }
 
-  // GET /api/sessions/start: where a conversation about `ticket` would start (conversationFolder's
-  // choice), read without taking the claim lock, and whether its worker runs; the Start sheet shows it.
+  // GET /api/sessions/start: where a conversation about `ticket` would start, by conversationFolder's
+  // rules (ticketWorktree, worktreeUser, the claim lock) read without taking the lock, and whether its
+  // worker runs; the Start sheet shows it.
   async function startPlan(res, query) {
     const q = new URLSearchParams(query);
     const slug = q.get('repo');
     const ticket = q.get('ticket') ?? undefined;
     if (ticket !== undefined && !KEY.test(ticket)) return refuse(res, 400, 'ticket', 'ticket is a ticket key.');
-    let batches, at;
-    try {
-      const { Q, all } = await loadAll();
-      batches = all.filter((r) => r.slug === slug);
-      if (!batches.length) return refuse(res, 400, 'repo', 'That is not a configured repo.');
-      try { at = Q.checkoutOf(batches.find((r) => r.batch == null) ?? batches[0], 'talk about it'); } catch (e) { return refuse(res, 409, 'checkout', e.message); }
-    } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
-    const recs = ticket ? batches.map((b) => b.q?.tickets?.[ticket]).filter(Boolean) : [];
-    const worker = recs.some((t) => t.state === 'running');
-    const parked = recs.some((t) => t.state === 'parked' && typeof t.park?.question === 'string');
-    const dir = ticket ? E.repoDirs(slug).worktrees : null;
-    const wt = dir ? join(dir, ticket) : null;
-    const plan = { folder: tilde(at.cwd), copy: false, branch: null, busy: null, worker, parked };
-    if (!wt || !existsSync(wt)) return send(res, 200, plan);
-    const workerIn = recs.some((t) => runningHere(t) || (t.state === 'running' && t.worktree === wt));
-    const busy = broker.inFolder(wt) ? 'conversation' : workerIn ? 'worker'
-      : (dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? []).length ? 'process' : null;
+    const loaded = await repoState(slug);
+    if (loaded.refuse) return refuse(res, ...loaded.refuse);
+    const { at, batches } = loaded;
+    const worker = !!ticket && batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running');
+    const plan = { folder: tilde(at.cwd), copy: false, copies: null, branch: null, busy: null, worker, parked: !!ticket && !!parkedTicket(ticket, batches), startable: startableLogins() };
+    const wt = ticketWorktree(slug, ticket);
+    if (!wt) return send(res, 200, plan);
+    const busy = broker.inFolder(wt) ? 'conversation' : worktreeUser(wt, ticket, batches)?.kind ?? (claimHeld(wt) ? 'worker' : null);
     if (!busy) return send(res, 200, { ...plan, folder: tilde(wt) });
     const head = await execOut('git', ['-C', wt, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: READ_TIMEOUT_MS });
-    return send(res, 200, { ...plan, copy: true, busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
+    return send(res, 200, { ...plan, copy: true, copies: tilde(copiesDir()), busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
   }
 
   async function sessionRoute(req, res, method, id, sub, query) {

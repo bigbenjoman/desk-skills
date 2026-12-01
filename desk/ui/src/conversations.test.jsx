@@ -136,6 +136,35 @@ describe('the Start sheet', () => {
     expect(radio('Open in', 'Desk').getAttribute('aria-checked')).toBe('false');
   });
 
+  it('at the limit, a subscription not signed in here is neither recommended nor startable', async () => {
+    const snap = snapshot({ limited: true });
+    snap.subscriptions.claude.push(sub('work-4', 'spare@studia.example', { reading: reading(3) }));
+    await sheet({ slug: 'studia__desk-skills', ticket: 'DS-563', snap, get: api({ plan: { ...PLAN, startable: ['default', 'work-2'] } }) });
+    const work4 = radio('Run this conversation on', 'work-4 · spare@studia.example');
+    expect([work4.getAttribute('aria-disabled'), within(work4).getByText('Not signed in on this computer.') != null]).toEqual(['true', true]);
+    expect(within(radio('Run this conversation on', 'work-2 · ops@studia.example')).getByText('Recommended')).toBeTruthy();
+  });
+
+  it('at the limit, Open in and the worker-slot line still show, and Terminal keeps Start off', async () => {
+    const bridge = { prefs: vi.fn(async () => ({ conversations: 'terminal' })), setPref: vi.fn() };
+    await sheet({ slug: 'studia__desk-skills', ticket: 'DS-563', snap: snapshot({ limited: true }), get: api(), bridge });
+    expect(radio('Open in', 'Terminal').getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelector('[data-capacity]').textContent).toBe("Not counted in the machine's 30 worker slots. Uses work-2's usage window.");
+    expect(screen.getByRole('button', { name: 'Start on ops@studia.example' }).disabled).toBe(true);
+  });
+
+  it('a limit whose window desk could not tell names no window', async () => {
+    const snap = snapshot({ limited: true });
+    snap.subscriptions.claude[0].limit = { type: 'unknown', at: null };
+    await sheet({ slug: 'studia__desk-skills', ticket: 'DS-563', snap, get: api() });
+    expect(document.querySelector('[data-limit]').textContent).toBe('desk-skills’ subscription is at its limitdefault · ben@studia.example · window not known.');
+  });
+
+  it('a fresh copy says where it is made', async () => {
+    await sheet({ slug: 'studia__studia-web', ticket: 'SV-3844', get: api({ plan: { ...PLAN, folder: '~/studia/studia-web', copy: true, copies: '~/.desk-autopilot/ui/copies', busy: 'worker', branch: 'feat/SV-3844', worker: true } }) });
+    expect(document.querySelector('[data-copies]').textContent).toBe('The copy is made in ~/.desk-autopilot/ui/copies and removed when the conversation ends.');
+  });
+
   it('a refusal from the server is shown as written, and the sheet stays', async () => {
     await sheet({ slug: 'studia__studia-web', ticket: 'SV-3844', get: api({ status: 429 }) });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start conversation' })); });

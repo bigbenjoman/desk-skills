@@ -388,8 +388,8 @@ await until(() => heldFolders(REG).length === 0);
 t('DS-744 AC3 once its child is gone, the claim is gone', held(), []);
 swState('running');
 const p1 = await plan('repo=acme__studia-web&ticket=SV-3844');
-t('DS-745 AC5 AC6 with its worker running there, the Start sheet reads a fresh copy beside the checkout on the worktree\'s branch, and the worker running',
-  [p1?.copy, p1?.busy, p1?.branch, p1?.worker, real(p1?.folder ?? '') !== real(WT)], [true, 'worker', 'feat/SV-3844', true, true]);
+t('DS-745 AC5 AC6 with its worker running there, the Start sheet reads a fresh copy of the repo on the worktree\'s branch, made under desk\'s copies folder, and the worker running',
+  [p1?.copy, p1?.busy, p1?.branch, p1?.worker, real(p1?.folder ?? '') !== real(WT), String(p1?.copies).endsWith('/.desk-autopilot/ui/copies')], [true, 'worker', 'feat/SV-3844', true, true, true]);
 t('DS-745 reading the Start sheet started nothing', starts().length, nW + 1);
 t('DS-744 a conversation whose child is gone does not start again in a worktree a worker now runs in',
   [(await message(w1.json.id, 'still there?')).json?.error?.code, starts().length], ['folder', nW + 1]);
@@ -422,6 +422,8 @@ const before = claimLock(H, join(LINKED, 'SV-1'));
 mkdirSync(join(T, 'real-worktrees', 'SV-1'));
 t('DS-744 a worktree not yet made under a symlinked folder has the claim lock it has once made', [before, claimLock(H, join(LINKED, 'SV-1'))], [claimLock(H, join(real(join(T, 'real-worktrees')), 'SV-1')), before]);
 t('DS-744 the test holds the claim lock, as the pass would', tryLock(CL), true);
+const p2 = await plan('repo=acme__studia-web&ticket=SV-3844');
+t('DS-745 while the claim lock is held, the Start sheet reads a fresh copy, as the start makes one', [p2?.copy, p2?.busy], [true, 'worker']);
 const w5 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 3);
 const sw5 = starts()[nW + 2];

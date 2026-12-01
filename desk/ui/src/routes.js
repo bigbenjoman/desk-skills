@@ -41,9 +41,8 @@ export const linkTarget = (route, routes) => (typeof route === 'string' && scree
 // palette's Go to commands list.
 export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.id !== 'settings');
 
-// Where one conversation is, and the Start sheet for a conversation about `key` in the repo `slug`.
+// Where one conversation is.
 export const conversationPath = (id) => `/conversations/${encodeURIComponent(id)}`;
-export const startPath = (slug, key) => `/conversations/start/${encodeURIComponent(slug)}${key ? `/${encodeURIComponent(key)}` : ''}`;
 
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
