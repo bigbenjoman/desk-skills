@@ -654,7 +654,6 @@ import {
   decideDeadlines,
   mergeRecheck,
 } from './pass/deadlines.mjs';
-import * as TEST_RUNS from './test-runs.mjs';
 import {
   PACE_HELD,
   decideEligibility,
@@ -999,6 +998,7 @@ import {
   suiteWait,
   usersText,
 } from './suite-wait.mjs';
+import * as TEST_RUNS from './test-runs.mjs';
 import {
   append as ledgerAppend,
   fold as ledgerFold,
