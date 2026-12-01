@@ -2128,7 +2128,7 @@ function advanceCloud(t) {
       if (sent.error) flag(`${stuck.why}; its retry follow-up could not be sent (${sent.error})`);
       else {
         q('set', t.key, `cloud=${JSON.stringify({ ...c, retried_at: new Date().toISOString() })}`);
-        report.advanced.push(`${t.key}: cloud session ${where} — no PR, and ${stuck.why}: sent it one retry follow-up${cloudOn(c)}, in case it stopped on an error. It is flagged if nothing is pushed within ${wallTime(stuck.margin)}`);
+        report.advanced.push(`${t.key}: cloud session ${where} — no PR, and ${stuck.why}: sent it one retry follow-up, in case it stopped on an error. It is flagged if nothing is pushed within ${wallTime(stuck.margin)}; sent${cloudOn(c)}`);
       }
     }
     return;
@@ -2228,12 +2228,14 @@ const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.logi
 // " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
 const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
 // Why a fix try is not sent to cloud session `c`, or null (issue-1965): its login is not the one new work
-// starts on (REPO_LOGIN), and its newest reading puts it at or past the switch share (config §3b "Switch
-// to the fallback login at %"; with no fallback login, its limit). A message there would run on a login
-// new work has moved off, at its limit. A login with no reading is not held.
+// starts on (REPO_LOGIN), and is past the switch share (config §3b "Switch to the fallback login at %";
+// with no fallback login, its limit): the default while new work runs on the fallback, which this pass
+// moved there for that, or any other login whose newest reading puts it there. A message there would run
+// on a login new work has moved off, at its limit. Another login with no reading is not held.
 function cloudLoginPast(c) {
   const login = cloudLoginOf(c);
   if (!login || sameLogin(REPO_LOGIN, login)) return null;
+  if (ON_FALLBACK && sameLogin(DEFAULT_LOGIN, login)) return `login ${login.name} is ${FALLBACK.full?.full ? FALLBACK.full.why : 'past the switch to the fallback'}`;
   const full = defaultFull({ reading: loginReading(login), at: SWITCH_AT.pct });
   return full.full ? `login ${login.name} is ${full.why}` : null;
 }

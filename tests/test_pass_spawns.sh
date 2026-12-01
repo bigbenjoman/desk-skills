@@ -637,16 +637,17 @@ check "issue-1890 AC3 with new work on the fallback, a cloud session starts on t
 check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qF "CW-40 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
 # issue-1965 AC2: CW-41's session started on b, now at its limit while new work runs on c. Its fix try is
 # not sent there: the session is recorded abandoned, and the try waits for its archive, not for b.
-# AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login.
+# AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login. Its
+# id is the one the stub CLI answers a send for.
 cw4x_fix(){ printf 'fix={"try":1,"of":2,"pr":%s,"kind":"checks","what":"red: Lint","head":"x","checks":[{"name":"Lint","runId":"7"}]}' "$1"; }
-cw4x_cloud(){ printf 'cloud={"session":"session_cw%s","url":"https://claude.ai/code/session_cw%s","pr_at":"2026-11-20T10:00:00Z","login":{"name":"%s","email":"%s@example.com","config_dir":"%s"}}' "$1" "$1" "$2" "$2" "$HOME/.claude-logins/$2"; }
-cloud_ticket CW-41; q set CW-41 result.pr=81 "$(cw4x_fix 81)" "$(cw4x_cloud 41 b)"
-cloud_ticket CW-42; q set CW-42 result.pr=82 "$(cw4x_fix 82)" "$(cw4x_cloud 42 c)"
+cw4x_cloud(){ printf 'cloud={"session":"%s","url":"https://claude.ai/code/session_cw%s","pr_at":"2026-11-20T10:00:00Z","login":{"name":"%s","email":"%s@example.com","config_dir":"%s"}}' "$3" "$1" "$2" "$2" "$HOME/.claude-logins/$2"; }
+cloud_ticket CW-41; q set CW-41 result.pr=81 "$(cw4x_fix 81)" "$(cw4x_cloud 41 b session_cw41)"
+cloud_ticket CW-42; q set CW-42 result.pr=82 "$(cw4x_fix 82)" "$(cw4x_cloud 42 c session_01Vy49H7Z4T3CSgAhSxsuhqj)"
 rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login" "$T/cloud-prompt"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
-check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit doesn't go to that session" '! grep -q "^session_cw41|" "$T/cloud-sent" 2>/dev/null && [ "$(field CW-41 state)" = "\"triaged\"" ] && [ "$(field CW-41 cloud.abandoned_at)" != null ] && [ "$(field CW-41 cloud.fix)" = null ]'
-check "issue-1965 AC2 the pass line says why, naming both logins, and that the try waits for the archive" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is at" | grep -F "new work starts on login c" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null'
-check "issue-1965 AC3 a fix try sent to a session names the login it went on" 'grep -q "^session_cw42|" "$T/cloud-sent" && [ "$(cat "$T/cloud-send-login")" = "$HOME/.claude-logins/c" ] && echo "$out" | grep -qF "CW-42: fix try 1 of 2 on PR #82 sent to its cloud session https://claude.ai/code/session_cw42 on login c (c@example.com)"'
+check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit doesn't go to that session" '! grep -q "^session_cw41|" "$T/cloud-sent" 2>/dev/null && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && [ "$(field CW-41 state)" = "\"triaged\"" ] && [ "$(field CW-41 cloud.abandoned_at)" != null ] && [ "$(field CW-41 cloud.fix)" = null ]'
+check "issue-1965 AC2 the pass line says why, naming both logins, and that the try waits for the archive" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is " | grep -F "new work starts on login c" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null'
+check "issue-1965 AC3 a fix try sent to a session names the login it went on" 'grep -q "^session_01Vy49H7Z4T3CSgAhSxsuhqj|" "$T/cloud-sent" && [ "$(cat "$T/cloud-send-login")" = "$HOME/.claude-logins/c" ] && echo "$out" | grep -qF "CW-42: fix try 1 of 2 on PR #82 sent to its cloud session https://claude.ai/code/session_cw42 on login c (c@example.com)"'
 q set CW-41 state=done; q set CW-42 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
 q set CW-40 state=done; q set-batch login_fallback=null; rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
