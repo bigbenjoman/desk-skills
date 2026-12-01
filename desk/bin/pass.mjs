@@ -9517,8 +9517,8 @@ runSteps({
 });
 
 // ---- ticketless PRs --------------------------------------------------------
-// The open PRs into the base that a desk session opened and no ticket in any of the repo's batches owns:
-// pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you.
+// The open PRs into the base under §1's handle that no ticket in any of the repo's batches owns:
+// pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you and the merge driver.
 runPhase({
   name: 'ticketless PRs',
   snapshot: () => {

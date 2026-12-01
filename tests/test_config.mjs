@@ -834,6 +834,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'main-deploys-prod|4|Main deploys production', // DS-1121
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');

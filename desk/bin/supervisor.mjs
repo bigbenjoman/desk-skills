@@ -375,6 +375,11 @@ function toMerge(q) {
   if (pending.length) return pending.map((t) => t.key);
   return rows.filter((t) => t.state === 'done' && t.result?.pr != null && prOpen(t.result.pr)).map((t) => t.key);
 }
+// The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
+// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A batch
+// with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none.
+const ticketlessToMerge = (q) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs) || !Object.keys(q.tickets ?? {}).length ? []
+  : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
 
 // What a pass's verdict says needs the person, one item per ticket or entry, as pass.mjs's NOTIFY
 // line names them. An idle batch can still carry parked and failed tickets, named before the finish.
@@ -1030,8 +1035,10 @@ function runPass(state, q, s, log, stamp, intake = []) {
   out.push(...reaped, ...decide(state, s, v, qAfter));
   s.idle = null;
   const driver = driverHolder(state);
-  if (v.status !== 'idle') {
-    const keys = toMerge(qAfter);
+  // A batch idle on its tickets still wants the driver for a desk PR no ticket owns.
+  const ticketless = ticketlessToMerge(qAfter);
+  if (v.status !== 'idle' || ticketless.length) {
+    const keys = [...toMerge(qAfter), ...ticketless];
     const grant = E.mergeGrant(qAfter);
     if (!keys.length) { /* nothing to merge */ }
     else if (driver) { /* running: nothing new to log */ }
@@ -1060,7 +1067,7 @@ function runPass(state, q, s, log, stamp, intake = []) {
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
     const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run or a PR's checks"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: no merge driver, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}`);
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}`);
   }
   writeState(state, s);
   log(out);
