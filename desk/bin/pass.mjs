@@ -641,6 +641,10 @@ import {
   decideBaseline,
 } from './pass/batch-base.mjs';
 import {
+  reportAction,
+  unknownFindings,
+} from './pass/causes.mjs';
+import {
   crashedUploadBodies,
   decideCrashedUploads,
 } from './pass/crashed-uploads.mjs';
@@ -725,7 +729,6 @@ import {
   recordLine,
   verdictOf,
 } from './pass/report.mjs';
-import { reportAction, unknownFindings } from './pass/causes.mjs';
 import {
   runPhase,
   runSteps,
