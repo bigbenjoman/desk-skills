@@ -561,6 +561,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-1133 AC4 a stuck feedback route on an owed head with no clean verdict keeps the review owed', j([owedOpen?.call, owedOpen?.feedback, owedOpen?.review_owed]), j(['stuck', true, true]));
   const owedClean = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ head: HEAD, clean: true, owed: true }) }))[0]?.call;
   t('DS-1133 AC4 one with a clean verdict at that head owes no review: the feedback\'s own line', j([owedClean?.call, owedClean?.feedback, owedClean?.review_owed]), j(['stuck', true, undefined]));
+  // Nor one whose outside reviewer's state check passed at the head: the merge driver takes that review as the
+  // head's (driverReviewTry), so no desk review is owed or sent, and the stuck call stays the feedback's.
+  const EXTS = { gate: { required: ['tests', '🔐 Review gate'], advisory: [] }, stateChecks: [{ name: '🔐 Review gate', kind: 'external', login: 'agent-pullbot' }] };
+  const extReads = () => reads({ ctx: { stateChecks: EXTS.stateChecks }, reads: { atHead: () => ({ ...stale, owed: true }), verdict: () => ({ ...stale, owed: true }), moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => false }) } });
+  const owedExt = applied(drive(snap([[spentT, pr([ok('tests'), ok('🔐 Review gate')])]], EXTS), { feedback: fb, reads: extReads }))[0]?.call;
+  t('DS-1133 AC4 one whose outside reviewer\'s state check passed at that head owes no review: the feedback\'s own line', j([owedExt?.call, owedExt?.feedback, owedExt?.review_owed]), j(['stuck', true, undefined]));
   const ownLeft = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(false) });
   t('issue-1885 AC2 with a try left, it is that fix try, as now', j([applied(ownLeft)[0]?.call.fix?.kind, applied(ownLeft)[0]?.call.fix?.try]), j(['feedback', 2]));
   const noThreads = drive(snap([[spentT, green]]), { feedback: { ...fb, left: [] }, reads: moved(true) });
