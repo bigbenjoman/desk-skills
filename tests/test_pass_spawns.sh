@@ -1441,6 +1441,18 @@ check "#1532 AC4 a red spell's repair left with an unpushed fix is pushed and op
   '[ "$(git -C "$T/rc-origin.git" rev-parse "refs/heads/fix/$RK")" = "$(git -C "$T/wt/$RK" rev-parse HEAD)" ] && grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK --title fix\(guards\): $RK add the missing guard --body-file .*/state-rc/pr-bodies/$RK.md$" "$T/rc-gh.log" && grep -qF "Repairs the red main: \"tests\" failed on its latest run there." "$T/state-rc/pr-bodies/$RK.md"'
 check "#1532 AC4 and it is recorded done on that draft, and the pass says so" \
   '[ "$(field "$RK" state)" = "\"done\"" ] && [ "$(field "$RK" result.pr)" = 91 ] && [ "$(field "$RK" draft_pr)" = 91 ] && echo "$out" | grep -qF "$RK: its worker left an unpushed fix while main is still red: pushed fix/$RK and opened draft PR #91"'
+# A repair whose push origin refuses for good (its branch there moved on) keeps the head refused, so the
+# stall check stops counting on that push and the red can go to a fixing PR or a second repair.
+RK3="base-red-main-20261126180000"
+git -C "$T/repo" worktree add -q -b "fix/$RK3" "$T/wt/$RK3" main
+echo h > "$T/wt/$RK3/guard.txt"; git -C "$T/wt/$RK3" add guard.txt; git -C "$T/wt/$RK3" commit -q -m "fix(guards): $RK3 one"
+git -C "$T/wt/$RK3" push -q origin "fix/$RK3" 2>/dev/null
+git -C "$T/wt/$RK3" commit -q --amend -m "fix(guards): $RK3 two"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T18:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK3" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q add "$RK3"; q set "$RK3" state=failed lane=A "branch=fix/$RK3" "worktree=$T/wt/$RK3"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 a repair push origin refuses is said, and the head it refused is kept on the repair" \
+  '[ "$(field "$RK3" push_refused)" = "\"$(git -C "$T/wt/$RK3" rev-parse HEAD)\"" ] && echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: git push origin fix/$RK3 was refused"'
 rm -f "$T/state-rc/base-red.json"
 
 # ---- DS-431: the clones behind §4 Worker read-only repos ------------------------------------------

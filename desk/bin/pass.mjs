@@ -3468,9 +3468,12 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
 // A red-base repair whose worker left its fix committed and unpushed, with the base still red: push the
 // branch and open the repair's draft PR, so it reaches the merge driver rather than a "push or discard"
 // for the person. -> { pr } | { why, cause } (not pushed, why, and whose that is: pass/causes.mjs) | null
-// (nothing of its own to push). Only a wait or an unlisted read clears on the next pass by itself.
+// (nothing of its own to push). Only a wait or an unlisted read clears on the next pass by itself. A
+// refusal of the push step's own (cause step) is kept on the repair as the head it refused
+// (push_refused), so willPushFix stops counting on that push until a new commit lands.
 function pushRepairFix(t) {
-  if (!ownFixTree(t)) return null;
+  const wt = ownFixTree(t);
+  if (!wt) return null;
   const checks = (readBaseRed(STATE)?.checks ?? []).map((c) => `"${c.name}"`).join(', ') || 'a required check';
   const r = pushDraft(t, {
     body: `Repairs the red ${DEFAULT_BRANCH}: ${checks} failed on its latest run there.\n\n`
@@ -3481,8 +3484,12 @@ function pushRepairFix(t) {
   if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})`, cause: 'rerun' };
   if (r.pr) return { pr: r.pr };
   if (r.wait) return { why: `${r.wait}: the next pass tries again`, cause: 'rerun' };
-  return { why: r.why, cause: r.grant ? 'grant' : 'step' };
+  if (r.grant) return { why: r.why, cause: 'grant' };
+  const head = branchHead(wt, t.branch);
+  if (head) q('set', t.key, `push_refused=${head}`);
+  return { why: r.why, cause: 'step' };
 }
+const branchHead = (wt, branch) => sh('git', ['-C', wt, 'rev-parse', branch], { tolerant: true }) || null;
 // The §3 rows pushDraft needs that are not granted.
 function pushRowsDenied() { return ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes'); }
 function dirtyTree(wt) { return !!sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true }); }
@@ -3900,7 +3907,7 @@ if (BASE_RED) {
   const was = qB.tickets[key] ?? null;
   // A PR the pass closed to reopen for its CI (reopening, naming that PR) is not closed for good; a marker
   // left from an earlier PR owes the current one nothing.
-  const closed = was?.state === 'done' && !was.merged_at && !owesReopen(was) && prClosed(was);
+  const closed = was?.state === 'done' && !was.merged_at && closedForGood(was);
   const had = was && !closed ? was : null;
   // A repair closed as superseded records the merge of the PR that landed its fix, not one of its own: it
   // is weighed as stalled or not, not handed on as a repair that merged.
@@ -3990,7 +3997,8 @@ function admitRepairAs(key, note) {
 // with none `{ admit: why }` is returned for the caller to admit another repair. Every other answer sets
 // this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
 function replaceStalled(repair, second) {
-  const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix });
+  const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix,
+    prClosed: closedForGood });
   if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
@@ -4002,6 +4010,8 @@ function replaceStalled(repair, second) {
   } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it` };
   return d;
 }
+// Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
+function closedForGood(t) { return !owesReopen(t) && prClosed(t); }
 function writeFollow(rec) {
   const path = join(STATE, FOLLOW_FILE);
   try {
@@ -4021,11 +4031,12 @@ function readOpenPrs() {
 }
 // Whether the red-base repairs step below pushes repair `t`'s committed fix this pass: it has one to push,
 // and none of pushDraft's own checks refuses it, so a fix that can never go (a dirty worktree, a row not
-// granted) leaves the repair stalled rather than holding the base.
+// granted, a push already refused at this head) leaves the repair stalled rather than holding the base.
 function willPushFix(t) {
   if (DRY || !unpushedRepair(t, repairScope())) return false;
   const wt = ownFixTree(t);
-  return !!wt && !pushRowsDenied().length && !dirtyTree(wt);
+  if (!wt || pushRowsDenied().length || dirtyTree(wt)) return false;
+  return !t.push_refused || t.push_refused !== branchHead(wt, t.branch);
 }
 // Whether `sha` is in `head`'s history: GitHub's compare of the two reads `head` ahead of it, or the same.
 // Null where it could not be read. Kept for the pass, a commit's history being fixed once read. Function

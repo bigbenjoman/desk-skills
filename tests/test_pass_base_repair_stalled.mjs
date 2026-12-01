@@ -142,6 +142,11 @@ t('a running repair quiet in its log and past its progress deadline is dead',
   t('with a second repair working, it is the live one, and no PR is read', `${d.live?.key} ${seen.prs}`, `${key}-2 0`);
   t('a second repair that stalls too is the person\'s: no third', decide(repair({ state: 'parked' }), [], { second: { ...second, state: 'failed' } }).d.exhausted, 'failed');
   t('nor after it merges with the base still red', decide(repair({ state: 'parked' }), [], { second: { ...second, state: 'done', merged_at: '2026-11-27T17:00:00Z' } }).d.exhausted, 'merged at 2026-11-27T17:00:00Z with main still red');
+  const prDone = { ...second, state: 'done', result: { pr: 31 } };
+  const closedOf = (yes) => (x) => yes && x.key === `${key}-2`;
+  t('nor once its PR closed unmerged for good',
+    decide(repair({ state: 'parked' }), [], { second: prDone, prClosed: closedOf(true) }).d.exhausted, 'done with its PR #31 closed unmerged');
+  t('while its PR is open, it is the live one', decide(repair({ state: 'parked' }), [], { second: prDone, prClosed: closedOf(false) }).d.live?.key, `${key}-2`);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

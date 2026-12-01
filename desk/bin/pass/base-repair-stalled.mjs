@@ -63,12 +63,15 @@ export function passesRed(p, names) {
 //   { follow: pr, why }       stalled, and open PR `pr` fixes the red: followed, no second repair
 //   { admit: why }            stalled, and no open PR fixes it: a second repair is admitted
 // `red` is the live red record (base-red.mjs), `why` the stalled repair's state, `redOnFix` as repairStall
-// takes it. The stalled repair's own PR is never the one followed: it is that repair's, stalled with it. A
-// second closed as superseded is judged as repairStall judges one, not as merged, though the merge of the
-// PR that landed its fix is recorded on it.
-export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed, redOnFix }) {
+// takes it, and `prClosed(t)` whether repair `t`'s PR closed unmerged for good. The stalled repair's own PR
+// is never the one followed: it is that repair's, stalled with it. A second closed as superseded is judged
+// as repairStall judges one, not as merged, though the merge of the PR that landed its fix is recorded on it.
+export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed, redOnFix, prClosed = () => false }) {
   if (second) {
     if (second.merged_at && !second.closed_superseded) return { exhausted: `merged at ${second.merged_at} with ${red.branch} still red` };
+    if (second.state === 'done' && !second.merged_at && !second.closed_superseded && prClosed(second)) {
+      return { exhausted: `done with its PR #${second.result?.pr ?? second.draft_pr} closed unmerged` };
+    }
     const again = repairStall(second, now, unpushed, redOnFix);
     return again ? { exhausted: again } : { live: second };
   }
