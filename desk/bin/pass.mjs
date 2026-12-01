@@ -524,12 +524,16 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
+  advanceRequests,
   claudeAncestor,
+  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
+  resumableRequests,
   slotPools,
 } from './leases.mjs';
+import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   renderLedger,
   syncLedger,
@@ -9736,6 +9740,35 @@ runPhase({
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
+  report,
+});
+
+// ---- lock requests ---------------------------------------------------------
+// The resumable lock requests this repo's tickets left in the machine's lease queue: those whose ticket
+// ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
+runPhase({
+  name: 'lock requests',
+  snapshot: () => {
+    let requests = null;
+    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
+    let tickets = null;
+    if (requests?.length && REPO_SLUG != null) {
+      try {
+        tickets = new Map(Object.entries(queue().tickets));
+        for (const b of listBatches(REPO_SLUG)) {
+          if (resolve(b.queue) === resolve(QUEUE_FILE) || !existsSync(b.queue)) continue;
+          for (const [k, t] of Object.entries(readQueue(b.queue).tickets ?? {})) if (!tickets.has(k)) tickets.set(k, t);
+        }
+      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
+    }
+    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
+  },
+  decide: decideLockRequests,
+  handlers: {
+    ...OUT_HANDLERS,
+    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
+    'advance-requests': () => { try { advanceRequests({ env: E }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
+  },
   report,
 });
 

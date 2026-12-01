@@ -35,6 +35,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
+  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: false,
     what: 'while the person uses this computer the local worker cap drops to its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,

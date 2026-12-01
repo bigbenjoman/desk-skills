@@ -3,7 +3,7 @@
 // runs under `tsc`, is told apart and holds a `lint` slot.
 //
 //   node slot-lease.mjs mode                                  # off, shadow or on: the slot kind's mode
-//   node slot-lease.mjs take <class> --pid <owner> [--timeout <s>] [--waited <s>] [--express <dir>] -- <command...>
+//   node slot-lease.mjs take <class> --pid <owner> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] -- <command...>
 //   node slot-lease.mjs note <queued|grant|gave-up> <class> --pid <wrapper pid> --waited <s> [--lane express]
 //   node slot-lease.mjs holders [--light]                     # who holds the test (or light) lock, one line
 //   node slot-lease.mjs in-slot <pid>                         # exit 0 when <pid> runs inside a test or light slot
@@ -18,7 +18,9 @@
 // shadow always grants, logging a would-refuse when the pool was full; the wrapper has already taken
 // its legacy lock and ignores how this ends; --waited is how long it waited for that lock, which the
 // grant line records. With `--express` (light only), a run waiting in `on` takes the light lock's
-// express lane, that lock directory, where it is free (exit 10). `note` logs a run's wait on the lock
+// express lane, that lock directory, where it is free (exit 10). With `--resumable` and the machine
+// profile's lock-durable-requests on, its place in the queue is kept for that batch ticket's resume when
+// the run exits or gives up (leases.mjs, the queue). `note` logs a run's wait on the lock
 // files where no lease line carries it; `--lane express` names the express lane on a grant line.
 //
 // Exit codes: 0 granted (or nothing to take), 10 took the express lane, 75 gave up waiting, 4 the lease
@@ -169,7 +171,7 @@ const commandHash =(words, cwd = process.cwd()) => createHash('sha256').update([
 // is the oldest small run waiting, and the wrapper logs its grant. In `on` a slot whose lock file a run
 // holds with no lease is held (`lockFiles`, suite-wait.mjs lockFileHolders). Its grant line names the
 // release it runs from (`release`). -> the exit code, EXIT_LANE for the lane.
-function take({ cls, pid, timeout, words, waited = 0, express = null, lockFiles, release }) {
+function take({ cls, pid, timeout, words, waited = 0, express = null, resumable = null, lockFiles, release }) {
   const say = (s) => console.error(s);
   const key = cls === 'tsc' && isLint(words) ? 'lint' : cls;
   const s = `${key} ${tilde(process.cwd())}: ${words.join(' ')}`;
@@ -177,7 +179,8 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, lockFiles,
   const t0 = Date.now();
   const sofar = () => waited + Math.round((Date.now() - t0) / 1000);
   const look = headroom(cls, pid, say);
-  const queue = { worktree: worktree(), cmd: commandHash(words), express: !!express, ...(callerClass() === 'repair' ? { priority: 'repair', reorder: priorityMode(E.machineValue) } : {}) };
+  const queue = { worktree: worktree(), cmd: commandHash(words), express: !!express, ...(callerClass() === 'repair' ? { priority: 'repair', reorder: priorityMode(E.machineValue) } : {}),
+    ...(resumable ? { resumable } : {}) };
   const placeFields = (at) => (at ? { position: at.position, waiting: at.waiting } : {});
   try {
     const caps = capacities(E);
@@ -246,13 +249,15 @@ async function cli(argv) {
   const [cls] = head;
   const opt = (n) => { const i = head.indexOf(`--${n}`); return i < 0 ? null : head[i + 1]; };
   const pid = Number(opt('pid'));
-  const timeout = opt('timeout'), waited = opt('waited'), express = opt('express');
+  const timeout = opt('timeout'), waited = opt('waited'), express = opt('express'), resume = opt('resumable');
+  const resumable = resume == null ? null : /^([^:\s]+):([^:\s]+)$/.exec(resume);
   if (!cls || !Number.isInteger(pid) || pid <= 0 || !words.length || (timeout != null && !/^\d+$/.test(timeout)) || (waited != null && !/^\d+$/.test(waited))
-    || (express != null && (cls !== 'light' || !express))) {
-    console.error('usage: slot-lease.mjs take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] -- <command...>'); return 2;
+    || (express != null && (cls !== 'light' || !express)) || (resume != null && !resumable)) {
+    console.error('usage: slot-lease.mjs take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] -- <command...>'); return 2;
   }
   const { lockFileHolders } = await import('./suite-wait.mjs');
-  return take({ cls, pid, timeout: timeout == null ? null : Number(timeout), words, waited: waited == null ? 0 : Number(waited), express, lockFiles: lockFileHolders, release: await runningRelease() });
+  return take({ cls, pid, timeout: timeout == null ? null : Number(timeout), words, waited: waited == null ? 0 : Number(waited), express,
+    resumable: resumable ? { repo: resumable[1], ticket: resumable[2] } : null, lockFiles: lockFileHolders, release: await runningRelease() });
 }
 
 const isMain = (() => {
