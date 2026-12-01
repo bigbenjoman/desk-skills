@@ -788,7 +788,6 @@ import {
 import { decideSpawn } from './pass/spawn-loop.mjs';
 import {
   decisionsRestart,
-  fixturesBrief,
   refreshDelivered,
   refreshTicketFile,
   resumeKilled,

@@ -238,7 +238,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrate
 // worktree, which the worker can read where the state folder may not be granted, and named in the
 // briefing (or, with `heading` false, the resume prompt); '' when it has none. A file left uncopied is
 // said in the report.
-export function fixturesBrief(ctx, key, wt, { heading = true } = {}) {
+function fixturesBrief(ctx, key, wt, { heading = true } = {}) {
   const { state: STATE, sayWait } = ctx;
   let got;
   try { got = copyFixtures({ state: STATE, key, worktree: wt }); } catch (e) { sayWait('step', `${key}: its fixtures could not be copied into ${wt}: ${e.message}`); return ''; }
