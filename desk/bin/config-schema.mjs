@@ -17,8 +17,11 @@
 //   unread   true for a row no script reads through desk-env yet: it stays out of CONFIG_ROWS, so
 //            `desk-env ids`, `get` and `config` print only the rows scripts read
 //   forced   [{ row, when, value, reason }] where another row settles this one (settledBy, forcedRows)
+//   behaviour true for an on/off row of the behaviour registry (behaviours.mjs), which gives its default
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
+
+import { behaviourOf } from './behaviours.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -223,7 +226,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -618,6 +621,12 @@ const unread = { unread: true };
 // reader refuses `none` beside other items, so checkRow does too (readsAsList).
 const listRead = { listRead: true };
 const dflt = (value, extra) => ({ default: value, ...extra });
+// A repo row of the behaviour registry: its default is the registry's.
+const behaviour = (id) => {
+  const b = behaviourOf(id);
+  if (b?.where !== 'repo') throw new Error(`config-schema: \`${id}\` is not a repo row of behaviours.mjs`);
+  return dflt(b.default, { behaviour: true });
+};
 const never = { example: 'never' };
 const stop = { example: 'stop' };
 // A row another row settles: each rule of `forced` names the settling row's id, when it settles (`none`,
@@ -661,7 +670,7 @@ export const ROWS = Object.freeze([
   v('wsl', '2', 'Running on WSL?', 'yes-no', 'no'),
   v('browser-profile', '2', 'Signed-in browser profile', 'text', '~/.cache/ms-playwright-mcp/desk-profile', dflt('~/.cache/ms-playwright-mcp/desk-profile')),
   v('handoff-pct', '2', 'Handoff at context %', 'whole', '45', dflt('45')),
-  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '20'),
+  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '45'),
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
@@ -711,8 +720,8 @@ export const ROWS = Object.freeze([
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
-  v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
-  v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', dflt('on')),
+  v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
+  v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', behaviour('handoff-requeue')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
   v('resume-killed', '3b', 'Resume a killed worker (times)', 'whole', '2', dflt('2')),
   v('outage-reruns-max', '3b', 'Outage re-runs per run', 'whole', '3', dflt('3')),
@@ -734,8 +743,8 @@ export const ROWS = Object.freeze([
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
-  v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', dflt('off')),
-  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', dflt('off')),
+  v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
+  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),
   v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
   v('priority-hold-max-h', '3b', 'Queue order: priority hold limit (hours)', 'number', '2', dflt('2')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
@@ -804,7 +813,7 @@ export const ROWS = Object.freeze([
   l('dev-cmd', '4', 'Dev server', 'command', ['pnpm --filter frontend dev', 'portal: pnpm dev']),
   l('typecheck-cmd', '4', 'Typecheck', 'command', ['pnpm typecheck']),
   l('lint-cmd', '4', 'Lint', 'command', ['pnpm lint']),
-  v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', dflt('off')),
+  v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', behaviour('baseline-checks')),
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
