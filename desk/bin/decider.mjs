@@ -448,7 +448,7 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
   ].join('\n');
 }
 
-// Starts the session detached, on the repo's subscription (call-login.mjs), its JSON result written to
+// Starts the session detached, on the login new work starts on (call-login.mjs), its JSON result written to
 // <state>/decider/<id>.json. Returns the record the supervisor keeps until the session ends, or
 // { wait }, starting nothing, when the subscription is at its limit, no login here is signed in to it,
 // or the pass's last health check found the API refusing its login (health.mjs refusedLogin), which
@@ -459,7 +459,7 @@ export function startDecider({ state, slug, bin, report, items, rules, webRead =
   return run.wait ? run : { ...run, items, targets };
 }
 
-// Starts one short headless session detached, on the repo's subscription (call-login.mjs), its settings,
+// Starts one short headless session detached, on the login new work starts on (call-login.mjs), its settings,
 // prompt and `--output-format json` result written to <state>/<kind>/<id>.*. -> { id, pid, started, out,
 // login }, or { wait }, starting nothing, when no login can take it now or the pass's last health check
 // found the API refusing its login (health.mjs refusedLogin).
