@@ -2720,6 +2720,15 @@ function joinRow(cells) {
   const esc = (c) => { let tick = false; return [...c].map((ch) => { if (ch === '`') tick = !tick; return ch === '|' && !tick ? '\\|' : ch; }).join(''); };
   return `| ${cells.map(esc).join(' | ')} |`;
 }
+// A template row as a table line with `cell` in its setting column.
+const withSetting = (t, cell) => { const cells = t.cells.slice(); cells[settingCol(t.header)] = cell; return joinRow(cells); };
+// The template's §<section> <row> as a table line with `value` set, or null where the template has no such row.
+export function templateRowLine({ section, row, value, template = templatePath() }) {
+  const sec = String(section).replace(/^§/, '').toLowerCase();
+  const id = norm(String(row));
+  const t = tableRows(readFileSync(template, 'utf8')).find((r) => r.section === sec && r.id === id);
+  return t ? withSetting(t, `\`${value}\``) : null;
+}
 
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
 // `value` in its setting column and `note` after it, placed after the nearest row above it in the
@@ -2739,16 +2748,13 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const cRows = tableRows(text);
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
-  const col = settingCol(t.header);
   // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
   if (sec === '3' && t.header[0] === 'key') {
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const cells = t.cells.slice();
-  cells[col] = `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`;
-  const line = joinRow(cells);
+  const line = withSetting(t, `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);

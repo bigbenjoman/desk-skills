@@ -137,7 +137,8 @@ database, or names a §4 Local service in `needs_services`, unless config §3b "
 says its environment provides it (`db`, `browser`, `services:<names>`). It also stays local when the
 record names in `needs_local` anything else only this computer has (stub binaries, a clone of another
 repo), and when the record predates `needs_local`; with the row set, a `needs_local` from before
-`needs_services` says to re-run triage.sh. Admission records only that a ticket can run in
+`needs_services` says to re-run `triage.sh --force` (an unchanged ticket is not triaged again
+without it). Admission records only that a ticket can run in
 the cloud (`cloud_ok: true` on the queue); the pass places it when it starts. Cloud first: a cloud-able
 ticket goes to a cloud session while "Cloud sessions at once" has room. Local slots go first to
 local-only tickets: a cloud-able one takes a local slot only with the cloud full, a local slot left free
@@ -321,7 +322,8 @@ parked or failed starts again at the stage that handoff named (`queue.mjs set <T
 handoff_stage=null` first starts it from Stage 0); one that finished, and is sent back for rework,
 starts from Stage 0.
 
-**A worker also hands off partway through a stage on context.** From Stage 3 on, once a worker's
+**A worker on the `handoff-threshold` lever also hands off partway through a stage on context**
+(with §3b Phase 0 levers unset, workers hand off only at a stage's end). From Stage 3 on, once a worker's
 context passes its threshold (the ticket's `handoff-threshold` value, else config §2's Handoff at
 context % rows) and has grown 30,000 tokens since the session started, `hooks/desk-handoff.py` has
 it commit, write a briefing with what is left of the stage, and print `AUTOPILOT_HANDOFF: <that

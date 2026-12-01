@@ -25,6 +25,7 @@
 //   conflictRows  { 'pr-conflict-reviewed', 'pr-conflict-unreviewed' }: each { perm, key }, its §3 value and key
 //   feedbackFirst config §3 merge-feedback-first is not `no`
 //   judgement     config §3 autopilot-judgement
+//   prReply       config §3 pr-reply: `yes` resolves a thread a fix try's commit answered, else it is only replied on
 //   outage        the outage step's held checks (decideOutage, fix-tries.mjs outagePlan), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
 //
@@ -41,19 +42,23 @@
 //                                          whether or not anything waits on it: mergeOnlyOf)
 //   feedback {key, pr}                  -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null
 //   settle-worked {key, pr, head, worked}   -> the ids of the threads a finished feedback try worked, replied on and resolved
+//   fix-commits {key, branch, from, to} -> the commits from..to, merges left out, oldest first: [{ commit, subject,
+//                                          files }] (fix-tries.mjs diffHunks), or null unread
+//   answer-addressed {key, pr, head, threads, resolve}   reply `body` on each thread, resolving it where `resolve`;
+//                                          record fix.answered and fix.answer_done -> the [{ id, commit, at }]
+//                                          replied on now, or null (a dry run)
 //   check-build {key, pr, head, call}   -> the build's record: `call` 'person' where it could not start or re-run
 //   apply {key, pr, head, call}         carry out the call: stuck, requeue, held, wait, rerun or refresh
 //   external-seen {key, pr, head, login, reviewedAtHead, last}   an outside reviewer's review read on a ready PR
 //   external-wait {key, pr, head, login, line}   the PR waits on that reviewer: `line` is its report line, which
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
-import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX } from '../fix-tries.mjs';
-import { reviewerGated, set, say } from './shared.mjs';
+import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX } from '../fix-tries.mjs';
+import { reviewerGated, set, say, waitOn } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
 import { FAILED, externalPassed } from '../gate.mjs';
 
 const out = (line) => ({ type: 'out', line });
-const waiting = (key, line) => say(key, 'waiting', line);
 
 export function* decideFixTries(s) {
   if (s.rowErrors.length && s.undrafted.length) yield out(`fix tries: none this pass, since config ${s.rowErrors.join('; ')}. Run /desk-setup`);
@@ -176,12 +181,18 @@ export function* decideOutage(s) {
     const n = keep[name].reruns.length;
     const next = tried.has(name) ? s.now + outageGap(n) * 1000 : Math.max(h.due, s.now);
     const runs = (h.spent ?? []).map((x) => `run ${x.run} on PR #${x.pr}`).join(', ');
+    // Re-runs §3 ci-rerun refuses are never made, and refused ones are not counted, so they never run out.
+    const ungranted = h.runnable && !h.spent && s.ciRerun != null && s.ciRerun !== 'yes';
     const how = !h.runnable
       ? 'No Actions run reports it, so nothing desk re-runs turns it green: once the platform is back, redeploy there or push to the PRs'
+      : ungranted
+        ? `The pass re-runs nothing while config §3 ci-rerun is "${s.ciRerun}": once the platform is back, re-run a run yourself or push to the PRs`
       : h.spent
         ? `${probed.has(name) ? `It ${probed.get(name)}. ` : ''}It has been re-run ${outageRerunsMax(s.rerunsMax)} times at the same head (${runs}) and stayed red, so the pass re-runs it no more (config §3b "Outage re-runs per run"): check the platform's status, then re-run ${h.spent.length === 1 ? 'that run' : 'one of those runs'} or push to the PR`
       : `${probed.has(name) ? `It ${probed.get(name)}; the` : 'The'} next re-run on one PR whose run has completed is due at ${clock(next)} UTC (${Math.round(outageGap(n) / 60)} minutes after the last, doubling to ${Math.round(OUTAGE_GAP_MAX_S / 60)}); once one passes, the hold clears and the other PRs' runs are re-run`;
-    yield say(null, 'waiting', `OUTAGE — the deploy platform is failing for every PR: "${name}" is red on ${h.prs.length} open PRs (${prList(h.prs)}) with the same error, "${h.text}", so no fix try is spent on it and none of them is stuck. ${how}`);
+    // Re-run by the pass on its back-off, it waits on nobody; with nothing left to re-run, on the person,
+    // and with re-runs not granted, on the §3 row.
+    yield waitOn(null, ungranted ? 'grant' : h.runnable && !h.spent ? 'rerun' : 'step', `OUTAGE — the deploy platform is failing for every PR: "${name}" is red on ${h.prs.length} open PRs (${prList(h.prs)}) with the same error, "${h.text}", so no fix try is spent on it and none of them is stuck. ${how}`);
   }
   if (!s.dry && JSON.stringify(keep) !== JSON.stringify(s.was ?? {})) yield { type: 'outage-hold', hold: keep };
   yield* outageRecord(s, plan.held, keep);
@@ -203,7 +214,7 @@ function* outageRecord(s, held, keep) {
   const runnable = [...held.values()].some((h) => h.runnable && !h.spent);
   const spent = !runnable && [...held.values()].some((h) => h.spent);
   const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable, spent });
-  if (line) yield say(null, 'waiting', line);
+  if (line) yield waitOn(null, 'step', line);
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) yield { type: 'set-batch', fields: [`platform_outage=${JSON.stringify(next)}`] };
 }
 
@@ -276,7 +287,8 @@ export function* decideResumeConflicts(s) {
     if (!c) {
       if (!parked || s.dry) continue;
       const rq = yield { type: 'requeue', key: t.key };
-      yield say(t.key, rq?.ok ? 'recovered' : 'waiting', `${t.key}: PR #${n} no longer conflicts with ${s.base}: ${rq?.ok ? 'requeued to finish Stage 7' : `its requeue was refused (${lastOf(rq?.out)})`}`);
+      const line = `${t.key}: PR #${n} no longer conflicts with ${s.base}: ${rq?.ok ? 'requeued to finish Stage 7' : `its requeue was refused (${lastOf(rq?.out)})`}`;
+      yield rq?.ok ? say(t.key, 'recovered', line) : waitOn(t.key, 'rerun', line);
       continue;
     }
     if (c.call === 'stuck') { yield* parkResume(t, parked, s.dry, `CONFLICT — ${c.why}: not resumed at Stage 7, which would push nothing. Resolve it on the PR's branch and push`); continue; }
@@ -295,8 +307,8 @@ export function* decideResumeConflicts(s) {
 }
 const lastOf = (s) => String(s ?? '').split('\n').filter(Boolean).at(-1) ?? '';
 function* parkResume(t, parked, dry, why) {
-  if (parked) { yield waiting(t.key, `${t.key}: ${why}`); return; }
-  if (dry) { yield waiting(t.key, `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
+  if (parked) { yield waitOn(t.key, 'step', `${t.key}: ${why}`); return; }
+  if (dry) { yield waitOn(t.key, 'step', `${t.key} (dry run): would park instead of resuming at Stage 7: ${why}`); return; }
   yield { type: 'park', key: t.key, question: why };
   yield say(t.key, 'parked', `${t.key}: ${why}`);
 }
@@ -327,6 +339,9 @@ function* fixTry(t, p, s) {
     settled = worked.length ? yield { type: 'settle-worked', key: t.key, pr: n, head: p.head, worked } : [];
     if (settled.length < worked.length && !s.dry) return;
   }
+  // A finished try of another kind whose commits changed the line an open thread is on answers that thread
+  // with a reply naming the commit, resolved only under §3 pr-reply yes.
+  if (p.state === 'OPEN' && p.isDraft === false && answerable(t, p.head)) t = yield* answerAddressed(t, p, s);
   const gated = !dirty && !tree && reviewerGated(p, s);
   if (gated) { yield* heldTry(t, p, s); return; }
   yield { type: 'gate-hold', key: t.key, on: false };
@@ -335,7 +350,7 @@ function* fixTry(t, p, s) {
     if (perm !== 'yes') {
       const what = tree ? `merged into ${s.base}, fails §4 Merged-tree check \`${tree.command}\`` : `conflicts with ${s.base}`;
       const fix = tree ? `merge ${s.base} into the PR's branch, fix what the check names, and push` : "resolve it on the PR's branch and push";
-      yield waiting(t.key, `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`);
+      yield waitOn(t.key, 'grant', `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`);
       return;
     }
   }
@@ -358,7 +373,7 @@ function* fixTry(t, p, s) {
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
   // Waiting on an outside reviewer leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
-    if (c.external && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
+    if ((c.external || c.answered) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
     // A wait on an outside reviewer is the pass's to report, once it knows whether that reviewer is down.
     if (c.external) yield { type: 'external-wait', key: t.key, pr: n, head: p.head, login: c.login, line: `fix tries: PR #${n} (${t.key}) is out of draft: ${c.why}` };
     else yield out(`fix tries: PR #${n} (${t.key}) is out of draft: ${c.why}`);
@@ -377,6 +392,22 @@ function* fixTry(t, p, s) {
     }
   }
   yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
+}
+
+// The open threads on a line the commits since t's last try's head changed (addressedThreads), each
+// replied on (answer-addressed) and resolved where s.prReply is yes. -> t, its fix.answered as recorded.
+function* answerAddressed(t, p, s) {
+  const f = t.fix;
+  const fb = yield { type: 'feedback', key: t.key, pr: p.pr };
+  if (!fb || fb.head !== p.head) return t;
+  const was = new Set((f.answered ?? []).map((a) => a.id));
+  const open = fb.left.filter((x) => x.id && x.path && x.line && !was.has(x.id));
+  const commits = open.length ? yield { type: 'fix-commits', key: t.key, branch: p.branch ?? t.branch, from: f.head, to: p.head } : [];
+  if (!commits) { yield out(`fix tries: PR #${p.pr} (${t.key}): the commits since fix try ${f.try} could not be read, so the threads they addressed are answered on a later pass`); return t; }
+  const resolve = s.prReply === 'yes';
+  const threads = addressedThreads(open, commits, p.head).map((x) => ({ ...x, body: addressedReply(f, x, resolve) }));
+  const answered = yield { type: 'answer-addressed', key: t.key, pr: p.pr, head: p.head, threads, resolve };
+  return answered ? { ...t, fix: { ...f, answered: [...(f.answered ?? []), ...answered] } } : t;
 }
 
 // A PR the reviewer check holds. The hold is for a review that is missing or stale, so a review at the
@@ -465,7 +496,16 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rv = review();
     if (rv?.call === 'requeue') return rv;
   }
-  const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) }) : null;
+  // A thread a fix try's commit answered (answerAddressed), with nothing newer on it, waits on its
+  // reviewer's re-review at the head: no try is spent on it, and it is no stuck reason. Only once every
+  // thread left is so answered does the PR wait; any other goes to its feedback try as before.
+  const answered = feedback ? answeredOpen(t, fb.left) : [];
+  const open = fb.left.filter((x) => !settled.includes(x.id) && !answered.some((a) => a.id === x.id));
+  if (answered.length && !open.length) {
+    const who = [...new Set(answered.map((x) => x.by).filter(Boolean))];
+    return { call: 'wait', answered: true, why: `${answered.length === 1 ? 'its open thread' : `its ${answered.length} open threads`} (${answered.map((x) => x.text).join('; ')}) ${answered.length === 1 ? 'was' : 'were'} answered by fix try ${t.fix.try}'s commit, so it waits on ${who.length ? who.join(' and ') : 'the reviewer'}'s re-review at ${String(p.head).slice(0, 12)}` };
+  }
+  const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: open }) : null;
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
   const gaps = fb.review ? personGapsCall(fb.review, { judgement, workerMay: s.workerMay, settled: reads.settled }) : null;

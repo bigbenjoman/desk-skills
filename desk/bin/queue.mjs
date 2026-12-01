@@ -28,7 +28,7 @@ import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './di
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, stuckAtHead, stuckFindings } from './fix-tries.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
@@ -451,9 +451,8 @@ function doneOnOpenPr(t) {
 // `fix`: one more review try. Any other open PR is the pass's: it sends a conflict or check fix try itself
 // while the PR has tries left, and needs-you lists it once it needs the person.
 function openPrRefusal(t, key, pr) {
-  const s = t.stuck;
-  const head = Number(t.pr_status?.pr) === pr ? t.pr_status.head : null;
-  const onReview = s && !Array.isArray(s.checks) && !(s.head && head && s.head !== head) && stuckFindings(s.why).length > 0;
+  const s = stuckAtHead(t, pr);
+  const onReview = s && stuckFindings(s.why).length > 0;
   // Review gaps the person settles (a person's call, a measurement) take their answer on the PR.
   const held = gapsOnOpenPr(t);
   const gaps = held ? `PR #${pr} is held on review gaps only the person settles (a person's call or a measurement): ${gapsRoute(key, pr, held, { repo: hereRepo() })}` : null;
@@ -535,7 +534,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   if (t.state === 'parked' && t.park?.session_step) throw new Error(`${key} waits on a step the person approved that no worker can run (${t.park.session_step.step}): do it in an interactive session, then \`queue.mjs step-done ${key}\` sends it back to a worker`);
   // A lane D ticket handed back (handback) had its session step done by the person, so its design park
   // no longer keeps it from a worker. A lane C one is moved to lane B first.
-  if (!handedBack && t.lane === 'D' && needsSession(t)) throw new Error(`${key} was parked at triage on its design (${t.park.question}): once its canvas is saved on the base, run triage.sh ${key} again and re-plan (plan-batch.mjs)`);
+  if (!handedBack && t.lane === 'D' && needsSession(t)) throw new Error(`${key} was parked at triage on its design (${t.park.question}): once its canvas is saved on the base, run triage.sh --force ${key} and re-plan (plan-batch.mjs)`);
   // An adopted PR (queue.mjs adopt) with no ticket has none for a worker: what holds it is the PR's own.
   // One adopted with its ticket (--filed, or a ticket key) takes fix and review tries on its PR's branch
   // like any batch PR (desk-env.mjs adoptedTicketless).
@@ -589,6 +588,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
     priority_holds: null,
+    // So does a sweep's wait for its files (pass.mjs, spawn-order.mjs timedSweepWait).
+    sweep_wait: null,
     // A red-base repair the pass closed as needless is owed its own work again, so what it commits next is pushed.
     ...(t.closed_superseded ? { closed_superseded: null } : {}),
     // A cloud ticket with no PR from its session starts a new one: the old session, abandoned when it was

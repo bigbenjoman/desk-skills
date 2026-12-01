@@ -369,10 +369,13 @@ export const planPark = (t) => t?.state === 'parked' && String(t.park?.question 
 export const LEFT_PREFIX = 'left in batch ';
 export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(LEFT_PREFIX);
 
-// A park waiting on the §4 Live reads it named (live-read.mjs), which a pass runs on the host and
-// settles: it waits on the pass, not on the person.
+// A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
+// asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
+// the person.
 export const LIVE_READ = 'live-read';
-export const waitingOnRead = (t) => t?.state === 'parked' && t.park?.clears_when?.kind === LIVE_READ;
+export const HOST_ACTION = 'host-action';
+export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
