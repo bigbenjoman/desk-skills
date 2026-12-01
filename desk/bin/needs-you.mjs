@@ -1814,11 +1814,12 @@ function linkItem(r, t, b, kind = 'wontDo') {
 // opens that PR (or names the open one) and leaves the ticket held until it merges; start lifts the
 // hold on that blocker alone. Once promote has named a PR, the item is listed again only if that PR
 // conflicts with its base, goes red or is no longer open: only a draft or open one (gate.mjs
-// promotionStatus) answers it.
+// promotionStatus) answers it. While the blocker also has a PR still open (open_blocker_pr), that PR's
+// item is the one asked, and this waits.
 const UNPROMOTED = 'unpromoted:';
 const promoteAnswered = (u) => u.promote != null && u.promote === u.pr && ['open', 'draft'].includes(u.state);
 function unpromotedItems(r) {
-  return Object.values(r.q?.tickets ?? {}).flatMap((t) => unpromotedHolds(t).filter(([, u]) => !promoteAnswered(u))
+  return Object.values(r.q?.tickets ?? {}).flatMap((t) => unpromotedHolds(t).filter(([b, u]) => !promoteAnswered(u) && !t.open_blocker_pr?.[b])
     .map(([b, u]) => ({ r, t: { key: `${UNPROMOTED}${t.key}:${b}` }, item: unpromotedItem(r, t, b, u), behind: heldBehindAll([[r, t.key]], true) })));
 }
 function unpromotedItem(r, t, b, u) {

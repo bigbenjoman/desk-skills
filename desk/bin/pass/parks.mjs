@@ -462,8 +462,9 @@ export function* decideOutsideHolds(s) {
       const kept = t.unpromoted?.[p];
       if (isLanded !== false) { if (kept) away[p] = kept; if (t.open_blocker_pr?.[p]) openPrs[p] = t.open_blocker_pr[p]; continue; }
       // Done in Jira with its PR still open: raised once, in needs-you, naming the PR. That ask stands
-      // alone: an older PR merged into another branch is not offered for promotion beside it.
-      if (truth.open?.length) { openPrs[p] = truth.open; continue; }
+      // alone: an older PR merged into another branch is not read for promotion beside it, and a
+      // promotion already recorded is kept as it was (needs-you does not list it meanwhile).
+      if (truth.open?.length) { openPrs[p] = truth.open; if (kept) away[p] = kept; continue; }
       // Done a day or more with its code merged into another branch, never promoted: raised once, in needs-you.
       const since = Date.parse(linked(p)?.resolved);
       if (!(s.now - since >= UNPROMOTED_AFTER_MS)) continue;
