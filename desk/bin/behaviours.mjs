@@ -88,11 +88,12 @@ export function channelProblem(raw) {
 }
 
 // A behaviour's value on this machine and repo, and where it came from. `set` is its value where it
-// lives (the repo row or the machine row), or null where unset. -> { value, source }, source one of
-// 'repo config', 'machine config', 'early channel' or 'default'.
-export function resolveBehaviour(row, { set = null, channel = DEFAULT_CHANNEL } = {}) {
+// was set, or null where unset; `from` is where that is, 'repo' or 'machine' (a repo row unset in the
+// repo config falls back to the machine profile's row of the same name). -> { value, source }, source
+// one of 'repo config', 'machine config', 'early channel' or 'default'.
+export function resolveBehaviour(row, { set = null, from = row.where, channel = DEFAULT_CHANNEL } = {}) {
   const v = set == null ? '' : String(set).trim();
-  if (v) return { value: v, source: row.where === 'repo' ? 'repo config' : 'machine config' };
+  if (v) return { value: v, source: from === 'repo' ? 'repo config' : 'machine config' };
   if (row.isNew && channel === 'early') return { value: EARLY_VALUE, source: 'early channel' };
   return { value: row.default, source: 'default' };
 }

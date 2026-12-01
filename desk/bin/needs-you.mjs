@@ -110,7 +110,8 @@
 // `proposal:<KEY>` is a ticket's: a pending proposal on its priority that triage found (priority-proposal.mjs),
 // which holds no work; promote ["<value>"] or reject writes the answer to the ticket (desk-jira) and keeps it.
 // `base-red:<branch>` is a batch's: its base red on checks that hold its PRs' fix tries, naming the
-// PRs held and the last merges desk made (done records nothing; each hold clears once its check passes there).
+// PRs held and the last merges desk made, leaving out a check that has passed on the base since (done reads
+// the base again and says why the item stays; each hold clears once its check passes there).
 // `base-no-ci:<branch>` is a batch's: its feature base has had no run of a §4 Base check on its head for 30
 // minutes (done records nothing; the driver's next read of a head with a run clears it).
 // `base-sync` is a batch's: its base sync failed (could not push, fetch or recreate the base) while that
@@ -150,6 +151,7 @@ import {
   removeAsk,
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
+import { makeBaseReads } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
@@ -238,6 +240,7 @@ import {
   fullMatch,
   isNone,
   machineValue,
+  mergeGrant,
   parseLevers,
   personInputLabels,
   personStepLabels,
@@ -565,6 +568,15 @@ export const READS = {
     return execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd: at.cwd, env: at.env, maxBuffer: 64 << 20 });
   },
   git: (dir, args) => outOrNull(runOnce('git', ['-C', dir, ...args])),
+  // A job's latest state on `branch` as the pass reads it for a PR held there (base-reads.mjs), one reader
+  // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run).
+  baseState: (r, branch) => {
+    const gh = (args) => {
+      try { return { ok: true, out: execFileSync('gh', args, { ...quiet, encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 }).trim() }; } catch { return { ok: false, out: '' }; }
+    };
+    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch });
+    return (head, name) => latestOnBaseOf(head, name, true);
+  },
   // origin fetched in `dir`, so its remote refs are as GitHub has them: true, or false when it failed.
   fetch: (dir) => { try { execFileSync('git', ['-C', dir, 'fetch', '-q', 'origin'], { ...quiet, timeout: 120000 }); return true; } catch { return false; } },
   // The newest PR merged in repo `slug` whose branch names `key` (a title is not enough: another
@@ -1607,12 +1619,15 @@ function promotionItems(r) {
 // ---- the base red under a batch's PRs (fix-tries.mjs againstBase, kept on each ticket as base_red) ---
 // A check red on the base holds every PR it fails on without a fix try (BASE RED), and no worker repairs
 // the base. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
-// desk made, which may be what turned it red. done records nothing: the next pass reads the base again,
-// each hold clears once its check passes there, and the item goes with the last.
+// desk made, which may be what turned it red. `baseState` (READS.baseState) reads each held check on the
+// base as the item is listed, and one that passes there is left out, so no item says a green base is red;
+// null, or a check it cannot read, goes by the record. done records nothing: it reads the base again and
+// says why the item stays, and the pass releases each hold once its check passes there.
 // A check the merge driver holds the base on (base-red.mjs) is the batch's, reported by the pass once and
 // repaired by its own ticket, so it is not one of the person's items; a PR held on another check still is.
 const BASE_RED = 'base-red:';
-function baseRedItems(r) {
+const baseOf = (r) => r.q.base ?? defaultOf(r);
+function baseRedItems(r, baseState = null) {
   const driver = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
@@ -1624,19 +1639,42 @@ function baseRedItems(r) {
     // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
     return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver.has(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
   };
-  const held = tickets.map((t) => ({ t, live: liveOf(t) })).filter((x) => x.live.length);
+  let read = null;
+  const states = new Map();
+  // Whether `name` is still not passing on the base for held ticket `t`, noting what the base shows.
+  const unpassed = (t, name) => {
+    if (baseState) read ??= baseState(r, baseOf(r));
+    const state = read?.(t.base_red.head, name) ?? null;
+    if (state === 'pass') return false;
+    if (states.get(name) !== 'fail') states.set(name, state);
+    return true;
+  };
+  const recorded = tickets.map((t) => ({ t, live: liveOf(t) })).filter((x) => x.live.length);
+  const held = recorded.map(({ t, live }) => ({ t, live: live.filter((name) => unpassed(t, name)) })).filter((x) => x.live.length);
   if (!held.length) return [];
   const base = r.q.base ?? 'the default branch';
-  const checks = [...new Set(held.flatMap((x) => x.live))].sort();
+  const checksOf = (xs) => [...new Set(xs.flatMap((x) => x.live))].sort();
+  const checks = checksOf(held);
   const prOf = (t) => (t.result?.pr != null ? `#${t.result.pr} (${t.key})` : t.key);
   const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN)
     .map((t) => `${prOf(t)} on ${dayAndTime(t.merged_at)}`);
   const last = merges.length ? `. The last merges desk made: ${andList(merges)}` : '';
+  const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;
+  // A put-off is keyed on what the record holds (putOffNeed), so the list, which reads the base, and
+  // desk-q's count, which does not, find the same one.
   return [{ r, t: { key: `${BASE_RED}${r.q.base ?? 'default'}` }, behind: held.length,
-    item: { kind: 'base-red', repoLevel: true, checks,
-      need: `${base} is red on ${andList(checks.map((c) => `"${c}"`))}, so ${andList(held.map((x) => prOf(x.t)))} ${held.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`,
-      actions: [['done', 'the next pass reads the base again; each hold clears once its check passes there, and this item goes with the last'], ['not-now']],
+    item: { kind: 'base-red', repoLevel: true, checks, need: needOf(held), putOffNeed: needOf(recorded),
+      stays: checks.map((c) => (states.get(c) === 'fail' ? `"${c}" still fails on its latest run on ${base}` : `no passing run of "${c}" on ${base} could be read`)),
+      actions: [['done', 'reads the base again now and says why this item stays; it goes once each check passes there'], ['not-now']],
       since: timeOf(held.map((x) => x.t.base_red.since).filter(Boolean).sort()[0]) } }];
+}
+
+// done on a base red item reads the base again now: the item goes where every check it names passes
+// there, else the line says why it stays.
+function baseRedDone(i, reads, say) {
+  const base = i.r.q.base ?? 'the default branch', [still] = baseRedItems(i.r, reads.baseState ?? null);
+  if (!still) return say(true, `${base} was read again and every check it named passes there, so it is off your list; the next pass releases the holds, and desk-q counts it until then.`);
+  return say(false, `${base} was read again and the item stays: ${andList(still.item.stays)}. A hold clears once its check passes there; done records nothing.`);
 }
 
 // ---- a feature base with no CI on its head (base-red.mjs noCi, kept in base-no-ci.json) ------------
@@ -1953,7 +1991,7 @@ function pageItems(batches, { home = false } = {}) {
   const r = first(live.filter((b) => isRepo(b, p.repo))) ?? (home ? null : first(live.filter((b) => jobs.some((j) => isRepo(b, j.repo)))));
   if (!r) return [];
   return [{ r, dir: deskHome(), t: { key: PAGE }, item: { kind: PAGE, repoLevel: true,
-    need: `desk's screenshot uploader is broken by a GitHub page change (${one(p.why)}), so no repo's screenshot upload runs and ${prs.length} PR(s) wait in draft for their screenshots. ${PAGE_RESUMES}`,
+    need: `desk's screenshot uploader is broken by a GitHub page change (${one(p.why)}), so no repo's screenshot upload runs and ${prs.length} PR(s) wait for their screenshots. ${PAGE_RESUMES}`,
     note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
     actions: [['done', 'once desk is installed again with a fix, the next pass uploads what waits and drops this item'], ['not-now']],
     since: timeOf(p.at) } }];
@@ -2132,19 +2170,35 @@ const ciRedItems = (repos, scope, read) => [...new Set(scope.filter((b) => !b.er
     since: timeOf(i.createdAt) } }));
 });
 
-// ---- a PR a desk session opened that no ticket owns (pass.mjs ticketless_prs): one item a PR -------
-// The merge driver merges only a ticket's PR, so a PR a desk session opened into a batch's base with no
-// ticket waits until a person merges or closes it. Each one a pass records is one item, listed once for
-// its repo however many of its batches record it, on the standing batch where that one does. done
-// records nothing: the next pass that finds the PR merged or closed drops it.
+// ---- a PR under the handle that no ticket owns (pass.mjs ticketless_prs): one item a PR -------------
+// One a desk session opened (its body fence) the merge driver merges once green and clean-reviewed at
+// its head, unless §3 does not grant merging outright, or it goes into §0 Default branch and §4 Main
+// deploys production is not `no`: then, as one without the fence (`fence: false`), it waits until a
+// person merges or closes it. Each one a
+// pass records is one item, listed once for its repo however many of its batches record it, on the
+// standing batch where that one does. done records nothing: the next pass that finds the PR merged or
+// closed drops it.
 const TICKETLESS = 'ticketless:';
+function ticketlessNeed(r, p) {
+  const base = r.q.base ?? defaultOf(r);
+  if (p.fence === false) return 'has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself';
+  // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
+  let granted = false;
+  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
+  if (!granted) return 'was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself';
+  const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
+  if (prod !== 'no') {
+    return `was opened by a desk session, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
+  }
+  return 'was opened by a desk session, and no ticket owns it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds; until then, review it, or merge or close it yourself';
+}
 function ticketlessItems(batches) {
   const seen = new Set();
   return [...batches].sort((a, b) => (a.batch == null ? 0 : 1) - (b.batch == null ? 0 : 1))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`))
       .map((p) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
-        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} was opened by a desk session, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself`,
+        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${ticketlessNeed(r, p)}`,
         actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
         since: timeOf(p.since) } })));
 }
@@ -2628,7 +2682,8 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // A usage-limit hold is an item here, but not in desk-q's count; a base-push or subscription-off item is in both.
 // `reads` (READS) is how a draft whose review left gaps quotes them from GitHub; null reads none.
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null } = {}) {
+// `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   const items = [], off = [];
   let putOff = 0;
@@ -2698,7 +2753,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   }
   for (const f of inScope.flatMap(noPrItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, f.said);
   for (const f of inScope.flatMap(planFirstItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, true, true);
-  for (const f of inScope.flatMap(baseRedItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
+  for (const f of inScope.flatMap((b) => baseRedItems(b, baseState))) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(baseNoCiItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
   for (const f of inScope.flatMap(promotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
@@ -3269,7 +3324,10 @@ function donePutOff(c, ticket, { word, now, repos, reads }) {
 // row is set, each in its own batch (or names the live session to message); done on behind templates
 // checks the copies again now; done on a step records nothing, since the pass reads the step from Jira.
 function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = READS }) {
-  const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null });
+  // A base red item is found as list shows it, so a not-now is keyed on the same checks; done reads the
+  // base itself (baseRedDone), so it is found by the record.
+  const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
+    baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);
   // A row set since the list was shown no longer groups its parks there; done still finds them. One
@@ -3353,7 +3411,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   }
   if (i.kind === STALLED) return say(true, 'noted: this item goes once a pass runs again; done records nothing.');
   if (i.kind === PERSON_HOLD) return say(true, 'noted: the next pass reads the mode again, and this item goes once it is off; done records nothing.');
-  if (i.kind === 'base-red') return say(true, 'noted: the next pass reads the base again; each hold clears once its check passes there, and this item goes with the last; done records nothing.');
+  if (i.kind === 'base-red') return baseRedDone(i, reads ?? READS, say);
   if (i.kind === 'base-no-ci') return say(true, 'noted: the merge driver reads the base again each loop, and this item goes once its head has a run; done records nothing.');
   if (i.kind === 'ci-red') return say(true, 'noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing.');
   if (i.kind === CLOUD_ARCHIVE) {
