@@ -141,7 +141,7 @@ How to turn what you find into rows:
   token at a hidden prompt and creates the file at mode 600, and wait:
 
   ```
-  (umask 077; mkdir -p <CREDS>; IFS= read -rs t; printf %s "$t" > <CREDS>/sentry-token)
+  (umask 077; mkdir -p <CREDS>; IFS= read -rs t; rm -f <CREDS>/sentry-token; printf %s "$t" > <CREDS>/sentry-token)
   ```
 
   Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each
