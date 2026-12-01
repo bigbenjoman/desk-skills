@@ -34,7 +34,7 @@ import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
-import { blockersOf } from './queue-states.mjs';
+import { blockersOf, requeueStage } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
 import { closeTicket, stuckEvent } from './stuck-time.mjs';
@@ -562,7 +562,11 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const repointed = handedBack ? '' : repointRequeued(t, key);
   // A ticket whose sessions handed off starts again at the stage the last handoff named, in its
   // worktree, rather than at Stage 0 (pass.mjs spawnHandoff). `handoff_stage=null` first starts it over.
-  const fromStage = t.handoff_stage ?? null;
+  // One whose last round parked past that stage resumes that round instead (pass.mjs resumeRound), its
+  // spent handoff dropped; a handback keeps the Stage 4b it set.
+  const next = handedBack ? null : requeueStage(t);
+  const spent = next?.from === 'round' && t.handoff_stage != null ? String(t.handoff_stage) : null;
+  const fromStage = spent ? null : t.handoff_stage ?? null;
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
@@ -583,7 +587,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const byOther = t.done_by?.pr != null;
   // A fresh session, so a killed worker waiting to resume no longer does.
   Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
-    handoff: fromStage ? 'pending' : null,
+    handoff: fromStage ? 'pending' : null, ...(spent ? { handoff_stage: null } : {}),
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
@@ -614,8 +618,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // still held, so no pass spawns into the worktree meanwhile.
   const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
   const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
-  const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage ? '' : ' from Stage 0'} with a new worker` : '';
-  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
+  const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage || spent ? '' : ' from Stage 0'} with a new worker` : '';
+  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${spent ? `; it resumes at Stage ${next.stage}, where its last round parked, not at Stage ${spent}, where its handoff began` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed

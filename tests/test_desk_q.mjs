@@ -2404,6 +2404,11 @@ t('DS-279 AC9 no row with a failed check leads with a pass count, on PRs red on 
   `${/#801 · e2e failed/.test(fxRow(qGo, 'F-1'))} ${[fxRow(qNo, 'F-1'), fxRow(qRr, 'F-1')].every((l) => /#801 · 1 check failed/.test(l))} ${[...qGo, ...qNo, ...qRr].filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | ')}`, 'true true ');
 t('DS-279 a conflict names the batch\'s base, as its fix try will', rail279('F-4', rGo), 'Moves without you: PR #804, merge conflict with develop · the next pass sends it to a worker, try 1 of 2.');
 t('DS-279 a fix worker that parked needs your answer on its page, as its row says', `${/F-5 +◆ needs you/.test(fxRow(qGo, 'F-5'))} ${rail279('F-5', rGo).startsWith('Needs your answer: which copy?')}`, 'true true');
+// issue-1955: handed off to Stage 4b and parked at Stage 5, its page names Stage 5 as where a requeue resumes.
+put(I.T, I.env, 'i1955', { port: 5955, conc: '3 / 5', beat: 1, queue: { batch: 'i1955', concurrency: 3, supervised: true, tickets: {
+  'V-1': { state: 'parked', lane: 'A', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which sign-in?', at: '2026-11-30T10:00:00Z' }, park: { question: 'which sign-in?' } } } } });
+t('issue-1955 AC2 a park past its handoff\'s stage names the stage a requeue resumes at', rail279('V-1', Q.loadRepos(NOW).find((r) => r.name === 'i1955')),
+  'Needs your answer: which sign-in? Answer, in i1955, and the orchestrator decides whether to requeue it (a requeue resumes it at Stage 5):');
 // DS-1211: an unpinned ticket's progress-budget lever is its own repo's row, not desk-q's process repo's.
 put(I.T, I.env, 'fixpb', { port: 5650, conc: '3 / 5', beat: 1, levers: 'progress-budget', queue: { batch: 'fixpb', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 const reposPb = Q.loadRepos(NOW), rPb = reposPb.find((r) => r.name === 'fixpb'), rNoPb = reposPb.find((r) => r.name === 'fixno');
