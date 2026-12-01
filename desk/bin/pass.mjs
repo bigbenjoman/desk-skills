@@ -8207,7 +8207,7 @@ const UNDRAFT_HANDLERS = {
   'update-branch': (a) => updateBranch(a.t, a.pr, a.branch),
   comment: (a) => shOut('gh', ['pr', 'comment', String(a.pr), '--repo', GH_REPO, '--body', a.body]),
   'body-note': (a) => {
-    if (E.permission('pr-edit') !== 'yes') return { ok: false, out: `config §3 ${E.permissionKey('pr-edit')} is "${E.permission('pr-edit')}"` };
+    if (E.permission('pr-edit') !== 'yes') return { ok: false, denied: true, out: `config §3 ${E.permissionKey('pr-edit')} is "${E.permission('pr-edit')}"` };
     const { body, why } = prBody(a.pr);
     if (body == null) return { ok: false, out: why };
     const next = withQueuedNote(body, a.queued);

@@ -40,10 +40,6 @@ const lower = (x) => `translate(${x}, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijk
 const names = (x) => ['add files', 'attach', 'upload'].map((w) => `contains(${lower(x)}, "${w}")`).join(' or ');
 const ADD_FILES = `${names('normalize-space(.)')} or ${names('@aria-label')} or ${names('@title')} or .//*[contains(@class, "octicon-paperclip")]`;
 
-// The routes findComposer can give, as its `route` says: the file input, the add-files button's file
-// chooser, or a drop or paste on the textarea (`drop` names both, tried in that order).
-export const ROUTES = ['input', 'chooser', 'drop'];
-
 // In the order they are preferred; the first that matches anything gives the composer.
 const composerLocators = (page) => [
   page.getByRole('textbox', { name: 'Markdown value', exact: true }),
@@ -79,12 +75,12 @@ async function handOver(textarea, files, how, wait) {
 }
 
 // setFiles for a composer with neither a file input nor an add-files button: drop, else paste, the
-// first that the textarea answers kept for every later call. Neither answering stops the run.
+// first that the textarea answers kept for every later call, -> which one. Neither answering stops the run.
 function dropOrPaste(textarea, wait) {
   let kept = null;
   return async (files) => {
     for (const how of kept ? [kept] : ['drop', 'paste']) {
-      if (await handOver(textarea, files, how, wait)) { kept = how; return; }
+      if (await handOver(textarea, files, how, wait)) { kept = how; return how; }
     }
     throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_ROUTE);
   };
@@ -92,7 +88,9 @@ function dropOrPaste(textarea, wait) {
 
 // -> null (no composer), { textarea, input: null, setFiles: null, route: null } (one, but it could not
 // be focused), or { textarea, input, setFiles, route }: the composer's textarea, its hidden file input
-// (null when there is none), setFiles(files), which uploads through `route` (ROUTES).
+// (null when there is none), setFiles(files), which uploads through `route`: `input`, `chooser` (the
+// add-files button's file chooser) or `drop` (a drop, else a paste, on the textarea; its setFiles
+// returns which the textarea took).
 export async function findComposer(page, { wait = COMPOSER_WAIT_MS, focus = FILE_INPUT_WAIT_MS } = {}) {
   const found = composerLocators(page);
   try {

@@ -223,6 +223,7 @@ export function* decideUndraft(snap) {
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
       hold = ev.hold;
     }
+    let held = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
       : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}) };
     // Red only on a verdict state check while the reviewer check fails: no review or checks fix worker,
@@ -321,6 +322,10 @@ export function* decideUndraft(snap) {
       if (c.past && !snap.dry) yield* pastStep(t, n, c.past, false);
     }
     else if (snap.dry) yield out(`undraft (dry run): would mark PR #${n} (${t.key}) ready at ${String(head).slice(0, 12)}${carried}`);
+    else if (c.past?.queued && (held = yield* queuedPast(t, n, c.past, true))) {
+      yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${held}`);
+      rec = { ...rec, call: 'wait', why: held, action: null };
+    }
     else {
       const r = yield { type: 'ready', key: t.key, pr: n };
       if (r.ok) {
@@ -330,7 +335,7 @@ export function* decideUndraft(snap) {
         // Said here, the merge driver need not say the carry again at this head.
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
-        if (c.past) yield* pastStep(t, n, c.past, true);
+        if (c.past && !c.past.queued) yield* crashedPast(t, n, c.past, true);
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };
@@ -346,14 +351,20 @@ export function* decideUndraft(snap) {
 
 const pastStep = (t, n, past, left) => (past.queued ? queuedPast(t, n, past, left) : crashedPast(t, n, past, left));
 
-// A draft left with the cells whose files wait in the upload queue while its uploader is broken
+// A draft leaving with the cells whose files wait in the upload queue while its uploader is broken
 // (undraftCall `past` with `queued`): its body names each file queued, once, and the queue's job puts
-// them in once desk is installed with a fix, so no follow-on step is kept.
-function* queuedPast(t, n, past, left) {
+// them in once desk is installed with a fix, so no follow-on step is kept. Written before desk marks it
+// ready (`leaving`), since no pass reads a ready PR's body again: a note that failed keeps it draft for
+// the next pass, -> the reason, unless §3 pr-edit refuses it (`denied`), which no pass would get past.
+// -> null where it may go on.
+function* queuedPast(t, n, past, leaving) {
   const r = yield { type: 'body-note', key: t.key, pr: n, queued: past.queued };
-  if (r?.already) return;
-  const said = r?.ok ? `its body names them: ${past.queued.files.join(', ')}` : `its body could not be given their names (${lastLine(r?.out)}); the next pass tries again`;
-  yield out(`undraft: PR #${n} (${t.key}) ${left ? 'left' : 'may leave'} draft with its ${past.why}; ${said}`);
+  if (r?.already) return null;
+  const failed = `its body could not be given the names of the screenshots queued (${lastLine(r?.out)})`;
+  if (!r?.ok && leaving && !r?.denied) return `${failed}; the next pass tries again`;
+  const said = r?.ok ? `its body names them: ${past.queued.files.join(', ')}` : `${failed}${leaving ? '' : '; the next pass tries again'}`;
+  yield out(`undraft: PR #${n} (${t.key}) ${leaving ? 'leaves' : 'may leave'} draft with its ${past.why}; ${said}`);
+  return null;
 }
 
 // A PR that changes no UI left draft with the cells its upload crashed on every try (undraftCall

@@ -697,9 +697,9 @@ const noCellsLeft = (n) => `edit the body of #${n} so no \`_drag <file>_\` cell 
 
 // What a draft leaving with its screenshots still in the upload queue is said with, and the note its
 // body gets naming them (withQueuedNote adds it once, after QUEUED_MARK).
-export const QUEUED = 'screenshots queued: upload broken';
+const QUEUED = 'screenshots queued: upload broken';
 export const QUEUED_MARK = '<!-- desk:screenshots-queued -->';
-export const queuedNote = ({ why, files }) => [
+const queuedNote = ({ why, files }) => [
   QUEUED_MARK,
   `**Screenshots queued: upload broken** (${why}). desk's upload queue holds these files and puts each in its cell once its uploader works again:`,
   ...files.map((f) => `- \`${f}\``),

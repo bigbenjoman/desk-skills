@@ -75,7 +75,7 @@ const PAGE_CHANGED = /GitHub's PR page changed/;
 // Which desk release this process runs, and so whose uploader its pass starts: runBin's real path (a
 // release folder per install). Never the live bin, which an install mid-run moves to a release that
 // has not tried the page.
-export function deskInstall() {
+function deskInstall() {
   try { return realpathSync(runBin()); } catch { return runBin(); }
 }
 const pageRecord = (out, end, job, install) => {

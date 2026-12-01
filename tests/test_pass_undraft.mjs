@@ -110,12 +110,16 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('#1982 AC2 the draft is undrafted rather than held', j(acts(out)), '["ready","comment"]');
   const note = out.find((a) => a.type === 'body-note');
   t('#1982 AC2 its body gets the note naming the queued files', j(note?.queued), j({ why: WHY, files: ['/state/images/A/a.png'] }));
-  t('#1982 AC2 and the pass says the screenshots are queued with the upload broken', lines(out).some((l) => l === `undraft: PR #701 (A) left draft with its screenshots queued: upload broken (${WHY}); its body names them: /state/images/A/a.png`), true);
+  t('#1982 AC2 the note is written before the PR leaves draft, as no pass reads a ready PR\'s body again', types(out).filter((x) => x === 'body-note' || x === 'ready').join(' '), 'body-note ready');
+  t('#1982 AC2 and the pass says the screenshots are queued with the upload broken', lines(out).some((l) => l === `undraft: PR #701 (A) leaves draft with its screenshots queued: upload broken (${WHY}); its body names them: /state/images/A/a.png`), true);
   t('#1982 AC2 no follow-on step is kept: the queue puts them in', sets(out).some((f) => f.startsWith('follow_on=')), false);
   const asked = run(snap({ perm: 'ask' }), { 'body-note': { ok: true, already: true } });
   t('#1982 AC2 under pr-ready ask, a note already in the body is not said again', `${acts(asked).includes('ready')} ${asked.some((a) => a.type === 'body-note')} ${lines(asked).some((l) => /queued/.test(l))}`, 'false true false');
   const failed = run(snap(), { 'body-note': { ok: false, out: 'HTTP 502' } });
-  t('#1982 AC2 a note that could not be written is said, for the next pass', lines(failed).some((l) => l.endsWith('its body could not be given their names (HTTP 502); the next pass tries again')), true);
+  t('#1982 AC2 a note that could not be written keeps the PR draft, for the next pass to write it', `${acts(failed).includes('ready')} ${lines(failed).some((l) => l === 'undraft: PR #701 (A) stays draft for now: its body could not be given the names of the screenshots queued (HTTP 502); the next pass tries again')}`, 'false true');
+  t('#1982 AC2 and its record waits', JSON.parse(sets(failed).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'wait');
+  const denied = run(snap(), { 'body-note': { ok: false, denied: true, out: 'config §3 pr-edit is "no"' } });
+  t('#1982 AC2 a note §3 pr-edit refuses holds no draft, as no pass could write it', `${acts(denied).includes('ready')} ${lines(denied).some((l) => l.endsWith('its body could not be given the names of the screenshots queued (config §3 pr-edit is "no")'))}`, 'true true');
 }
 
 // issue-1556: a cloud ticket's draft PR with the verdict its session posted at its current head goes

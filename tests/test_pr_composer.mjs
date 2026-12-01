@@ -123,10 +123,13 @@ if (!pw.entry) {
   // The add-files button known by its label, or by its paperclip alone, once its text is gone.
   await open('react-current');
   await page.waitForSelector('#_r_24_');
-  await page.evaluate(() => { const b = document.querySelector('.container__Sx9cv_ button'); b.querySelector('[data-component=text]').remove(); b.setAttribute('aria-label', 'Attach files'); });
+  await page.evaluate(() => { const b = document.querySelector('.container__Sx9cv_ button'); window.clip = b.querySelector('.octicon-paperclip'); b.querySelector('[data-component=text]').remove(); window.clip.remove(); b.setAttribute('aria-label', 'Attach files'); });
   c = await findComposer(page, opts);
   t('#1982 AC1: an add-files button known only by its label still opens the chooser', c?.route ?? 'null', 'chooser');
   await page.evaluate(() => document.querySelector('.container__Sx9cv_ button').removeAttribute('aria-label'));
+  c = await findComposer(page, opts);
+  t('#1982 AC1: negative control: with neither its label nor its icon it is not taken for one', c?.route ?? 'null', 'drop');
+  await page.evaluate(() => document.querySelector('.container__Sx9cv_ button').append(window.clip));
   c = await findComposer(page, opts);
   t('#1982 AC1: and one known only by its paperclip icon', c?.route ?? 'null', 'chooser');
 
