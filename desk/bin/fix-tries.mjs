@@ -37,7 +37,7 @@
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
 import { readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
 import { baseSplit, runnerOrResource } from './failure-class.mjs';
@@ -1264,9 +1264,9 @@ export function withChecks(findings, checks) {
 // The diagnosis try: the review fix tries are spent and the last one failed, so one worker with a fresh
 // context reads why the tries did not converge, before the PR goes to the person. Once per PR; it is
 // not one of the fix tries. `why` is the stuck reason it stands in front of, `left` what is still open.
-function diagnosisFix(review, { why, left, findings, verdict, draft }) {
+function diagnosisFix(review, { why, left, findings, verdict, ready }) {
   return { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'diagnosis', what: `diagnose why the review fix tries did not converge: ${why}`,
-    verdict: verdictText(verdict), stuck_why: why, left, ...(findings?.length ? { findings } : {}), ...(draft ? { draft: true } : {}) } };
+    verdict: verdictText(verdict), stuck_why: why, left, ...(findings?.length ? { findings } : {}), ...(ready ? { ready: true } : {}) } };
 }
 // The PR's diagnosis try, once made: one withdrawn or given back (refundsFor) leaves it to make.
 const diagnosedIn = (done) => done.find((x) => x.kind === 'diagnosis' && !x.withdrawn && !x.refunded);
@@ -1276,7 +1276,9 @@ const diagnosedIn = (done) => done.find((x) => x.kind === 'diagnosis' && !x.with
 function diagnoseRed(done, c, { pr, head, draft }, mine) {
   if (c?.call !== 'stuck' || !done.some(isReviewTry)) return c;
   if (diagnosedIn(done)) return { ...c, why: `${c.why} (after the diagnosis try)` };
-  return diagnosisFix({ pr, head }, { why: c.why, left: mine.map((f) => `red check: ${f.name}`), draft });
+  // A draft's red checks come through draftChecksFix; a ready PR's through fixCall, and its brief says
+  // it is out of draft, as the review route's diagnosis try is told by the pass (findingsFix).
+  return diagnosisFix({ pr, head }, { why: c.why, left: mine.map((f) => `red check: ${f.name}`), ready: !draft });
 }
 
 // The findings still open for a later review to settle by their saved checks before any model reads
@@ -1286,11 +1288,11 @@ function diagnoseRed(done, c, { pr, head, draft }, mine) {
 // review fix try that quoted a finding.
 export function fixTarget(t) {
   const tries = (t?.fix_tries ?? []).filter(isReviewTry);
-  const last = tries.filter((x) => x.findings?.length).at(-1);
-  if (!last) return null;
+  if (!tries.some((x) => x.findings?.length)) return null;
   const frozen = (f) => tries.flatMap((x) => x.findings ?? []).find((y) => sameItem(y, f) && checkKind(y.check));
   const findings = [];
-  for (const f of last.findings) {
+  // The latest try's own quote, none where it quoted only gaps: what an earlier try quoted is settled.
+  for (const f of tries.at(-1).findings ?? []) {
     if (findings.some((y) => sameItem(y, f))) continue;
     const check = frozen(f)?.check ?? (checkKind(f.check) ? f.check : null);
     findings.push({ sev: f.sev, text: f.text, ...(f.claim ? { claim: f.claim } : {}), ...(check ? { check } : { semantic: true }) });
@@ -1298,6 +1300,14 @@ export function fixTarget(t) {
   return { from: tries[0].head ?? null, findings };
 }
 
+// The real path of `p` where --verify may read it: inside the worktree `root` once symlinks resolve, and
+// not a dotenv file, which the worker's settings deny it (worker-settings.mjs envDeny). Throws ENOENT for
+// a missing file, EOUTSIDE otherwise.
+export function worktreeFile(root, p) {
+  const real = realpathSync(p), base = realpathSync(root);
+  if ((real !== base && !real.startsWith(`${base}${sep}`)) || /^\.env/.test(basename(real))) throw Object.assign(new Error('not a worktree file --verify may read'), { code: 'EOUTSIDE' });
+  return real;
+}
 // A target's saved checks, settled in the worktree `cwd` before any model review: a finding whose check
 // passes is closed, one whose check fails is still open and proved so (`failing`), and a semantic one
 // is left to the model review. A text assertion is read here: `absent` passes while the file lacks the
@@ -1305,7 +1315,7 @@ export function fixTarget(t) {
 // the finding to the model review. A test or command is never run here, since this runs on a worker's
 // say-so and its settings must judge every command: it is listed in `run`, for the worker to run in a
 // form its settings allow.
-export function verifyTarget(target, { cwd = process.cwd(), read = (p) => readFileSync(p, 'utf8') } = {}) {
+export function verifyTarget(target, { cwd = process.cwd(), read = (p) => readFileSync(worktreeFile(cwd, p), 'utf8') } = {}) {
   const closed = [], failing = [], semantic = [], run = [];
   for (const f of target?.findings ?? []) {
     const kind = f.semantic ? null : checkKind(f.check);
@@ -2380,7 +2390,8 @@ if (isMain && process.argv[2] === '--verify') {
   const fail = (m) => { process.stderr.write(`fix-tries.mjs: ${m}\n`); process.exit(2); };
   if (!file || rest.some((x) => x !== '--regressions-only')) fail('usage: fix-tries.mjs --verify <fix-target.json> [--regressions-only]');
   let target;
-  try { target = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
+  // Its error names no text from the file: a worker chooses the path.
+  try { target = JSON.parse(readFileSync(worktreeFile(process.cwd(), file), 'utf8')); } catch (e) { fail(`cannot read ${file}: ${e?.code === 'EOUTSIDE' ? 'it is not a file in this worktree --verify may read' : e?.code === 'ENOENT' ? 'no such file' : 'not a JSON target'}`); }
   if (!target || !Array.isArray(target.findings)) fail(`${file} has no findings list`);
   const v = verifyTarget(target);
   process.stdout.write(`${brief ? regressionsBrief(v) : JSON.stringify(v, null, 2)}\n`);

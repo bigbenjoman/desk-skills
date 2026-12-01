@@ -5,7 +5,7 @@
 // worker pushing with no review of its own so a red head fails first, and the diagnosis try before
 // the person. No GitHub and no codex.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
@@ -71,6 +71,8 @@ const later = fixTarget({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', find
 t('DS-1133 AC3 a finding a later review no longer raised is settled, so it leaves the target', later.findings.map((x) => x.text).join(), fa.text);
 t('DS-1133 AC3 a finding keeps the check it was first frozen with', JSON.stringify(later.findings[0].check), JSON.stringify(TEST));
 t('DS-1133 AC3 the range still starts at try 1\'s head', later.from, HEAD);
+const gapsLast = fixTarget({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', findings: [{ ...fa, check: TEST }] }, { try: 2, head: H1, kind: 'review', gaps: ['AC1'] }] });
+t('DS-1133 AC3 a latest try that quoted only gaps leaves no finding open, never an earlier try\'s', `${gapsLast?.from === HEAD} ${gapsLast?.findings.length}`, 'true 0');
 t('DS-1133 AC3 try 1 with only gaps still starts the range', fixTarget({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', gaps: ['AC1'] }, { try: 2, head: H1, kind: 'review', findings: [fa] }] }).from, HEAD);
 const tg = { from: HEAD, findings: [
   { sev: 'P1', text: 'src/a.ts:12 a command', check: { command: 'pass' } },
@@ -113,6 +115,13 @@ t('DS-1133 AC2 --verify prints the result as JSON on stdout', parsed ? [parsed.c
 t('DS-1133 --verify runs no command a check names', existsSync(join(dir, 'ran-a')) || existsSync(join(dir, 'ran-b')), false);
 t('DS-1133 AC3 --regressions-only prints what the model reads', cli('desk-fix-target.json', '--regressions-only').stdout.startsWith('Saved checks: 1 closed (no model review), 1 still failing (open, CONFIRMED by their check), 2 for you to run, 1 semantic.'), true);
 t('DS-1133 --verify refuses a missing target', cli('nope.json').status, 2);
+const outside = scratch('fix-target-out-');
+writeFileSync(join(outside, 'secret.json'), 'TOKEN=sk_live_x');
+const c2 = cli(join(outside, 'secret.json'));
+t('DS-1133 --verify refuses a target outside its worktree, quoting none of it', `${c2.status} ${c2.stderr.includes('sk_live')}`, '2 false');
+writeFileSync(join(dir, '.env.local'), 'KEY=abc');
+t('DS-1133 --verify never reads a dotenv file, even in its worktree', verifyTarget({ findings: [{ sev: 'P1', text: 'x:1', check: { file: '.env.local', absent: 'abc' } }] }, { cwd: dir }).semantic.length, 1);
+t('DS-1133 nor a file outside it through a link', (() => { try { symlinkSync(join(outside, 'secret.json'), join(dir, 'link.json')); } catch { return 'no link'; } return verifyTarget({ findings: [{ sev: 'P1', text: 'x:1', check: { file: 'link.json', present: 'TOKEN' } }] }, { cwd: dir }).semantic.length; })(), 1);
 
 // ---- AC4: the fix worker pushes with no review of its own, so a red head fails before any model review
 const task = fixTask({ key: 'T-1', fix: try1.fix });
@@ -130,7 +139,7 @@ const item = [{ sev: 'P1', text: 'src/a.ts:12 the input is eval\'d', check: TEST
 const spent = [{ try: 1, head: HEAD, kind: 'review', findings: item }, { try: 2, head: H1, kind: 'review', findings: item }];
 const d = reviewFix({ key: 'T-1', fix_tries: spent }, { pr: 9, head: H2, verdict: p1, body: p1Body });
 t('DS-1133 AC5 the last try failed: a diagnosis try, not the person', `${d.call} ${d.fix?.kind}`, 'requeue diagnosis');
-t('DS-1133 AC5 it carries what the person would be told', d.fix.stuck_why.startsWith('review not clean after 2 fix tries (2 review): 1 P1 — still open after 2 fix tries that quoted it: P1: src/a.ts:12'), true);
+t('DS-1133 AC5 it carries what the person would be told', /^review not clean after 2 fix tries \(2 review\): 1 P1 — still open after 2 fix tries that quoted it: P1: (- )?src\/a\.ts:12/.test(d.fix.stuck_why), true);
 t('DS-1133 AC5 and the findings with their checks', JSON.stringify(d.fix.findings[0].check), JSON.stringify(TEST));
 t('DS-1133 AC5 it is not one of the fix tries', triesMade([...spent, { try: 1, head: H2, kind: 'diagnosis' }]), FIX_TRIES_MAX);
 t('DS-1133 AC5 the report names it', tryLabel(d.fix), 'diagnosis try');
@@ -143,7 +152,8 @@ const ceiling = [1, 2, 3, 4].map((n) => ({ try: n, head: String(n).repeat(40), k
 t('DS-1133 AC5 the ceiling reached: a diagnosis try too', reviewFix({ key: 'T-1', fix_tries: ceiling }, { pr: 9, head: H2, verdict: p1, body: p1Body }).fix?.kind, 'diagnosis');
 t('DS-1133 AC5 a diagnosis try given back leaves the diagnosis to make', reviewFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis', refunded: '2026-11-30T00:00:00Z' }] }, { pr: 9, head: 'd'.repeat(40), verdict: p1, body: p1Body }).fix?.kind, 'diagnosis');
 const redSpent = draftChecksFix({ key: 'T-1', fix_tries: spent }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
-t('DS-1133 AC5 the last review fix try left CI red: a diagnosis try too, not the person', `${redSpent?.call} ${redSpent?.fix?.kind} ${redSpent?.fix?.draft}`, 'requeue diagnosis true');
+t('DS-1133 AC5 the last review fix try left CI red: a diagnosis try too, not the person, kept in draft', `${redSpent?.call} ${redSpent?.fix?.kind} ${redSpent?.fix?.ready}`, 'requeue diagnosis undefined');
+t('DS-1133 AC5 a draft\'s diagnosis task leaves it in draft', fixTask({ key: 'T-1', fix: redSpent.fix }).includes('leave the PR in draft'), true);
 t('DS-1133 AC5 it names the red check as still open', redSpent?.fix?.left?.join(), 'red check: tests');
 const redAfter = draftChecksFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis' }] }, { pr: 9, head: 'd'.repeat(40), failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
 t('DS-1133 AC5 red after the diagnosis try: the person, saying it ran', `${redAfter?.call} ${String(redAfter?.why).endsWith('(after the diagnosis try)')}`, 'stuck true');

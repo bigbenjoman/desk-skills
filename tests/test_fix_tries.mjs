@@ -270,7 +270,7 @@ const inlineP1 = { path: 'src/money.ts', line: 12, body: '**P1** second currency
 t('DS-299 the undraft call carries the review\'s id', undraftCall(tk(), draft(inlineBody, { reviews: [{ id: 'PRR_1', author: { login: 'ben' }, body: inlineBody }] }), ucfg)?.reviewId, 'PRR_1');
 const r299 = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: inlineBody, comments: [inlineP1] });
 t('DS-299 AC1 an inline P1 and none in the body is requeued for try 1', `${r299?.call} ${r299?.fix.try} ${r299?.fix.kind}`, 'requeue 1 review');
-t('DS-299 AC1 the finding is quoted with its file and line', JSON.stringify(r299?.fix.findings), JSON.stringify([{ sev: 'P1', text: 'src/money.ts:12 second currency formatter src/format.ts:8 is the original' }]));
+t('DS-299 AC1 the finding is quoted with its file and line', JSON.stringify(r299?.fix.findings), JSON.stringify([{ sev: 'P1', text: 'src/money.ts:12 second currency formatter src/format.ts:8 is the original', semantic: true }]));
 t('DS-299 AC1 and the brief quotes it', fixBrief(tk({ fix: r299.fix })).includes('- P1: src/money.ts:12 second currency formatter'), true);
 const both299 = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '1', p1: '1' }, body: p1Body, comments: [
   { path: 'packages/core/src/money.ts', line: 12, body: '**P1** second currency formatter' },
@@ -854,7 +854,7 @@ const body348 = ['<!-- desk-review:local -->',
 const heading511 = readFileSync(new URL('./fixtures/review-finding-as-heading.md', import.meta.url), 'utf8');
 const f511 = reviewFix(tk(), { pr: 511, head: HEAD, verdict: { p0: '1', p1: '0', p2: '0' }, body: heading511 });
 t('DS-518 AC1 a finding written as a heading is sent to a fix try', `${f511?.call} ${f511?.fix.kind}`, 'requeue review');
-t('DS-518 AC1 it quotes that finding alone, not the lines citing evidence under it', JSON.stringify(f511?.fix.findings), JSON.stringify([{ sev: 'P0', text: '`desk/bin/bench.mjs:358`: with `CLAUDE_CODE_OAUTH_TOKEN` set, the quota guard reads a different account from the one a Fable run spends' }]));
+t('DS-518 AC1 it quotes that finding alone, not the lines citing evidence under it', JSON.stringify(f511?.fix.findings), JSON.stringify([{ sev: 'P0', text: '`desk/bin/bench.mjs:358`: with `CLAUDE_CODE_OAUTH_TOKEN` set, the quota guard reads a different account from the one a Fable run spends', semantic: true }]));
 const headed = (rest) => reviewFindings(`## P0 (1)\n### src/a.ts:4: off by one\n${rest}`).map((x) => `${x.sev} ${x.text}`).join('|');
 const only518 = 'P0 src/a.ts:4: off by one';
 t('DS-518 AC2 a heading citing no file:line ends the section, whatever its prose cites', headed('### Notes\nSee src/b.ts:9 for the pattern.'), only518);
@@ -1404,7 +1404,8 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-545 AC1 a review try\'s task names /pullbot, never desk-review', pull(fixTask(tk({ fix: tries.rereview }), '/pullbot')), 'true false');
   t('DS-545 AC1 and so does its Review try section', pull(fixBrief(tk({ fix: tries.rereview }), '/pullbot')), 'true false');
   t('DS-545 AC1 and it is told to post the review as /pullbot says', fixTask(tk({ fix: tries.rereview }), '/pullbot').includes('Review its head with /pullbot and post its review on the PR as its own instructions say, and change no code.'), true);
-  t('DS-545 AC2 a review fix reviews the new head with /pullbot', /review the new head with \/pullbot and post its review on the PR as its own instructions say/.test(fixTask(tk({ fix: tries.review }), '/pullbot')), true);
+  t('DS-545 AC2 a review fix pushes for CI and a review try, posting no review itself (DS-1133 AC4)', fixTask(tk({ fix: tries.review }), '/pullbot').includes('Skip Stage 4b and post no review of the new head yourself'), true);
+  t('DS-545 AC2 the person\'s review fix still reviews the new head with /pullbot', /review the new head with \/pullbot and post its review on the PR as its own instructions say/.test(fixTask(tk({ fix: { ...tries.review, person: true } }), '/pullbot')), true);
   t('DS-545 AC2 and neither its task nor its brief names desk-review', `${fixTask(tk({ fix: tries.review }), '/pullbot').includes('desk-review')} ${fixBrief(tk({ fix: tries.review }), '/pullbot').includes('desk-review')}`, 'false false');
   t('DS-545 AC3 a draft\'s rename try re-reviews with /pullbot', pull(fixTask(tk({ fix: tries.renames }), '/pullbot')), 'true false');
   t('DS-545 AC3 so does a protected-file try', pull(fixTask(tk({ fix: tries.protected }), '/pullbot')), 'true false');
