@@ -357,15 +357,15 @@ import {
   usageDir,
 } from './usage-probe.mjs';
 import {
-  changeLine as capChangeLine,
-  readState as readCapState,
-} from './worker-cap.mjs';
-import {
   newRows,
   optIn,
   readSeen,
   withValues,
 } from './whats-new.mjs';
+import {
+  changeLine as capChangeLine,
+  readState as readCapState,
+} from './worker-cap.mjs';
 import {
   execFileSync,
   spawn,

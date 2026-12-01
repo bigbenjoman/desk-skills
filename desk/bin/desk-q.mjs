@@ -55,6 +55,7 @@
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
 import { describeCrash } from './batch-state.mjs';
+import { behaviourOf } from './behaviours.mjs';
 import {
   newBuild,
   oneBuild,
@@ -155,17 +156,6 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
-import { behaviourOf } from './behaviours.mjs';
-import {
-  alreadyOn,
-  detailText,
-  markOpened,
-  newRows,
-  optInArgs,
-  optInResult,
-  readSeen,
-  withValues,
-} from './whats-new.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
   defaultLogin,
@@ -182,6 +172,16 @@ import {
   PROBE_EVERY_MS,
   probe,
 } from './usage-probe.mjs';
+import {
+  alreadyOn,
+  detailText,
+  markOpened,
+  newRows,
+  optInArgs,
+  optInResult,
+  readSeen,
+  withValues,
+} from './whats-new.mjs';
 import {
   execFileSync,
   spawn,
