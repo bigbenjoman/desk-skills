@@ -8009,14 +8009,16 @@ function landRebuild(t) {
   const tip = existsSync(p.cwd) ? shOut('git', ['-C', p.cwd, 'rev-parse', '--verify', '-q', p.ref], { fresh: true }) : { ok: false };
   const behind = tip.ok && shOut('git', ['-C', p.cwd, 'merge-base', '--is-ancestor', tip.out.trim(), f.head], { fresh: true }).ok;
   const why = landingRefusal(f, { perm: (k) => E.permission(k), tip: tip.ok ? tip.out.trim() : null, behind });
-  if (why) { report.waiting.push(`${t.key}: its ${what} was not pushed to the PR: ${why}`); return; }
+  // A §3 row only the person can change is theirs; any other refusal leaves the try as no progress, which
+  // the budget's next read of the PR judges.
+  if (why) { sayWait(why.startsWith('config §3') ? 'grant' : 'rerun', `${t.key}: its ${what} was not pushed to the PR: ${why}`); return; }
   const slot = previewSlot(t, t.branch);
-  if (slot.wait) { report.waiting.push(`${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}`); return; }
+  if (slot.wait) { sayWait('slot', `${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}`); return; }
   const push = git(p.push);
   if (!push.ok) {
     freeSlot(slot);
     const said = String(push.out).split('\n').pop();
-    report.waiting.push(`${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${said})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${said})` : `the force-push with lease was refused (${said})`}`);
+    sayWait(pushCause(push), `${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${said})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${said})` : `the force-push with lease was refused (${said})`}`);
     return;
   }
   keepSlot(slot, f.pr);
