@@ -1,4 +1,4 @@
-// suite: desk-q resolves a needs-you item (r, the options strip, the answer line, :resolve, desk-q resolve)
+// suite: desk-q resolves a needs-you item (n, the options strip, the answer line, :resolve, desk-q resolve)
 // layer: L1
 // desk-q's interactive screen, in process, against a fixed queue under a throwaway HOME, DESK_HOME and
 // DESK_CONFIG_ROOT. needs-you.mjs is a stub that returns a fixed `list --json` and records each call, so
@@ -90,11 +90,11 @@ const ESC = '\x1b', TAB = '\t', ENTER = '\r', DOWN = '\x1b[B';
 const ticket = (key) => ({ kind: 'ticket', slug, key });
 const records = (calls) => calls.filter((c) => c[0] === 'record');
 
-// An open question: r opens the answer line, and the answer is recorded as a resume.
+// An open question: n opens the answer line, and the answer is recorded as a resume.
 {
   const s = screen(ticket('R-1'));
-  await s.type('r');
-  t('r reads the item\'s options from needs-you.mjs list --json, unsettled', s.calls[0], ['list', '--json', '--no-settle', 'res']);
+  await s.type('n');
+  t('n reads the item\'s options from needs-you.mjs list --json, unsettled', s.calls[0], ['list', '--json', '--no-settle', 'res']);
   t('a parked question opens the answer line', s.last(), 'answer: _  enter record · tab options · esc cancel');
   t('its question shows above it', s.text().includes('R-1: which copy, A or B?'), true);
   await s.type(ENTER);
@@ -111,7 +111,7 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 // The options strip: tab from the answer line, then a digit picks an option with no text.
 {
   const s = screen(ticket('R-1'));
-  await s.type('r', TAB);
+  await s.type('n', TAB);
   t('tab opens the options strip, numbered as list gives them', s.last(), 'R-1: 1 resume (recommended) · 2 drop · 3 not-now · 4 override d-1  tab answer · esc cancel');
   await s.type('2');
   t('a picked option with no text is recorded at once', records(s.calls), [['record', 'res', 'R-1', 'drop']]);
@@ -119,14 +119,14 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 }
 {
   const s = screen(ticket('R-1'));
-  await s.type('r', TAB, '3');
+  await s.type('n', TAB, '3');
   t('not-now is recorded as the skill records it', records(s.calls), [['record', 'res', 'R-1', 'not-now']]);
   s.ui.finish(0);
 }
 // An override names its decision id before the choice.
 {
   const s = screen(ticket('R-1'));
-  await s.type('r', TAB, '4');
+  await s.type('n', TAB, '4');
   t('an option that records text opens a line named for it', s.last(), 'override: _  enter record · esc cancel');
   await s.type(...'keep A', ENTER);
   t('an override records its id, then the choice', records(s.calls), [['record', 'res', 'R-1', 'override', 'd-1', 'keep A']]);
@@ -135,16 +135,23 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 // esc cancels and records nothing.
 {
   const s = screen(ticket('R-1'));
-  await s.type('r', TAB, ESC);
-  t('esc closes the strip', !s.text().includes('tab answer') && s.text().includes('r resolve'), true);
+  await s.type('n', TAB, ESC);
+  t('esc closes the strip', !s.text().includes('tab answer') && s.text().includes('n resolve'), true);
   t('and records nothing', records(s.calls), []);
+  s.ui.finish(0);
+}
+// r stays desk-q's restart key: it reads no options.
+{
+  const s = screen(ticket('R-1'));
+  await s.type('r');
+  t('r opens no options strip', s.calls, []);
   s.ui.finish(0);
 }
 
 // An item that is not a question opens the strip first; its resume takes an instruction.
 {
   const s = screen(ticket('R-2'));
-  await s.type('r');
+  await s.type('n');
   t('a PR item opens the options strip', s.last(), 'R-2: 1 fix (recommended) · 2 resume · 3 done · 4 not-now  esc cancel');
   await s.type('2');
   t('resume on it opens its text line', s.last(), 'resume: _  enter record · esc cancel');
@@ -154,14 +161,14 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 }
 {
   const s = screen(ticket('R-2'));
-  await s.type('r', '1');
+  await s.type('n', '1');
   t('fix is recorded at once', records(s.calls), [['record', 'res', 'R-2', 'fix']]);
   s.ui.finish(0);
 }
 // A triage question offers no resume, so its answer is recorded as an answer.
 {
   const s = screen(ticket('R-3'));
-  await s.type('r', ...'yes, ship it', ENTER);
+  await s.type('n', ...'yes, ship it', ENTER);
   t('a triage question is recorded as needs-you.mjs record … answer', records(s.calls), [['record', 'res', 'R-3', 'answer', 'yes, ship it']]);
   s.ui.finish(0);
 }
@@ -173,8 +180,8 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
   t('the ask is a row under Needs you', s.frame().some((l) => /\bask:1\b/.test(l)), true);
   for (let i = 0; i < 4 && !s.frame().some((l) => l.startsWith('›') && l.includes('ask:1')); i++) await s.type(DOWN);
   t('the selection reaches it', s.frame().some((l) => l.startsWith('›') && l.includes('ask:1')), true);
-  await s.type('r');
-  t('r on it lists the repo by its batch name', s.calls[0], ['list', '--json', '--no-settle', 'res']);
+  await s.type('n');
+  t('n on it lists the repo by its batch name', s.calls[0], ['list', '--json', '--no-settle', 'res']);
   t('and opens its options', s.last(), 'ask:1: 1 done (recommended) · 2 not-now  esc cancel');
   await s.type('1');
   t('done on the ask is recorded by its key', records(s.calls), [['record', 'res', 'ask:1', 'done']]);
@@ -191,7 +198,7 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 // A row that needs nothing has no options.
 {
   const s = screen(ticket('R-2'), { list: { v: 1, items: [] } });
-  await s.type('r');
+  await s.type('n');
   t('an item not on the list says so', s.text().includes('R-2 is not on the needs-you list, so it has no options to pick.'), true);
   t('and records nothing', records(s.calls), []);
   s.ui.finish(0);
@@ -200,13 +207,13 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 // What record said is shown whole: a refusal, and a live session's message.
 {
   const s = screen(ticket('R-1'), { reply: () => ({ code: 11, out: 'res R-1: drop refused: its worktree holds unpushed work\n', err: '' }) });
-  await s.type('r', TAB, '2');
+  await s.type('n', TAB, '2');
   t('a refusal is shown', s.text().includes('res R-1: drop refused: its worktree holds unpushed work'), true);
   s.ui.finish(0);
 }
 {
   const s = screen(ticket('R-1'), { reply: () => ({ code: 0, out: 'res R-1: answered.\nMESSAGE res-orch: R-1 was answered; requeue it\n', err: '' }) });
-  await s.type('r', ...'B', ENTER);
+  await s.type('n', ...'B', ENTER);
   t('a MESSAGE line says which session to send it to', s.text().includes('Send session res-orch this: R-1 was answered; requeue it'), true);
   s.ui.finish(0);
 }

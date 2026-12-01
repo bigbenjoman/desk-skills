@@ -47,7 +47,7 @@
 // Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
 // computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
 // the Levers page); piped output gets the plain text. On a repo's or an epic's Queue, or a ticket's
-// screen, r resolves the selected needs-you item: its options as needs-you.mjs list gives them,
+// screen, n resolves the selected needs-you item: its options as needs-you.mjs list gives them,
 // numbered, or for an open question a line to type the answer in (tab between the two), recorded by
 // needs-you.mjs record as /desk-needs-you records it, as resolve typed after : is.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
@@ -233,7 +233,7 @@ export const REFRESH_MS = 2000;
 export const REREAD_MS = 30 * 1000;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
-const RESOLVE_KEY = 'r resolve';
+const RESOLVE_KEY = 'n resolve';
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
 const labelLine = (text) => segLine([['Label for the new Codex login: ', BOLD], [text, null], ['  enter add · esc cancel', DIM]]);
@@ -1006,7 +1006,7 @@ export function interactive({
   }
 
   // ---- resolving a needs-you item ----
-  // r reads the selected item's options from needs-you.mjs list --json, then opens the options strip,
+  // n reads the selected item's options from needs-you.mjs list --json, then opens the options strip,
   // or for an open question the answer line first; tab switches between the two. The choice is recorded
   // by needs-you.mjs record, and the queues are reread so the screen shows what it did.
   const resolveOpen = () => ['pick', 'text'].includes(resolving?.phase);
@@ -1280,7 +1280,7 @@ export function interactive({
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
-    else if (str === 'r' && ((['repo', 'epic'].includes(view.kind) && tab === 'queue') || view.kind === 'ticket')) resolveKey(rows);
+    else if (str === 'n' && ((['repo', 'epic'].includes(view.kind) && tab === 'queue') || view.kind === 'ticket')) resolveKey(rows);
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);

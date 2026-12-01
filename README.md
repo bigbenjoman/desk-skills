@@ -294,7 +294,7 @@ person's machine and repo config.
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
 count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
 
-On a Queue or a ticket's screen, `r` answers the selected needs-you item without leaving desk-q. It
+On a Queue or a ticket's screen, `n` answers the selected needs-you item without leaving desk-q. It
 shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
 type the answer, and `tab` switches between that line and the options. Your choice is recorded by
 the same `needs-you.mjs record` the skill uses, logged as yours.
