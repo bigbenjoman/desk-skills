@@ -3,7 +3,8 @@
 # layer: L2
 # queue.mjs adopt takes an open PR into the batch's base in as a done ticket on that PR, by its branch,
 # so the merge driver merges it and the pass and desk-q list it; it refuses a key the driver would not
-# take, a PR that is not open, one on another base, and a branch another ticket already has.
+# take, a PR that is not open, one on another base, and a branch another ticket already has. One adopted
+# with its ticket takes fix tries on its branch; one with none is never requeued (issue-1945).
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -72,8 +73,28 @@ q adopt ABC-12 56
 check "#807 a tracker key is refused without --filed: the driver would move that ticket to Done" '[ $rc -eq 11 ] && [[ "$out" == *"ABC-12 is a tracker key, and the merge driver moves that ticket to Done when PR #56 merges"* ]] && [ "$(f ABC-12 state)" = undefined ]'
 q adopt ABC-12 56 --filed
 check "#807 with --filed, the ticket filed for the PR is adopted" '[ $rc -eq 0 ] && [ "$(f ABC-12 result.pr)" = "\"56\"" ]'
+check "issue-1945 a PR adopted with its ticket is recorded so, and says it gets fix and review tries" '[ "$(f ABC-12 adopted_ticket)" = true ] && [[ "$out" == *"the pass sends it fix and review tries on fix/e as it does any batch PR"* ]]'
+check "issue-1945 one adopted with no ticket is not" '[ "$(f flaky-spec adopted_ticket)" = undefined ]'
 q requeue flaky-spec
-check "#807 an adopted PR is never requeued for a worker, saying what settles it" '[ $rc -eq 11 ] && [[ "$out" == *"flaky-spec is PR #51, adopted with no ticket, so no worker takes it"* ]] && [ "$(f flaky-spec state)" = "\"done\"" ]'
+check "#807 an adopted PR with no ticket is never requeued for a worker, saying what settles it" '[ $rc -eq 11 ] && [[ "$out" == *"flaky-spec is PR #51, adopted with no ticket, so no worker takes it"* ]] && [ "$(f flaky-spec state)" = "\"done\"" ]'
+q requeue ABC-12
+check "issue-1945 one adopted with its ticket is not restarted by a bare requeue: the pass sends its tries" '[ $rc -eq 11 ] && [[ "$out" == *"ABC-12 is done on PR #56, which is still open"* ]] && [ "$(f ABC-12 state)" = "\"done\"" ]'
+q set ABC-12 'fix={"try":1,"of":2,"pr":56,"head":"abc","kind":"review","what":"review not clean: 1 P2"}'
+q requeue ABC-12
+check "issue-1945 AC1 its review fix try is requeued for a worker on the PR's own branch" '[ $rc -eq 0 ] && [ "$(f ABC-12 state)" = "\"triaged\"" ] && [ "$(f ABC-12 branch)" = "\"fix/e\"" ] && [ "$(f ABC-12 fix.kind)" = "\"review\"" ]'
+q set flaky-spec 'fix={"try":1,"of":2,"pr":51,"head":"abc","kind":"review","what":"x"}'
+q requeue flaky-spec
+check "issue-1945 AC2 a ticketless one with a try written is still refused" '[ $rc -eq 11 ] && [[ "$out" == *"adopted with no ticket"* ]]'
+# An issue-<n> key (§4 Tracker none) is a ticket of its own, --filed or not.
+pr 61 OPEN fix/issue-7 main "Issue seven"
+q adopt issue-7 61
+check "issue-1945 an issue-<n> key is adopted with its ticket" '[ $rc -eq 0 ] && [ "$(f issue-7 adopted_ticket)" = true ]'
+# A tracker key adopted before adopt recorded --filed (it needed --filed all the same) counts as filed.
+pr 62 OPEN fix/h main "Filed before"
+q adopt ABC-15 62 --filed; q set ABC-15 adopted_ticket=null
+q set ABC-15 'fix={"try":1,"of":2,"pr":62,"head":"abc","kind":"review","what":"x"}'
+q requeue ABC-15
+check "issue-1945 a tracker key adopted before adopted_ticket was recorded still gets its try" '[ $rc -eq 0 ] && [ "$(f ABC-15 adopted_ticket)" = null ] && [ "$(f ABC-15 state)" = "\"triaged\"" ]'
 # Two adopts at once both land: each holds the queue lock from read to save.
 pr 57 OPEN fix/f main "One"; pr 58 OPEN fix/g main "Two"
 touch "$T/slow"
