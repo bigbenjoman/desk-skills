@@ -57,8 +57,11 @@ export const CRITERIA = /^(?:acceptance criteria|definition of done)\b/i;
 // A Given/When/Then criterion: a line opening with Given (after a list mark, a list number or an AC1:
 // label), or a one-line "given …, when …, then …". When and Then alone are left out: both open code
 // lines too (a shell `then`, Kotlin's `when`).
-const GWT = /^\W*(?:\d+\W+)?(?:AC\d+\W*)?given\b|\bgiven\b.*\bwhen\b.*\bthen\b/i;
+const GWT = /^\W*(?:\d+\W+)?(?:AC\d+(?:\s*\((?:ops|person)\))?\W*)?given\b|\bgiven\b.*\bwhen\b.*\bthen\b/i;
 const LABELLED = /^\W*(?:\d+\W+)?AC\d+\b/i;
+// A criterion typed `AC<n> (ops):` or `AC<n> (person):` is one only an operator or a person can meet,
+// after the merge: review makes it a follow-on step of that type, so it never holds the PR.
+export const CRITERION_TYPE = /^\W*(?:\d+\W+)?AC\d+\s*\((ops|person)\)\s*:/i;
 const GIVEN = /^\W*(?:\d+\W+)?given\b/i;
 const MORE = /^\W*(?:when|then|and|but)\b/i;
 const NOT_CRITERIA = /^(?:out of scope|verification)\b/i;
@@ -176,9 +179,9 @@ const OPERATOR = /\boperator\b|\bby hand\b|\bmanually\b|\bsigns? off\b|\bsign-of
 // ends at its first stop or its first when/then ("then-current" is not one): whatever comes after,
 // a When/Then or an imperative, is the action. A stop that ends the line ends no clause, as nothing
 // follows it on that line.
-const GIVEN_LINE = /^\W*(?:\d+\W+)?(?:AC\d+\W*)?given\b/i;
+const GIVEN_LINE = /^\W*(?:\d+\W+)?(?:AC\d+(?:\s*\((?:ops|person)\))?\W*)?given\b/i;
 const SETUP_LINE = /^\W*(?:and|but)\b/i;
-const SETUP_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)(?:given|and|but)\b.*?(?=[,;:.](?!\W*$)|\b(?:when|then)\b(?!-))/i;
+const SETUP_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+(?:\s*\((?:ops|person)\))?\W*)?)(?:given|and|but)\b.*?(?=[,;:.](?!\W*$)|\b(?:when|then)\b(?!-))/i;
 // A setup line whose clause does not end on it is all setup when its criterion's lines follow it,
 // and is read whole when it stands alone. Only such a line carries the Given onto an And/But line.
 const action = (s, next, setup) => {
@@ -259,9 +262,12 @@ export function lintTicket(t, { root, dir, ref } = {}) {
   const nearKey = key && writesKey(key);
   const crit = criteria?.lines ?? [];
   let inGiven = false;  // the lines so far opened a Given and its clause has not ended
+  let typed = false;    // the criterion these lines belong to is typed ops or person
   for (const [i, l] of crit.entries()) {
     const p = prose(l.text);
     if (!p.trim()) continue;
+    if (LABELLED.test(p)) typed = CRITERION_TYPE.test(p);
+    if (typed) continue;
     const u = unquoted(p);
     const setup = GIVEN_LINE.test(u) || (inGiven && SETUP_LINE.test(u));
     inGiven = setup && !SETUP_CLAUSE.test(u);

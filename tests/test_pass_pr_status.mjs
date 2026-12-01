@@ -102,6 +102,8 @@ const lists = (acts) => acts.at(-1);
   t('a write skipped because the steps changed under it names none', ofType(skipped, 'out').length, 0);
   const gated = done('E2', 26, { merged_at: 'x', pr_status: status(26, 'MERGED', { merged_at: 'x', post_merge: [{ step: 'check live', after: 'production' }] }) });
   t('a criterion gated on production keeps its gate', ofType(run(snap([gated])), 'follow-on')[0].fields[0], 'follow_on=[{"step":"check live","row":null,"from":"review","after":"production"}]');
+  const typed = done('E7', 27, { merged_at: 'x', pr_status: status(27, 'MERGED', { merged_at: 'x', post_merge: [{ step: 'delete the Slack DM', gap: 'AC2' }] }) });
+  t('DS-1159 AC4 a criterion\'s step keeps the criterion and the PR that left it', ofType(run(snap([typed])), 'follow-on')[0].fields[0], 'follow_on=[{"step":"delete the Slack DM","row":null,"from":"review","gap":"AC2","pr":27}]');
   // DS-788: a kept criterion is that criterion only under the same gate, and an old pass's prefix is dropped.
   // Its merge commit kept, so a gated kept step does not send the PR to be read again for it.
   const committed = { ...gated, pr_status: { ...gated.pr_status, merge_commit: 'c' } };

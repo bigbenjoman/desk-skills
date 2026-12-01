@@ -2900,6 +2900,12 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   put('dated788', { ...cfg, port: 4793, tickets: { 'Q-2': merged(95, merge788, DOTS) } });
   t('DS-788 a step ending a sentence gets one period, and one ending in a command keeps its dot',
     byKey('dated788')['follow:Q-2']?.need?.replace(/^.*?\. Check/, 'Check'), 'Check: open the relay log. Check: run git add . Then say done.');
+  // DS-1159: a step made from a review's criterion names the criterion and the PR that left it, which the
+  // check-in digest shows from its Check on (followCheckText).
+  const CRIT = [{ step: 'delete the Slack DM', row: null, from: 'review', gap: 'AC2', pr: 94 }, { step: 'Ben signs off the copy', row: null, from: 'review', gap: 'AC3' }];
+  put('dated788', { ...cfg, port: 4793, tickets: { 'Q-3': merged(95, merge788, CRIT) } });
+  t('DS-1159 AC4 a follow item from a criterion names the PR and the criterion',
+    N.followCheckText(byKey('dated788')['follow:Q-3'] ?? {}), 'Check: AC2 of PR #94: delete the Slack DM. Check: AC3 of PR #95: Ben signs off the copy. Then say done.');
 }
 
 // A feature batch's promotion PR still red once its check tries are spent (pass.mjs
