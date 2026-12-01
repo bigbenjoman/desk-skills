@@ -56,14 +56,22 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('the SV-4017 park is a human capability naming its row', made('K-10 needs two new Merl dependencies and worker-dependency-install is not granted. Please run `bun add --cwd apps/merl @aws-sdk/client-s3` and requeue.')[1], HUMAN_CAPABILITY);
   t('a worker row not granted, asked as allow-or-skip, is a human capability', j(made('Stage 5 needs worker-screenshots, which is not granted. Allow it, or skip the screenshots? Not reached: Stage 7 PR.')), j(['missing decision', HUMAN_CAPABILITY, '§3 worker-screenshots']));
   t('a sign-in lacked, asked with ?, is a human capability', j(made('gh is not logged in: can you run gh auth login?')), j(['missing decision', HUMAN_CAPABILITY, 'sign-in']));
-  t('a secret missing, asked with ?, is a human capability', j(made('the STRIPE api key is missing: can you add it?')), j(['missing decision', HUMAN_CAPABILITY, 'secrets']));
+  t('a secret missing, asked with ?, is a human capability', j(made('the STRIPE api key is missing from the env: can you add it?')), j(['missing decision', HUMAN_CAPABILITY, 'secrets']));
+  // However the worker asks, a question naming its own side (a tool, its push, its env, an env var) is its capability.
+  for (const [q, lacks] of [['gh is not logged in, can you sign in?', 'sign-in'], ['the STRIPE api key is missing from the env - can you add it?', 'secrets'],
+    ['gh auth token has expired. Run gh auth login?', 'sign-in'], ['The push was refused by the branch rule; should I open a PR?', null],
+    ['STRIPE_SECRET_KEY is not set, can you add it?', 'secrets']]) {
+    t(`a capability question naming the worker's side is a human capability: ${q}`, j(made(q).slice(1)), j([HUMAN_CAPABILITY, lacks]));
+  }
   t('remember-me on the login page is a product decision', j(made('Keep remember-me on the login page?')), j(['missing decision', 'product decision', null]));
   t('a login page question naming here is a product decision', j(made('Keep the login link here on the header?')), j(['missing decision', 'product decision', null]));
   // Product questions opening with no call word, holding refusal or lack words: the class cannot tell them apart, so the asking does.
   for (const q of ['Could guests who are not allowed to edit see the Edit button?', 'Can denied users see the appeal button?',
     'Show the pricing page to visitors not logged in?', 'Force users to reauthenticate before deleting an account?',
     'Hide the API key field when there is no API key?', 'Show a banner when the session has expired?',
-    'Could you hide the export for users with no API key?']) {
+    'Could you hide the export for users with no API key?', 'Access is denied to guests. Can you show them the appeal button?',
+    'Visitors who are not logged in see the pricing page. Could you confirm that stays?', 'The export shows for users with no API key. Could you confirm?',
+    'Users denied push notifications see a banner?']) {
     t(`a product question holding refusal or lack words is a product decision: ${q}`, j(made(q)), j(['missing decision', 'product decision', null]));
   }
   t('a product question with a Not reached tail is no human capability', made('Show the pricing page to visitors not logged in? Not reached: the PR, the Jira comment.')[1] === HUMAN_CAPABILITY, false);

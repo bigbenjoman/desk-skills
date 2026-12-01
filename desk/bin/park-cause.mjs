@@ -15,9 +15,9 @@ export const PARK_CAUSES = Object.freeze([HUMAN_CAPABILITY, 'product decision', 
 //   the park a human capability, even ahead of a call the person is asked for;
 // - `lack`: a secret, a sign-in or a session phrased as missing or expired, which counts as refusal
 //   words do: once the question asks for no call, in a statement, or in a question where the worker
-//   speaks of itself or asks the person to act for it (parkCauseOf);
+//   speaks of itself or names its own side (parkCauseOf);
 // - `word`: the bare thing (a login, an API key), which a product question may hold too, so it makes
-//   one only where the park is not the person's call, or the worker speaks or asks as above.
+//   one only where the park is not the person's call, or the worker speaks as above.
 const SECRET = String.raw`\b(?:secrets?|credentials?|api[- ]keys?|tokens?)\b`;
 const LACKED = [
   [/\bgh workflow run\b/i, () => 'workflow dispatch (gh workflow run)', 'strong'],
@@ -27,6 +27,7 @@ const LACKED = [
   [/`([^`\n]{1,60})`[^.\n]{0,40}?\b(?:refused|denied|not (?:allowed|granted|permitted))\b/i, (m) => m[1].trim(), 'strong'],
   [/\b(?:refused|denied|not (?:allowed|granted|permitted))\b[^.\n`]{0,30}?`([^`\n]{1,60})`/i, (m) => m[1].trim(), 'strong'],
   [/\bpython3?\b[^.\n]{0,40}?\b(?:refused|denied|not (?:allowed|granted|permitted))\b|\b(?:refused|denied)\b[^.\n]{0,30}?\bpython3?\b/i, () => 'python', 'strong'],
+  [/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b[^.\n]{0,30}?\b(?:not set|unset|missing|empty|blank)\b/, () => 'secrets', 'lack'],
   [new RegExp(`${SECRET}[^.\\n]{0,60}?\\b(?:missing|lacking|not set|refused|denied|unset)\\b|\\b(?:no|missing|lacks?|lacking|without)\\b[^.\\n]{0,20}?${SECRET}`, 'i'), () => 'secrets', 'lack'],
   [new RegExp(`${SECRET}[^.\\n]{0,60}?\\b(?:needed|needs|required)\\b|\\bneeds?\\b[^.\\n]{0,20}?${SECRET}`, 'i'), () => 'secrets', 'word'],
   [/\bnot (?:signed|logged) in\b|\bre-?auth(?:enticate)?\b|\bauth login\b|\b(?:session|login|token) (?:has )?expired\b/i, () => 'sign-in', 'lack'],
@@ -62,10 +63,11 @@ const CI = /\bCI\b|\bchecks? (?:pending|running|queued|still running)\b|\bwait(?
 // my or here, which a product question holds too ("Keep remember-me on the login page?").
 const WORKER = /\bI(?:'m|'ve| am| was| have| need| lack| cannot| can't| could not| couldn't| do not| don't)\b|\b(?:to|for) me\b|\bmy (?:env(?:ironment)?|worktree|permission mode|settings|session|shell|sandbox|host)\b|\bthis (?:host|machine|worktree|worker|session)\b/i;
 
-// The worker asks the person to act for it, after saying what is wrong: "gh is not logged in: can you
-// sign in?". Never a question that opens as a request, which a product question may ("Could you hide
-// the export for users with no API key?").
-const ACT = /[:;.!]\s*(?:(?:can|could|would|will) you|please)\b/i;
+// The question names the worker's side as what is wrong: a tool it runs, its push, its worktree or env,
+// or an environment variable. A product question's subject is the product's users ("Access is denied
+// to guests. Can you show them the appeal button?"), never these, so how it asks does not matter.
+const SIDE = /\b(?:gh|git|docker|codex|pnpm|npm|yarn|bun|uv|pip|psql|aws|gcloud|vercel|desk-jira|desk-env)\b|\b(?:the push|pushing|the (?:worktree|runner|sandbox|shell|env(?:ironment)?(?: file)?))\b|(?:^|\s)\.env\b/i;
+const ENV_VAR = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
 // A park's own words end at its tail of steps not reached.
 const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
 
@@ -75,16 +77,16 @@ const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
 // From the text alone, only a strong match (a refused command quoted, gh workflow run, a §3 key or
 // worker row) makes a human capability ahead of a call the person is asked for. Once the question asks
 // for no call, refusal words or a lack phrased as one make it a human capability in a statement, or in
-// a question (ending in ?, its Not reached tail aside) where the worker speaks of itself or asks the
-// person to act: never by the class, as parkClass classes any refusal and any question a missing
-// decision. So "Could guests who are not allowed to edit see the Edit button?" stays a product
-// decision. A bare word (a login, an API key) makes one only in a statement not classed a missing
-// decision, or where the worker speaks or asks.
+// a question (ending in ?, its Not reached tail aside) where the worker speaks of itself or names its
+// own side: never by the class, as parkClass classes any refusal and any question a missing decision.
+// So "Could guests who are not allowed to edit see the Edit button?" stays a product decision, and
+// "gh is not logged in, can you sign in?" is a human capability. A bare word (a login, an API key)
+// makes one only in a statement not classed a missing decision, or where the worker speaks as above.
 export function parkCauseOf(park) {
   const q = String(park?.question ?? '');
   const own = typeof park?.lacks === 'string' && park.lacks.trim() ? park.lacks.trim() : null;
   const asked = /\?\s*$/.test(q.replace(NOT_REACHED, ''));
-  const speaks = WORKER.test(q) || ACT.test(q);
+  const speaks = WORKER.test(q) || SIDE.test(q) || ENV_VAR.test(q);
   const weak = ((REFUSAL.test(q) || firstLacked(q, 'lack') != null) && (!asked || speaks))
     || (firstLacked(q, 'word') != null && (speaks || (!asked && park?.class !== 'missing decision')));
   const cause = own ? HUMAN_CAPABILITY
