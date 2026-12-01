@@ -15,7 +15,7 @@
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, inheritedBlockers, containerSubtasks } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
@@ -196,8 +196,6 @@ const expansion = existsSync(expansionPath)
   ? readJsonOrRefuse(expansionPath, `re-run expand-parent.mjs ${batchEpic ?? '<epic>'}`)
   : null;
 const containers = expansion && batchEpic && expansion.parent === batchEpic ? (expansion.containers ?? {}) : {};
-const containerOf = {};
-for (const [c, v] of Object.entries(containers)) for (const sub of v.subtasks ?? []) containerOf[sub] = c;
 const byKey = Object.fromEntries(records.map((r) => [r.ticket, r]));
 const admittedKeys = new Set(admitted.map((r) => r.ticket));
 const added = {};      // ticket -> questions plan-batch adds
@@ -248,11 +246,11 @@ for (const r of planned) {
   if (r.links === 'n/a' || ticketKind(t).kind !== 'tracker') continue;
   if (!Array.isArray(r.blockers)) { ask(t, 'dependencies were never read for this ticket (its triage record has no link facts): re-run triage, or confirm it has no blockers'); continue; }
   otherLinks += r.other_links ?? 0;
-  const list = [...r.blockers, ...(containerOf[t] ? containers[containerOf[t]].blocked_by ?? [] : [])];
+  const list = inheritedBlockers(t, r.blockers, containers);
   const seen = new Set();
   for (const b of list) {
     // A blocker that is a container means every one of its subtasks that is in this batch.
-    const inner = containers[b.key] ? (containers[b.key].subtasks ?? []).filter((k) => byKey[k]) : [];
+    const inner = containerSubtasks(containers, b.key).filter((k) => byKey[k]);
     for (const k of inner.length ? inner : [b.key]) {
       if (k === t || seen.has(k)) continue;
       seen.add(k);

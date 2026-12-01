@@ -34,7 +34,7 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent } from '../batch-state.mjs';
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, inheritedBlockers, containerSubtasks } from '../batch-state.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
@@ -582,8 +582,8 @@ export function decideMergeOrder(s) {
 // its freed_from so the merge driver's --deps skip it too. A start hold overlap_held does not name stays:
 // a person's `queue.mjs hold`, which takes its keys out of overlap_held, or one from a queue planned
 // before overlap_held was recorded. A key that is the other ticket's Jira blocker stays: one in its
-// triage record, or one its epic's container story hands it (`containers`, expand-parent.mjs, as plan-batch.mjs reads them), a container blocker
-// standing for each of its subtasks. So does a start hold in a feature batch, where the feature plan may
+// triage record, or one its epic's container story hands it (batch-state.mjs inheritedBlockers), a
+// container blocker standing for each of its subtasks. So does a start hold in a feature batch, where the feature plan may
 // order the pair too. A park a session has claimed is being worked, so it keeps its claims. Once it
 // resumes, its branch meets what the others merged as any conflict does, and the conflict fix covers
 // the overlap.
@@ -600,8 +600,7 @@ export function decideClaimRelease(s) {
   const containers = s.containers ?? {};
   const jiraOf = (k) => {
     const own = Array.isArray(s.triage[k]?.blockers) ? s.triage[k].blockers : [];
-    const box = Object.values(containers).find((c) => (c.subtasks ?? []).includes(k));
-    return new Set([...own, ...(box?.blocked_by ?? [])].flatMap((b) => [b?.key, ...(containers[b?.key]?.subtasks ?? [])]));
+    return new Set(inheritedBlockers(k, own, containers).flatMap((b) => [b?.key, ...containerSubtasks(containers, b?.key)]));
   };
   for (const t of Object.values(s.tickets)) {
     const shares = keysOf(t.collides_with);
