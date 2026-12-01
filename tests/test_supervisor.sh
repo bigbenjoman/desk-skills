@@ -71,6 +71,8 @@ if (existsSync('$T/exit.burst')) {
   spawn(process.execPath, ['-e', more, E.exitsDir()], { detached: true, stdio: 'ignore' }).unref();
 }
 appendFileSync('$T/pass.args', \`\${process.argv.slice(2).join(' ')}\\n\`);
+// Whether the keep-awake was held as this pass began (DS-1202 AC4).
+appendFileSync('$T/pass.awake', \`\${existsSync('$T/state/keep-awake.json') ? 'held' : 'none'}\\n\`);
 appendFileSync('$T/pass.woken', \`\${process.env.DESK_BATCH ?? '-'} \${process.argv.includes('--woken')}\\n\`);
 let base;
 try { E.applyBatchBase(); base = E.defaultBranch(); } catch { base = 'REFUSED'; }
@@ -127,7 +129,16 @@ esac
 EOF
 printf '#!/bin/sh\n[ -f "%s/notify.fails" ] && exit 1\nprintf "%%s|" "$@" >> "%s/notify.calls"; echo >> "%s/notify.calls"\n' "$T" "$T" "$T" > "$T/fakes/osascript"
 printf '#!/bin/sh\necho OPEN\n' > "$T/fakes/gh"
-chmod +x "$T/bin/merge-driver.sh" "$T/fakes/launchctl" "$T/fakes/osascript" "$T/fakes/gh"
+# A fake caffeinate records its pid and arguments, and holds for a while as the real one does, named
+# caffeinate by ps as the real one is, which keepAwake checks. macOS names a process by its argv[0], so
+# there it is sleep run through a link named caffeinate (macOS kills a copied system binary). Linux names
+# it by the file it ran, and a multi-call coreutils refuses to run as caffeinate, so there it is a script
+# of that name that sleeps a second at a time.
+mkdir -p "$T/fakes/held"
+if [ "$(uname)" = Darwin ]; then ln -s "$(command -v sleep)" "$T/fakes/held/caffeinate"
+else printf '#!/bin/bash\nend=$((SECONDS + ${1:-20}))\nwhile [ "$SECONDS" -lt "$end" ]; do sleep 1; done\n' > "$T/fakes/held/caffeinate"; chmod +x "$T/fakes/held/caffeinate"; fi
+printf '#!/bin/bash\necho "$$ $*" >> "%s/caffeinate.calls"\nexec -a caffeinate "%s/fakes/held/caffeinate" 20\n' "$T" "$T" > "$T/fakes/caffeinate"
+chmod +x "$T/bin/merge-driver.sh" "$T/fakes/launchctl" "$T/fakes/osascript" "$T/fakes/gh" "$T/fakes/caffeinate"
 export PATH="$T/fakes:$PATH"
 
 sup(){ (cd "$T/repo" && node "$T/bin/supervisor.mjs" "$@" 2>&1); }
@@ -554,6 +565,19 @@ tl_queue b836c ''
 out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+
+# ---- DS-1121: a batch idle on its tickets still starts the merge driver for a fenced PR no ticket owns
+n=$(started); tl_queue b1121 '"ticketless_prs":[{"pr":11,"title":"t","branch":"fix/y","since":null}],'
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1121 AC1 an idle batch recording a fenced PR no ticket owns starts the merge driver for it" '[ "$(started)" = $((n + 1)) ] && grep -q "is idle: a merge driver only for #11, which no ticket owns" "$LOG"'
+n=$(started); tl_queue b1121b '"ticketless_prs":[{"pr":12,"title":"t","branch":"fix/z","since":null,"fence":false}],'
+out=$(tick)
+check "DS-1121 AC2 one with no desk fence starts none" '[ "$(started)" = "$n" ]'
+config yes ask; n=$(started); tl_queue b1121c '"ticketless_prs":[{"pr":13,"title":"t","branch":"fix/w","since":null}],'
+sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
+out=$(tick)
+check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
+config yes yes
 queue true '{}' "$DONE" b836b
 
 # ---- DS-783 AC2: an idle batch whose blind audit has exited runs a pass, which records it -----------
@@ -693,16 +717,21 @@ XRUN='{"X1":{"key":"X1","state":"running"}}'
 # bq <queue file> <batch> <supervised> <tickets json> [base]
 bq(){ mkdir -p "$(dirname "$1")"; b=""; [ -n "${5:-}" ] && b="\"base\":\"$5\","
   printf '{"version":1,"batch":"%s","supervised":%s,%s"approved":{},"tickets":%s}\n' "$2" "$3" "$b" "$4" > "$1"; }
-# Intake that is always due, counting its runs.
+# Intake that is always due, counting its runs. With intake.admits, it admits by putting that queue in
+# place of the standing batch's, once.
 rm -f "$T/bin/intake.mjs"
 cat > "$T/bin/intake.mjs" <<EOF
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, renameSync } from 'node:fs';
 export const intakeQuery = () => 'project = ACME';
 export const prOpen = () => true;
 export const handedByIntake = () => [];
 export const takePushed = () => [];
 export const pushWaiting = () => false;
-if (process.argv[2] === 'run') { appendFileSync('$T/intake.calls', 'run\n'); console.log(JSON.stringify({ lines: ['intake: nothing new'] })); }
+if (process.argv[2] === 'run') {
+  appendFileSync('$T/intake.calls', 'run\n');
+  if (existsSync('$T/intake.admits') && process.env.DESK_QUEUE) renameSync('$T/intake.admits', process.env.DESK_QUEUE);
+  console.log(JSON.stringify({ lines: ['intake: nothing new'] }));
+}
 EOF
 # gh answers each PR's state from $T/gh/<n>, OPEN where there is none.
 mkdir -p "$T/gh"
@@ -877,13 +906,13 @@ attempted 11; b0=$(built); out=$(tick)
 check "DS-654: no input changed but the last build 11 minutes ago, the tick builds" '[ "$(built)" = $((b0 + 1)) ]'
 printf '{"at":"%s","kind":"transition","lever":"preflight","from":"trial","to":"adopted","actor":"evaluate","ticket":"WID-654"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LS/levers.jsonl"
 b0=$(built); out=$(tick)
-check "DS-654 AC2: a new levers.jsonl line, the next tick builds, and the page and its view model show it" '[ "$(built)" = $((b0 + 1)) ] && grep -q WID-654 "$LV/view.json" && grep -q WID-654 "$LV/index.html"'
+check "DS-654 AC2: a new levers.jsonl line, the next tick builds, and the Changes page and its view model show it" '[ "$(built)" = $((b0 + 1)) ] && grep -q WID-654 "$LV/view.json" && grep -q WID-654 "$LV/changes.html"'
 # A folder where view.json goes makes the build's write throw.
 pageview(){ grep -o 'id="levers-view">[^<]*' "$LV/index.html" | cksum; }
 page0=$(pageview); rm "$LV/view.json"; mkdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 out=$(tick); rc=$?
 check "DS-654 AC3: a build that throws leaves index.html on the last good build, build.json holds the error, and the tick succeeds" '[ $rc -eq 0 ] && [ "$(pageview)" = "$page0" ] && grep -q "\"failed\"" "$LV/build.json" && grep -q "view.json" "$LV/build.json" && grep -q "levers: couldn.t update the page" "$LOG"'
-check "DS-1067 AC4: and the page names the failure" 'grep -q "Levers couldn.*t update at" "$LV/index.html" && grep -q "The build stopped with an error: " "$LV/index.html"'
+check "DS-1067 AC4: and every page names the failure" '[ "$(grep -l "Levers couldn.*t update at.*the build stopped with an error: " "$LV/index.html" "$LV/levers.html" "$LV/trends.html" "$LV/changes.html" | wc -l | tr -d " ")" = 4 ]'
 rmdir "$LV/view.json"; echo >> "$LS/levers.jsonl"
 b0=$(built)
 for _ in 1 2 3 4; do tick > /dev/null & done; wait
@@ -907,7 +936,7 @@ pm0=$(mtime "$LV/index.html")
 out=$(DESK_LEVERS_TIMEOUT_MS=1500 tick); rc=$?
 field(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(process.argv[2].split(".").reduce((o,k)=>o?.[k],r)??"")' "$LV/build.json" "$1"; }
 check "DS-1067 AC2: a build stopped at the time limit records failed_at, the reason and the last good build's time" '[ $rc -eq 0 ] && [ -n "$(field failed_at)" ] && [ "$(field failed.reason)" = timeout ] && [ "$(field last_good_at)" = "$good" ]'
-check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn.*t update at" "$LV/index.html" && grep -q "The build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
+check "DS-1067 AC2: the last good build stays, its page marked with the failure" '[ "$(cksum < "$LV/view.json")" = "$view0" ] && grep -q "Levers couldn.*t update at" "$LV/index.html" && grep -q "the build ran out of time after" "$LV/index.html" && ! grep -q "id=\"levers-build\">null<" "$LV/index.html"'
 check "DS-1067 AC2: the log names the timeout" 'grep -q "levers: couldn.t update the page: the build ran out of time after" "$LOG"'
 check "DS-1067 AC2: the marked page keeps its file time, so it still reads as built when the last good build was" 'samemtime "$LV/index.html" "$pm0"'
 check "DS-1067 AC3: the lock the stopped build left is cleared" '[ ! -e "$LV/build.lock" ]'
@@ -926,6 +955,99 @@ mkdir -p "$LV/build.lock"; sh -c 'echo $$' > "$LV/build.lock/pid"; echo >> "$LS/
 b0=$(built); out=$(tick)
 check "DS-1067 AC3: a lock whose owner is gone is cleared, and the next build runs" '[ "$(built)" = $((b0 + 1)) ] && [ ! -e "$LV/build.lock" ] && [ -z "$(field failed)" ] && grep -q "id=\"levers-build\">null<" "$LV/index.html"'
 rm -f "$T/bin/levers-refresh.mjs"
+
+# ---- DS-1199: the Mac is kept awake while work runs, and let go once none does --------------------
+KA="$T/state/keep-awake.json"
+ka(){ node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? "") } catch { console.log("") }' "$KA" "$1"; }
+# Lets the running caffeinate land in its calls file before it is read.
+kawait(){ i=0; while ! grep -q "^$(ka pid) " "$T/caffeinate.calls" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; }
+rm -rf "$T/state/merge-driver/repo.lock.d"; rm -f "$KA"
+queue true '{}' "$RUNNING"; verdict "$NOTHING"
+out=$(tick); kawait; P1=$(ka pid)
+check "DS-1199 AC1: with a worker running, the tick holds idle system sleep off with a caffeinate that lapses by itself" '[ -n "$P1" ] && kill -0 "$P1" 2>/dev/null && grep -q "^$P1 -i -t [0-9][0-9]*$" "$T/caffeinate.calls" && grep -q "keep-awake: holding idle system sleep off while work runs (caffeinate pid $P1)" "$LOG"'
+check "DS-1199: it outlasts two intervals and a pass at its limit" '[ "$(grep "^$P1 " "$T/caffeinate.calls" | cut -d" " -f4)" -ge $((2 * 300 + 600)) ]'
+n=$(count "$T/caffeinate.calls"); out=$(tick)
+check "DS-1199: a tick within the interval keeps the one it holds" '[ "$(ka pid)" = "$P1" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+# Its time moved to one interval from running out: the next tick starts its successor and stops it.
+node -e 'const f=process.argv[1],r=JSON.parse(require("fs").readFileSync(f,"utf8"));r.until=new Date(Date.now()+200000).toISOString();require("fs").writeFileSync(f,JSON.stringify(r))' "$KA"
+h=$(grep -c "keep-awake: holding" "$LOG"); out=$(tick); kawait; P2=$(ka pid)
+i=0; while kill -0 "$P1" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+check "DS-1199: one near its end is renewed with no gap, and the old one stopped" '[ -n "$P2" ] && [ "$P2" != "$P1" ] && kill -0 "$P2" 2>/dev/null && ! kill -0 "$P1" 2>/dev/null && [ "$(grep -c "keep-awake: holding" "$LOG")" = "$h" ]'
+queue true '{}' '{"A":{"key":"A","state":"done"}}'; verdict '{"status":"idle","code":0,"message":"batch b1 idle","waiting":[],"parked":[],"notify":false}'
+out=$(tick)
+i=0; while kill -0 "$P2" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+check "DS-1199 AC2: with no worker running and the batch idle, the tick holds no assertion" '[ ! -e "$KA" ] && ! kill -0 "$P2" 2>/dev/null && grep -q "keep-awake: released (caffeinate pid $P2)" "$LOG"'
+queue false '{}' '{"A":{"key":"A","state":"done"}}'; n=$(count "$T/caffeinate.calls"); out=$(tick)
+check "DS-1199 AC2: a batch not handed over, with nothing running, starts none" '[ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+rm -f "$T/verdict.json"; verdict "$NOTHING"
+
+# ---- DS-1202: an idle merge driver is not work, a stale record is never signalled, and the hold ----
+# ---- comes before the passes start workers --------------------------------------------------------
+IDLE='{"status":"idle","code":0,"message":"batch b1 idle","waiting":[],"parked":[],"notify":false}'
+DONE1='{"A":{"key":"A","state":"done"}}'
+RL="$T/state/merge-driver/repo.lock.d"
+# The repo's merge driver, running as the real one at rest, holding the repo's lock.
+echo loop > "$T/driver.mode"
+"$T/bin/merge-driver.sh" --all-batches </dev/null >/dev/null 2>&1 & DRV=$!
+i=0; while [ "$(cat "$RL/pid" 2>/dev/null)" != "$DRV" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+queue true '{}' "$RUNNING"; out=$(tick); kawait; P3=$(ka pid)
+# Waiting with no batch to merge, it marks its lock idle with its pid, as merge-driver-repo.sh does.
+echo "$DRV" > "$RL/idle"
+queue true '{}' "$DONE1"; verdict "$IDLE"; out=$(tick)
+i=0; while kill -0 "$P3" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+check "DS-1202 AC1: a merge driver idle with no batch to merge is not work: with nothing running and the batch idle, the tick releases the caffeinate" '[ -n "$P3" ] && kill -0 "$DRV" 2>/dev/null && [ ! -e "$KA" ] && ! kill -0 "$P3" 2>/dev/null && grep -q "keep-awake: released (caffeinate pid $P3)" "$LOG"'
+n=$(count "$T/caffeinate.calls"); out=$(tick)
+check "DS-1202 AC1: and the next tick starts none while it stays idle" '[ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+# While the repo's driver waits idle, a batch's own merge driver (a session's) may be merging: work.
+/bin/sleep 30 & OWN=$!
+mkdir -p "$T/state/merge-driver.lock.d"; echo "$OWN" > "$T/state/merge-driver.lock.d/pid"; cp "$RL/version" "$T/state/merge-driver.lock.d/version" 2>/dev/null
+out=$(tick); kawait
+check "DS-1202 AC2: a batch's own merge driver counts as work while the repo's waits idle" '[ -n "$(ka pid)" ] && kill -0 "$(ka pid)" 2>/dev/null && kill -0 "$OWN" 2>/dev/null'
+kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$T/state/merge-driver.lock.d"; out=$(tick)
+# A pass another tick is running may start workers, so this tick does not let the hold go.
+/bin/sleep 30 & PASSER=$!
+printf '{"pid":%s}\n' "$PASSER" > "$T/state/supervisor.lock"; out=$(tick); kawait
+check "DS-1202 AC4: a pass another tick is running counts as work, so a tick does not release the hold under it" '[ -n "$(ka pid)" ] && kill -0 "$(ka pid)" 2>/dev/null'
+kill "$PASSER" 2>/dev/null; wait "$PASSER" 2>/dev/null; rm -f "$T/state/supervisor.lock"; out=$(tick)
+check "DS-1202: once neither runs, the next tick lets it go" '[ ! -e "$KA" ]'
+# Covering a batch, it drops the mark: merging or watching a PR is work.
+rm -f "$RL/idle"; out=$(tick); kawait; P4=$(ka pid)
+check "DS-1202 AC2: a merge driver merging or watching a PR still counts as work" '[ -n "$P4" ] && kill -0 "$P4" 2>/dev/null && grep -q "keep-awake: holding idle system sleep off while work runs (caffeinate pid $P4)" "$LOG"'
+# A mark another pid left (a driver before this one) is not this driver's.
+echo 1 > "$RL/idle"; out=$(tick)
+check "DS-1202 AC2: an idle mark naming another pid does not make the running driver idle" '[ "$(ka pid)" = "$P4" ] && kill -0 "$P4" 2>/dev/null'
+kill -TERM "$DRV" 2>/dev/null; wait "$DRV" 2>/dev/null; rm -f "$T/driver.mode"; rm -rf "$RL"
+out=$(tick)
+i=0; while kill -0 "$P4" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+check "DS-1202: with the driver gone and the batch idle, it is released" '[ ! -e "$KA" ] && ! kill -0 "$P4" 2>/dev/null'
+# A record whose pid is now another process's, as after a reboot: never signalled.
+karec(){ node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ pid: Number(process.argv[2]), started: process.argv[3], until: new Date(Date.now() + 3600e3).toISOString() }))' "$KA" "$1" "$2"; }
+# A pid's start time as desk reads it (leases.mjs startTimes).
+kastart(){ node --input-type=module -e "const { startTimes } = await import('$B/leases.mjs'); const { psRows } = await import('$B/ps-rows.mjs'); console.log(startTimes([Number(process.argv[1])], psRows).get(Number(process.argv[1])) ?? '')" "$1"; }
+/bin/sleep 60 & OTHER=$!
+"$T/fakes/held/caffeinate" 60 & OTHER2=$!
+sleep 0.3
+karec "$OTHER" "$(kastart "$OTHER")"
+queue true '{}' "$RUNNING"; verdict "$NOTHING"; out=$(tick); kawait; P5=$(ka pid)
+check "DS-1202 AC3: a recorded pid now running something other than caffeinate is not signalled; a fresh caffeinate is started" 'kill -0 "$OTHER" 2>/dev/null && [ -n "$P5" ] && [ "$P5" != "$OTHER" ] && kill -0 "$P5" 2>/dev/null'
+check "DS-1202 AC3: the record names the caffeinate's start time, as desk reads it" '[ -n "$(ka started)" ] && [ "$(ka started)" = "$(kastart "$P5")" ]'
+kill "$P5" 2>/dev/null
+karec "$OTHER2" "Thu Jan  1 00:00:00 1970"
+queue true '{}' "$DONE1"; verdict "$IDLE"; out=$(tick)
+check "DS-1202 AC3: a caffeinate started at another time than recorded (not desk's) is not signalled; with no work the stale record is cleared without a word" 'kill -0 "$OTHER2" 2>/dev/null && [ ! -e "$KA" ] && ! grep -q "released (caffeinate pid $OTHER2)" "$LOG"'
+kill "$OTHER" "$OTHER2" 2>/dev/null; wait "$OTHER" "$OTHER2" 2>/dev/null
+# Intake hands the idle batch a ticket: its pass starts with the hold already taken.
+out=$(tick); : > "$T/pass.awake"
+printf '{"version":1,"batch":"b1","supervised":true,"approved":{},"tickets":{"A":{"key":"A","state":"done"},"C":{"key":"C","state":"triaged"}}}\n' > "$T/intake.admits"
+verdict "$NOTHING"; out=$(tick)
+check "DS-1202 AC4: when intake hands an idle batch tickets, the keep-awake is held before that batch's pass starts" '[ ! -e "$T/intake.admits" ] && [ "$(cat "$T/pass.awake")" = held ] && [ -n "$(ka pid)" ]'
+kill "$(ka pid)" 2>/dev/null; rm -f "$KA"
+# An idle batch whose recheck falls due runs a pass, which may start a worker: the hold comes first.
+queue true '{}' '{"A":{"key":"A","state":"failed"}}'; verdict "$IDLE"; out=$(tick); out=$(tick)
+: > "$T/pass.awake"; backdate 600; out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1202 AC4: an idle batch's recheck pass starts with the keep-awake held, and the idle round's end lets it go" '[ "$(cat "$T/pass.awake")" = held ] && [ ! -e "$KA" ]'
+rm -f "$KA" "$T/pass.awake"
+rm -f "$T/verdict.json"; verdict "$NOTHING"
 
 # ---- AC10: uninstall ----------------------------------------------------------------------------
 out=$(sup uninstall); rc=$?
@@ -1005,8 +1127,9 @@ rm -f "$T"/verdict.*.json "$T/driver.mode"
 LLOG="$T/lstate/supervisor.log"
 queue true '{}' "$RUNNING"
 verdict '{"status":"show_person","code":11,"message":"x","waiting":[],"parked":[],"notify":true,"push":[{"key":"digest:2026-11-18T09:00","text":"Check-in 09:00: 1 question(s)"}]}'
-n=$(count "$T/notify.calls")
+n=$(count "$T/notify.calls"); ka0=$(count "$T/caffeinate.calls")
 out=$(tick)
+check "DS-1199 AC3: on Linux a tick with a worker running changes nothing about sleep" '[ "$(count "$T/caffeinate.calls")" = "$ka0" ] && [ ! -e "$T/lstate/keep-awake.json" ] && ! grep -q "keep-awake" "$LLOG"'
 check "#735 AC3: on Linux the push goes out through notify-send, naming the repo" 'grep -q "desk: acme__widgets|Check-in 09:00: 1 question(s)|$" "$T/notify-send.calls" && grep -q "^notification: sent for digest:2026-11-18T09:00$" "$LLOG"'
 check "#735 AC3: and not through osascript" '[ "$(count "$T/notify.calls")" = "$n" ]'
 # A notify-send that cannot show one (no notification daemon) keeps failing: with nothing else to try,
@@ -1026,6 +1149,24 @@ check "#735 AC4: uninstall disables the timer and removes the units" '[ $rc -eq 
 out=$(sup status); rc=$?
 check "#735 AC4: status then says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< "$out"'
 unset XDG_CONFIG_HOME; export DESK_PLATFORM=darwin
+
+# ---- a tick loaded from an older release starts the installed release's driver ----
+# The tick runs from releases/sOld while `current` names sNew (an install landed mid-tick), on a batch
+# of its own: the driver watchOrStart spawns is sNew's merge-driver.sh, which says which it is.
+for r in sOld sNew; do
+  mkdir -p "$DESK_HOME/releases/$r/bin"; cp "$T/bin/supervisor.mjs" "$DESK_HOME/releases/$r/bin/"; link_bin "$T/bin" "$DESK_HOME/releases/$r/bin"
+  printf '#!/bin/sh\necho "%s $*" >> "%s/rel.calls"\necho "00:00:01Z merge driver exited 0"\n' "$r" "$T" > "$DESK_HOME/releases/$r/bin/merge-driver.sh"
+  chmod +x "$DESK_HOME/releases/$r/bin/merge-driver.sh"
+done
+ln -sfn releases/sNew "$DESK_HOME/current"
+(
+  export DESK_AUTOPILOT_STATE="$T/s1727" DESK_QUEUE="$T/q1727.json"
+  queue true '{}' "$RUNNING"; verdict "$NOTHING"
+  cd "$T/repo" && node "$DESK_HOME/releases/sOld/bin/supervisor.mjs" tick --foreground >/dev/null 2>&1
+)
+waitlines "$T/rel.calls" 1
+check "issue-1727 AC2: a tick from release A while current is B spawns B's merge-driver.sh" '[ "$(cat "$T/rel.calls" 2>/dev/null)" = "sNew --all-batches --log" ]'
+rm -f "$DESK_HOME/current"
 
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"

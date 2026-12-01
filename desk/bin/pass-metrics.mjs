@@ -9,11 +9,19 @@
 //
 // A line also carries `held_by` and `cap`, which desk-q audit checks the screens against:
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
-//            ticket's files, else the hold that kept an eligible ticket unspawned (memory, lock, usage),
-//            `other` for any other spawn hold, `slots` where the worker slots were full
+//            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
+//            an eligible ticket unspawned (memory, lock, usage), `other` for any other spawn hold,
+//            `slots` where the worker slots were full, `archive` for a fix try waiting for the person
+//            to archive its cloud PR's session
+//   priority { KEY: the higher key } for each ticket held behind a higher priority, which desk-q names
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
 //            when effective equals config); other repos' workers filling the machine lower no cap
+//
+// A line also carries `merged`, the merges the pass first found, which the stall sentinel reads beside
+// `spawned`, `test_lock` the tickets the test-lock queue held (which held_by counts under slots), and
+// `stall_warning` with `stall_warned_at` on the pass that pushed a stall (stall-sentinel.mjs), which the
+// check-in digest lists.
 //
 // A line also carries `setup`: one entry per worktree setup-worktree.sh finished this pass, with the
 // seconds each step took. `node pass-metrics.mjs setup-medians [<state dir> ...]` reports each repo's
@@ -29,26 +37,37 @@ import { quantile } from './quantile.mjs';
 
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
-export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage'];
+export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority'];
 
 export const metricsPath = (state) => join(state, 'passes.jsonl');
 
-// Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with, and
-// the eligible tickets left unspawned counted under the one hold that kept them (`why`, one of memory,
+// Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with,
+// `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), and the
+// other eligible tickets left unspawned counted under the one hold that kept them (`why`, one of memory,
 // lock or usage, or null when slots or another hold did).
-export function heldCounts({ collision = 0, unspawned = 0, why = null }) {
+export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0 }) {
   const held = Object.fromEntries(HOLD_REASONS.map((r) => [r, 0]));
   held.collision = collision;
-  if (why && why !== 'collision' && HOLD_REASONS.includes(why)) held[why] += unspawned;
+  held.priority = priority;
+  if (why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why)) held[why] += unspawned;
   return held;
 }
 
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
-// the eligible keys left unspawned, under `why` (memory, lock or usage), else `other` where another
-// spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason.
-export function heldBy({ collisions = [], unspawned = [], why = null, held = false }) {
-  const rest = why && why !== 'collision' && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
-  return { ...Object.fromEntries(unspawned.map((k) => [k, rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])) };
+// the eligible keys left unspawned, `priority` among them under that reason (the keys the spawn loop
+// held behind a higher priority), the rest under `why` (memory, lock or usage), else `other` where
+// another spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and
+// one in `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
+// cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first. The keys come
+// in `order`, the queue's (a key it lacks last), so the first held is the highest ranked.
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], order = [] }) {
+  const rest = why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
+  const byPriority = new Set(priority);
+  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+    ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
+  const rank = new Map(order.map((k, i) => [k, i]));
+  const at = (k) => rank.get(k) ?? order.length;
+  return Object.fromEntries(Object.entries(by).sort(([a], [b]) => at(a) - at(b)));
 }
 
 // The worker cap this pass ran under: config §3b's `config`, lowered by the machine's worker cap
@@ -120,9 +139,12 @@ function linesWith(state, field) {
   return out;
 }
 
-// Every warning the batch's metrics file holds: [{at, text}], `at` the time it was written.
+// Every warning the batch's metrics file holds, a stall push's (stall-sentinel.mjs) included:
+// [{at, text}], `at` the time it was written.
 export function readWarnings(state) {
-  return linesWith(state, 'warning').flatMap((e) => { const at = e.warned_at ?? e.at; return at && e.warning ? [{ at, text: e.warning }] : []; });
+  const collision = linesWith(state, 'warning').flatMap((e) => { const at = e.warned_at ?? e.at; return at && e.warning ? [{ at, text: e.warning }] : []; });
+  const stall = linesWith(state, 'stall_warning').flatMap((e) => { const at = e.stall_warned_at ?? e.at; return at && e.stall_warning ? [{ at, text: `stall: ${e.stall_warning}` }] : []; });
+  return [...collision, ...stall].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
 
 // Every placed ticket a pass moved (§3b "Queue order: placed tickets" `move-and-say`), as the metrics

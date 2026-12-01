@@ -1,7 +1,7 @@
 // suite: pass phase: reopen and undraft (the decisions)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite, uploadPush } from '../desk/bin/pass/undraft.mjs';
 import { conflictFilesIn, fixTryQuote, cloudHead } from '../desk/bin/pass/shared.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { flakyWaiver, notesIn, parseFlaky, normaliseRollup } from '../desk/bin/gate.mjs';
@@ -41,7 +41,7 @@ const undraftSnap = (drafts, fields = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the action).
 const READS = { 'pr-close': { ok: true, out: '' }, 'pr-reopen': { ok: true, out: '' }, fetch: true, 'child-renames': [], events: { hold: null }, 'pr-view': null, 'pr-files': [], 'conflict-files': null, 'base-at': null, ready: { ok: true, out: '' }, comment: { ok: true, out: '' }, 'update-branch': { ok: true, out: '' } };
 const RECS = ['cancel', 'build', 'rebuilt', 'evidence'];
-const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures'];
+const WRITES = ['set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
 function drive(decide, s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...RECS, ...WRITES].map((type) => [type, (a) => {
     if (Object.hasOwn(answers, type)) return typeof answers[type] === 'function' ? answers[type](a) : answers[type];
@@ -64,6 +64,62 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]) });
   t('a clean green draft is undrafted and commented on', j(acts(actions)), '["ready","comment"]');
   t('and its record reads ready', JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'ready');
+}
+
+// DS-1124: a non-UI draft whose screenshot upload crashed on both tries leaves draft, keeps the upload as
+// a follow-on step under §3 pr-edit, and raises one machine push; a UI one, or a repo with §4 Evidence
+// workflow set, stays draft.
+{
+  const crashed = (fields = {}) => ticket('A', { upload_crash: { pr: 701, dir: '/state/images/A', tries: 2, log: '/state/images/A.upload.log' }, ...fields });
+  const nonUi = (yes) => ({ reads: { ...undraftSnap([]).reads, nonUi: () => yes } });
+  const run = (tk, fields) => drive(decideUndraft, undraftSnap([{ t: tk, s: status() }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { body: 'x _drag a.png_' }) }).actions;
+  const out = run(crashed(), nonUi(true));
+  t('DS-1124 AC1 a non-UI draft whose upload crashed twice is undrafted', j(acts(out)), '["ready","comment"]');
+  const follow = JSON.parse(sets(out).find((f) => f.startsWith('follow_on='))?.slice(10) ?? '[]');
+  t('DS-1124 AC1 with a follow-on step under §3 pr-edit', j(follow.map((x) => [x.step.startsWith("put the screenshots desk's upload crashed on into #701's body"), x.row])), j([[true, 'pr-edit']]));
+  const pushes = (tickets) => uploadPush(tickets, 'o/r');
+  t('DS-1124 AC1 and one machine health:upload push while its step is still to run', j(pushes({ A: { key: 'A', follow_on: follow } }).map((p) => [p.key, p.text.includes('PR #701 (A) in o/r')])), j([['health:upload', true]]));
+  t('DS-1124 two tickets so held are one push naming both', j(pushes({ A: { key: 'A', follow_on: follow }, B: { key: 'B', follow_on: follow } }).map((p) => p.text.includes('PR #701 (A), PR #701 (B)'))), '[true]');
+  t('DS-1124 none for a step naming a PR the ticket has since moved off', j(pushes({ A: { key: 'A', follow_on: follow, result: { pr: 702 } } })), '[]');
+  t('DS-1124 none once the step is settled, or with no upload step', j([...pushes({ A: { key: 'A', follow_on: follow, follow_on_done: AT } }), ...pushes({ B: { key: 'B', follow_on: [{ step: 'other', row: null }] } }), ...pushes(null)]), '[]');
+  const steps = (as) => JSON.parse(sets(as).find((f) => f.startsWith('follow_on='))?.slice(10) ?? '[]').map((x) => x.step.slice(0, 14));
+  const had = run(crashed({ follow_on: [{ step: 'an earlier step', row: null }] }), nonUi(true));
+  t('DS-1124 an earlier follow-on step still to run is kept', j(steps(had)), j(['an earlier ste', 'put the screen']));
+  const settled = run(crashed({ follow_on: [{ step: 'an earlier step', row: null }], follow_on_done: AT }), nonUi(true));
+  t('DS-1124 a settled list is opened again with only the new step, its run steps left settled', `${j(steps(settled))} ${sets(settled).includes('follow_on_done=null')}`, `${j(['put the screen'])} true`);
+  t('DS-1124 AC2 a repo whose §4 Evidence workflow is set keeps it draft', acts(run(crashed(), { ...nonUi(true), cfg: { ...undraftSnap([]).cfg, evidence: { workflow: 'pr-evidence.yml' } } })).includes('ready'), false);
+  t('DS-1124 AC4 a draft that changes UI stays draft', acts(run(crashed(), nonUi(false))).includes('ready'), false);
+  t('DS-1124 AC4 no triage read (no nonUi reader) stays draft', acts(run(crashed())).includes('ready'), false);
+  const first = run(crashed({ upload_crash: { pr: 701, dir: '/state/images/A', tries: 1, log: 'l' } }), nonUi(true));
+  t('DS-1124 AC3 the first crash waits on its retry, keeping no step', `${acts(first).includes('ready')} ${sets(first).some((f) => f.startsWith('follow_on='))}`, 'false false');
+  // Under §3 pr-ready ask the person undrafts it: the step is kept once, not every pass.
+  const ask = (tk) => run(tk, { ...nonUi(true), cfg: { ...undraftSnap([]).cfg, perm: 'ask' } });
+  const asked = ask(crashed());
+  t('DS-1124 under pr-ready ask it stays draft for the person, with the step kept', `${acts(asked).includes('ready')} ${sets(asked).some((f) => f.startsWith('follow_on='))}`, 'false true');
+  const step = JSON.parse(sets(asked).find((f) => f.startsWith('follow_on=')).slice(10));
+  t('DS-1124 the next pass, its step kept, writes it again nowhere', sets(ask(crashed({ follow_on: step }))).some((f) => f.startsWith('follow_on=')), false);
+}
+
+// #1982 AC2: a draft whose screenshots wait in an upload queue its uploader found GitHub's page broken
+// for leaves draft, says so, and its body gets the note naming them; no follow-on step is kept.
+{
+  const WHY = "GitHub's PR page changed: the comment composer took no file by its file input, add-files button, drop or paste";
+  const snap = (cfg = {}) => ({ reads: { ...undraftSnap([]).reads, missingShots: () => [], uploadBroken: (_t, names) => ({ why: WHY, files: names.map((n) => `/state/images/A/${n}`) }) }, cfg: { ...undraftSnap([]).cfg, upload: 'yes', ...cfg } });
+  const run = (fields, answers = {}) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { body: 'x _drag a.png_' }), 'body-note': { ok: true, out: '' }, ...answers }).actions;
+  const out = run(snap());
+  t('#1982 AC2 the draft is undrafted rather than held', j(acts(out)), '["ready","comment"]');
+  const note = out.find((a) => a.type === 'body-note');
+  t('#1982 AC2 its body gets the note naming the queued files', j(note?.queued), j({ why: WHY, files: ['/state/images/A/a.png'] }));
+  t('#1982 AC2 the note is written before the PR leaves draft, as no pass reads a ready PR\'s body again', types(out).filter((x) => x === 'body-note' || x === 'ready').join(' '), 'body-note ready');
+  t('#1982 AC2 and the pass says the screenshots are queued with the upload broken', lines(out).some((l) => l === `undraft: PR #701 (A) leaves draft with its screenshots queued: upload broken (${WHY}); its body names them: /state/images/A/a.png`), true);
+  t('#1982 AC2 no follow-on step is kept: the queue puts them in', sets(out).some((f) => f.startsWith('follow_on=')), false);
+  const asked = run(snap({ perm: 'ask' }), { 'body-note': { ok: true, already: true } });
+  t('#1982 AC2 under pr-ready ask, a note already in the body is not said again', `${acts(asked).includes('ready')} ${asked.some((a) => a.type === 'body-note')} ${lines(asked).some((l) => /queued/.test(l))}`, 'false true false');
+  const failed = run(snap(), { 'body-note': { ok: false, out: 'HTTP 502' } });
+  t('#1982 AC2 a note that could not be written keeps the PR draft, for the next pass to write it', `${acts(failed).includes('ready')} ${lines(failed).some((l) => l === 'undraft: PR #701 (A) stays draft for now: its body could not be given the names of the screenshots queued (HTTP 502); the next pass tries again')}`, 'false true');
+  t('#1982 AC2 and its record waits', JSON.parse(sets(failed).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'wait');
+  const denied = run(snap(), { 'body-note': { ok: false, denied: true, out: 'config §3 pr-edit is "no"' } });
+  t('#1982 AC2 a note §3 pr-edit refuses holds no draft, as no pass could write it', `${acts(denied).includes('ready')} ${lines(denied).some((l) => l.endsWith('its body could not be given the names of the screenshots queued (config §3 pr-edit is "no")'))}`, 'true true');
 }
 
 // issue-1556: a cloud ticket's draft PR with the verdict its session posted at its current head goes
@@ -101,6 +157,18 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('issue-1556 cloudHead: a try at another head leaves it', cloudHead(cloudT(HEAD, { fix_tries: [{ try: 1, head: OLD, kind: 'rereview' }] })), HEAD);
 }
 
+// A draft whose head merges from main alone moved since its clean verdict says its review try is free.
+{
+  const OLD = 'b'.repeat(40);
+  const at = review(marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${OLD}`));
+  const snapOnly = (only) => undraftSnap([{ t: ticket('A'), s: status() }], { reads: { ...undraftSnap([]).reads, baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: (from) => only && from === OLD, behind: () => null }) } });
+  const fixOf = (only) => drive(decideUndraft, snapOnly(only), { 'pr-view': view([at]) }).actions.find((a) => a.type === 'apply-fix')?.fix?.fix;
+  const free = fixOf(true);
+  t('issue-1885 AC3 a merge-only draft\'s review try names why it is free', j([free?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(free?.what)]), j(['rereview', true]));
+  const own = fixOf(false);
+  t('issue-1885 AC2 a draft with a commit of its own since gets its review try as before', j([own?.kind, /free/.test(own?.what)]), j(['rereview', false]));
+}
+
 // A draft's review round whose gaps only widen a broad AC an earlier try worked, past triage's files: the
 // pass reads the PR's files and triage's scope, and puts the scope question rather than a fix try.
 {
@@ -116,7 +184,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const past = run(['src/card.tsx']);
   t('a widening round past triage\'s files is the person\'s scope question, not a fix try', j([past?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(past?.why ?? '')]), j(['stuck', true]));
   t('the out-of-scope files are read for that PR at its head and ticket', asked[0], '701@true@A');
-  t('a change inside triage\'s files is not asked the scope question', run([])?.why?.startsWith('review gaps only you can settle'), false);
+  const inside = run([]);
+  t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }
 
 // #831: the draft path reads §4 Known flaky checks as the merge driver does, from the error_notes the pass
@@ -274,6 +343,9 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
 t('conflictFilesIn reads merge-tree past its tree line', j(conflictFilesIn('tree\na.js\nb.js\n')), '["a.js","b.js"]');
 t('conflictFilesIn: none named, or unread, is null', j([conflictFilesIn('tree\n'), conflictFilesIn(null)]), '[null,null]');
 t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected', paths: ['x'] })), '{"paths":["x"]}');
+t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and each one\'s try',
+  j(fixTryQuote({ kind: 'review', findings: [{ sev: 'P1', text: 'src/a.ts:3 x', claim: 'y' }], item_tries: [{ item: 'P1: src/a.ts:3 x', try: 2 }], person: true, what: 'w' })),
+  '{"findings":[{"sev":"P1","text":"src/a.ts:3 x","claim":"y"}],"item_tries":[{"item":"P1: src/a.ts:3 x","try":2}],"person":true}');
 
 // AC7: each decision, run with a snapshot, starts no process, calls no git, gh or Jira, and writes nothing.
 {
@@ -325,6 +397,19 @@ t('fixTryQuote keeps a protected try\'s files', j(fixTryQuote({ kind: 'protected
   const run = (fields) => acts(drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status({ checks: normaliseRollup(redRollup) }) }], fields), { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: redRollup }) }).actions);
   t('a draft red on a check goes to a fix worker', run({}).includes('apply-fix'), true);
   t('one the outage step re-ran as its hold cleared waits for that run', run({ outageRerun: [701] }).includes('apply-fix'), false);
+}
+
+// issue-1743 (issue comment of 2026-11-29): a draft GitHub calls MERGEABLE whose head merge-tree found in
+// conflict with the base (this pass's status read, fix-tries.mjs confirmMergeable) reads as in conflict,
+// as a ready PR's does: it is not undrafted on its clean verdict.
+{
+  const tree = { head: HEAD, base_head: BASE_HEAD, files: ['desk/bin/desk-q.mjs'] };
+  const run = (s) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s }]), { 'pr-view': view([review(marker(ALL_ZERO))]) }).actions;
+  const clean = run(status());
+  const held = run(status({ mergeable: 'CONFLICTING', mergeState: 'DIRTY', tree_merge: tree }));
+  t('issue-1743 a clean draft with no merge-tree conflict is undrafted', acts(clean).includes('ready'), true);
+  t('issue-1743 one merge-tree found in conflict is not, though GitHub says MERGEABLE', acts(held).includes('ready'), false);
+  t('issue-1743 a kept conflict at another base head does not hold it', acts(run(status({ tree_merge: { ...tree, base_head: 'e'.repeat(40) } }))).includes('ready'), true);
 }
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

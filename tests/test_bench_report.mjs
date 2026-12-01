@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSyn
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseBaseline, loadBaseline, loadRun, renderReport, loadPlans, planFor, armValue, runChecks, checksCell, inputEquivalent, NO_BASELINE, NOT_SCORED, NOT_PRICED, NOT_AVAILABLE, WEEKLY_POINTS, MONTH_HOURS } from '../desk/bin/bench-report.mjs';
+import { parseBaseline, loadBaseline, loadRun, renderReport, resultsLine, loadPlans, planFor, armValue, runChecks, checksCell, inputEquivalent, NO_BASELINE, NOT_SCORED, NOT_PRICED, NOT_AVAILABLE, WEEKLY_POINTS, MONTH_HOURS } from '../desk/bin/bench-report.mjs';
 import { report as phase0, figureLines, totalOf } from '../desk/bin/phase0-report.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -13,7 +13,8 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'bench-report.mjs');
 const dir = realpathSync(scratch('bench-report-test-'));
-const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8' });
+const USAGE = join(dir, 'usage');
+const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, DESK_USAGE_DIR: USAGE } });
 
 const tok = (uncached, cacheWrite, cacheRead, output) => ({ uncached, cacheWrite, cacheRead, output });
 // A bench output folder as bench.mjs leaves it. `runs` maps task -> arm -> the run's result fields,
@@ -85,6 +86,18 @@ if (r.status !== 0) console.log(r.stderr);
 t('the report runs', r.status, 0);
 const text = readFileSync(join(twoArms.out, 'report.md'), 'utf8');
 t('it prints where it wrote', r.stdout.includes(`report: ${join(twoArms.out, 'report.md')}`), true);
+// DS-1038: each report written appends one results line, the levers gate's input.
+const results = readFileSync(join(USAGE, 'bench-results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+t('DS-1038 one results line names the report and its plan table', [results.length, results[0].report, results[0].plans].join(' | '), `1 | ${join(twoArms.out, 'report.md')} | ${join(twoArms.out, 'plans.json')}`);
+t('each arm\'s pass rate over its scored and failed runs and its £ per accepted task as a number', results[0].arms.map((a) => `${a.arm} ${a.pass_rate} ${a.gbp_per_task?.toFixed(2)} ${a.score}`).join(' / '), 'opus 0.75 0.55 4.5 / sonnet 0.5 1.60 3');
+// An endpoint arm stopped before any run recorded no model: it is not a second arm on Claude, so the
+// report keeps its one baseline arm.
+const skipped = benchOut('skipped', { s1: { opus: { status: 'accepted', model: 'opus', tokens: tok(1, 1, 1, 1) }, 'go-kimi': 'not run' } });
+const skippedLine = resultsLine({ report: 'r', plans: 'p', figures: renderReport({ out: skipped.out, run: loadRun(skipped.out), joined: null, baseline: { ok: false, why: 'x', path: 'p' } }).figures });
+t('DS-1200 an arm skipped before any run has no vendor, and the Claude arm stays the baseline',
+  [skippedLine.baseline, skippedLine.arms.find((a) => a.arm === 'go-kimi')?.vendor].join(' | '), 'opus | ');
+t('DS-1038 each arm names the tasks it ran, so the gate compares like with like', results[0].arms.every((a) => Array.isArray(a.ran) && a.ran.length > 0), true);
+t('DS-1038 two arms on Claude: no one baseline arm, and why', [results[0].baseline, results[0].baseline_why].join(' | '), ' | it has 2 arms on Claude (opus, sonnet), so no one baseline arm');
 const row = (label) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(1).map((c) => c.replace(/ \|$/, ''));
 t('AC1 one table holds both arms', text.includes('| Figure | Phase 0 baseline | opus | sonnet |'), true);
 t('AC1 tasks accepted of tasks run, a failed run in neither', row('Tasks accepted, of tasks run').slice(1).join(' / '), '3 of 4 / 2 of 3');
@@ -165,8 +178,18 @@ t('a plan row it cannot use is named, not skipped', armValue({ arm: 'opus', acce
 const go = plansFile('go', plansTable);
 t('a served model matches the arm\'s model, any case', planFor(go, { arm: 'k', model: 'KIMI' })?.plan.plan, 'Plus');
 const kimi = armValue({ arm: 'k', model: 'kimi', accepted: 2, acceptedQuota: [{ points: 2 }, { points: 9 }] }, go, NOW);
-t('a window in a unit the bench does not record is not measured, and says so', kimi.perWindow, `not measured: the bench records use only in ${WEEKLY_POINTS}, not usd`);
-t('nor is its £ per accepted task', kimi.perTask, `not measured: the bench records use only in ${WEEKLY_POINTS}, not usd`);
+t('a usd window with no allowance recorded is not measured, and says so', kimi.perWindow, 'not measured: no accepted run recorded its allowance in usd');
+t('nor is its £ per accepted task', kimi.perTask, 'not measured: no accepted run recorded its allowance in usd');
+// A Go model's runs record both a weekly share (points) and the dollars counted (allowance): the
+// monthly usd limit binds, at $60 ÷ $1 a task, not the weekly share's 2.17 times as many tasks.
+const goMonthly = plansFile('go-monthly', { ...plansTable, plans: [{ ...plansTable.plans[1], read: '2026-11-01',
+  windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }, { name: 'weekly', hours: 168, size: 100, unit: WEEKLY_POINTS }] }] });
+const goRun = (allowance) => ({ points: Math.round((allowance / 30) * 1000) / 10, allowance });
+const goValue = armValue({ arm: 'k', model: 'kimi', accepted: 2, acceptedQuota: [goRun(0.5), goRun(1.5)] }, goMonthly, NOW);
+t('DS-1200 a Go model\'s £ per accepted task is bound by its monthly usd limit', goValue.perTask, '£0.53 (£32.00 a month ÷ 60.9 task(s), bound by the monthly window)');
+const unit = plansFile('unit', { ...plansTable, plans: [{ ...plansTable.plans[1], windows: [{ name: '5-hour', hours: 5, size: 12, unit: 'requests' }] }] });
+t('a window in a unit the bench does not record is not measured, and says so',
+  armValue({ arm: 'k', model: 'kimi', accepted: 1, acceptedQuota: [{ points: 2 }] }, unit, NOW).perWindow, `not measured: the bench records use only in ${WEEKLY_POINTS} or usd, not requests`);
 const unmeasured = armValue({ arm: 'opus', accepted: 1, acceptedQuota: [{ account: 'ben', points: null }] }, go, NOW);
 t('a use never recorded in the window\'s unit is not measured', unmeasured.perWindow, `not measured: no accepted run recorded its use in ${WEEKLY_POINTS}`);
 

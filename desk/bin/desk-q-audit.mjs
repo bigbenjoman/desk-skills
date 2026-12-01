@@ -6,8 +6,12 @@
 //               ready, merging, waiting, needs_you, after_merge) equals the rows the Queue shows under
 //               that section, and each section's heading count equals its rows
 //   workers     the workers shown running (local and cloud) equal the live worker sessions (the
-//               registry's sessions of running tickets and the base conflict fix) plus the cloud
+//               registry's sessions of running tickets and the base conflict fix, and each running
+//               ticket whose log was written in the last 2 minutes, as the pass reads it) plus the cloud
 //               sessions in use; skipped when the registry cannot be read
+//   pass-running  the audited batch's local workers shown running equal its last pass's `running`
+//               (passes.jsonl), which counts every local ticket recorded running; a row that went
+//               finishing as the pass ran counts on both sides. Skipped for a line without the field
 //   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
 //               (passes.jsonl `held_by`); skipped for a line from before the field
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
@@ -28,9 +32,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { cloudSessionLive, runsInCloud } from './pass/shared.mjs';
+import { runsInCloud } from './pass/shared.mjs';
 
-export const INVARIANTS = ['render', 'counts', 'workers', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
+export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
@@ -51,9 +55,10 @@ export function sectionsOf(rows) {
 }
 
 // The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
-// collision, memory, lock, usage, slots or other, `none` for a row with no hold.
+// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold.
 export function shownHold(wait) {
   if (wait == null) return 'none';
+  if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
   if (/\bmemory\b/.test(wait)) return 'memory';
   if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
@@ -79,6 +84,25 @@ export function headerCounts(text) {
   return Object.fromEntries(HEADER_COUNTS.map(([name, f]) => [name, f(t)]));
 }
 
+// A running cloud ticket's session is in use until it is recorded abandoned: the pass watches one whose
+// session id it could not record for its PR as well (pass.mjs startCloud).
+const cloudInUse =(t) => !t?.cloud?.abandoned_at;
+
+// Whether running ticket `t` holds a worker, the one test desk-q's screens and this audit share: a
+// cloud session in use, or a local session the registry (`liveSids`, its live session ids) lists. A
+// local ticket with no session recorded cannot be checked against the registry, so both sides count it
+// as holding one. With the registry unread (`liveSids` null), a local ticket's answer is null: not known.
+// One whose log was written in the last FRESH_LOG_MS (`fresh`) holds one whatever the registry lists, as
+// the pass leaves it running (pass/advance.mjs): a worker the registry never listed, its spawn's pid
+// never found, keeps writing its log while the pass counts it running. So does one paused at a usage
+// limit (`usage_paused`): its session has exited, but the pass keeps it running, and counts it, until
+// the limit lifts (pass/advance.mjs decideUsageLimit).
+export const workerLive = (t, liveSids, fresh = false) => (runsInCloud(t) ? cloudInUse(t)
+  : !t?.session_id || fresh || !!t.usage_paused || (liveSids ? liveSids.has(t.session_id) : null));
+// Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
+// session; null where one runs and the registry is unread.
+export const baseFixLive = (q, liveSids) => (!q?.base_fix?.running ? false : liveSids ? liveSids.has(q.base_fix.running) : null);
+
 // Home's three needs-you figures, from its plain lines (head, rows and foot, as desk-q overviewParts
 // draws them): `header` the first line's count, `cells` each repo row's NEEDS YOU count, read up to the
 // column's right-aligned heading with any "(+N put off)" left out, and `key` the key line's count, null
@@ -97,22 +121,22 @@ export function homeNeedsOf({ head, rows, foot }) {
   return { header, cells, key: k ? Number(k[1] ?? k[2]) : null };
 }
 
-// The live sessions of a place's batches: each running ticket on this computer whose session the
-// registry holds, each batch's running base conflict fix it holds, and each running ticket in a cloud
-// session that is in use (pass/shared.mjs runsInCloud, cloudSessionLive).
+// The live sessions of a place's batches: each running ticket that holds a worker (workerLive) and
+// each batch's base conflict fix that does (baseFixLive). A batch's `fresh` holds the keys of its
+// running tickets whose log was written in the last FRESH_LOG_MS.
 export function liveWorkers(batches, liveSids) {
   let local = 0, cloud = 0;
   for (const b of batches) {
     for (const t of b.tickets ?? []) {
-      if (t?.state !== 'running') continue;
-      if (runsInCloud(t)) { if (cloudSessionLive(t)) cloud += 1; } else if (t.session_id && liveSids.has(t.session_id)) local += 1;
+      if (t?.state !== 'running' || !workerLive(t, liveSids, !!b.fresh?.has(t.key))) continue;
+      if (runsInCloud(t)) cloud += 1; else local += 1;
     }
-    if (b.base_fix?.running && liveSids.has(b.base_fix.running)) local += 1;
+    if (baseFixLive(b, liveSids)) local += 1;
   }
   return { local, cloud };
 }
 
-const NAMED_HOLDS = ['memory', 'lock', 'usage'];
+const NAMED_HOLDS = ['memory', 'lock', 'usage', 'archive'];
 
 const checks = {
   render: (v) => (v.renders ?? []).map((r) => `${r.view} does not render: ${r.error}`),
@@ -144,10 +168,15 @@ const checks = {
     const live = liveWorkers(v.batches ?? [], v.liveSids);
     const { local, cloud } = v.workers;
     const out = [];
-    if (local !== live.local) out.push(`${local} local worker${local === 1 ? '' : 's'} shown running, but ${live.local} live worker session${live.local === 1 ? '' : 's'} in the registry`);
+    if (local !== live.local) out.push(`${local} local worker${local === 1 ? '' : 's'} shown running, but ${live.local} live worker${live.local === 1 ? '' : 's'} (in the registry, or writing its log)`);
     if (cloud !== live.cloud) out.push(`${cloud} cloud worker${cloud === 1 ? '' : 's'} shown running, but ${live.cloud} cloud session${live.cloud === 1 ? '' : 's'} in use`);
     return out;
   },
+
+  // A pass runs the audit of its own batch straight after writing its line, so the queue it counted is
+  // the one shown (auditInput passRunning).
+  'pass-running': (v) => (v.passRunning ?? []).filter((b) => Number.isInteger(b.pass) && b.shown !== b.pass)
+    .map((b) => `${b.name} shows ${b.shown} local worker${b.shown === 1 ? '' : 's'} running, but its last pass counted ${b.pass} running`),
 
   'ready-hold': (v) => (v.ready ?? []).flatMap((x) => {
     if (!x.heldBy) return [];

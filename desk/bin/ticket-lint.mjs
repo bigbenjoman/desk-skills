@@ -101,6 +101,38 @@ export function withoutLines(text, drop) {
 }
 const WRITE = String.raw`(?:link(?:s|ed)?|block(?:s|ed)?|transition(?:s|ed)?|move[sd]?|assign(?:s|ed)?|label(?:s|l?ed)?|comment(?:s|ed)?|close[sd]?|reopen(?:s|ed)?|re-?parent(?:s|ed)?)`;
 const JIRA_VERB = new RegExp(`\\b(?:create|set|update|edit|write|add)\\b|\\b${WRITE}\\b`, 'i');
+// A write word near a ticket key is a Jira write, unless each one names a part of that ticket
+// ("KAN-3's block", "the KAN-3 'empty reads' block", "the block in KAN-3") and nothing left in the
+// line says a ticket changes. A field change is caught by naming the field ("set KAN-3's status").
+const BARE = String.raw`(?:link|block|transition|move|assign|label|comment|close|reopen|re-?parent)`;
+const DETERMINER = String.raw`\b(?:the|a|an|its|this|that)\s+`;
+const FIELD = String.raw`(?:status|priority|labels?|assignee|parent|resolution|fix ?versions?|sprint|components?|due date|summary|description)`;
+const SET = String.raw`(?:set|update[sd]?|change[sd]?|edit(?:s|ed)?|clear(?:s|ed)?)`;
+const WRITE_WORD = new RegExp(`\\b${WRITE}\\b`, 'i');
+const CHANGE = /\b(?:add(?:s|ed|ing)?|remov(?:e[sd]?|ing)|delet(?:e[sd]?|ing)|creat(?:e[sd]?|ing)|updat(?:e[sd]?|ing)|edit(?:s|ed|ing)?|chang(?:e[sd]?|ing)|clear(?:s|ed|ing)?|set(?:s|ting)?|get(?:s|ting)?|got|ha(?:s|ve|d)|receiv(?:e[sd]?|ing)|carr(?:y|ies|ied|ying)|g[ai]ven?|gives|giving|attach(?:es|ed|ing)?|drop(?:s|ped|ping)?|mark(?:s|ed|ing)?|tag(?:s|ged|ging)?|put(?:s|ting)?|unlink(?:s|ed|ing)?|write|written)\b/i;
+// A named part is a reference only where it stands as one: after a covering participle and "by"
+// ("covered by KAN-3's block", "handled by the block in KAN-3"), or as the subject of a verb saying
+// it covers something ("KAN-3's block covers it", "the block in KAN-3 already handles"). A bare
+// "by" is not enough: it also names the means or agent of a write ("confirm by a comment in KAN-3",
+// "replaced by a link from KAN-3 to KAN-4"), and the part must end its clause there: one with more
+// after it may say it changes ("covered by a comment in KAN-3 posted at merge"). Anywhere else ("then post a comment in KAN-3",
+// "KAN-3's comment says …", "KAN-3's block is lifted") it stays in the line, so its write word flags it.
+const REFERENCE_BEFORE = String.raw`(?<=\b(?:covered|handled|tested|checked|exercised|asserted)\s+by\s+(?:(?:the|a|an|its|this|that)\s+)?)`;
+const READS = String.raw`(?:(?:already|still|also)\s+)?(?:cover(?:s|ed)?|handle[sd]?|test(?:s|ed)?|check(?:s|ed)?|exercise[sd]?|assert(?:s|ed)?)\b`;
+const LEADING_GIVEN = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)given\b/i;
+const writesKey = (key) => {
+  const near = new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
+  const field = new RegExp(`\\b${SET}\\s+(?:the\\s+)?(?:${key}['’]s\\s+${FIELD}|${FIELD}\\s+(?:of|on)\\s+${key})\\b|${key}['’]s\\s+${FIELD}\\s+(?:is|are|was|gets?)\\s+${SET}\\b`, 'i');
+  const part = `(?:${key}(?:['’]s|\\s+(?:'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”))\\s+${BARE}\\b|${DETERMINER}${BARE}\\s+(?:in|of|from|under)\\s+${key})`;
+  const named = new RegExp(`${REFERENCE_BEFORE}${part}(?=\\s*(?:[.;:!?]|$))|${part}(?=(?:\\s+(?:on|to|from|of)\\s+${key})?\\s+${READS})`, 'gi');
+  return (text) => {
+    if (field.test(text)) return true;
+    if (!near.test(text)) return false;
+    const rest = text.replace(named, ' ');
+    // The criterion's own opening "Given" is not a ticket being given something.
+    return WRITE_WORD.test(rest) || CHANGE.test(rest.replace(LEADING_GIVEN, '$1'));
+  };
+};
 const PRODUCTION =/\b(?:in|on|against) (?:production|prod)\b|\bproduction (?:data|database|traffic|run|users|site)\b|\blive (?:site|traffic|users|customers|data|database|measurement|environment)\b/i;
 // A sentence that names production is a production run when it does something there, or when it is
 // the criterion's then-clause ("then p95 in production is under 300 ms" can only be met there);
@@ -139,6 +171,21 @@ const valueSource = (inner) => SOURCE.test(inner) && !ACTOR.test(inner);
 // held to a few that keep it a denial, and the span never crosses another "decide".
 const SETTLED = /\b(?:nothing|(?:neither|not|never|no)\b(?:(?!\bdecide\b)[^.;:!?])*?\banything)(?:\s+(?:is|was|are|left|else|more|open|remaining|here|for|anyone|anybody|someone|somebody|us|you|them))*\s+to decide\b/gi;
 const OPERATOR = /\boperator\b|\bby hand\b|\bmanually\b|\bsigns? off\b|\bsign-off\b/i;
+// A criterion's Given clause sets up its fixture ("given a park whose question asks for a sign-off"),
+// so only what follows it is read for a person step. The clause, and each And/But line continuing it,
+// ends at its first stop or its first when/then ("then-current" is not one): whatever comes after,
+// a When/Then or an imperative, is the action. A stop that ends the line ends no clause, as nothing
+// follows it on that line.
+const GIVEN_LINE = /^\W*(?:\d+\W+)?(?:AC\d+\W*)?given\b/i;
+const SETUP_LINE = /^\W*(?:and|but)\b/i;
+const SETUP_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)(?:given|and|but)\b.*?(?=[,;:.](?!\W*$)|\b(?:when|then)\b(?!-))/i;
+// A setup line whose clause does not end on it is all setup when its criterion's lines follow it,
+// and is read whole when it stands alone. Only such a line carries the Given onto an And/But line.
+const action = (s, next, setup) => {
+  if (!setup) return s;
+  if (SETUP_CLAUSE.test(s)) return s.replace(SETUP_CLAUSE, '$1');
+  return MORE.test(next ?? '') ? '' : s;
+};
 // The Size fallback, a first line `Size: M`, for a project with no Size field.
 export const SIZE_LINE = /^\s*[*_]*size[*_]*\s*:\s*[*_]*\s*([a-z]+)/i;
 
@@ -209,14 +256,20 @@ export function lintTicket(t, { root, dir, ref } = {}) {
   }
 
   const key = keyPattern ? `(?:${keyPattern})` : null;
-  const nearKey = key && new RegExp(`${key}\\W+(?:\\w+\\W+){0,4}?${WRITE}\\b|\\b${WRITE}\\W+(?:\\w+\\W+){0,4}?${key}`, 'i');
-  for (const l of criteria?.lines ?? []) {
+  const nearKey = key && writesKey(key);
+  const crit = criteria?.lines ?? [];
+  let inGiven = false;  // the lines so far opened a Given and its clause has not ended
+  for (const [i, l] of crit.entries()) {
     const p = prose(l.text);
     if (!p.trim()) continue;
-    const why = (nearKey && nearKey.test(p)) || (/\b(?:in|on|to) Jira\b/i.test(p) && JIRA_VERB.test(p))
+    const u = unquoted(p);
+    const setup = GIVEN_LINE.test(u) || (inGiven && SETUP_LINE.test(u));
+    inGiven = setup && !SETUP_CLAUSE.test(u);
+    const next = crit.slice(i + 1).map((x) => prose(x.text)).find((x) => x.trim());
+    const why = (nearKey && nearKey(p)) || (/\b(?:in|on|to) Jira\b/i.test(p) && JIRA_VERB.test(p))
       ? 'a Jira write (the filer makes links and field changes when filing)'
       : runsOnProduction(p) ? 'a live production run'
-        : OPERATOR.test(asides(unquoted(p), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
+        : OPERATOR.test(asides(action(u, next, setup), valueSource)) ? 'an operator or human step (it belongs under Verification, with who does it)' : null;
     if (why) add('blocking', 'criterion', `line ${l.n} is a criterion the worker cannot do in its branch, ${why}: "${quote(l.text)}"`);
   }
 

@@ -1,14 +1,15 @@
 // suite: person in use (the rows and their defaults, input idle time per OS, what processes other than desk's hold, the mode switching on and off, placement at start)
 // layer: L1
-// covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs
+// covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs desk/bin/pass/report.mjs
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
-// placement rule by itself (desk-q's line and place are in test_desk_q_eta.mjs, the pass's in
-// test_pass_spawns.sh).
+// placement rule by itself, and the pass's hold it records (desk-q's line and place are in
+// test_desk_q_eta.mjs, the pass's in test_pass_spawns.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { personUseRows, parsePs, othersHold, overThreshold, nextMode, readProcs, modeLine, parseIdle, idleSources, readIdle } from '../desk/bin/person-use.mjs';
+import { personUseRows, parsePs, othersHold, overThreshold, nextMode, modeHolds, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
+import { heldText, holdOf } from '../desk/bin/pass/report.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -165,6 +166,81 @@ const PS = [
   t('issue-1587 AC1 local-only: a local slot or a wait for one', [placeAtStart({ able: false, cloudRoom: true, localRoom: true }).where, placeAtStart({ able: false, cloudRoom: true, localRoom: false }).full], ['local', 'local']);
 }
 
-t('issue-1587 AC4 the mode line', modeLine(1), 'you\'re using this computer: local cap 1, cloud first');
+t('issue-1587 AC4 / DS-1064 AC4 the mode line, with cloud-able tickets waiting', modeLine(1, { cloud: true }), 'you\'re using this computer: local cap 1, cloud first');
+t('DS-1064 AC3 with none waiting, it does not say cloud first', modeLine(1), 'you\'re using this computer: local cap 1');
+{
+  // The pass's hold once the batch's own local workers fill the floor while it still had ticket slots.
+  const s = (person, more = {}) => ({ spawned: 0, eligible: 1, machine: { room: 1 }, repo: { room: 1 }, concurrency: 3, person, ...more });
+  const held = holdOf(s({ floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z', slots: 2 }));
+  t('DS-1064 AC1 the pass records the person using this computer as the hold, since when, and the command that lifts it',
+    [held?.cause, held?.scope, held?.numbers, held?.action?.cmd, heldText(held)],
+    ['person', 'batch', { floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z' }, 'desk-env machine set person-use=off',
+      'you\'re using this computer: its local cap of 1 is held by this batch\'s 1 local worker(s)']);
+  t('DS-1064 not with room under the floor, nor with the mode off', [holdOf(s({ floor: 2, used: 1, slots: 2 })), holdOf(s(null))], [null, null]);
+  // Turning the mode off would start nothing here, so the hold that binds is said instead.
+  t('DS-1064 not with no ticket slot left before the floor, and not over a full machine or repo cap',
+    [holdOf(s({ floor: 1, used: 3, slots: 0 })), holdOf(s({ floor: 1, used: 1, slots: 2 }, { machine: { room: 0, line: 'm' } }))?.cause,
+      holdOf(s({ floor: 1, used: 1, slots: 2 }, { repo: { room: 0, line: 'r' } }))?.cause].map(String), ['null', 'machine', 'repo-cap']);
+  // An audit counts toward the floor but not the batch's own count (as does a borrowed slot over it): the
+  // slots the pass gave decide, not the worker count.
+  t('DS-1064 a worker count of 2 with a ticket and an audit running and a slot left: still the person hold',
+    holdOf(s({ floor: 1, used: 2, slots: 1 }, { concurrency: 2 }))?.cause, 'person');
+}
+
+// DS-1063 person-use-max-h: past it, the mode stays on from its `since` but is lifted, so the cap returns.
+{
+  const rows = (o = {}) => personUseRows((k) => ({ 'person-use': 'on', ...o })[k] ?? null);
+  t('DS-1063 AC3 person-use-max-h unset reads as 2', rows().maxH, 2);
+  t('DS-1063 AC3 set, it is read; set wrong, 2 and said', [rows({ 'person-use-max-h': '4' }).maxH, rows({ 'person-use-max-h': '0' }).problems], [4, ['`person-use-max-h` is "0": read as 2']]);
+  t('DS-1063 desk-env machine set checks it', [benchSettingError('person-use-max-h', '3'), benchSettingError('person-use-max-h', '0')], [null, '`person-use-max-h` is "0": want a number of hours over 0']);
+  const at = (h) => new Date(Date.UTC(2026, 10, 29, 9) + h * 3_600_000).toISOString();
+  const on = nextMode(null, null, rows(), at(0), 30);
+  t('DS-1063 AC4 on for less than person-use-max-h: not lifted, so the floor applies', [on.on, nextMode(on, null, rows(), at(2), 30).lifted], [true, false]);
+  const past = nextMode(on, null, rows(), at(2.1), 30);
+  t('DS-1063 AC1 on for longer than person-use-max-h: still on from the same since, and lifted', [past.on, past.since, past.lifted], [true, at(0), true]);
+  t('DS-1063 AC1 the fallback reading over the threshold lifts the same way', nextMode({ on: true, since: at(0), calm_since: null }, { gb: 99, cpu: 0 }, rows({ 'person-baseline-gb': '1', 'person-use-gb': '2' }), at(3)).lifted, true);
+  t('DS-1063 a lift lasts the episode: raising person-use-max-h after it keeps the cap back', nextMode(past, null, rows({ 'person-use-max-h': '4' }), at(2.2), 30).lifted, true);
+  t('DS-1063 a lift lets go of the floor but the person is still in use, so worker-cap-adjust still never raises',
+    [modeHolds(on), modeHolds(past), modeHolds(null)], [{ floor: true, inUse: true }, { floor: false, inUse: true }, { floor: false, inUse: false }]);
+  const away = nextMode(past, null, rows(), at(2.2), 600);
+  t('DS-1063 once the mode goes off, the lift goes with it, and the next on starts the count again', [away.on, away.lifted, nextMode(away, null, rows(), at(2.3), 10).lifted], [false, false, false]);
+}
+
+// DS-1062 measuring the baseline: readings on a fake clock, input seen part way, no idle time.
+{
+  // idleAt(ms since start) -> seconds since input; gbAt the memory other processes hold at that time.
+  const run = (idleAt, gbAt = () => 3, o = {}) => {
+    let at = 0; const said = [];
+    const r = sampleBaseline({ idle: () => idleAt(at), held: () => ({ gb: gbAt(at), cpu: 1 }), sleep: async (ms) => { at += ms; }, now: () => at, say: (l) => said.push(l), ...o });
+    return r.then((x) => ({ ...x, said, end: at }));
+  };
+  const still = await run((ms) => 30 + ms / 1000, (ms) => (ms < 150_000 ? 3 : 5));
+  t('DS-1062 AC1 with no input, 5 min of readings every 10 s', [still.ok, still.readings.length, still.restarts, still.end], [true, 31, 0, 300_000]);
+  t('DS-1062 AC1 the baseline is the median plus 10%, at least 0.5 GB and 0.25 cores', baselineOf(still.readings),
+    { gb: 5.5, cpu: 1.3, medianGb: 5, medianCpu: 1, marginGb: 0.5, marginCpu: 0.25, n: 31 });
+  t('DS-1062 AC1 a margin over the minimum is 10% of the median', (({ gb, cpu, marginGb }) => [gb, cpu, marginGb])(baselineOf([{ gb: 20, cpu: 4 }, { gb: 24, cpu: 4 }, { gb: 22, cpu: 6 }])), [24.2, 4.4, 2.2]);
+  t('DS-1062 the margin and sampling are flags', [(await run((ms) => ms / 1000, undefined, { minutes: 1, everyS: 20 })).readings.length, baselineOf([{ gb: 10, cpu: 1 }], { marginPct: 50 }).gb], [4, 15]);
+  const moved = await run((ms) => (ms < 60_000 ? 30 + ms / 1000 : (ms - 60_000) / 1000), (ms) => (ms < 60_000 ? 12 : 3));
+  t('DS-1062 AC2 input seen while sampling: it restarts, says so, and keeps only the readings after it',
+    [moved.ok, moved.restarts, moved.end, moved.readings.length, moved.readings.every((x) => x.gb === 3), moved.said[1]],
+    [true, 1, 360_000, 31, true, 'keyboard or mouse input seen: sampling restarts, 5 min from now']);
+  t('DS-1062 AC2 a reading a second late is not input', (await run((ms) => 30 + ms / 1000 - (ms % 20_000 ? 1 : 0))).restarts, 0);
+  const none = await run(() => null);
+  t('DS-1062 AC4 no idle time: it says it cannot tell, with no readings', [none.ok, /^cannot tell idle time/.test(none.why), none.readings], [false, true, undefined]);
+  t('DS-1062 AC4 idle time lost part way is no result either', (await run((ms) => (ms < 30_000 ? ms / 1000 : null))).ok, false);
+}
+
+// DS-1062 AC3 the pass's line while the baseline is still the formula.
+{
+  const get = (rows) => (k) => rows[k] ?? null;
+  t('DS-1062 AC3 person-use on and both baseline rows unset: the line names the command',
+    baselineFormulaLine(get({ 'person-use': 'on', 'memory-gb': '64', 'cpu-cores': '16' })),
+    'person in use: person-baseline-gb and person-baseline-cpu are unset, so the baseline (9.6 GB, 0.8 cores) is a formula from this computer\'s memory and cores, not measured: desk-env machine calibrate measures it');
+  t('DS-1062 AC3 one row unset names that one', /^person in use: person-baseline-cpu is unset/.test(baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4' }))), true);
+  t('DS-1062 AC3 nothing once both are set, or with person-use off',
+    [baselineFormulaLine(get({ 'person-use': 'on', 'person-baseline-gb': '4', 'person-baseline-cpu': '1' })), baselineFormulaLine(get({}))], [null, null]);
+}
+
+// The desk-env machine calibrate command itself starts a process, so it is in test_machine.mjs (L2).
 
 process.exit(fails ? 1 : 0);

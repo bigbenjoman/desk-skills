@@ -25,7 +25,8 @@
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
 //   cloudUntrusted  why the login cloud sessions start on would wait on a first-run prompt for this
-//              checkout, or null: while set, a cloud-able ticket is placed as a local-only one
+//              checkout, or why the fallback cannot start one, or null: while set, a cloud-able ticket
+//              is placed as a local-only one
 //   cloudFix   where its unfinished fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): 'send'
 //              to its live session, 'new' for a new cloud session on the PR's branch, or null
 //   archiveWait the cloud session a local start must wait for the person to archive, or null
@@ -46,7 +47,7 @@
 //   claim-upload {key}   -> { ok: true, up }: up its last round's upload still running, else null and the
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
-//   login {key, cloud?}  -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one never the fallback
+//   login {key}          -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one too, the fallback included
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -87,7 +88,12 @@ export function* decideSpawn(s) {
   // taking no slot, until the person has archived that PR's session, which is recorded abandoned and put
   // on needs-you's archive list first: until then the old session may still push there, and two writers
   // race each other's pushes, or its late push is read as the new session's. A try its PR no longer needs
-  // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing.
+  // (merged, closed, or moved past its head) is ended first, as at any spawn, and abandons nothing. A
+  // conflict try whose session was recorded abandoned after a fix try was sent there has no wait
+  // (pass/shared.mjs cloudArchiveWait): a push from the old session before its new writer starts is
+  // reported as a push after an end is (pass.mjs lateCloudPush), and one after is watched for and
+  // reported too (pass.mjs abandonedPushed), never overwritten (a new session leases its pushes; a
+  // local worker never forces one).
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield skip;
     const done = yield { type: 'cloud-archive-wait', key };
@@ -97,12 +103,16 @@ export function* decideSpawn(s) {
   // Where it starts is decided now, not at admission (pass/shared.mjs placeAtStart): a cloud-able ticket
   // goes to the cloud while §3b "Cloud sessions at once" has room, and takes a local slot only as that
   // says; a local-only one, and a resume or handoff (which run here), takes a local slot. A fix try on
-  // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is.
+  // a cloud PR whose session is gone (cloudFix 'new') is placed as a cloud-able ticket is, except that a
+  // conflict try takes a free local slot whenever the cloud is full (issue-1743 AC3), not only one left
+  // spare all last pass beyond the local-only tickets' reserve: its PR cannot merge until it runs. While
+  // the person is using the computer it still waits for the cloud.
   // With the cloud's login yet to trust the checkout (cloudUntrusted), a cloud-able one runs here.
+  const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
   const able = startsInCloud(t) || s.cloudFix === 'new';
   const place = placeAtStart({
     able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom: (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0), localRoom: s.attempts < s.slots,
-    localSpare: !!s.localSpare, reserve: s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
+    localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
     ...(s.cloudLimit != null && !s.cloudHeld ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
   });
   if (place.where == null) {
@@ -175,9 +185,9 @@ export function* decideSpawn(s) {
       return yield { type: 'park', key, line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
     }
   }
-  // A new session starts on the repo's subscription, a cloud one too (never its fallback); a resumed one
-  // has its own, so it still goes ahead.
-  const pick = s.resume ? null : yield { type: 'login', key, ...(cloud ? { cloud } : {}) };
+  // A new session starts on the repo's subscription, or its fallback while new work runs there, a cloud
+  // one too; a resumed one has its own, so it still goes ahead.
+  const pick = s.resume ? null : yield { type: 'login', key };
   if (!s.resume && !pick) return yield skip;
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it

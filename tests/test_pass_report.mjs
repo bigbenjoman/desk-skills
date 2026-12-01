@@ -1,9 +1,14 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding } from '../desk/bin/pass/report.mjs';
+import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
+import { hoursMs } from '../desk/bin/claims.mjs';
+import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
 import { inputsHash, questionKey, lookup } from '../desk/bin/not-now.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
+import { deciderItems } from '../desk/bin/decider.mjs';
+import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -198,6 +203,18 @@ const vsnap = (tickets, fields = {}) => {
   const v = vsnap([{ key: 'R-1', state: 'running' }], { report });
   t('issue-1491 AC5 and set off no NOTIFY', j([verdictOf(v).needsYou, verdictOf(v).status, decideVerdict(v)]), j([[], 'nothing_yet', []]));
 }
+// DS-1181: a ticket held by the priority rule waits on the higher ticket. Its line in the waits list (which
+// pass.mjs's spawn loop puts it in: test_pass_spawns.sh) is in no WAITING ON YOU, NOTIFY or decider item.
+{
+  const held = priorityHoldLine('LO', { key: 'HI', why: 'strict: a lower priority never starts first' }, 'strict');
+  const report = { ...emptyReport(), waits: [held] };
+  t('DS-1181 AC1 a priority hold is listed under waiting with nothing for you to do, not WAITING ON YOU', j(lines(decideReportLines(after({ report })))),
+    j([`waiting, nothing for you to do:\n  ${held}`]));
+  const v = vsnap([{ key: 'HI', state: 'triaged' }, { key: 'LO', state: 'triaged' }], { report });
+  t('DS-1181 AC2 a pass whose only waits are priority holds prints no NOTIFY and is not show_person',
+    j([verdictOf(v).needsYou, verdictOf(v).status, decideVerdict(v)]), j([[], 'nothing_yet', []]));
+  t('DS-1181 AC3 and the decider is given no item for it', j(deciderItems(verdictOf(v), v.queue)), '[]');
+}
 {
   const tickets = [
     { key: 'P-1', state: 'parked', park: { question: 'Which copy?' } },
@@ -248,6 +265,40 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-852 AC1 an idle batch waiting on a run is idle', verdictOf(idleRun).idle, true);
   t('DS-852 AC1 its NOTIFY line names no ticket and does not call the batch finished', j(lines(decideVerdict(idleRun))),
     j(['NOTIFY: nothing needs you — 1 park(s) wait on a condition a pass checks, and are requeued once it holds']));
+}
+{
+  // A park a pass checks is the person's once it waits on an answer, or has waited past §3b's limit.
+  const NOW = Date.parse('2026-11-29T12:00:00Z');
+  const ago = (h) => new Date(NOW - h * 3600e3).toISOString();
+  const waits = (key, clears_when, since) => ({ key, state: 'parked', lane: 'A', park: { question: `${key}?`, clears_when, since } });
+  const sv = waits('SV-2295', { kind: 'file-exists', path: 'answers/SV-2295.txt', root: 'state' }, ago(2));
+  const notes = new Map([['SV-2295', 'a note']]);
+  t('DS-1095 AC1 a park on a file under answers/, with a note, is listed as waiting on the person',
+    j(verdictOf(vsnap([sv], { parkNotes: notes, now: NOW })).parked), j([{ key: 'SV-2295', question: 'SV-2295?', note: 'a note' }]));
+  t('DS-1095 AC1 ...and without one', j(verdictOf(vsnap([sv], { now: NOW })).needsYou), j(['SV-2295']));
+  const svOld = waits('SV-2295', sv.park.clears_when, ago(30));
+  t('DS-1095 AC2 an answer-file park past 24 h carries the ageing marker too',
+    j(verdictOf(vsnap([svOld], { parkNotes: notes, now: NOW })).parked), j([{ key: 'SV-2295', question: 'SV-2295?', note: 'a note', ageing: 'parked 30 h, still waiting on file $DESK_STATE/answers/SV-2295.txt exists' }]));
+  const file = { kind: 'file-exists', path: 'fixtures/A-1/out.txt', root: 'state' };
+  const old = [waits('A-1', file, ago(30)), waits('A-2', { kind: 'ticket-done', ticket: 'X-9' }, ago(25)),
+    waits('A-3', { kind: 'pr-merged', pr: 12 }, ago(72)), waits('A-4', { kind: 'run-completed', run: 9 }, ago(72)),
+    waits('A-5', { kind: 'checks-pass', pr: 7, checks: ['tests'] }, ago(72))];
+  const v = verdictOf(vsnap(old, { parkNotes: new Map([['A-1', 'a note']]), now: NOW }));
+  t('DS-1095 AC2 a park on neither a PR nor a CI run, older than 24 h, is listed with an ageing marker whatever its note', j(v.parked), j([
+    { key: 'A-1', question: 'A-1?', note: 'a note', ageing: 'parked 30 h, still waiting on file $DESK_STATE/fixtures/A-1/out.txt exists' },
+    { key: 'A-2', question: 'A-2?', ageing: 'parked 25 h, still waiting on X-9 done' }]));
+  t('DS-1095 AC2 its NOTIFY names it', lines(decideVerdict(vsnap(old, { now: NOW })))[0], 'NOTIFY: 2 item(s) need you — A-1, A-2');
+  t('DS-1095 AC3 the same park younger than 24 h is hidden as today',
+    j(verdictOf(vsnap([waits('A-1', file, ago(23)), waits('A-2', { kind: 'ticket-done', ticket: 'X-9' }, ago(1))], { now: NOW })).parked), '[]');
+  t('DS-1095 a park with no time it parked is not aged', j(verdictOf(vsnap([waits('A-1', file, undefined)], { now: NOW })).parked), '[]');
+  t('DS-1095 §3b sets the limit', j(verdictOf(vsnap([waits('A-1', file, ago(3))], { now: NOW, clearsWhenMaxMs: hoursMs('2', 24) })).parked.map((p) => p.key)), j(['A-1']));
+  t('DS-1095 the row unset, or one that does not read, is its default', j([hoursMs(null, 24), hoursMs('TODO', 24), hoursMs('0', 24), hoursMs(' 1.5 ', 24)]), j([24 * 3600e3, 24 * 3600e3, 0, 1.5 * 3600e3]));
+  // What the digest, needs-you and desk-q leave to a pass (leftToPass) stops at the same limit.
+  const day = 24 * 3600e3;
+  t('DS-1095 AC2 the digest, needs-you and desk-q no longer leave a park a pass checks to it past the limit',
+    j(old.map((x) => [x.key, agedPark(x, day, NOW), leftToPass(x, day, NOW)])),
+    j([['A-1', true, false], ['A-2', true, false], ['A-3', false, true], ['A-4', false, true], ['A-5', false, true]]));
+  t('DS-1095 AC3 under the limit they still do', j(leftToPass(waits('A-1', file, ago(23)), day, NOW)), 'true');
 }
 {
   const done = vsnap([{ key: 'D-1', state: 'done', result: { pr: 5 } }], { prStates: { 5: 'MERGED' } });
@@ -404,6 +455,50 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-899 AC4 but names a later merge of it with its PR missing',
     mergeGapLine([{ key: 'A', merge: { ...merge(null), at: '2026-11-22T09:00:00.000Z' } }], mergeGaps(kept)),
     'merges: 1 recorded with the PR missing (A): queue.mjs merged was run with no --pr, so the merge names no PR');
+}
+
+// ---- NOTIFY counts held roots, and a pass with eligible work says why it is idle
+{
+  const held = (key, by) => ({ key, state: 'parked', park: { question: `${HELD_PREFIX}: behind ${by}` }, held_by: by });
+  const s = vsnap([
+    { key: 'R-1', state: 'parked', park: { question: 'Which copy?' } },
+    held('H-1', 'R-1'), held('H-2', 'R-1'), held('H-3', 'H-2'),
+    { key: 'Q-1', state: 'parked', park: { question: 'Which price?' } },
+  ]);
+  t('DS-1132 AC1 three tickets held behind one root count as one root holding three', lines(decideVerdict(s))[0],
+    'NOTIFY: 2 item(s) need you, holding 3 ticket(s) — R-1 (holding 3), Q-1');
+  t('DS-1132 AC1 heldRoots names each root once, with the held tickets behind it',
+    j(heldRoots(s.queue, ['R-1', 'Q-1', 'R-1']).map((r) => [r.key, [...r.behind].sort()])), j([['R-1', ['H-1', 'H-2', 'H-3']], ['Q-1', []]]));
+}
+{
+  const base = { spawned: 0, unspawned: ['A', 'B', 'C', 'D', 'E', 'F'], hold: null, priority: { A: 'Z' }, archive: ['B'], lockQueue: ['C'],
+    said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
+  const w = whyIdle(base);
+  t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
+    'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +
+    'C: held by the test lock queue; D: its own line above says why; E: every slot is taken: 2 worker(s) running against the batch\'s cap of 2; F: no reason recorded');
+  t('DS-1132 AC3 a held ticket with no recorded reason is returned to be logged', j(w.unexplained), j(['F']));
+  const f = unexplainedFinding(w.unexplained);
+  t('DS-1132 AC3 its desk finding reads as a DESK_FINDING does, and is the same for the same tickets',
+    j([parseFinding(j(f)).ok, findingEntry({ finding: f, source: 'pass' }).id === findingEntry({ finding: unexplainedFinding(['F']), source: 'pass', at: 'later' }).id]), '[true,true]');
+  const memory = holdOf({ spawned: 0, eligible: 1, lowMemory: true, availGB: 2, minAvailGB: 4, machine: { room: 1 }, repo: { room: 1 }, concurrency: 2 });
+  t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
+    'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
+  t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
+  t('DS-1132 AC2 no login to start on is the reason for the tickets it stopped, and only those',
+    j(whyIdle({ ...base, unspawned: ['C', 'F', 'K'], login: { why: 'this repo\'s subscription is signed out', keys: ['F'] } })),
+    j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — C: held by the test lock queue; F: no login could start a new session: this repo\'s subscription is signed out; K: no reason recorded', unexplained: ['K'] }));
+  const lock = { cause: 'test-lock', scope: 'batch', numbers: { stall: false, running: 2, concurrency: 2 }, holders: [], tickets: ['C'], action: null };
+  t('DS-1132 AC3 a test-lock hold names only its own tickets, so another with no reason is still found',
+    j(whyIdle({ ...base, hold: lock }).unexplained), j(['F']));
+  t('DS-1132 AC2 a ticket held on a file\'s budget, or with its own STALLED line, has its reason',
+    whyIdle({ ...base, unspawned: ['G', 'H', 'I'], collisions: ['G'], said: ['H: read-only repo could not be refreshed'], cloud: ['I'] }).line,
+    'why idle: 3 eligible ticket(s) spawned nothing — G: held on a file\'s budget beside a running ticket; H: its own line above says why; ' +
+    'I: placed in the cloud, where no session could start this pass');
+  t('DS-1132 AC2 slots spent on starts that did not come up are not called taken',
+    whyIdle({ ...base, unspawned: ['E'], slotsStarted: false, running: 0, concurrency: 1 }).line,
+    'why idle: 1 eligible ticket(s) spawned nothing — E: this pass\'s start slots went to starts that did not come up: 0 worker(s) running against the batch\'s cap of 1');
+  t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -169,7 +169,7 @@ let S = open();
 await sleep(20);
 await S.press('6');
 let f = S.frame();
-t('DS-472 AC1 6 opens the Usage view, its tab highlighted', `${f[0].replace(/ · \d\d:\d\d$/, '')} | ${f[1]}`, 'desk-q | 1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage');
+t('DS-472 AC1 6 opens the Usage view, its tab highlighted', `${f[0].replace(/ · \d\d:\d\d$/, '')} | ${f[1]}`, "desk-q | 1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage  7 What's new");
 S.done();
 
 // ---- AC1, AC3, AC8, AC12, AC14: the tables, the headline and the keys
@@ -191,7 +191,7 @@ t('the Codex table keeps its layout, with USE in place of RULE', f.includes('  C
 t('AC12 the Codex default reads ◉ default', rowOf(f, 'codexmain'), row(0, 'codexmain', '—', '◉ default', '██········ 16% 16:40', '███······· 27% Mon 09:00', '—'));
 t('AC12 the other Codex login reads ○ unused', rowOf(f, 'alt'), row(0, 'alt', '—', '○ unused', '·········· 0% 12:00', '█········· 9% Fri 18:00', '—'));
 t('AC3 the headline names the default and says pinned repos run elsewhere', f[3], "Workers run on me@example.test, this computer's default, unless their repo is pinned.");
-t('AC8 a subscription row selected: the keys offer d, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–6 view · d make default · a add · x remove · : command · q quit');
+t('AC8 a subscription row selected: the keys offer d, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · d make default · a add · x remove · : command · q quit');
 const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room/;
 t('AC14 no rotation rule, legend or standby appears', f.some((l) => rotation.test(l)), false);
 S.done();
@@ -199,7 +199,7 @@ S.done();
 S = await usage(undefined, 72);
 f = S.frame();
 t('AC8 the act line, where the keys wrap', f.at(-1), 'act   d make default · a add · x remove · : command · q quit');
-t('AC8 and the move line above it', f.at(-2), 'move  ↑↓ select · ←→ or 1–6 view');
+t('AC8 and the move line above it', f.at(-2), 'move  ↑↓ select · ←→ or 1–7 view');
 S.done();
 
 // ---- DS-624 AC1-AC6: the repo table, on four more repos
@@ -245,7 +245,7 @@ f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(CODEX_HEAD) - 2], HINT);
 await S.pick('pr-ninja');
 t('DS-625 AC13 a repo row selected with nothing to undo: the keys offer enter, a, : and q', S.frame().at(-1),
-  '↑↓ select · ←→ or 1–6 view · enter change subscription · a add · : command · q quit');
+  '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit');
 await S.press('\r');
 f = S.frame();
 // The dropdown as the canvas lays it out: 18 columns in, a 60-wide box, then number 2, name 26 and 28 more.
@@ -328,7 +328,7 @@ t('AC5 the first message line names the new default and the repos following it',
 t('AC5 the second says where running workers finish, and that u undoes', f[said + 1], '  2 running workers finish on me@example.test. u undoes.');
 t('AC5 no confirmation was asked: the view shows work as the default', `${useOf(f, 'work@example.test')} | ${useOf(f, 'me@example.test')}`, '◉ default | ○ unused');
 t('AC5 the headline names the new default', f[3], "Workers run on work@example.test, this computer's default, unless their repo is pinned.");
-t('AC5 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–6 view · d make default · a add · x remove · u undo · : command · q quit');
+t('AC5 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · d make default · a add · x remove · u undo · : command · q quit');
 await S.press('u');
 f = await S.until((x) => checked(x) && x.some((l) => l.includes('is the default again')));
 t('AC6 u: the old default is the default again in the file', `${ruleIn('claude', 'personal')} ${ruleIn('claude', 'work')}`, 'default unused');
@@ -439,8 +439,8 @@ function limitReading(key, type, five, seven) {
   utimesSync(path, (FIXED - MIN) / 1000, (FIXED - MIN) / 1000);
 }
 const WAIT_LAST = '  Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.';
-const KEYS_SUB = '↑↓ select · ←→ or 1–6 view · d make default · a add · x remove · : command · q quit';
-const KEYS_REPO = '↑↓ select · ←→ or 1–6 view · enter change subscription · a add · : command · q quit';
+const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · d make default · a add · x remove · : command · q quit';
+const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit';
 // pr-ninja (8 ready) and forewatt (3 ready) follow the default; solo, api and web are pinned to work.
 repo(null, 'work@example.test');
 config('acme__api', 'work@example.test');
@@ -512,6 +512,33 @@ t('DS-626 AC7 and the hint is back under the repo table', f.includes(HINT), true
 L.done();
 for (const slug of ['acme__pr-ninja', 'acme__forewatt', 'acme__desk-skills']) { config(slug, false); rmSync(join(env.DESK_HOME, 'repos', slug), { recursive: true, force: true }); }
 config('acme__web', 'work@example.test');
+
+// ---- issue-1818 AC4: the default past a switch share below 100, short of its limit, with work the fallback.
+// solo and api follow the default and switch at 95%; the headline says which login new work starts on.
+const subsBefore = subsText();
+subscriptions([ROWS[0], ['claude', 'work', '~/.claude-logins/work', 'fallback'], ...ROWS.slice(2)]);
+const switchAt95 = (slug) => { const p = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'); writeFileSync(p, `${readFileSync(p, 'utf8')}| Switch to the fallback login at % | \`95\` | \`95\` |\n`); };
+switchAt95('acme__solo');
+switchAt95('acme__api');
+// Each rewritten log is given an age of its own, so desk-q reads it again rather than its cached reading.
+claudeReading('personal', [0.31, at(24, 14, 5)], [0.96, at(27, 6, 0)], 2 * MIN);
+claudeReading('work', [0.20, at(24, 13, 20)], [0.30, at(26, 9, 0)], 2 * MIN);
+// The headline, from the line under the tabs to the blank line after it, its wrapped lines joined.
+const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
+L = await usage();
+t('issue-1818 AC4 the default past the switch: the headline says new work starts on the fallback', headline(L.frame()),
+  'me@example.test, the default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on work@example.test, the fallback, until it resets.');
+L.done();
+claudeReading('work', [0.20, at(24, 13, 20)], [0.97, at(26, 9, 0)], 3 * MIN);
+L = await usage();
+t('issue-1818 AC4 the fallback past the switch too: the headline says new work stays on the default', headline(L.frame()),
+  'me@example.test, the default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work stays on it, as the fallback has no room to take it.');
+L.done();
+writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
+repo();
+config('acme__api');
+claudeReading('personal', [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+claudeReading('work', [0.58, at(24, 13, 20)], [0.72, at(26, 9, 0)]);
 
 // ---- DS-472 AC5: a Codex plan with no 5-hour window
 codexReading(join(H, '.codex'), null, [27, at(26, 9, 0)], 'prolite');

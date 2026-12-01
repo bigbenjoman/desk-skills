@@ -8,13 +8,15 @@
 //                                   and prints where; a build
 //                                   another process is running is waited for first
 //                                   (`levers-view build` on PATH runs the same)
-//   node levers-view.mjs render     writes the Levers page, index.html, from view.json beside it
+//   node levers-view.mjs render     writes the Levers pages (index.html, levers.html, lever-<name>.html,
+//                                   trends.html, changes.html and changes-<n>.html) from view.json beside it
 //
 // It only reads its sources: every configured repo's levers row (config §3b "Phase 0 levers"), and
 // under ~/.desk-autopilot/<slug>/ its levers.jsonl, lever-evals.jsonl, audit.jsonl, levers-evidence/
 // (the per-ticket outcome rows each evaluation used), the newest phase0-baseline-*.txt, and in the
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
-// plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, and each repo's change log
+// plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, the bench's results file
+// (bench-results.jsonl in the desk usage dir, bench-report.mjs), and each repo's change log
 // (desk-changes.mjs: git on its primary checkout, its config backups). A line that does not parse makes
 // the panels that read its file `error`, naming the file and line, and the rest build. The one file it
 // writes as it builds is its own cache of each merged ticket's spend, levers/change-spend.json
@@ -33,8 +35,9 @@ import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
-import { parseBaseline } from './bench-report.mjs';
-import { ageWords, dayLabel, renderPage } from './levers-page.mjs';
+import { parseBaseline, resultsPath } from './bench-report.mjs';
+import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
+import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
@@ -199,7 +202,7 @@ export function readBaseline(file) {
 
 // The files the view reads: the machine's, then each repo's, by what each holds. readRepo and buildView
 // read these and inputFiles fingerprints them, so an input is named in one place.
-const machineFiles = (root) => ({ pooled: join(leversDir(root), 'pooled-evals.jsonl'), freeze: join(root, 'levers.freeze') });
+const machineFiles = (root) => ({ pooled: join(leversDir(root), 'pooled-evals.jsonl'), freeze: join(root, 'levers.freeze'), bench: resultsPath() });
 function repoFiles(r, root) {
   const state = join(root, r.slug);
   const dirs = stateDirs(state);
@@ -503,9 +506,15 @@ function decisionView({ e, before, all, repo, base }) {
     evidence: file ? { file: file.startsWith(base) ? file.slice(base.length) : file, line: e.evidence_line ?? off?.evidence_line ?? null } : null,
     reverts, freezes_next: revertTarget(reverts) === 'frozen',
     min: DECISION_RULE.min_per_arm[reg.layer] ?? null, baseline: isValued(reg) ? reg.baseline : null,
-    choices: decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
+    choices: recountTrial(e)
+      // A trial a recount left under half its tickets (levers-evaluate.mjs): count it on today's code, or
+      // turn it off. Testing it again would leave the fingerprint map held.
+      ? [{ choice: 'accept-reset', command: ACCEPT_RESET }, { choice: isValued(reg) ? reg.baseline : 'off', command: `levers decide ${repo} ${e.lever} ${isValued(reg) ? reg.baseline : 'off'}` }]
+      : decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
   };
 }
+const ACCEPT_RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
+const recountTrial = (e) => e.reason_code === 'recount_review' && TESTING_STATES.includes(e.lever_state);
 
 // Each lever's latest state change in a repo's log `rows`: lever -> event.
 function latestChanges(rows) {
@@ -771,7 +780,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report') },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -798,6 +807,29 @@ function armPanel(repos, latest, key) {
     repos: repos.flatMap((r) => [...latest.entries()].filter(([k, e]) => k.startsWith(`${r.slug}|`) && e[key] && Object.keys(e[key]).length)
       .map(([, e]) => ({ name: r.name, lever: e.lever, at: e.at, state: e.state ?? null, baseline: REGISTRY[e.lever]?.baseline ?? null, arms: e[key] }))),
   };
+}
+
+// The bench panel: the newest BENCH_REPORTS bench reports' arms, each model's £ per accepted task, pass
+// rate and blind score, an endpoint model's beside whether it passed the gate (bench-gate.mjs); and
+// each model lever's endpoint value no ticket draws now, with why:
+// { reports: [{ at, report, baseline, baseline_why, arms: [{ arm, model, per_task, gbp_per_task, pass_rate,
+//   score, score_n, accepted, rejected, failed, gate: { passed, why } | null }] }], waiting: [{ lever, value, kind, why }] }
+const BENCH_REPORTS = 5;
+export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
+  const rows = readResults(file);
+  const gate = endpointGate({ rows, now });
+  const reports = rows.slice(-BENCH_REPORTS).reverse().map((r) => ({
+    at: r.at ?? null, report: r.report ?? null, baseline: r.baseline ?? null, baseline_why: r.baseline_why ?? null,
+    arms: r.arms.map((a) => {
+      const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
+      return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
+        score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null, failed: a.failed ?? 0,
+        gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
+    }),
+  }));
+  const waiting = Object.entries(registry).filter(([, l]) => l.model && isValued(l)).flatMap(([lever, l]) => l.values
+    .filter(isEndpointModel).map((value) => ({ lever, value, ...gate(value) })).filter((w) => w.why));
+  return { reports, waiting };
 }
 
 // How many days back from `now` the change log reads so the charts' first day, 30 calendar days before
@@ -955,14 +987,27 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
   }, { waitMs, timeout: (pid) => new Error(`another Levers build (pid ${pid ?? '?'}) held ${held} past the ${waitMs / 1000}s wait: nothing was written`) });
 }
 
-// Renders the Levers page from the view.json in `dir` into index.html beside it. -> { file, view }
+// Writes `pages` (renderPages's, by file name) into `dir`, then removes any lever-<name>.html or
+// changes-<n>.html an earlier build left that this set no longer holds. -> the files written, the
+// Overview first
+export function writePages(dir, pages) {
+  mkdirSync(dir, { recursive: true });
+  const files = Object.entries(pages).map(([name, html]) => { const f = join(dir, name); writeTextAtomic(f, html); return f; });
+  for (const f of listDir(dir)) {
+    if (isPageFile(f) && /^(lever-|changes-)/.test(f) && !(f in pages)) rmSync(join(dir, f), { force: true });
+  }
+  return files;
+}
+
+// Renders the Levers pages from the view.json in `dir` beside it: index.html (the Overview), levers.html,
+// a lever-<name>.html per lever, trends.html and changes.html with changes-<n>.html for older pages.
+// -> { file (index.html), files, view }
 export function render({ dir = leversDir() } = {}) {
   const src = join(dir, 'view.json');
   let view;
   try { view = JSON.parse(readFileSync(src, 'utf8')); } catch (e) { throw new Error(e.code === 'ENOENT' ? `no view.json at ${src}: run \`levers-view.mjs build\` first` : `cannot read ${src}: ${e.message}`); }
-  const file = join(dir, 'index.html');
-  writeTextAtomic(file, renderPage(view));
-  return { file, view };
+  const files = writePages(dir, renderPages(view));
+  return { file: join(dir, 'index.html'), files, view };
 }
 
 const isMain = () => {

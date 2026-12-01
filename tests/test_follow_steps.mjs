@@ -354,7 +354,7 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
   t('#1775 AC1 the directory it runs in must be under the roots too', j([v(['cat', 'passes.jsonl'], { cwd: ST }), v(['cat', 'passes.jsonl'], { cwd: OUT })]), '["run","refused"]');
   t('#1775 AC1 roots of / or the home directory are refused', j([readRoots(j({ roots: ['/'] })).why != null, readRoots(j({ roots: [R] }), R).why != null, readRoots(j({ roots: [ST] })).roots?.[0] === ST]), '[true,true,true]');
   const s = followSettings({ bin: '/b', dirs: [ST], creds: CREDS, repo: REPO });
-  t('#1775 AC1 the checker\'s one Bash rule that reads files is follow-read.mjs, and no hook', s.permissions.allow.filter((r) => /follow-read|cat|grep|rg|find|jq/.test(r)).join() === 'Bash(node /b/follow-read.mjs:*)' && s.hooks === undefined, true);
+  t('#1775 AC1 the checker\'s one Bash rule that reads files is follow-read.mjs, and no hook', s.permissions.allow.filter((r) => /^Bash\(.*(follow-read|cat|grep|rg|find|jq|ls|head|tail|wc)/.test(r)).join() === 'Bash(node /b/follow-read.mjs:*)' && s.hooks === undefined, true);
   t('#1775 AC1 the prompt offers Read and follow-read.mjs with its commands, under the repo and its directories, and no Glob or Grep tool',
     (() => { const p = followPrompt({ slug: 's', repo: 'a/b', t: { key: 'DS-1', result: { pr: 7 } }, steps: [CI], bin: '/b', dirs: ['/state'], cwd: '/repo' });
       return /- Read, for desk's state and logs under \/state\n- To search or read files, `node \/b\/follow-read\.mjs <cmd> <args>` in Bash[^\n]*`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `jq`, on paths under \/repo, \/state[^\n]*Glob and Grep are not granted\./.test(p); })(), true);

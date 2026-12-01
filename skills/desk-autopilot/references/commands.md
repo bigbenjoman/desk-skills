@@ -20,6 +20,7 @@ AUTOPILOT_WRITE_QUEUE=1 node ~/.claude/desk/bin/plan-batch.mjs --json ABC-GATE A
 # else has. At ask, needs_person carries one question per unassigned ticket, all the same text: ask it once at Stage 3, then
 # seed with --assign yes (or --assign no to seed them unassigned); a seed without the answer is refused and seeds nothing.
 node ~/.claude/desk/bin/answer.mjs ABC-123 "<answer>"                # settles one open question (the first, or triage question n with --question <n>); --all before the answer settles every one
+node ~/.claude/desk/bin/answer.mjs ABC-123 --decision "<ruling>"     # a note naming a criterion (AC3) goes into the ticket file's Decisions only when it answers a parked or triage question, or carries --decision; a fix or conflict try's hint goes without it, so it stays in the briefing
 node ~/.claude/desk/bin/pass.mjs --json                               # one pass; drive with /loop unless the supervisor runs passes; exit 0 go on, 10 nothing yet, 11 show the person
 node ~/.claude/desk/bin/queue.mjs next-pass +1500                     # after scheduling the next pass: when it runs (here 25 minutes), so desk-q counts the batch live until then
 node ~/.claude/desk/bin/loop-tick.mjs could-not "<why>"             # told to re-arm a lost loop and cannot: needs-you's stalled item says why
@@ -88,6 +89,8 @@ node ~/.claude/desk/bin/queue.mjs set-batch concurrency=4 concurrency_by=user
 ```
 
 The keys above can be any of the three kinds: a tracker key, an §4 Other work id patterns id, or (Tracker `none`) `issue-<n>` or the slug stated at Stage 2.
+
+With Tracker `jira`, an `issue-<n>` or slug from before the row changed is still one (`desk-env ticket-kind` says so): one this repo's batches hold, or an issue still open.
 
 For an epic's batch, every command above takes `--batch <EPIC>` (*An epic as a batch*); without it
 a command acts on the standing batch.

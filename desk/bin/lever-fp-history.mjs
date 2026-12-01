@@ -9,14 +9,14 @@
 // The map is machine-wide, as the fingerprints are of the code installed on this computer:
 // ~/.desk-autopilot/levers/fp-map.json, { v, at, levers: { <lever>: { fp, from: [old fp] } } }.
 //
-//   import { fpMapFile, readFpMap, writeFpMap, mapFp, historyMap } from './lever-fp-history.mjs'
+//   import { fpMapFile, readFpMap, writeFpMap, mapFp, historyMap, changedCode } from './lever-fp-history.mjs'
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { REGISTRY, installedPath, codeFingerprint, hashWhole, partBlocks, partText } from './lever-registry.mjs';
+import { REGISTRY, installedPath, codeFingerprint, hashWhole, hashPart, partBlocks, partText, partOf } from './lever-registry.mjs';
 
 export const fpMapFile = (root = join(HOME, '.desk-autopilot')) => join(root, 'levers', 'fp-map.json');
 
@@ -118,4 +118,63 @@ export function historyMap({ checkout, registry = REGISTRY, resolve = installedP
     levers[name] = { fp: now.fp, from: [...from].sort() };
   }
   return { levers, notes };
+}
+
+// The code files of `lever` whose content differs between the code each of `fps` (fingerprints recorded
+// on its tickets) was taken of and today's installed copy. Each fingerprint is looked for among the
+// versions the checkout's git history holds, with every other file as today's: one file changed first,
+// then two, and so on, each combination hashed as fingerprints are taken now (a part's text alone) and
+// as they were before parts (each file whole). A fingerprint no combination within `budget` hashes to
+// stays null, as does every one of a lever the registry does not declare.
+//   -> { <fp>: [path] | null }
+export function changedCode({ checkout, lever, fps, registry = REGISTRY, resolve = installedPath, git = gitIn(checkout), budget = 20000 }) {
+  const out = Object.fromEntries([...new Set(fps)].map((f) => [f, null]));
+  const l = registry[lever];
+  if (!l || !Object.keys(out).length) return out;
+  const read = (p) => { try { return readFileSync(resolve(p)); } catch { return null; } };
+  const today = l.code.map((c) => read(c.path));
+  const all = l.code.map((c) => versionsOf(c.path, git) ?? []);
+  // Each file's part of a hash under `scheme`, keyed so versions adding the same bytes are tried once: a
+  // part's text (scheme 'part', where the entry has one) or the whole file. Null adds nothing, as a file
+  // codeFingerprint cannot read adds nothing; a version with no such part cannot be one the lever ran.
+  const contrib = (c, body, scheme) => {
+    if (body == null) return { key: '', add: (h) => h };
+    if (scheme === 'part' && c.part) {
+      const text = partOf(body.toString('utf8'), c.part);
+      return text == null ? null : { key: `p:${text}`, add: (h) => hashPart(h, c.path, c.part, text) };
+    }
+    return { key: `w:${createHash('sha256').update(body).digest('hex')}`, add: (h) => hashWhole(h, c.path, body) };
+  };
+  const schemes = l.code.some((c) => c.part) ? ['part', 'whole'] : ['whole'];
+  let spent = 0;
+  const open = () => Object.values(out).some((v) => v == null);
+  for (const scheme of schemes) {
+    const now = l.code.map((c, i) => contrib(c, today[i], scheme));
+    if (now.some((x) => x == null)) continue;
+    // Each file's versions other than today's, once per distinct contribution.
+    const alts = l.code.map((c, i) => {
+      const seen = new Set([now[i].key]);
+      return all[i].map((b) => contrib(c, b, scheme)).filter((x) => x && !seen.has(x.key) && seen.add(x.key));
+    });
+    // Every set of `k` files, in registry order, each a choice of one of its other versions.
+    const subsets = (k, from = 0) => (k === 0 ? [[]] : Array.from({ length: Math.max(0, l.code.length - from) }, (_, j) => from + j)
+      .flatMap((i) => subsets(k - 1, i + 1).map((s) => [i, ...s])));
+    for (let k = 1; k <= l.code.length && open() && spent < budget; k++) {
+      for (const set of subsets(k)) {
+        const walk = (i, h) => {
+          if (spent >= budget || !open()) return;
+          if (i === l.code.length) {
+            spent++;
+            const fp = h.digest('hex').slice(0, 16);
+            if (Object.hasOwn(out, fp) && out[fp] == null) out[fp] = set.map((j) => l.code[j].path);
+            return;
+          }
+          if (!set.includes(i)) { walk(i + 1, now[i].add(h)); return; }
+          for (const a of alts[i]) walk(i + 1, a.add(h.copy()));
+        };
+        walk(0, createHash('sha256'));
+      }
+    }
+  }
+  return out;
 }

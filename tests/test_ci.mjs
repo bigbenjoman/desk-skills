@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -214,9 +215,65 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@26 bash32=self-hosted@74 shard=self-hosted@93 tests=self-hosted@166 record=self-hosted@209');
+t('own workflow classifies', placed(own), 'plan=self-hosted@29 bash32=self-hosted@81 shard=self-hosted@100 tests=self-hosted@173 record=self-hosted@216');
 t('own workflow lints clean', linted(own), '');
-t('own nightly and red-main workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')), '');
+t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
+t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), '');
+
+// The macOS PR job runs no suite when tests/docs_only.sh finds only docs: files under docs/ or ending
+// in .md. It is fed `git diff --name-only --no-renames`, so a rename arrives as both of its paths.
+{
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'docs_only.sh');
+  const docsOnly = (paths) => {
+    try { return `0 ${execFileSync('bash', [script], { input: paths.join('\n'), encoding: 'utf8' }).trim().split('\n').length}`; }
+    catch (e) { return `${e.status}`; }
+  };
+  t('DS-1203 AC1 a change only under docs/, in any format, is docs only and lists its paths', docsOnly(['docs/roadmap-2026-11-06.html', 'docs/design/board.png']), '0 2');
+  t('DS-1203 AC1 Markdown anywhere is docs only', docsOnly(['README.md', 'skills/desk-pr/SKILL.md', 'docs/a.html']), '0 3');
+  t('DS-1203 AC2 any file outside docs/ that is not Markdown runs the suites', docsOnly(['docs/a.html', 'desk/bin/pass.mjs']), '1');
+  t('DS-1203 AC2 a rename out of docs/ runs the suites', docsOnly(['docs/notes.html', 'tests/notes.html']), '1');
+  t('DS-1203 AC2 a directory merely named docs below the root is not docs', docsOnly(['skills/docs/run.sh']), '1');
+
+  // The step itself, run as the runner runs it (bash -e) in a scratch repo whose HEAD^1 is the base,
+  // as the PR's merge commit is: its output and log line, not how it is written.
+  const step = parseWorkflow(ownWf('macos-pr.yml')).jobs.flatMap(jobSteps).find((s) => s.id?.value === 'docs');
+  t('DS-1203 AC3 the step is named "Only docs changed?"', step?.name?.value, 'Only docs changed?');
+  const body = (step?.run?.block ?? []).map((l) => l.text).join('\n');
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
+  const runStep = (change) => {
+    const r = scratch('desk-docs-only-');
+    mkdirSync(join(r, 'tests')); mkdirSync(join(r, 'docs'));
+    writeFileSync(join(r, 'tests/docs_only.sh'), readFileSync(script));
+    writeFileSync(join(r, 'docs/notes.html'), 'notes\n'.repeat(20));
+    writeFileSync(join(r, 'run.sh'), 'echo run\n'.repeat(20));
+    git(r, 'init', '-q'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'base');
+    change(r); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'pr');
+    const out = join(r, 'out');
+    writeFileSync(out, '');
+    const log = execFileSync('bash', ['-e', '-c', body], { cwd: r, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
+    return `${readFileSync(out, 'utf8').trim()} ${log.includes('only docs changed, so no suite runs')}`;
+  };
+  t('DS-1203 AC1 AC3 the step passes a docs-only change and logs "only docs changed"',
+    runStep((r) => { writeFileSync(join(r, 'docs/roadmap.html'), 'x\n'); writeFileSync(join(r, 'README.md'), 'x\n'); }), 'only=true true');
+  t('DS-1203 AC2 the step runs the suites for a change outside docs',
+    runStep((r) => { writeFileSync(join(r, 'docs/roadmap.html'), 'x\n'); writeFileSync(join(r, 'run.sh'), 'echo changed\n'); }), 'only=false false');
+  t('DS-1203 AC2 the step runs the suites for a rename out of docs/',
+    runStep((r) => git(r, 'mv', 'docs/notes.html', 'notes.html')), 'only=false false');
+  t('DS-1203 AC2 --no-renames: a script moved into docs/ runs the suites',
+    runStep((r) => git(r, 'mv', 'run.sh', 'docs/run.sh')), 'only=false false');
+}
+
+// The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
+// `<caller job> / <called job>` and none is the required `tests`.
+{
+  const base = parseWorkflow(ownWf('base-tests.yml')), called = parseWorkflow(own);
+  const push = mapping(base.on.block).push;
+  t('AC1 the base workflow runs on each push to feat/** and on no other event', `${Object.keys(mapping(base.on.block)).join()} ${push && mapping(push.block).branches?.value}`, "push ['feat/**']");
+  t('AC1 its one job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'base=./.github/workflows/tests.yml');
+  t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
+  const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
+  t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
+}
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
 // land only on one of them, or on a GitHub-hosted label, may receive a secret.

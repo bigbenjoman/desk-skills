@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync, 
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { registerHooks } from 'node:module';
 import { xterm256, rgbOfSgr } from './sgr_rgb.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -89,6 +90,7 @@ function put(T, env, name, r) {
     (r.runBy ? `| Batches run by | \`supervisor\` | \`${r.runBy}\` |\n` : '') +
     (r.gate ? `| Spawn gate (available memory) | \`start work > 8 GiB\` | \`${r.gate}\` |\n` : '') +
     (r.weight ? `| Worker memory weight (GB) | \`none\` | \`${r.weight}\` |\n` : '') +
+    (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
     (r.jira ? `\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Jira site | \`${r.jira}\` |\n` : '') +
     (r.perms ? `\n## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n${Object.entries(r.perms).map(([k, v]) => `| \`${k}\` | \`${v}\` |\n`).join('')}` : ''));
   const state = join(env.HOME, '.desk-autopilot', slug);
@@ -800,7 +802,8 @@ const shows = (s) => {
   return f.some((l) => /^ +# {2}TICKET/.test(l) || /^ {2}REPO {2,}LAST PASS/.test(l)) ? 'queue' : f.some((l) => l.startsWith('Scale: ')) ? 'timeline'
     : f.some((l) => /^ {4}( {12})?TICKET +STATE +STARTS +SHIPS +TITLE$/.test(l)) ? 'days' : f.some((l) => /^ {2}(REPO {8})?EPIC +TITLE +CHILDREN +SHIPS$/.test(l) || l === 'No queued ticket here belongs to an epic.') ? 'epics'
       : f.some((l) => l.startsWith('No cost sources for ') || /^ {2}SUPPLIER +FOR +CHARGED$/.test(l)) ? 'costs'
-        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +7D +WORKERS$/.test(l)) ? 'usage' : 'none';
+        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +7D +WORKERS$/.test(l)) ? 'usage'
+          : f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l) || l.startsWith('Nothing new since')) ? 'whatsnew' : 'none';
 };
 // Wide enough that every keys line is one line.
 const keysLine = (s) => s.frame().at(-1);
@@ -811,10 +814,12 @@ await sleep(20);
 t('DS-164 the Queue shows first, its tab line under the breadcrumb', `${where(N1)} | ${N1.frame()[1].startsWith(TABS)}`, 'desk-q › tidy | 1 Queue | queue | true');
 await N1.press('\t');
 t('DS-164 AC1 Tab on a repo\'s Queue shows its Timeline, Timeline highlighted', `${where(N1)} | ${N1.frame()[1].startsWith(TABS)}`, 'desk-q › tidy | 2 Timeline | timeline | true');
-await N1.press('\t'); await N1.press('\t'); await N1.press('\t'); await N1.press('\t'); await N1.press('\t');
-t('DS-164 Tab from Usage wraps round to the Queue', where(N1), 'desk-q › tidy | 1 Queue | queue');
+await N1.press('\t'); await N1.press('\t'); await N1.press('\t'); await N1.press('\t'); await N1.press('\t'); await N1.press('\t');
+t('DS-164 Tab from What\'s new wraps round to the Queue', where(N1), 'desk-q › tidy | 1 Queue | queue');
 await N1.press('\x1b[Z');
-t('DS-164 shift+Tab steps back', where(N1), 'desk-q › tidy | 6 Usage | usage');
+t('DS-164 shift+Tab steps back', where(N1), "desk-q › tidy | 7 What's new | whatsnew");
+await N1.press('\x1b[Z');
+t('DS-164 shift+Tab again steps back to Usage', where(N1), 'desk-q › tidy | 6 Usage | usage');
 await N1.press('\x1b[Z');
 t('DS-164 shift+Tab again steps back to Costs', where(N1), 'desk-q › costs › tidy | 5 Costs | costs');
 N1.ui.finish(0);
@@ -830,8 +835,8 @@ await Ar.press(RIGHT);
 t('DS-182 AC1 → (CSI) on the Queue shows the Timeline', where(Ar), 'desk-q › tidy | 2 Timeline | timeline');
 await Ar.press(SS3_RIGHT);
 t('DS-182 AC1 → (SS3) on the Timeline shows By day', where(Ar), 'desk-q › tidy | 3 By day | days');
-await Ar.press(RIGHT); await Ar.press(RIGHT); await Ar.press(RIGHT); await Ar.press(RIGHT);
-t('DS-182 → on the rightmost tab stays there', where(Ar), 'desk-q › tidy | 6 Usage | usage');
+await Ar.press(RIGHT); await Ar.press(RIGHT); await Ar.press(RIGHT); await Ar.press(RIGHT); await Ar.press(RIGHT);
+t('DS-182 → on the rightmost tab stays there', where(Ar), "desk-q › tidy | 7 What's new | whatsnew");
 await Ar.press('\t');
 t('DS-182 AC5 Tab on the rightmost tab still wraps to the Queue', where(Ar), 'desk-q › tidy | 1 Queue | queue');
 await Ar.press('4');
@@ -943,19 +948,19 @@ views10.ticket = keysLine(N10r);
 N10r.ui.finish(0);
 const has = (line, k) => line.includes(k);
 const want10 = {
-  'every queue': { yes: ['←→ or 1–6 view', 'a all repos', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', '+ −'] },
-  'every timeline': { yes: ['←→ or 1–6 view', 'z scale', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'a all repos', '+ −'] },
-  'every days': { yes: ['←→ or 1–6 view', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos'] },
-  'every epics': { yes: ['←→ or 1–6 view', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos'] },
-  'every costs': { yes: ['←→ or 1–6 view', '↑↓ select', 'enter open'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
-  'repo costs': { yes: ['←→ or 1–6 view', '↑↓ select', 'o open the bill', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
-  'repo queue': { yes: ['←→ or 1–6 view', 'shift+↑↓ move', 't top', '+ − workers', 'esc back'], no: ['z scale', 'a all repos'] },
-  'repo timeline': { yes: ['←→ or 1–6 view', 'z scale', 'esc back'], no: ['shift+↑↓', 't top', '+ −', 'a all repos'] },
-  'repo days': { yes: ['←→ or 1–6 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
-  'repo epics': { yes: ['←→ or 1–6 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
-  'every usage': { yes: ['←→ or 1–6 view', '↑↓ select', 'd make default', 'x remove'], no: ['esc back', 'enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates', 'space change rule'] },
-  'repo usage': { yes: ['←→ or 1–6 view', 'd make default', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
-  ticket: { yes: ['shift+↑↓ move', 'l log', 'esc back'], no: ['←→ or 1–6 view', 'z scale', 'a all repos'] },
+  'every queue': { yes: ['←→ or 1–7 view', 'a all repos', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', '+ −'] },
+  'every timeline': { yes: ['←→ or 1–7 view', 'z scale', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'a all repos', '+ −'] },
+  'every days': { yes: ['←→ or 1–7 view', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos'] },
+  'every epics': { yes: ['←→ or 1–7 view', 'c parked dates'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos'] },
+  'every costs': { yes: ['←→ or 1–7 view', '↑↓ select', 'enter open'], no: ['esc back', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
+  'repo costs': { yes: ['←→ or 1–7 view', '↑↓ select', 'o open the bill', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
+  'repo queue': { yes: ['←→ or 1–7 view', 'shift+↑↓ move', 't top', '+ − workers', 'esc back'], no: ['z scale', 'a all repos'] },
+  'repo timeline': { yes: ['←→ or 1–7 view', 'z scale', 'esc back'], no: ['shift+↑↓', 't top', '+ −', 'a all repos'] },
+  'repo days': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
+  'repo epics': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
+  'every usage': { yes: ['←→ or 1–7 view', '↑↓ select', 'd make default', 'x remove'], no: ['esc back', 'enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates', 'space change rule'] },
+  'repo usage': { yes: ['←→ or 1–7 view', 'd make default', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
+  ticket: { yes: ['shift+↑↓ move', 'l log', 'esc back'], no: ['←→ or 1–7 view', 'z scale', 'a all repos'] },
 };
 t('DS-164 AC10 each view lists only the keys it accepts', Object.entries(want10).flatMap(([v, { yes, no }]) => [
   ...yes.filter((k) => !has(views10[v] ?? '', k)).map((k) => `${v} lacks ${k}`), ...no.filter((k) => has(views10[v] ?? '', k)).map((k) => `${v} lists ${k}`)]).join(' | '), '');
@@ -966,9 +971,9 @@ await sleep(20);
 // The act line is itself wider than 80, so it carries on, indented, under its label.
 const k80 = N80.frame().slice(N80.frame().findIndex((l) => l.startsWith('move  ')));
 t('DS-164 AC10 (DS-186 AC10) at 80 columns the Queue\'s keys go on a move line and an act line, none lost',
-  `${k80[0] === 'move  ↑↓ select · enter open · ←→ or 1–6 view · esc back'} ${k80[1].startsWith('act   shift+↑↓ move · ')} ${k80.slice(2).every((l) => l.startsWith('      '))} ${k80.at(-1).endsWith('q quit')} ${k80.every((l) => l.length <= 80)}`,
+  `${k80[0] === 'move  ↑↓ select · enter open · ←→ or 1–7 view · esc back'} ${k80[1].startsWith('act   shift+↑↓ move · ')} ${k80.slice(2).every((l) => l.startsWith('      '))} ${k80.at(-1).endsWith('q quit')} ${k80.every((l) => l.length <= 80)}`,
   'true true true true true');
-t('DS-186 AC10 each key is bold, its words plain', ['↑↓', 'enter', '←→ or 1–6', 'esc', 'shift+↑↓', 'q'].every((k) => lastFrame(N80).join('').includes(`\x1b[1m${k}\x1b[22m `)), true);
+t('DS-186 AC10 each key is bold, its words plain', ['↑↓', 'enter', '←→ or 1–7', 'esc', 'shift+↑↓', 'q'].every((k) => lastFrame(N80).join('').includes(`\x1b[1m${k}\x1b[22m `)), true);
 N80.ui.finish(0);
 
 // A row clicked is selected and opened; a click report cut across two reads is still one click.
@@ -1053,6 +1058,8 @@ await Fa.press('5');
 t('DS-290 AC5 5 in an epic leaves the view as it is, and says why', `${where(Fa)} | ${Fa.frame().includes(Q.NO_COSTS_HERE)}`, 'desk-q › feat › Smart scheduling, your day | 3 By day | days | true');
 await Fa.press('6');
 t('6 in an epic leaves the view as it is, and says where Usage is', `${where(Fa)} | ${Fa.frame().includes(Q.NO_USAGE_HERE)} | ${tabLine(Fa).includes(`${G}6 Usage\x1b[39m`)}`, 'desk-q › feat › Smart scheduling, your day | 3 By day | days | true | true');
+await Fa.press('7');
+t("7 in an epic leaves the view as it is, and says where What's new is", `${where(Fa)} | ${Fa.frame().includes(Q.NO_WHATS_NEW_HERE)} | ${tabLine(Fa).includes(`${G}7 What's new\x1b[39m`)}`, 'desk-q › feat › Smart scheduling, your day | 3 By day | days | true | true');
 await Fa.press('\t');
 const tabbed = where(Fa);
 await Fa.press('\x1b[Z');
@@ -1074,7 +1081,7 @@ const Rn = screen(tidyQ, 104, () => FIXED);
 await sleep(20);
 await Rn.press('c');
 t('a repo\'s parked note too long for the tab line at 104 columns goes on its own line, key and all',
-  `${Rn.frame()[1].trimEnd()} | ${Rn.frame()[2].trimEnd()}`, `${ALL_TABS} | Tickets that need your answer dated at the next check-in · c to undo`);
+  `${Rn.frame()[1].trimEnd()} | ${Rn.frame()[2].trimEnd()}`, `${ALL_TABS}  7 What's new | Tickets that need your answer dated at the next check-in · c to undo`);
 Rn.ui.finish(0);
 
 const everyFeat = lines(Q.timelineScreen(featRepos, null, { now: FIXED }));
@@ -1704,7 +1711,7 @@ S104.output.rows = 120; S104.output.resize();
 await sleep(20);
 const f104s = S104.frame();
 t('DS-215 AC18 home\'s tab line carries no parked note; the note is in home\'s notes',
-  `${f104s[1] === '1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage'} ${f104s.some((l) => /^(note| {4}) {4}dates +Tickets that need your answer have no date/.test(l))}`, 'true true');
+  `${f104s[1] === "1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage  7 What's new"} ${f104s.some((l) => /^(note| {4}) {4}dates +Tickets that need your answer have no date/.test(l))}`, 'true true');
 const more215 = lines(Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }));
 const moreAt = more215.findIndex((l) => /^ {2}\d+ more set up with no batch: /.test(l));
 const more104 = lines(Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 60 }));
@@ -1771,6 +1778,12 @@ t('DS-215 AC13 no screen draws dim (SGR 2)', [S215, Rs, Sy].some((s) => s.output
 t('DS-215 AC13 every text colour drawn is 4.5:1 or more on the window, the selected row and black, the band\'s text on red too',
   `${sel215 != null} ${drawn215.has('38;5;247')} ${textCodes(drawn215).filter((c) => { const f = textFg(c); return !f || [window217, sel215, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands215.join()} ${bands215.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
   'true true |1;7;38;5;210 true');
+// The theme is read when desk-q-model.mjs loads, so a ?light or ?truecolor copy of desk-q.mjs loads its
+// own copy of the model under the same query.
+registerHooks({ resolve(s, c, next) {
+  const r = next(s, c), parent = c.parentURL && new URL(c.parentURL);
+  return parent?.search && s === './desk-q-model.mjs' && parent.pathname.endsWith('/desk-q.mjs') ? { ...r, url: `${r.url}${parent.search}` } : r;
+} });
 process.env.COLORFGBG = '0;15';
 const QL = await import(`${pathToFileURL(BIN).href}?light`);
 delete process.env.COLORFGBG;
@@ -2358,6 +2371,12 @@ t('DS-279 AC9 no row with a failed check leads with a pass count, on PRs red on 
   `${/#801 · e2e failed/.test(fxRow(qGo, 'F-1'))} ${[fxRow(qNo, 'F-1'), fxRow(qRr, 'F-1')].every((l) => /#801 · 1 check failed/.test(l))} ${[...qGo, ...qNo, ...qRr].filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | ')}`, 'true true ');
 t('DS-279 a conflict names the batch\'s base, as its fix try will', rail279('F-4', rGo), 'Moves without you: PR #804, merge conflict with develop · the next pass sends it to a worker, try 1 of 2.');
 t('DS-279 a fix worker that parked needs your answer on its page, as its row says', `${/F-5 +◆ needs you/.test(fxRow(qGo, 'F-5'))} ${rail279('F-5', rGo).startsWith('Needs your answer: which copy?')}`, 'true true');
+// DS-1211: an unpinned ticket's progress-budget lever is its own repo's row, not desk-q's process repo's.
+put(I.T, I.env, 'fixpb', { port: 5650, conc: '3 / 5', beat: 1, levers: 'progress-budget', queue: { batch: 'fixpb', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
+const reposPb = Q.loadRepos(NOW), rPb = reposPb.find((r) => r.name === 'fixpb'), rNoPb = reposPb.find((r) => r.name === 'fixno');
+t('DS-1211 AC1 a red PR in a repo with the progress budget on counts its tries of 6, beside one with it off still of 2',
+  `${rail279('F-1', rPb)} | ${rail279('F-2', rPb)} | ${rail279('F-1', rNoPb)}`,
+  'Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 6. | Moves without you: PR #802, 1 check failed · a worker repairs it next, try 3 of 6. | Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2.');
 // DS-1015: granted, a session running the passes and no merge driver: a green or running PR waits on
 // whoever merges for the batch, not on the person, and is in Merging.
 put(I.T, I.env, 'mergeby1015', { port: 5650, conc: '3 / 5', beat: 1, runBy: 'session', perms: grant, queue: { batch: 'mergeby1015', concurrency: 3, tickets: {
@@ -2881,6 +2900,17 @@ t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscripti
 t('DS-1049 every worker this computer allows running: grey, nothing to do, and none of the budget\'s own words',
   `${greyIn(act1049, 'actb').join(' / ')} | ${notesIn(act1049, 'actb').length}`,
   'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
+// DS-1064: a batch the person using this computer holds names that as its cause, since when, and the
+// command that lifts it, in its note and its LAST PASS cell.
+// Every overview after it reads this fixture too, so each test that wants it puts it and removes it.
+const put1064 = () => put1048('pua', 6010, hold1049('person', 'batch', { numbers: { floor: 1, used: 1, since: minsAgo(190) }, action: { text: 'turn person-use off on this computer', cmd: 'desk-env machine set person-use=off' } }));
+const rm1064 = () => { for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__pua'), { recursive: true, force: true }); };
+put1064();
+const pu1064 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'pua'), { now: NOW, avail: 30 });
+rm1064();
+t('DS-1064 AC1 a batch held by person-use: a grey note naming it, since when, and the command that lifts it; LAST PASS says person-use',
+  `${greyIn(lines(pu1064), 'pua').join(' / ')} | ${notesIn(lines(pu1064), 'pua').length} | ${(rowOf(pu1064, 'pua') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0]}`,
+  `nothing started or merged for 3h 5m: you're using this computer since ${new Date(NOW - 190 * 60000).toTimeString().slice(0, 5)} (3h 10m), so its local cap is 1 and this batch's local workers fill it. Workers start once you step away. To start them now, run: desk-env machine set person-use=off | 0 | ▲ person-use 3h 5m`);
 // AC5: no note on any of these screens has a formula, a worktree path, a test command, a PID word, an
 // exit code or an internal word.
 const banned1049 = /\b(hold|share|room|gate|suite-bound)\b|standing batch|Stage 4|exit \d|\(exit|worktrees\/|--maxWorkers|tests\/run\.sh|\bpid\b|kill \d|\b(4242|4243|4244|4101|4102)\b|budget_usd|AUTOPILOT_USER_APPROVED|ceil\(| = \d|of the §3b cap|this pass/i;
@@ -3093,7 +3123,7 @@ t('a 30-ticket transitively held chain waits behind its running head', denseStat
 // ---- DS-1005: a park whose question asks the person for a host-side step, on a file only that step
 // makes, needs them even where the file was recorded without the person flag; a self-clearing one waits.
 const q1005 = 'DS-722\'s desk app needs its npm packages installed to make /w/DS-722/desk/ui/package-lock.json, and npm is refused to workers because §4 Package manager is none. Please run `npm install` in /w/DS-722/desk/ui (the next worker commits the lockfile and runs the tests). Not reached: the push, the draft PR.';
-const park1005 = (question, clears_when) => ({ state: 'parked', park: { question, since: '2026-11-25T09:00:00Z', clears_when } });
+const park1005 = (question, clears_when) => ({ state: 'parked', park: { question, since: new Date(Date.now() - 3600e3).toISOString(), clears_when } });
 const st1005 = (x) => Q.shownState({ tickets: { X: { key: 'X', ...x } } }, { key: 'X', ...x });
 const lock1005 = { kind: 'file-exists', root: 'worktree', path: 'desk/ui/package-lock.json' };
 t('DS-1005 AC1 a park asking the person for a step, on a file no pass makes, needs them though stored without the person flag',
@@ -3123,6 +3153,11 @@ t('DS-1005 AC1 an ask saying when you take it, once you pass the review, still n
 t('DS-1005 AC1 so does one stored with it', st1005(park1005(q1005, { ...lock1005, person: true })), 'needs');
 t('DS-1005 AC1 negative: a file the question leaves to a script still waits',
   st1005(park1005('waiting on the recall capture to write $DESK_STATE/fixtures/X/meet.json', { kind: 'file-exists', root: 'state', path: 'fixtures/X/meet.json' })), 'waiting');
+{
+  const stale = { ...park1005('waiting on the recall capture to write $DESK_STATE/fixtures/X/meet.json', { kind: 'file-exists', root: 'state', path: 'fixtures/X/meet.json' }) };
+  stale.park.since = new Date(Date.now() - 30 * 3600e3).toISOString();
+  t('DS-1095 AC2 a park a pass settles needs the person once it has waited past 24 h', st1005(stale), 'needs');
+}
 t('DS-1005 AC3 a PR merging and a run completing still wait, whatever the question asks',
   `${st1005(park1005(q1005, { kind: 'pr-merged', pr: 12 }))} ${st1005(park1005(q1005, { kind: 'run-completed', run: 34 }))}`, 'waiting waiting');
 
@@ -3168,6 +3203,17 @@ L654 = await leversLine654({ line: WORKING654, age: 180 });
 t('DS-654 AC9 a page built 3 hours ago, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m● Levers page built 3h ago\x1b[39m')}`,
   '● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗ | true');
 t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[4mRebuild and open ↗\x1b[24m'), true);
+// DS-1064 AC2: beside a repo person-use holds, whose passes run, a stale page names no supervisor.
+{
+  put1064();
+  const levers = (names) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 })).find((l) => /Levers page built/.test(l))?.trim();
+  t('DS-1064 AC2 with a repo held by person-use, a stale Levers page does not say the supervisor may be stopped; without one it still does',
+    [levers(['pua']), levers(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open ↗ / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗');
+  const leversJ = (names) => Q.homeJson(Q.loadRepos(NOW).filter((r) => names.includes(r.repo)), { now: NOW, avail: 30 }).levers.text;
+  t('DS-1064 AC2 home --json\'s levers.text says the same as the line home shows',
+    [leversJ(['pua']), leversJ(['acta'])].join(' / '), '● Levers page built 3h ago │ Rebuild and open / ● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open');
+  rm1064();
+}
 L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);
@@ -3466,11 +3512,15 @@ try {
   // standing one, the code its agent loaded, and the code each batch's live driver runs (a batch left
   // out has no driver; `stopped` is one that failed). install.sh installed new1.
   const make944 = (repos) => {
-    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, sup944(n, r.port)])) });
+    const W = world({ ...none944, ...Object.fromEntries(Object.entries(repos).map(([n, r]) => [n, { ...sup944(n, r.port), beat: null }])) });
+    const beatAt = clockAgo(1);
     writeFileSync(join(W.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'new1' }));
     mkdirSync(join(W.env.HOME, 'Library', 'LaunchAgents'), { recursive: true });
     for (const [name, r] of Object.entries(repos)) {
       const slug = `acme__${name}`;
+      const beat = join(W.env.HOME, '.desk-autopilot', slug, 'orchestrators');
+      mkdirSync(beat, { recursive: true });
+      writeFileSync(join(beat, 'q.json'), JSON.stringify({ queue: join(W.env.DESK_HOME, 'repos', slug, 'queue.json'), batch: name, pid: 1, at: beatAt }));
       writeFileSync(join(W.env.HOME, 'Library', 'LaunchAgents', `com.desk-skills.supervisor.${slug}.plist`),
         `<plist><dict><key>EnvironmentVariables</key><dict><key>DESK_AGENT_VERSION</key><string>${r.agent}</string></dict></dict></plist>\n`);
       for (const b of r.batches ?? []) {
@@ -3479,12 +3529,12 @@ try {
         mkdirSync(dirname(q), { recursive: true });
         mkdirSync(s, { recursive: true });
         writeFileSync(q, JSON.stringify({ version: 1, batch: b, concurrency: 2, supervised: true, tickets: { [`${b}-1`]: { key: `${b}-1`, ...run215 } } }));
-        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: minsAgo(1) }));
+        writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: beatAt }));
       }
       for (const [b, v] of Object.entries(r.driver ?? {})) {
         const state = join(W.env.HOME, '.desk-autopilot', slug, ...(b === 'standing' ? [] : ['batches', b]));
         if (v === 'stopped') {
-          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: minsAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
+          writeFileSync(join(state, 'supervisor.json'), JSON.stringify({ driver: { pid: null, started: clockAgo(20), from: 0, failures: 1, notified: false, code: 1, reason: 'FAIL: no ready batch PRs' } }));
           writeFileSync(join(state, 'merge-driver.log'), 'FAIL: no ready batch PRs\nmerge driver exited 1\n');
           continue;
         }

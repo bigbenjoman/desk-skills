@@ -57,16 +57,55 @@
 // verdict it read, for the comment the PR gets on leaving draft (undraftComment), and `carried`, the
 // commit that verdict was posted on when it was carried to the head (verdictCarries, or with the
 // review-reuse lever on restsOnCarries, whose base range checked is `range`).
-import { evaluateGate, latestPerCheck, skippedOnly, SKIPPED_ON_DRAFT, isHuman, loginIn, PENDING_LIMIT_MS, since } from './gate.mjs';
-import { RERUNS_MAX, runnerRerunsSpent, rerunGate, openFindings, syncSaid, captureTry, VERDICT_CHECK, reviewGates, prInConflict } from './fix-tries.mjs';
-import { dragCells, dragFiles, hasEvidenceBlock, runFailed } from './evidence.mjs';
-import { isLockfile, isConfig } from './test-scope.mjs';
-import { pairs } from './desk-env.mjs';
-import { parkClauses, tailSteps } from './park-words.mjs';
-import { leftOver, statesPhrase, saysNothingLeft } from './review-plain.mjs';
 // The review gate's own parser, so the pass and a repo's desk-gate read a verdict the same way.
 // install.sh installs it at this same relative path; /desk-setup copies it into each repo.
-import { parseVerdict as gateVerdict, LOCAL_MARKER, LOCAL_MARKERS, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
+import {
+  COUNTS,
+  LOCAL_MARKER,
+  LOCAL_MARKERS,
+  parseVerdict as gateVerdict,
+} from '../templates/scripts/desk/review-gate.mjs';
+import { pairs } from './desk-env.mjs';
+import {
+  dragCells,
+  dragFiles,
+  hasEvidenceBlock,
+  runFailed,
+} from './evidence.mjs';
+import {
+  RERUNS_MAX,
+  VERDICT_CHECK,
+  captureTry,
+  openFindings,
+  prInConflict,
+  rerunGate,
+  reviewGates,
+  runnerRerunsSpent,
+  syncSaid,
+} from './fix-tries.mjs';
+import {
+  PENDING_LIMIT_MS,
+  SKIPPED_ON_DRAFT,
+  evaluateGate,
+  isHuman,
+  latestPerCheck,
+  loginIn,
+  since,
+  skippedOnly,
+} from './gate.mjs';
+import {
+  parkClauses,
+  tailSteps,
+} from './park-words.mjs';
+import {
+  leftOver,
+  saysNothingLeft,
+  statesPhrase,
+} from './review-plain.mjs';
+import {
+  isConfig,
+  isLockfile,
+} from './test-scope.mjs';
 // The name of desk-gate.yml's verdict job, the check that runs review-gate.mjs verdict.
 export { VERDICT_CHECK };
 
@@ -181,7 +220,9 @@ export function verdictAtHead(reviews, handle, head, clean, carry, scope = null)
     carried = found.sha;
     range = held.range ?? null;
   } else if (older && was.clean) targeted = scope?.(found.sha, review?.body) || null;
-  return { plain, review, verdict, found, carried, range, targeted, v };
+  // The older head a clean verdict that does not hold here was posted for.
+  const cleanAt = !held && older && was.clean ? found.sha : null;
+  return { plain, review, verdict, found, carried, range, targeted, cleanAt, v };
 }
 
 // Whether a review verdict posted on `from` still holds at `head`: `head` is reached from `from` by
@@ -226,6 +267,16 @@ const isBaseMerge = ([, , theirs, ...more], base, git) => !!theirs && !more.leng
 export const movedByBase = ({ from, head, base, git }) => {
   const chain = firstParentChain({ from, head, base, git });
   return !!chain && isBaseMerge(chain[0], base, git);
+};
+// Whether merges from the base are all that moved `head` since `from`: it descends from
+// `from` by a merge from the base, and has no commit of its own since (`git rev-list --no-merges
+// <from>..<head> ^<base>` is empty), so what the PR changes is what was reviewed at `from`. false
+// whenever git cannot say.
+export const mergedOnly = ({ from, head, base, git }) => {
+  const chain = firstParentChain({ from, head, base, git });
+  if (!chain || !chain.some((c) => isBaseMerge(c, base, git))) return false;
+  const own = git(['rev-list', '--no-merges', `${chain[chain.length - 1][1]}..${head}`, `^${base}`]);
+  return own.ok && !own.out.trim();
 };
 
 // lever-part: review reuse start
@@ -644,6 +695,17 @@ function evidenceCall(pr, cfg) {
 // What a person does about cells nothing of desk's can fill. They are never asked to upload.
 const noCellsLeft = (n) => `edit the body of #${n} so no \`_drag <file>_\` cell is left`;
 
+// What a draft leaving with its screenshots still in the upload queue is said with, and the note its
+// body gets naming them (withQueuedNote adds it once, after QUEUED_MARK).
+const QUEUED = 'screenshots queued: upload broken';
+export const QUEUED_MARK = '<!-- desk:screenshots-queued -->';
+const queuedNote = ({ why, files }) => [
+  QUEUED_MARK,
+  `**Screenshots queued: upload broken** (${why}). desk's upload queue holds these files and puts each in its cell once its uploader works again:`,
+  ...files.map((f) => `- \`${f}\``),
+].join('\n');
+export const withQueuedNote = (body, queued) => (String(body).includes(QUEUED_MARK) ? body : `${String(body).replace(/\s+$/, '')}\n\n${queuedNote(queued)}\n`);
+
 // The uploads a PR's screenshots get that exit with no result line and fill no cell before they are
 // the person's: the pass's own and one retry. The ticket's upload_crash is { pr, dir, tries, log, busy,
 // throttled, filled }, log its whole output, busy when the last try found the shared browser profile in
@@ -670,6 +732,14 @@ export function cellCall(t, pr, cfg) {
     return { ...person(`${missing.length} screenshot(s) in its body were never taken: ${missing.join(', ')}`, noCellsLeft(n)), call: 'capture', files: missing };
   }
   const left = `${cells} screenshot cell(s) left: ${dragFiles(pr.body).join(', ')}`;
+  // Files whose job waits in the machine's upload queue while the release this pass runs finds GitHub's
+  // PR page taking no file (cfg.uploadBroken(names), upload-queue.mjs uploadBroken): the PR leaves draft
+  // without them, its body naming each file queued, and the job puts them in once a release with a fix
+  // runs it.
+  const broken = cfg.uploadBroken?.(dragFiles(pr.body)) ?? null;
+  if (broken) {
+    return { call: 'past', why: `${QUEUED} (${broken.why})`, action: `nothing: the upload queue puts them in once desk is installed with a fix for its uploader, or ${noCellsLeft(n)}`, queued: { why: broken.why, files: broken.files } };
+  }
   const crash = crashOf(t, n);
   if (crash?.busy) {
     return { call: 'wait', why: `${left}: desk's upload of them found the shared browser profile in use, and the next pass tries it again`, crashed: crash };
@@ -683,8 +753,13 @@ export function cellCall(t, pr, cfg) {
     return { call: 'wait', why: `${left}: desk's upload of them ${how}, and the next pass tries it again; its output is saved in ${crash.log}`, crashed: crash };
   }
   if (crash) {
-    return { ...person(`${left}, and desk's upload of them crashed on ${crash.tries} ${crash.tries === 1 ? 'try' : 'tries'}; its output is saved in ${crash.log}`,
-      `read that output, then put them in with \`node ~/.claude/desk/bin/upload-images.mjs ${n} ${crash.dir}\` or ${noCellsLeft(n)}`), crashed: crash };
+    const said = `${left}, and desk's upload of them crashed on ${crash.tries} ${crash.tries === 1 ? 'try' : 'tries'}; its output is saved in ${crash.log}`;
+    const fix = `read that output, then put them in with \`node ~/.claude/desk/bin/upload-images.mjs ${n} ${crash.dir}\` or ${noCellsLeft(n)}`;
+    // A PR that changes no UI (cfg.nonUi: its triage record's `renders` is not true), in a repo whose §4
+    // Evidence workflow is unset, does not wait in draft on its screenshots: `past` lets undraftCall go on
+    // to undraft it, and the pass keeps their upload as a follow-on step (pass/undraft.mjs).
+    if (cfg.nonUi === true && !cfg.evidence?.workflow) return { call: 'past', why: said, action: fix, crashed: crash };
+    return { ...person(said, fix), crashed: crash };
   }
   if (t.images_reported === true && t.images_uploaded !== true) {
     return { ...person(`${left}, whose files are saved, but config §3 pr-images leaves their upload to you`, `approve it with \`DESK_UPLOAD_APPROVED=1 node ~/.claude/desk/bin/upload-images.mjs ${n} <its screenshot directory>\``), unapproved: true };
@@ -714,6 +789,8 @@ export function cellPlan(t, pr, cfg) {
   const spent = c.call === 'capture' && captureTry(t, { pr: pr.number, head: pr.head, files: c.files })?.call === 'stuck';
   const doing = (file) => {
     if (c.crashed?.throttled && c.call === 'wait') return `GitHub's rate limit throttled desk's upload of it, and a pass${typeof c.crashed.throttled === 'string' ? ` after ${c.crashed.throttled}` : ''} tries it again`;
+    if (c.queued) return `it waits in desk's upload queue, as its uploader is broken (${c.queued.why}), so the PR leaves draft without it and the queue puts it in once desk is installed with a fix`;
+    if (c.call === 'past') return `desk's upload of it crashed on every try (its output is in ${c.crashed.log}), so the PR leaves draft without it and putting it in is a step for after the merge`;
     if (c.crashed) return c.call === 'wait' ? `desk's upload of it ${c.crashed.busy ? 'found the shared browser profile in use' : 'crashed'}, and the next pass tries it again` : `desk's upload of it crashed on every try (its output is in ${c.crashed.log})`;
     if (c.call === 'evidence') return `${wf} takes it at the next pass`;
     if (c.call === 'wait') return `${wf} is taking it now`;
@@ -775,7 +852,8 @@ export function personHold(t, n, redrafts = []) {
 // check build recorded at that head, behind(head) -> the base's name when the head is behind it, evidence (§4 Evidence workflow, parsed), evidenceRun(head) -> the
 // evidence run recorded at that head, missingShots(body) -> the files its `_drag <file>_` cells name that
 // the ticket's screenshot directory does not hold, upload (§3 pr-images, `yes` where the pass may
-// upload) and shotDir (that directory) for cellCall's `upload` call, conflictUnreviewed, conflictReviewed (§3
+// upload) and shotDir (that directory) for cellCall's `upload` call, nonUi (the PR changes no UI, so cells
+// its upload crashed on every try leave draft with it: cellCall `past`), conflictUnreviewed, conflictReviewed (§3
 // pr-conflict-unreviewed and -reviewed), untriggered(base, head, branch) -> gate.mjs untriggeredChecks's map
 // for a required check that never reported, stale(base, head, branch, baseHead) -> staleTriggers's
 // { behind, reopen } for one the pass's base sync or reopen starts, runOf(runId), cancels(name) and now
@@ -921,14 +999,24 @@ export function undraftCall(t, pr, cfg) {
     return withCarried({ ...person(why, `review #${n} at its head`), call: 'review' });
   }
   const shots = cellCall(t, pr, cfg);
-  if (shots) return shots;
-  if (skipped) return person(SKIPPED_ON_DRAFT, `undraft #${n}`);
+  if (shots && shots.call !== 'past') return shots;
+  // Cells a crashed upload left on a PR that changes no UI go with it out of draft (cellCall `past`):
+  // `past` carries them, on the ready call and the person's alike, for the pass to keep as a follow-on step.
+  // Cells whose files wait in a paused upload queue (cellCall `past` with `queued`) go with it too, the
+  // body naming the files queued.
+  const past = !shots ? {} : shots.queued ? { past: { why: shots.why, action: shots.action, queued: shots.queued } }
+    : { past: { why: shots.why, action: shots.action, log: shots.crashed.log } };
+  // Worded apart from cellCall's crash text (UPLOAD_CRASHED) and with no "screenshot": needs-you reads
+  // those as a draft waiting on its cells, and this one waits only on the person's undraft.
+  const cells = !shots ? '' : shots.queued ? `; the images in its cells wait in desk's upload queue while its uploader is broken (${shots.queued.why}), named in its body`
+    : `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges`;
+  if (skipped) return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
-  if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read });
+  if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {
-    return withCarried({ call: 'ready', why: null, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3` });
+    return withCarried({ call: 'ready', why: null, verdict: read, note: `- [${t.key}] undrafted #${n} at ${pr.head}: §3 ${cfg.permKey} is ask, batch approval given at Stage 3`, ...past });
   }
   const state = waived ? `clean, red only on §4 Known flaky checks the merge driver waives (${[...new Set(codeRed.map((f) => f.name))].join(', ')})`
     : red ? `clean, red only on §4 State checks (${stateRed.join(', ')})` : 'clean and green';
-  return withCarried(person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}`, `undraft #${n}`));
+  return withCarried({ ...person(`it is ${state}, and config §3 ${cfg.permKey} is "${cfg.perm}"${cfg.perm === 'ask' ? ' with no batch approval' : ''}${cells}`, `undraft #${n}`), ...past });
 }

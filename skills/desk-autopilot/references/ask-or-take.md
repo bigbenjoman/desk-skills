@@ -78,7 +78,8 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   relative to the worktree or `$DESK_STATE/<path>`, `ticket <KEY> in <repo> batch` for the ticket
   queued in a running batch of that repo on this computer, `check "<name>" on pr <n> passes` for
   that check green on the PR's head (several quoted names joined by `and`), `commit <sha> on
-  <branch>` for origin's branch holding it, or `none`), or
+  <branch>` for origin's branch holding it, `after <ISO time>` for that time to pass, with its zone
+  (`Z` or an offset), or `none`), or
   `queue.mjs clears-when <TICKET> "<condition>"` from you or the decider, is stored as the park's
   `clears_when` (`clears-when.mjs`). It names the one fact the park waits on, never a guess, and is
   left out (or `none`) when only a person can settle it. A `file <path> exists` is read against the
@@ -108,7 +109,22 @@ user. One whose inputs changed is asked, with a line saying what changed since i
   | `check "<name>" on pr <n> passes` | `check "e2e" on pr 812 passes` |
   | `commit <sha> on <branch>` | `commit 4f2a9c1 on main` |
   | `gh pr view <n> [--repo <owner/name>] reports MERGED` | `gh pr view 812 --repo acme/web reports MERGED` |
+  | `after <ISO time>` | `after 2026-12-01T10:00:00Z` |
   | `none` | `none` |
+
+  **Three waits that could never clear are refused as the pass harvests them** (`--check` refuses
+  the first two). A `check … passes` naming a check the PR does not have is kept for the decider to
+  restate, with the PR's real check names; with no check on the PR yet, or none read, it is not
+  refused. One naming a §4 Pre-merge steps item is recorded `none`, naming the step a person takes.
+  A `commit <sha> on <branch>` on the ticket's own branch, or a `check … passes` on its own PR with
+  commits its worktree has not pushed, waits on the ticket's own future commit (an own-draft wait)
+  and is recorded `none`.
+
+  **A wait for a usage reset or a CI run is a timer, never a question for the person**: write
+  `after <the reset time>` or `run <id> completed`. A park that names a usage or rate limit's reset
+  time still ahead, or a CI run it waits on, and gives no condition a pass reads, is recorded with that
+  timer when the pass harvests it, unless its question asks the person for a step, or the run is the one
+  its last park already cleared on. An after time more than 24 hours off is recorded 24 hours from then.
 
   **A worker runs
   `node ~/.claude/desk/bin/clears-when.mjs --check "<condition>"` on its line before it ends**:

@@ -17,8 +17,11 @@
 //   unread   true for a row no script reads through desk-env yet: it stays out of CONFIG_ROWS, so
 //            `desk-env ids`, `get` and `config` print only the rows scripts read
 //   forced   [{ row, when, value, reason }] where another row settles this one (settledBy, forcedRows)
+//   behaviour true for an on/off row of the behaviour registry (behaviours.mjs), which gives its default
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
+
+import { behaviourOf } from './behaviours.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -111,7 +114,8 @@ export function gateReviewersOf(items) {
 const EXTRA_VALUES = { 'branch-delete': ['merged'] };
 export const permValues = (key) => ['yes', ...(EXTRA_VALUES[key] ?? []), 'ask', 'no'];
 const permWords = (key) => [...permValues(key), 'never', 'stop'];
-const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
+// A §3 value's word, or null where the value holds none (a row whose value is not a permission).
+export const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
 // A §3 value: one of permValues, or never or stop; anything else is a no.
 export const permValue = (key, v) => permMatch(key, v) ?? 'no';
 
@@ -223,7 +227,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -547,6 +551,7 @@ export const TYPES = Object.freeze({
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
   'overlap-holds': oneOf('merge', 'start'),
+  'off-shadow-on': oneOf('off', 'shadow', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
   regex: matching('a regular expression', (s) => { try { new RegExp(s); return true; } catch { return false; } }),
@@ -617,6 +622,12 @@ const unread = { unread: true };
 // reader refuses `none` beside other items, so checkRow does too (readsAsList).
 const listRead = { listRead: true };
 const dflt = (value, extra) => ({ default: value, ...extra });
+// A repo row of the behaviour registry: its default is the registry's.
+const behaviour = (id) => {
+  const b = behaviourOf(id);
+  if (b?.where !== 'repo') throw new Error(`config-schema: \`${id}\` is not a repo row of behaviours.mjs`);
+  return dflt(b.default, { behaviour: true });
+};
 const never = { example: 'never' };
 const stop = { example: 'stop' };
 // A row another row settles: each rule of `forced` names the settling row's id, when it settles (`none`,
@@ -660,7 +671,7 @@ export const ROWS = Object.freeze([
   v('wsl', '2', 'Running on WSL?', 'yes-no', 'no'),
   v('browser-profile', '2', 'Signed-in browser profile', 'text', '~/.cache/ms-playwright-mcp/desk-profile', dflt('~/.cache/ms-playwright-mcp/desk-profile')),
   v('handoff-pct', '2', 'Handoff at context %', 'whole', '45', dflt('45')),
-  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '20'),
+  v('handoff-pct-1m', '2', 'Handoff at context % on a 1M window', 'whole', '45'),
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
@@ -710,15 +721,19 @@ export const ROWS = Object.freeze([
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
-  v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
+  v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
+  v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', behaviour('handoff-requeue')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
   v('resume-killed', '3b', 'Resume a killed worker (times)', 'whole', '2', dflt('2')),
+  v('outage-reruns-max', '3b', 'Outage re-runs per run', 'whole', '3', dflt('3')),
   v('disk-floor', '3b', 'Free disk floor (GB)', 'whole-or-none', '20', dflt('20')),
   v('promotion-slice', '3b', 'Promotion slice size (children)', 'promotion-slice', '8', dflt('8')),
   v('claim-release', '3b', 'Release idle claims after (hours)', 'number', '12', dflt('12')),
   v('plan-first-wait', '3b', 'Plan-first wait before needs-you (hours)', 'number', '4', dflt('4')),
+  v('clears-when-max-hours', '3b', 'Show a park a pass checks after (hours)', 'number', '24', dflt('24')),
   v('usage-pacing', '3b', 'Usage pacing headroom (points)', 'number-or-off', '5', dflt('5')),
   v('subscription', '3b', 'Subscription', 'text', 'default', dflt('default')),
+  v('fallback-at', '3b', 'Switch to the fallback login at %', 'whole', '95', dflt('100', { machine: 'fallback-login-pct' })),
   v('maintenance-window', '3b', 'Maintenance window', 'text', 'Mon 06:30 UTC', dflt('none')),
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
@@ -729,12 +744,16 @@ export const ROWS = Object.freeze([
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
-  v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', dflt('off')),
-  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', dflt('off')),
+  v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
+  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),
   v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
+  v('priority-hold-max-h', '3b', 'Queue order: priority hold limit (hours)', 'number', '2', dflt('2')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
+  v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
@@ -761,6 +780,8 @@ export const ROWS = Object.freeze([
   v('branch-protection', '4', 'Branch protection', 'text', '1 approval; CHANGES_REQUESTED blocks; up to date required'),
   l('required-checks', '4', 'Required checks', 'text', ['Lint', 'Unit tests']),
   l('advisory-checks', '4', 'Advisory checks', 'text', ['Lighthouse']),
+  l('merge-extra-checks', '4', 'Merge extra checks', 'text', ['macOS related suites'], dflt(['none'])),
+  l('base-checks', '4', 'Base checks', 'text', ['base tests / tests'], dflt(['none'])),
   l('flaky-checks', '4', 'Known flaky checks', 'flaky-check', ['Run e2e tests: e2e/** playwright.config.ts']),
   l('state-checks', '4', 'State checks', 'state-check', ['🔐 Review gate: approval', '🏁 CI gate']),
   l('operator-checks', '4', "Checks workers can't fix", 'operator-check', ['Flows image missing: build it: ensure-flows-image.sh']),
@@ -793,7 +814,7 @@ export const ROWS = Object.freeze([
   l('dev-cmd', '4', 'Dev server', 'command', ['pnpm --filter frontend dev', 'portal: pnpm dev']),
   l('typecheck-cmd', '4', 'Typecheck', 'command', ['pnpm typecheck']),
   l('lint-cmd', '4', 'Lint', 'command', ['pnpm lint']),
-  v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', dflt('off')),
+  v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', behaviour('baseline-checks')),
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
@@ -821,6 +842,7 @@ export const ROWS = Object.freeze([
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main', unread),
+  v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),

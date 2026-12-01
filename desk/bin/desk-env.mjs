@@ -55,6 +55,8 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
+//                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
 //                                             exit 3 if no repo config is found
 //   node desk-env.mjs key <permission id>     print the §3 key it maps to
@@ -114,9 +116,11 @@
 //   node desk-env.mjs unset [--json]          the config's rows that still need an answer (unsetRows), one
 //                                             `§<section><TAB><label>` line each; --json: {config, rows:
 //                                             [{id, section, label}]}. Exit 3 with no config
-//   node desk-env.mjs drift [--all]           rows the template has that the config lacks (MISSING), set rows
+//   node desk-env.mjs drift [--all] [--rows]  rows the template has that the config lacks (MISSING), set rows
 //                                             whose value does not fit the schema's type (INVALID), `ask` rows
-//                                             an unattended batch parks on (STALLS), §4 command items no worker
+//                                             an unattended batch parks on (STALLS), a §3 grant at yes or ask whose
+//                                             GitHub setting is off, read with gh (GRANT: pr-auto-merge and
+//                                             auto-merge), §4 command items no worker
 //                                             may run or, with worker-local-services yes, a Local services
 //                                             item with no service name (UNLISTED), an app directory other command rows
 //                                             name with no Dev server item (NODEV), a §4 Unit tests or Typecheck
@@ -125,7 +129,9 @@
 //                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
-//                                             "no drift" and exit 0, else exit 1. --all: every repo
+//                                             "no drift" and exit 0, else exit 1. --all: every repo. --rows: then
+//                                             every §3 row with the asks its setting brings (ASKS), which is
+//                                             not drift and leaves the exit code as it was
 //   node desk-env.mjs drift --app <dir>       every §4 row that app needs to run for screenshots and lacks,
 //                                             with the value to add: Dev server (NODEV) and the .env* files
 //                                             its primary-checkout directory holds (NOENV), and a Test sign-in
@@ -147,7 +153,24 @@
 //                                             "override: <reason>"); <size>= clears an override back to
 //                                             the proposal. A bad value exits 1 naming it, and nothing
 //                                             is written
-//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none
+//   node desk-env.mjs machine calibrate [--minutes <n>] [--every <s>] [--margin <percent>]
+//                                             read what processes other than desk's hold every 10 s
+//                                             for 5 min with no keyboard or mouse input (input seen
+//                                             starts it again, said), and set person-baseline-gb and
+//                                             person-baseline-cpu to the median plus 10% (at least
+//                                             0.5 GB and 0.25 cores), dated. Where no idle time can
+//                                             be read it says so, writes nothing and exits 3
+//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none; an
+//                                             unset new behaviour reads as on on an early machine (machineValue)
+//   node desk-env.mjs machine set release-channel=<stable|early>
+//                                             this machine's release channel: on early, each new behaviour of
+//                                             the registry (behaviours.mjs) unset where it lives reads as on
+//   node desk-env.mjs machine set <repo behaviour>=<on|off>
+//                                             a repo row of the registry on this machine: every repo whose
+//                                             config leaves that row unset reads this value
+//   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
+//                                             and the channel when early, as `<setting>  <value>  (default
+//                                             <default>; from <repo config|machine config|early channel>)`
 //   node desk-env.mjs machine wslconfig [set]  on WSL, the Windows .wslconfig's path (WSLCONFIG=) and its
 //                                             autoMemoryReclaim (AUTO_MEMORY_RECLAIM=, unset where none);
 //                                             set writes autoMemoryReclaim=dropCache under [experimental],
@@ -213,6 +236,7 @@ import { homedir, platform, totalmem, freemem, release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
+import * as B from './behaviours.mjs';
 import * as RC from './vmmem-reclaim.mjs';
 import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
@@ -221,10 +245,10 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { unbounded as unboundedRun } from './run-bounds.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
-import { ticketIssue } from './closing-keywords.mjs';
+import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf,
@@ -567,12 +591,37 @@ export function machineProfile() {
   if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
   return machineCache;
 }
+// The profile is read again on its next use, as a long-running reader needs after writing it.
+export const forgetMachineProfile = () => { machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
+// A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
+// behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
+// release channel.
 export function machineValue(key) {
+  const v = profileSet(key);
+  if (v != null) return v;
+  const row = B.behaviourOf(key);
+  return row?.where === 'machine' ? earlyValue(row) : null;
+}
+// The profile's own value, with no release channel. Unset is null.
+function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);
   return unset(v) ? null : v;
 }
 export const machineWhy = (key) => machineProfile()?.sizing[key]?.why || null;
+// Config §3b "Switch to the fallback login at %", falling back to the machine profile's
+// fallback-login-pct: the share of the default's 5-hour or 7-day window at which new work of a repo
+// following the default starts on the fallback login. Unset is 100, the window full; anything but a
+// whole number from 1 to 100 reads as 100 and is named.
+//   -> { pct, bad: <why> | null }
+export const FALLBACK_AT_DEFAULT = 100;
+export function fallbackAt(raw = configValue('fallback-at')) {
+  const v = String(raw ?? '').trim().replace(/%$/, '');
+  if (v === '') return { pct: FALLBACK_AT_DEFAULT, bad: null };
+  const n = Number(v);
+  if (/^\d+$/.test(v) && n >= 1 && n <= 100) return { pct: n, bad: null };
+  return { pct: FALLBACK_AT_DEFAULT, bad: `config §3b "${CONFIG_ROWS['fallback-at'].row}" is "${raw}": want a whole percentage from 1 to 100, so it reads as 100` };
+}
 // How many runs may hold the test lock at once: DESK_TEST_LOCK_SLOTS when set, else the profile's
 // test-lock-slots; anything but a whole number from 1 is 1. with-lock.sh is this rule's shell twin.
 export function testLockSlots() {
@@ -784,7 +833,8 @@ function configValueIn(parsed, id) {
   return configValueFrom(parsed, id).value;
 }
 // configValueIn's value with where it came from: -> { value, source, fromRow }. source is 'repo',
-// 'machine' (the profile's fallback, or its cap on memory-ceiling) or 'unset'; fromRow is whether value
+// 'machine' (the profile's fallback, or its cap on memory-ceiling), 'early' (a new behaviour on an
+// early machine, behaviours.mjs) or 'unset'; fromRow is whether value
 // is the repo row's own first item, so a reader that checks the row's items checks the value.
 function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
   const own = repoValueIn(parsed, id, rows);
@@ -792,8 +842,53 @@ function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
     const capped = id === 'memory-ceiling' ? machineLimited(own) : null;
     return capped?.limited ? { value: capped.value, source: 'machine', fromRow: false } : { value: own, source: 'repo', fromRow: true };
   }
-  const value = MACHINE_FALLBACK[id] ? machineValue(MACHINE_FALLBACK[id]) : null;
+  const row = B.behaviourOf(id);
+  // A repo row of the behaviour registry unset here reads the machine profile's row of the same name.
+  const value = MACHINE_FALLBACK[id] ? machineValue(MACHINE_FALLBACK[id]) : row?.where === 'repo' ? profileSet(id) : null;
+  const early = value == null && row?.where === 'repo' ? earlyValue(row) : null;
+  if (early != null) return { value: early, source: 'early', fromRow: false };
   return { value, source: value != null ? 'machine' : 'unset', fromRow: false };
+}
+
+// ---- the release channel and behaviour settings (behaviours.mjs) ----------------------------
+// This machine's release channel, from its profile: -> { channel, bad } (behaviours.mjs channelOf).
+export const releaseChannel = () => B.channelOf(profileSet(B.CHANNEL_KEY));
+// What a registry row unset where it lives reads as from the release channel, or null where it reads
+// as its default (the unset row's own reading).
+function earlyValue(row) {
+  const r = B.resolveBehaviour(row, { channel: releaseChannel().channel });
+  return r.source === 'early channel' ? r.value : null;
+}
+// A registry row's value as set, and where: -> { set, from }. A machine row is set in the machine
+// profile; a repo row in the repo config, else in the machine profile's row of the same name. A repo
+// row reads the profile alone with no repo config.
+const behaviourSet = (row) => {
+  const own = row.where === 'repo' ? repoValueIn(parseConfig(), row.name) : null;
+  return own != null ? { set: own, from: 'repo' } : { set: profileSet(row.name), from: 'machine' };
+};
+const registryRow = (name) => {
+  const row = B.behaviourOf(name);
+  if (!row) throw new Error(`desk-env: "${name}" is not a behaviour setting (known: ${B.BEHAVIOURS.map((r) => r.name).join(', ')})`);
+  return row;
+};
+// A behaviour's value on this machine and repo, and where it came from: -> { name, value, default,
+// source }, source as behaviours.mjs resolveBehaviour names it.
+export function behaviourValue(name) {
+  const row = registryRow(name);
+  return { name, default: row.default, ...B.resolveBehaviour(row, { ...behaviourSet(row), channel: releaseChannel().channel }) };
+}
+// A behaviour's value from this machine alone, whatever repo the cwd is: its machine profile row, else
+// the release channel, else its default. A repo whose config sets a repo row reads that value instead.
+export function machineBehaviour(name) {
+  const row = registryRow(name);
+  return { name, default: row.default, ...B.resolveBehaviour(row, { set: profileSet(name), from: 'machine', channel: releaseChannel().channel }) };
+}
+// `desk-env diff`'s rows: the channel, then every registry behaviour, each { name, value, default, source }.
+export function behaviourValues() {
+  const raw = profileSet(B.CHANNEL_KEY);
+  const { channel } = releaseChannel();
+  return [{ name: B.CHANNEL_KEY, value: channel, default: B.DEFAULT_CHANNEL, source: raw == null ? 'default' : 'machine config' },
+    ...B.BEHAVIOURS.map((r) => behaviourValue(r.name))];
 }
 // The repo's own row, with no machine fallback. Unset is null.
 function repoValueIn(parsed, id, rows = CONFIG_ROWS) {
@@ -1361,6 +1456,19 @@ export function runBin() {
   const here = dirname(fileURLToPath(import.meta.url));
   return releaseDirOf(here) ? here : binDir();
 }
+// The merge-driver.sh a long-lived process (a supervisor tick) starts a new driver from: the installed
+// release's (<DESK_HOME>/current/bin, by its real path), so a tick loaded from an older release starts
+// drivers on the code now installed. A script outside a release folder, or a `current` with no driver,
+// starts the one beside it in `here`.
+const MERGE_DRIVER = 'merge-driver.sh';
+export function installedDriver(here, home = deskHome()) {
+  const own = join(here, MERGE_DRIVER);
+  if (!releaseDirOf(here, home)) return own;
+  try {
+    const script = join(realpathSync(join(home, 'current', 'bin')), MERGE_DRIVER);
+    return existsSync(script) ? script : own;
+  } catch { return own; }
+}
 // The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one.
 export function releaseDirOf(bin, home = deskHome()) {
   let releases;
@@ -1604,6 +1712,9 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 //   work-id   matches one §4 Other work id patterns item      -> text from $DESK_STATE/tickets/<id>.md
 //   issue     `issue-<n>` with §4 Tracker none                 -> GitHub issue n
 //   slug      lower-case kebab with §4 Tracker none           -> text from $DESK_STATE/tickets/<id>.md
+// With a tracker, an `issue-<n>` or a slug that one of this repo's batches holds (live or archived)
+// keeps its kind, and so does an `issue-<n>` whose GitHub issue is open: work started before §4
+// Tracker changed finishes as it started (trackerChangeLines says so when it changes).
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
@@ -1635,6 +1746,91 @@ export function takeBatchArg(argv = process.argv, env = process.env) {
 let batchArg = null;
 try { batchArg = takeBatchArg(); batchName(); } catch (e) { console.error(e.message); process.exit(4); }
 export const fullMatch = (pattern, s) => { try { return new RegExp(`^(?:${pattern})$`).test(s); } catch { return false; } };
+
+// A slug ticket key: lower-case kebab words.
+const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
+// create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
+export function jiraSized(body, size = 'S') {
+  let field = '';
+  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
+}
+// The key `desk-jira create` printed (`created <KEY>`), or null.
+export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
+
+// This repo's batch queue files: an explicit DESK_QUEUE, the standing queue and each named batch's,
+// and with `archived` each queue's archive and the archived batches' (`batches/.done/<name>/`) too.
+export function repoQueueFiles({ archived = true } = {}) {
+  const queues = [process.env.DESK_QUEUE ? expandHome(process.env.DESK_QUEUE) : null];
+  let root = null;
+  try { root = dirname(batchPaths(repoSlug()).queue); } catch { /* outside a repo: only DESK_QUEUE */ }
+  const named = (dir) => { try { return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== '.done').map((d) => join(dir, d.name, 'queue.json')); } catch { return []; } };
+  if (root) queues.push(join(root, 'queue.json'), ...named(join(root, BATCHES_DIR)), ...(archived ? named(join(root, BATCHES_DIR, '.done')) : []));
+  const files = [...new Set(queues.filter(Boolean))];
+  return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
+}
+// The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+function queueTickets(file) {
+  const queueSeen = (queueTickets.seen ??= new Map());
+  let st;
+  try { st = statSync(file); } catch { return {}; }
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  if (queueSeen.get(file)?.stamp !== stamp) {
+    let tickets = {};
+    try { const q = JSON.parse(readFileSync(file, 'utf8')); if (q?.tickets && typeof q.tickets === 'object') tickets = q.tickets; } catch { /* unreadable: holds none */ }
+    queueSeen.set(file, { stamp, tickets });
+  }
+  return queueSeen.get(file).tickets;
+}
+// Whether one of this repo's batches holds `key`, live or archived.
+export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
+// Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+function issueOpen(n) {
+  const issueStates = (issueOpen.states ??= new Map());
+  if (!issueStates.has(n)) {
+    let repo = null;
+    try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
+    const r = repo ? spawnSync('gh', ['issue', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state'], { encoding: 'utf8', timeout: 15_000 }) : null;
+    issueStates.set(n, r?.status === 0 && r.stdout.trim() === 'OPEN');
+  }
+  return issueStates.get(n);
+}
+// The tickets in flight in this repo's live batches (not done, or done with a PR that has not merged),
+// by the shape of their key: {issue: [..], slug: [..], tracker: [..], other: [..]}.
+export function inflightByShape() {
+  const pattern = configValue('ticket-pattern');
+  const out = { issue: [], slug: [], tracker: [], other: [] };
+  const seen = new Set();
+  for (const f of repoQueueFiles({ archived: false })) {
+    for (const [key, t] of Object.entries(queueTickets(f))) {
+      if (seen.has(key) || 'carried_from' in (t ?? {})) continue;
+      if (t?.state === 'done' && (t.result?.pr == null || t.merged_at)) continue;
+      seen.add(key);
+      const shape = ticketIssue(key) != null ? 'issue' : pattern && !isNone(pattern) && fullMatch(pattern, key) ? 'tracker' : SLUG_KEY.test(key) ? 'slug' : 'other';
+      out[shape].push(key);
+    }
+  }
+  return out;
+}
+// What /desk-setup says when §4 Tracker changes from `from` to `to`: the tickets in flight that were
+// admitted under the old row, and whether they keep working. [] when none are.
+export function trackerChangeLines(from, to, inflight = inflightByShape()) {
+  const was = String(from ?? '').trim().toLowerCase(), now = String(to ?? '').trim().toLowerCase();
+  if (!now || was === now) return [];
+  const n = (xs) => `${xs.length} ticket${xs.length === 1 ? '' : 's'}`;
+  const lines = [];
+  const old = [...inflight.issue, ...inflight.slug];
+  if (!/^none\b/.test(now) && old.length) {
+    lines.push(`${n(old)} in flight came in while §4 Tracker was ${was || 'unset'} (${old.join(', ')}): they keep working as they are, an issue ticket's PR still says Closes #<n> and its issue closes on merge. Tickets admitted from now on come from ${now}.`);
+  }
+  if (/^none\b/.test(now) && inflight.tracker.length) {
+    lines.push(`${n(inflight.tracker)} in flight ${inflight.tracker.length === 1 ? 'is a' : 'are'} ${was || 'tracker'} key${inflight.tracker.length === 1 ? '' : 's'} (${inflight.tracker.join(', ')}): they keep working only while §4 Ticket key pattern still matches them, so leave it set until they finish.`);
+  }
+  return lines;
+}
+
 export function ticketKind(key) {
   const k = String(key ?? '');
   if (!SAFE_ID.test(k) || k.includes('..')) return { ok: false, error: `'${k}' is not usable as a ticket id (letters, digits, . _ - only; no ..)` };
@@ -1661,18 +1857,38 @@ export function ticketKind(key) {
     const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
+  const isSlug = SLUG_KEY.test(k);
   if (/^none\b/.test(tracker)) {
     if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
-    if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k)) return { ok: true, kind: 'slug' };
+    if (isSlug) return { ok: true, kind: 'slug' };
+  } else if (tracker && (ticketIssue(k) != null || isSlug)) {
+    // A ticket admitted while §4 Tracker was none keeps its kind once the row changes, so it finishes
+    // where it started; so does an issue still open in this repo.
+    if (inRepoBatch(k)) return { ok: true, kind: ticketIssue(k) != null ? 'issue' : 'slug' };
+    if (ticketIssue(k) != null && issueOpen(ticketIssue(k))) return { ok: true, kind: 'issue' };
   }
   const want = [
     pattern && !isNone(pattern) ? `§4 Ticket key pattern (${pattern})` : null,
     others && !isNone(others) ? `a §4 Other work id patterns item (${others.join(' | ')})` : null,
     /^none\b/.test(tracker) ? 'issue-<n> or a lower-case kebab slug (§4 Tracker none)' : null,
+    tracker && !/^none\b/.test(tracker) ? `issue-<n> or a slug already in one of this repo's batches, or issue-<n> whose GitHub issue is open (from before §4 Tracker was ${tracker})` : null,
   ].filter(Boolean);
   if (!tracker) want.push('(§4 Tracker is unset — run /desk-setup)');
   return { ok: false, error: `'${k}' is not ${want.join(', or ') || 'a ticket id this config accepts'}` };
 }
+
+// A PR taken in by queue.mjs adopt with no ticket of its own: no worker takes it. One adopted with
+// --filed (`adopted_ticket`), or under a tracker key or issue-<n> (a ticket, whether or not it was
+// adopted before adopt recorded --filed), takes fix and review tries on its PR's branch.
+export const ticketedKind = (k) => !!k?.ok && ['tracker', 'issue'].includes(k.kind);
+export function adoptedTicketless(t) {
+  if (!t?.adopted || t.adopted_ticket) return false;
+  return !ticketedKind(ticketKind(t.key));
+}
+
+// A ticket's PR body as desk opens it: an issue ticket's (whatever §4 Tracker says now) ends
+// `Closes #<n>` so GitHub closes its issue at merge; any other ticket's is left as written.
+export const ticketPrBody = (body, key) => (ticketKind(key).kind === 'issue' ? withCloses(body, key) : body);
 
 // ---- branch names ----------------------------------------------------------------------------
 // A ticket's branch is pushed by name, so a convention placeholder left in it (`<slug>`), a space,
@@ -2105,6 +2321,59 @@ export const STALLING_ROWS = Object.freeze({
 // Unprotected, nothing on GitHub stops a red merge, so these stay recommended at `ask` (desk-setup §2).
 const MERGE_ROWS = new Set(['pr-merge-green', 'autopilot-merge']);
 
+// §3 grants that do anything only where a GitHub repository setting is on: the setting's field in
+// GET repos/<owner>/<name>, and its name in GitHub's settings.
+export const GITHUB_GRANTS = Object.freeze({
+  'pr-auto-merge': { field: 'allow_auto_merge', setting: 'auto-merge' },
+});
+// Each GITHUB_GRANTS row at yes or ask while GitHub has its setting off: -> [{ key, value, setting, field, repo }].
+// `read(repo)` returns GET repos/<repo>, or null where it cannot be read (no gh, no access), which
+// reads as unknown, not off. It is called only for a row at yes or ask, and once.
+export function githubGrantDrift(parsed, read) {
+  const s3 = parsed.sections?.['3']?.byKey ?? {};
+  let repo = null;
+  try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
+  if (unset(repo) || isNone(repo)) return [];
+  const out = [];
+  let settings;
+  for (const [key, { field, setting }] of Object.entries(GITHUB_GRANTS)) {
+    const v = s3[norm(key)]?.value;
+    const value = unset(v) ? 'no' : permValue(key, v);
+    if (value !== 'yes' && value !== 'ask') continue;
+    if (settings === undefined) { try { settings = read(repo) ?? null; } catch { settings = null; } }
+    if (settings?.[field] === false) out.push({ key, value, setting, field, repo });
+  }
+  return out;
+}
+// GET repos/<repo> through gh, or null where gh cannot read it.
+export function ghRepoSettings(repo) {
+  try { return JSON.parse(execFileSync('gh', ['api', `repos/${repo}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })); } catch { return null; }
+}
+
+// The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
+// ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
+// writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
+export function askVolume(value, workers) {
+  if (value === 'ask') return `one ask per use${workers ? ', each one stalling a worker until you answer' : ''}`;
+  if (value === 'stop') return 'one stop per use: desk writes it up and waits for you';
+  if (value === 'yes') return 'no asks: done without asking';
+  if (value === 'merged') return 'no asks: done without asking, for merged branches only';
+  return value === 'unset' ? 'no asks: reads as no, so never done' : 'no asks: never done';
+}
+// Each §3 row the config has, in file order, with its expected asks: -> [{ key, value, volume }]. A
+// blank or TODO row is `unset`; a row whose value is not a permission (Worker permission mode) is left out.
+export function askRows(parsed) {
+  const s3 = parsed.sections?.['3']?.byKey ?? {};
+  const workers = /^yes\b/i.test(String(s3['autopilot-workers']?.value ?? '').trim());
+  const out = [];
+  for (const [key, { value: v }] of Object.entries(s3)) {
+    const value = unset(v) ? 'unset' : permMatch(key, v);
+    if (value) out.push({ key, value, volume: askVolume(value, workers) });
+  }
+  return out;
+}
+export const askLines = (rows) => rows.map((r) => `ASKS     §3 ${r.key} ${r.value}: ${r.volume}`);
+
 // -> { missing: [{section, label}], stalls: [{key, reason}], unlisted, invalid, conflicts, noDev, weight, dontAsk: file | null }
 // A row's items for drift's own checks, or null where configValuesIn refuses the row (`none` beside
 // other items): invalidRows names that row INVALID, so drift reports it and goes on to the next repo.
@@ -2422,12 +2691,13 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
+    ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
@@ -2552,8 +2822,8 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
 export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
   .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
 // The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
-// cloud sessions start on it (by its Subscription row or the default; never the fallback, where no
-// cloud session starts). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// cloud sessions start on it (by its Subscription row or the default; not the fallback, where an
+// untrusted checkout only runs the cloud-eligible tickets on this computer, pass.mjs cloudGap). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
 // one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
 // session. `only` keeps one repo.
 //   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
@@ -2588,7 +2858,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // or the lever freeze: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -2698,7 +2968,7 @@ function valueRow(id) {
   const errors = !refused ? checked.errors
     : readsAsList(e) ? checked.errors.map((x) => ({ ...x, error: refused.message }))
       : [{ item: null, error: refused.message, fatal: false }, ...checked.errors];
-  return { ...rowHead(e), set: source !== 'default' && source !== 'unset', source, value, items,
+  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source, value, items,
     parsed: errors.length ? null : checked.value, default: e.default ?? null, errors };
 }
 
@@ -2804,9 +3074,9 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
 
 const isMain = (() => {
@@ -2951,7 +3221,7 @@ if (isMain) {
         try { reads = L.workerReads(); } catch (e) { console.error(`desk-env lines: refused: ${e.message}`); process.exit(1); }
         let creds = reads?.creds ?? null;
         try { creds ??= credsDir(); } catch { /* no repo config: no credentials directory to keep out of */ }
-        const why = L.readRefusal(args[0], { creds, dirs: reads?.dirs ?? null });
+        const why = L.readRefusal(args[0], { creds, dirs: reads?.dirs ?? null, envFiles: reads?.envFiles ?? [] });
         if (why) { console.error(`desk-env lines: refused: ${why}`); process.exit(1); }
         let text;
         try { text = readFileSync(args[0], 'latin1'); }
@@ -2969,6 +3239,11 @@ if (isMain) {
         const r = ticketKind(args[0]);
         if (!r.ok) { console.error(`desk: ${r.error}`); process.exit(2); }
         console.log(r.kind);
+        break;
+      }
+      case 'tracker-change': {
+        if (!args[1]) { console.error('usage: desk-env tracker-change <from> <to>'); process.exit(2); }
+        for (const line of trackerChangeLines(args[0], args[1])) console.log(line);
         break;
       }
       case 'branch-check': {
@@ -3278,8 +3553,10 @@ if (isMain) {
           const root = configRepoRoot(parsed, { cwd: !slug });
           const premerge = driftValues(parsed, 'pre-merge-steps');
           const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-          const lines = driftLines({ ...configDrift({ config, root }), jobKeyed });
+          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
           if (lines[0] !== 'no drift') drift = true;
+          // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
+          if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
           if (slug) console.log(`== ${slug}`);
           for (const l of lines) console.log(slug ? `  ${l}` : l);
         }
@@ -3325,12 +3602,21 @@ if (isMain) {
         console.log(`PROPOSE\t${proposePort(cap, others) ?? 'none'}`);
         break;
       }
+      case 'diff': {
+        if (args.length) { console.error('usage: desk-env.mjs diff'); process.exit(2); }
+        const { channel, bad } = releaseChannel();
+        if (bad) console.error(`warning: ${bad} (desk-env machine set ${B.CHANNEL_KEY}=${B.CHANNELS.join('|')})`);
+        const lines = B.diffLines(behaviourValues());
+        console.log(lines.length ? lines.join('\n') : `every behaviour setting is at its default (${B.CHANNEL_KEY} ${channel})`);
+        break;
+      }
       case 'machine': {
         const [sub, ...rest] = args;
         const [key] = rest;
         const path = machineProfilePath();
         if (sub === 'get' || sub === 'why') {
-          const v = sub === 'get' ? machineValue(String(key ?? '').toLowerCase()) : machineWhy(String(key ?? '').toLowerCase());
+          const k = String(key ?? '').toLowerCase();
+          const v = sub === 'get' ? machineValue(k) : machineWhy(k);
           if (v == null) process.exit(3);
           console.log(v);
           break;
@@ -3352,8 +3638,48 @@ if (isMain) {
           console.log(`AUTO_MEMORY_RECLAIM=${RC.wslconfigReclaim(text) ?? 'unset'}`);
           break;
         }
+        if (sub === 'calibrate') {
+          // Measures person-baseline-gb and person-baseline-cpu on this computer with nobody at it.
+          const P = await import('./person-use.mjs');
+          const opts = { minutes: P.CALIBRATE.minutes, everyS: P.CALIBRATE.everyS, marginPct: P.CALIBRATE.marginPct };
+          const flags = { '--minutes': 'minutes', '--every': 'everyS', '--margin': 'marginPct' };
+          for (let j = 0; j < rest.length; j += 2) {
+            const k = flags[rest[j]];
+            const n = Number(rest[j + 1]);
+            if (!k || !(n > 0) || (k === 'marginPct' && n >= 100)) {
+              console.error('usage: desk-env.mjs machine calibrate [--minutes <n>] [--every <seconds>] [--margin <percent under 100>]');
+              process.exit(2);
+            }
+            opts[k] = n;
+          }
+          const wsl = wslOrNot();
+          const marks = [binDir, runBin, worktreesDir].map((f) => { try { return f(); } catch { return null; } }).filter(Boolean);
+          const held = () => { const procs = P.readProcs(); return procs ? P.othersHold(procs, { marks, self: process.pid }) : null; };
+          const r = await P.sampleBaseline({
+            idle: () => P.readIdle(process.env, { wsl })?.s ?? null, held, say: (l) => console.log(l),
+            sleep: (ms) => new Promise((res) => setTimeout(res, ms)), minutes: opts.minutes, everyS: opts.everyS,
+          });
+          if (!r.ok) { console.error(`nothing written: ${r.why}`); process.exit(3); }
+          const b = P.baselineOf(r.readings, { marginPct: opts.marginPct });
+          const day = M.localDay();
+          const over = `${b.n} readings over ${opts.minutes} min with no input`;
+          const rows = [
+            { key: 'person-baseline-gb', value: String(b.gb), why: `calibrated ${day}: median ${b.medianGb} GB of ${over}, plus ${b.marginGb} GB margin` },
+            { key: 'person-baseline-cpu', value: String(b.cpu), why: `calibrated ${day}: median ${b.medianCpu} cores of ${over}, plus ${b.marginCpu} cores margin` },
+          ];
+          for (const row of rows) {
+            const bad = M.benchSettingError(row.key, row.value);
+            if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
+          }
+          const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
+          console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+          const stored = M.readProfile(path)?.sizing ?? {};
+          for (const row of rows) console.log(`  ${row.key}: ${stored[row.key]?.value} (${stored[row.key]?.why})`);
+          if (!P.personUseRows((k) => machineValue(k)).on) console.log('person-use is off, so nothing reads these rows until it is on: desk-env machine set person-use=on');
+          break;
+        }
         if (!['detect', 'propose', 'write', 'set'].includes(sub)) {
-          console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|get <key>|why <key>|wslconfig [set]');
+          console.error('usage: desk-env.mjs machine detect|propose|write|set <key>=<value>...|calibrate|get <key>|why <key>|wslconfig [set]');
           process.exit(2);
         }
         const profile = machineProfile();
@@ -3369,6 +3695,17 @@ if (isMain) {
             const i = pair.indexOf('=');
             const k = (i > 0 ? pair.slice(0, i) : pair).trim().toLowerCase();
             const v = i > 0 ? pair.slice(i + 1).trim() : '';
+            if (i > 0 && k === B.CHANNEL_KEY) {
+              const bad = B.channelProblem(v);
+              if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
+              rows.push({ key: k, value: v.toLowerCase(), why: 'release channel: early turns on each new behaviour unset where it lives; stable keeps its default (desk-env diff)' });
+              continue;
+            }
+            if (i > 0 && B.behaviourOf(k)?.where === 'repo') {
+              if (!B.ON_OFF.includes(v)) { console.error(`nothing written: \`${k}\` is "${v}": want on or off`); process.exit(1); }
+              rows.push({ key: k, value: v, why: 'this computer\'s value for every repo whose config leaves it unset (desk-env diff)' });
+              continue;
+            }
             if (i > 0 && M.isSizingKey(k)) {
               if (v === '') {
                 if (!M.isOverride(profile?.sizing?.[k])) { console.error(`nothing written: \`${k}\` holds no override to clear`); process.exit(1); }
@@ -3516,7 +3853,10 @@ if (isMain) {
               untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])) }, null, 2));
             break;
           }
-          for (const l of L.checkLines(r, path)) console.log(l);
+          // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
+          let at;
+          try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
+          for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
           if (checkouts.length) {
             console.log('');
             for (const { login, repos: u } of trust) {

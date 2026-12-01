@@ -124,7 +124,7 @@ http.createServer((req, res) => {
     if (req.url.includes('count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":5}'); return; }
     if (JSON.parse(b).stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end('event: message_start\\ndata: {"type":"message_start","message":{"id":"m"}}\\n\\nevent: message_delta\\ndata: {"type":"message_delta","usage":{"output_tokens":3},"opencode":{"allowance":0.2}}\\n\\nevent: message_stop\\ndata: {"type":"message_stop"}\\n\\n');
+      res.end('event: message_start\\ndata: {"type":"message_start","message":{"id":"m"}}\\n\\nevent: message_delta\\ndata: {"type":"message_delta","usage":{"output_tokens":3,"cost":0,"opencode":{"billing_source":"go-plus","list_cost":0.1,"allowance":0.2}}}\\n\\nevent: message_stop\\ndata: {"type":"message_stop"}\\n\\n');
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -285,7 +285,10 @@ t('any other token is not', `${withKey({ authorization: 'Bearer nope' }, 'tok', 
 t('a JSON body\'s allowance', bodyAllowance(JSON.stringify(fx.good), 'application/json'), 0.3);
 t('a JSON body with none', bodyAllowance(JSON.stringify(fx.missing), 'application/json'), undefined);
 t('an unknown shape is passed on for the guard to refuse', JSON.stringify(bodyAllowance(JSON.stringify(fx.unknownShape), 'application/json')), '{"usd":0.3}');
-t('a stream\'s last allowance', bodyAllowance('data: {"type":"message_start","message":{"opencode":{"allowance":0.1}}}\n\ndata: {"type":"message_delta","opencode":{"allowance":0.4}}\n', 'text/event-stream'), 0.4);
+t('the recorded Go stream: the allowance on message_delta\'s usage', bodyAllowance(`event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}\n\nevent: message_delta\ndata: ${JSON.stringify(fx.streamDelta)}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n`, 'text/event-stream'), 0.000684);
+t('a stream\'s last allowance', bodyAllowance('data: {"type":"message_start","message":{"usage":{"opencode":{"allowance":0.1}}}}\n\ndata: {"type":"message_delta","usage":{"opencode":{"allowance":0.4}}}\n', 'text/event-stream'), 0.4);
+t('the old place, opencode beside usage, is still read', `${bodyAllowance(JSON.stringify(fx.legacy), 'application/json')} ${bodyAllowance('data: {"type":"message_delta","opencode":{"allowance":0.4}}\n', 'text/event-stream')}`, '0.3 0.4');
+t('usage with no opencode carries none', bodyAllowance('data: {"type":"message_delta","usage":{"output_tokens":3}}\n', 'text/event-stream'), undefined);
 t('a stream with none', bodyAllowance('data: {"type":"message_stop"}\n', 'text/event-stream; charset=utf-8'), undefined);
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

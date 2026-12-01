@@ -37,12 +37,14 @@
 //                          and the park is the person's (commitOnBranch)
 //   gh pr view <n> [--repo <owner/name>] … reports MERGED
 //                          the command a worker would run, read as pr <n> merged (in that repo)
+//   after <ISO time>       that time has passed: a timer, for a usage reset. The time names its zone
+//                          (`Z` or an offset); one harvest records is at most AFTER_CAP_MS away (capAfter)
 //   none                   nothing a script can read; the park waits for a person
-// Stored on the park as {kind, pr | ticket | name | run | branch | login | path | repo}: kind is
+// Stored on the park as {kind, pr | ticket | name | run | branch | login | path | repo | at}: kind is
 // pr-merged (with repo: <owner/name> for another repo's PR), pr-ready, ticket-done, variable-set,
 // run-completed, push-ok (with lease: <sha> for a lease push), base-contains, pr-reviewed {pr, login},
 // file-exists {path, root: abs | worktree | state, person?}, ticket-queued {ticket, repo}, checks-pass
-// {pr, checks}, commit-on {sha, branch} or none. A file-exists is read against its park's question as it
+// {pr, checks}, commit-on {sha, branch}, after {at: an ISO time in UTC} or none. A file-exists is read against its park's question as it
 // is recorded (withQuestion): it looks where the question says, and is person where the question asks
 // the person to make the file, so that park is still put to them (personClears) while a pass checks it.
 // A worker's line that reads as none of them is stored as unreadable {text, why, at}: the decider
@@ -58,9 +60,18 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isRealDay } from './machine.mjs';
 
 // A check's name, quoted: names hold spaces.
 const QUOTED = '(?:"[^"]+"|\'[^\']+\'|`[^`]+`)';
+// A time with its zone, so every pass reads the same instant.
+const ISO_TIME = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:\\d\\d)';
+// ms, or NaN for a date no calendar has: Date.parse rolls 2026-02-30 over into March.
+const realTime = (iso) => (isRealDay(iso.slice(0, 10)) ? Date.parse(iso.toUpperCase()) : NaN);
+function afterCond(raw) {
+  const ms = realTime(raw);
+  return Number.isNaN(ms) ? { why: `"${raw}" is not a real time` } : { kind: 'after', at: new Date(ms).toISOString() };
+}
 const FORMS = [
   [/^pr\s+#?(\d+)\s+merged$/i, (m) => ({ kind: 'pr-merged', pr: Number(m[1]) })],
   [/^pr\s+#?(\d+)\s+(?:ready|out of draft)$/i, (m) => ({ kind: 'pr-ready', pr: Number(m[1]) })],
@@ -85,6 +96,7 @@ const FORMS = [
     const repo = /(?:^|\s)(?:--repo|-R)[=\s]+["']?(?:[\w.-]+\/)?([\w.-]+\/[\w.-]+)(?=["']?(?:\s|$))/.exec(m[2])?.[1];
     return { kind: 'pr-merged', pr: Number(m[1]), ...(repo && repo.toLowerCase() !== String(here ?? '').toLowerCase() ? { repo } : {}) };
   }],
+  [new RegExp(`^after\\s+(${ISO_TIME})$`, 'i'), (m) => afterCond(m[1])],
   [/^none$/i, () => ({ kind: 'none' })],
 ];
 // Each form a pass reads, beside a line written in it: the one list of them. The table of forms in
@@ -96,7 +108,7 @@ export const CLEARS_WHEN_EXAMPLES = [
   ['pr <n> reviewed by <login> at head', 'pr 812 reviewed by octocat at head'], ['file <path> exists', 'file docs/exports/ABC-42.csv exists'],
   ['ticket <KEY> in <repo> batch', 'ticket ABC-43 in acme/web batch'], ['check "<name>" on pr <n> passes', 'check "e2e" on pr 812 passes'],
   ['commit <sha> on <branch>', 'commit 4f2a9c1 on main'], ['gh pr view <n> [--repo <owner/name>] reports MERGED', 'gh pr view 812 --repo acme/web reports MERGED'],
-  ['none', 'none'],
+  ['after <ISO time>', 'after 2026-12-01T10:00:00Z'], ['none', 'none'],
 ];
 const FORM_LIST = CLEARS_WHEN_EXAMPLES.map(([f]) => f).filter((f) => f !== 'none');
 export const CLEARS_WHEN_FORMS = `${FORM_LIST.join(', ')}, or none`;
@@ -113,6 +125,90 @@ export const RESTATE_MS = 60 * 60 * 1000;
 export const restateLapsed = (c, now = Date.now()) => restating(c) && !(Date.parse(c.at ?? '') > now - RESTATE_MS);
 // Whether `c` is a condition a pass checks: neither none nor one still to be restated.
 export const recorded = (c) => !!c?.kind && c.kind !== 'none' && c.kind !== UNREADABLE;
+
+// The furthest off an after condition harvest records: a later time is recorded this far from `now`
+// (ms), so a reset misread as days away is tried again within a day rather than left unseen.
+const AFTER_CAP_MS = 24 * 60 * 60 * 1000;
+export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - now > AFTER_CAP_MS
+  ? { ...c, at: new Date(now + AFTER_CAP_MS).toISOString() } : c);
+
+// A park that only waits out something that finishes by itself, read from its question when the worker
+// recorded no condition: a usage or rate limit's reset time, still ahead, is after that time, and a CI
+// run waited on is that run completed. A reset reads as ISO with its zone, or as usage-limit.mjs
+// resetText prints it ("2026-12-01 10:00 UTC"). null for any other park, or one that asks the person
+// for a step or a choice: asksStep, ASKS_CHOICE, a later step named for someone (then Ben needs to run …, then run …), or an
+// approval (the person's to give, whatever finishes first). A GitHub rate limit a gh command hit, with
+// no reset named, takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO
+// time or null). Only a limit hit: a question that merely names GitHub's rate limit is the person's.
+const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
+const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
+const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
+const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
+// A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
+// sign-off", "awaiting approval", "waiting on Ben approving it", "until it is approved"), not one that only mentions it ("PR #9 is
+// approved", "waiting on PR #9, which is approved", "waiting on the approved PR to merge", "no approval
+// needed"): the words between stop at a comma, and approved or signed off counts only as what is waited
+// for ("until it is approved", "until Ben has signed off", "once signed off", "waiting for PR #9 to be
+// approved", "needs to be approved", "until it's approved", "until Ben signs it off"), never as an adjective.
+const WORDS_TO = String.raw`(?:(?!(?:no|not|without)\b)[^\s.,;:!?]+\s+){0,4}?`;
+// Between sign and off: a hyphen, a space, or a short object ("sign it off", "signed the script off"),
+// never another phrase ("sign up and kick off").
+const SEP = String.raw`(?:[- ]|\s+(?:(?!(?:up|in|out|and|or|then|to)\b)[^\s.,;:!?]+\s+){1,4}?)`;
+const SIGN_OFF = String.raw`(?:approv(?:al|e|es|ing)|sign(?:s|ing)?${SEP}?off|sign-?off)\b`;
+// The participle, after another it is joined to ("reviewed and approved").
+const SIGNED_OFF = String.raw`(?:[^\s.,;:!?]+\s+(?:and|&)\s+)?(?:approved|signed${SEP}?off)\b`;
+// A be or have: its own word, or contracted onto a pronoun ("it's", "they've"), never onto a noun,
+// where 's is as often a possessive ("until Ben's approved PR merges").
+const BE = String.raw`(?:(?:is|are|was|were|be|been|gets?|got)\s+|(?:has|have|had)\s+(?:been\s+)?|(?:it|he|she|they|we|you|i)['’](?:s|re|ve|d)\s+(?:been\s+)?)`;
+const TO_BE = String.raw`(?:to\s+(?:be|get)\s+|being\s+)`;
+// The subject before that be: no relative clause ("until the PR that was approved merges").
+const SUBJECT = String.raw`(?:(?!(?:no|not|without|that|which|who)\b)[^\s.,;:!?]+\s+){0,4}?`;
+// Straight after until or once, the subject may be that or this ("until that's approved"), and a bare
+// participle must end its clause ("once approved, it merges", "until approved by Ben"), or it is an
+// adjective ("until approved PR #9 merges").
+const THAT_BE = String.raw`(?:that|this)(?:['’]s|\s+(?:is|was|has))\s+(?:been\s+)?`;
+// Another participle joined after it is part of the clause ("once approved and merged, it ships"), and
+// the clause must end after it ("once approved and tested builds ship" describes the builds).
+const CLAUSE_END = String.raw`(?:\s+(?:and|or)\s+[^\s.,;:!?]+)?(?=\s*(?:$|[.,;:!?)]|(?:by|then|before|so|it|they)\b))`;
+// Pending and blocked on wait too ("pending the owner's sign-off", as desk-config's product-calls row
+// words it, "blocked on Ben's approval"), and so does a sign-off said to be pending after it ("Ben's
+// sign-off is still pending"), unless no, not or without comes shortly before ("no approval pending").
+const WAITS_ON = String.raw`(?:wait(?:s|ing)?\s+(?:on|for)|awaiting|needs?|requires?|(?:blocked\s+)?pending|blocked\s+(?:on|by))\s+`;
+const PENDING = String.raw`(?<!\b(?:no|not|without)\s+(?:[^\s.,;:!?]+\s+){0,2})${SIGN_OFF}\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|outstanding)\b`;
+const WAITS_ON_SIGN_OFF = new RegExp(String.raw`\b(?:(?:until|till|once)\s+(?:${WORDS_TO}(?:gives?\s+${WORDS_TO})?${SIGN_OFF}|(?:${SUBJECT}${BE}|${THAT_BE})${SIGNED_OFF}|${SIGNED_OFF}${CLAUSE_END})|${WAITS_ON}${WORDS_TO}${SIGN_OFF}|(?:${WAITS_ON}${SUBJECT}|wait(?:s|ing)?\s+)${TO_BE}${SIGNED_OFF}|${PENDING})`, 'i');
+const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
+// A question that asks the person to choose (a sentence ending "?", should we, do you want, please
+// advise whether): theirs, whatever limit or run it also names, so it reaches needs-you rather than
+// waiting out a reset. "tell me whether" asks unless a run is its subject ("run 991 to tell me
+// whether", "its results will automatically tell me which"); any other subject (you, Ben, the repo
+// owner, the owner of the run, the maintainer of the nightly build, a job named in quotes, someone
+// asked to run `a command` to tell me) asks, since a misread here should fall to the person: a run-like
+// word with an "of" anywhere before it in its clause is not the subject, so "the owner of the release
+// workflow to tell me" asks. A full stop does not end that clause, since an abbreviation ("the owner of
+// the U.S. release workflow") carries one; only ; ! ? or a line break does. The same clause bounds
+// "let me know" and its whether, which or if, at any distance and across full stops (Dr. Smith),
+// so no name or aside between them hides the ask. GitHub or Actions is a run's subject only opening
+// its sentence before a finite modal (will, can, …, never to), so "GitHub will let me know when it
+// finishes. If all checks pass" is still a run wait, while "Reply on GitHub to let me know whether" and
+// "someone from GitHub to tell me whether" ask. Read twice, with code
+// spans and quoted names (a test, check or job named in double or single quotes, straight or curly)
+// once blanked and once with only their "?" taken out; either reading asking makes it the person's.
+// So a "?" in a test's name is not one, a long name between "let me know" and "whether" does not hide
+// the ask, and the name's words still count: a quoted "Should we rerun?" after "step" asks, and a
+// quoted question anywhere else keeps its "?". An apostrophe inside a single-quoted name ('Doesn't
+// load?') stays in it.
+const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
+const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
+export function transientClear(question, now, { ghReset } = {}) {
+  const q = String(question ?? '');
+  if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
+  let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
+  if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
+  if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
+  const run = CI_RUN.exec(q);
+  return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
+}
 
 const STATE_PREFIX = /^\$(?:DESK_STATE|\{DESK_STATE\})(?:\/|$)/;
 // A relative path that climbs out of where it is read from (`..`) names somewhere else.
@@ -145,10 +241,13 @@ export function parseClearsWhen(raw, { here = null } = {}) {
 }
 
 // The check a worker runs on its line before it ends: {ok, text}, the text naming what it reads as, or
-// that it reads as no form, one form a line. `node clears-when.mjs --check "<condition>"` (a worker's,
-// below) and `queue.mjs clears-when --check` print it, exiting 0 or 1.
-export function checkLine(raw, { here = null } = {}) {
+// that it reads as no form, one form a line, or that it names a check no pass can see pass (checksWhy,
+// given the PR's `checks` and §4 Pre-merge steps as `preMerge`). `node clears-when.mjs --check
+// "<condition>"` (a worker's, below) and `queue.mjs clears-when --check` print it, exiting 0 or 1.
+export function checkLine(raw, { here = null, checks = null, preMerge = [] } = {}) {
   const p = parseClearsWhen(raw, { here });
+  const bad = p.ok ? checksWhy(p.cond, { checks, preMerge }) : null;
+  if (bad) return { ok: false, text: bad.why };
   if (p.ok) return { ok: true, text: `reads as: ${describeCond(p.cond)}` };
   const hint = / \(for a file, write "[^"]*"\)$/.exec(p.why)?.[0] ?? '';
   return { ok: false, text: `${p.why.replace(/ is not one of: [\s\S]*$/, ' is not a form a pass reads')}${hint}. The forms:\n${CLEARS_WHEN_FORM_LINES.map((f) => `  ${f}`).join('\n')}` };
@@ -205,10 +304,16 @@ export function queuedIn(ticket, repo, queues, live) {
 // issue links, or a file its park's question asks them to make (withQuestion marks it person). A file is
 // also the person's where `question`, the park's, asks them for a step in any sentence (asksStep): no pass
 // or worker makes a file for a parked ticket, so a host-side step the person is asked for (`npm install`
-// writing a lockfile) is what makes it. Read here rather than only as recorded, so a park stored before
-// the question was read this way is put to the person too.
+// writing a lockfile) is what makes it. And a file under the state directory's answers/, whatever the
+// question says: only an answer (answer.mjs) writes there. Read here rather than only as recorded, so a
+// park stored before the question was read this way is put to the person too. Any condition a pass checks
+// is the person's where the question waits on an approval or sign-off (waitsOnSignOff): a check that
+// passes only once they sign off, or a PR that merges only then, waits on them, though a pass still reads it.
 export const personClears = (c, question) => c?.kind === 'links-made'
-  || (c?.kind === 'file-exists' && (c.person === true || asksStep(question)));
+  || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)))
+  || (recorded(c) && waitsOnSignOff(question));
+// Whether a file-exists condition names a file under $DESK_STATE/answers/.
+const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
 // The words of a park's question: one in quotes or backticks runs to the closing one, spaces and all;
 // any other runs to the first unescaped space (`Screen\ Recording.mov`, as a dragged-in path is written).
@@ -283,14 +388,15 @@ export function asksStep(q) {
 // {ok: false, why}. The question names the file by its name. Where a relative condition names it
 // somewhere the question does not, it looks where the question says when that is one absolute or
 // $DESK_STATE path ($DESK_STATE first, and never one a copy reads from), and is refused when it is not. An absolute or $DESK_STATE condition is kept. Where the question asks the person to
-// make it, the condition is marked person (personClears). Any other condition, or a question naming no
-// such file, is kept as given.
+// make it, or it is under the state directory's answers/ (an absolute path there too), the condition is
+// marked person (personClears). Any other condition, or a question naming no such file, is kept as given.
 export function withQuestion(cond, question, { state = null, home = homedir() } = {}) {
   if (cond?.kind !== 'file-exists') return { ok: true, cond };
+  const answered = (c) => (answerFile(inState(c, state)) ? { ...c, person: true } : c);
   const q = String(question ?? '');
   const name = posix.basename(cond.path);
   const named = questionFiles(q, home).map((f) => ({ ...f, cond: inState(f.cond, state) })).filter((f) => posix.basename(f.cond.path) === name);
-  if (!named.length) return { ok: true, cond };
+  if (!named.length) return { ok: true, cond: answered(cond) };
   const own = inState(cond, state);
   let at = cond;
   if (own.root === 'worktree' && !named.some((f) => sameFile(f.cond, own))) {
@@ -305,17 +411,66 @@ export function withQuestion(cond, question, { state = null, home = homedir() } 
     [at] = pick;
   }
   const { person, ...file } = at;
-  return { ok: true, cond: named.some((f) => askedAt(q, f.at)) ? { ...file, person: true } : file };
+  return { ok: true, cond: named.some((f) => askedAt(q, f.at)) ? { ...file, person: true } : answered(file) };
 }
 
 // Why condition `c` can never hold while parked ticket `t` stays parked, or null. That is the ticket's
 // own PR leaving draft or merging while the last recorded pr_status says it is a draft: no pass undrafts
 // a parked ticket's PR, so the condition waits on the person the park would no longer ask.
-export function ownDraftWhy(c, t) {
+// A commit-on naming the ticket's own branch, or a checks-pass on its own PR, is one too while the commit
+// it waits for is not on origin yet (ownCommitWhy): no pass pushes a parked ticket's branch. `read` gives
+// the facts for those two, each throwing when it cannot tell, which leaves the condition as written:
+//   commitOn(sha, branch) → {holds}, origin's branch as fetched now (commitOnBranch)
+//   unpushed(pr) → the number of commits the ticket's worktree holds past the PR's head
+export function ownDraftWhy(c, t, read = {}) {
+  if (c?.kind === 'commit-on' || c?.kind === 'checks-pass') return ownCommitWhy(c, t, read);
   if ((c?.kind !== 'pr-ready' && c?.kind !== 'pr-merged') || c.repo) return null;
   const s = t?.pr_status;
   if (s?.pr == null || Number(s.pr) !== Number(c.pr) || s.isDraft !== true || s.state !== 'OPEN') return null;
   return `PR #${c.pr} is ${t.key ?? 'this ticket'}'s own draft, and the park itself keeps it in draft: no pass undrafts a parked ticket's PR, so "${describeCond(c)}" holds only once a person acts, and the park waiting on it would ask nobody`;
+}
+
+// The PRs that are ticket `t`'s own.
+const ownPrs = (t) => [t?.result?.pr, t?.draft_pr, t?.pr_status?.pr].filter((n) => n != null).map(Number);
+function ownCommitWhy(c, t, read) {
+  const who = t?.key ?? 'this ticket';
+  const tail = `no pass pushes a parked ticket's branch, so "${describeCond(c)}" holds only once a person acts, and the park waiting on it would ask nobody`;
+  try {
+    if (c.kind === 'commit-on') {
+      if (!t?.branch || c.branch !== t.branch || !read.commitOn) return null;
+      if (read.commitOn(c.sha, c.branch)?.holds) return null;
+      return `it waits on ${who}'s own future commit (an own-draft wait): ${c.sha} is not on origin/${c.branch}, ${who}'s own branch, and only ${who}'s own push puts it there: ${tail}`;
+    }
+    if (!ownPrs(t).includes(Number(c.pr)) || !read.unpushed) return null;
+    const n = Number(read.unpushed(c.pr));
+    if (!(n > 0)) return null;
+    return `it waits on ${who}'s own future commit (an own-draft wait): PR #${c.pr} is ${who}'s own, and its worktree holds ${n} commit(s) not pushed to the PR's head, so the checks waited on are of a commit not on origin yet: ${tail}`;
+  } catch { return null; }
+}
+
+// Why a checks-pass condition names a check no pass can see pass, or null: {why, person}. A check a §4
+// Pre-merge step names (`preMerge`, [{name, command}]) goes green only once a person does that host
+// action, so the park is theirs (person). Any other name must be one of the PR's checks (`checks`, as
+// checkCond's reader gives them: [{name, workflow}]), by its name or "<workflow> / <name>"; with no
+// checks read, or none on the PR yet, nothing is refused.
+export function checksWhy(c, { checks = null, preMerge = [] } = {}) {
+  if (c?.kind !== 'checks-pass') return null;
+  const names = c.checks ?? [];
+  const lc = (s) => String(s).toLowerCase();
+  // A name the PR's checks resolve is judged by those checks; only one they do not is read by its suffix.
+  const isStep = (n, step) => {
+    const hits = (checks ?? []).filter((r) => sameCheck(r, n));
+    return lc(n) === lc(step) || (hits.length ? hits.some((r) => sameCheck(r, step)) : lc(n).endsWith(` / ${lc(step)}`));
+  };
+  const steps = (preMerge ?? []).filter((s) => names.some((n) => isStep(n, s?.name)));
+  if (steps.length) {
+    return { person: true, why: `${steps.map((s) => `"${s.name}" is a §4 Pre-merge step: it goes green only once a person does its host action, ${s.command}`).join('; ')}. So "${describeCond(c)}" waits on that step, and the park waiting on the check would ask nobody: park naming the host action, with clears-when none` };
+  }
+  if (!checks?.length) return null;
+  const missing = names.filter((n) => !checks.some((r) => sameCheck(r, n)));
+  if (!missing.length) return null;
+  const real = [...new Set(checks.map((r) => r?.name).filter(Boolean))].map((n) => `"${n}"`).join(', ');
+  return { person: false, why: `${missing.map((n) => `"${n}"`).join(', ')} ${missing.length === 1 ? 'is not a check' : 'are not checks'} on PR #${c.pr}: its checks are ${real}. Name one of those` };
 }
 
 // The condition as it is written, for the report.
@@ -333,6 +488,7 @@ export function describeCond(c) {
     case 'ticket-queued': return `${c.ticket} in a running ${c.repo} batch`;
     case 'checks-pass': return `${(c.checks ?? []).map((n) => `"${n}"`).join(' and ')} passing on PR #${c.pr}'s head`;
     case 'commit-on': return `commit ${c.sha} on origin/${c.branch}`;
+    case 'after': return `${c.at} passed`;
     case UNREADABLE: return `"${c.text}", for the decider to restate as a form a pass reads`;
     case 'live-read': return `live read ${(c.reads ?? []).join(', ')} finished`;
     case 'links-made': return `issue links ${(c.links ?? []).map((l) => `${l.key} ${l.type} ${l.other}`).join(', ')} made`;
@@ -377,6 +533,7 @@ export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
 //   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion}]}, the latest run of each
 //              check on the head (gate.mjs latestPerCheck over normaliseRollup)
 //   commitOn(sha, branch) → {holds, note?, never?}, having fetched origin's branch (commitOnBranch)
+//   now?() → ms, the clock an after condition reads (Date.now where none is given)
 // A result with `never` can never hold: the pass gives the park to the person, saying why.
 export function checkCond(c, read) {
   try {
@@ -416,6 +573,11 @@ export function checkCond(c, read) {
         return behind.length ? { holds: false, note: `${behind.join(', ')} at ${head}` } : { holds: true, note: `at ${head}` };
       }
       case 'commit-on': return read.commitOn(c.sha, c.branch);
+      case 'after': {
+        const at = Date.parse(c.at ?? '');
+        if (Number.isNaN(at)) throw new Error(`"${c.at}" is not a time`);
+        return { holds: (read.now?.() ?? Date.now()) >= at };
+      }
       case 'links-made': return { holds: (c.links ?? []).length > 0 && c.links.every((l) => read.link(l) === true) };
       default: return { holds: false };
     }
@@ -428,11 +590,26 @@ const isMain = (() => {
 })();
 
 // The --check command, for this file and queue.mjs clears-when --check: checkLine on `args` against
-// this repo, printed, exiting 0 or 1.
+// this repo, printed, exiting 0 or 1. A checks-pass line is checked against the PR's checks as gh reads
+// them and §4 Pre-merge steps; either that cannot be read is left out, so it refuses nothing.
 export async function runCheck(args) {
   let here = null;
-  try { here = (await import('./desk-env.mjs')).ghRepo(); } catch { /* outside a desk repo: no repo is this one */ }
-  const r = checkLine(args.join(' '), { here });
+  let env = null;
+  try { env = await import('./desk-env.mjs'); here = env.ghRepo(); } catch { /* outside a desk repo: no repo is this one */ }
+  const line = args.join(' ');
+  const p = parseClearsWhen(line, { here });
+  let checks = null;
+  let preMerge = [];
+  if (p.ok && p.cond.kind === 'checks-pass') {
+    try { preMerge = (await import('./config-schema.mjs')).parseOperatorChecks(env?.configValues('pre-merge-steps') ?? []).checks; } catch { /* no row read */ }
+    try {
+      const { execFileSync } = await import('node:child_process');
+      const { normaliseRollup } = await import('./gate.mjs');
+      const out = execFileSync('gh', ['pr', 'view', String(p.cond.pr), ...(here ? ['--repo', here] : []), '--json', 'headRefOid,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 });
+      checks = normaliseRollup(JSON.parse(out)?.statusCheckRollup);
+    } catch { /* the PR's checks could not be read */ }
+  }
+  const r = checkLine(line, { here, checks, preMerge });
   (r.ok ? console.log : console.error)(r.text);
   process.exit(r.ok ? 0 : 1);
 }

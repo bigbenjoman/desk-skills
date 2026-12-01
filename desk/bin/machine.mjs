@@ -110,7 +110,7 @@ export const SIZING_KEYS = Object.freeze(Object.keys(SIZING_RULES));
 const EXPRESS_LANE_KEY = 'light-express-lane';
 // A Sizing row that is a lever, on or off, checked as text.
 const ON_OFF = Object.freeze(['on', 'off']);
-const onOffRule = (key, why) => ({ text: true, problem: (v) => (ON_OFF.includes(v) ? null : `\`${key}\` is "${v}": want on or off`), why });
+const onOffRule = (key, why) => ({ text: true, onOff: true, problem: (v) => (ON_OFF.includes(v) ? null : `\`${key}\` is "${v}": want on or off`), why });
 // The job-token lever: with it on, each suite tests/run.sh starts holds one token from a machine-wide
 // budget of test-lock-slots x test-cap (leases.mjs's job pool). Off unless the row is exactly `on`.
 export const JOB_TOKENS_KEY = 'job-tokens';
@@ -149,6 +149,9 @@ const BENCH_RULES = Object.freeze({
   // (leases.mjs) reads, 1 when unset.
   'preview-build-slots': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of preview builds at once per Vercel team, 1 or more',
     why: 'preview builds one Vercel team may run at once, read by desk-env lease; set by its user' },
+  // Config §3b "Switch to the fallback login at %"'s machine-wide figure, for a repo whose row is unset.
+  'fallback-login-pct': { ok: (n) => Number.isInteger(n) && n >= 1 && n <= 100, want: 'a whole percentage from 1 to 100',
+    why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is shadow' },
@@ -175,6 +178,7 @@ const BENCH_RULES = Object.freeze({
   'person-use-cpu': { ok: (n) => n > 0, want: 'a number of CPU cores over 0', why: 'CPU cores over person-baseline-cpu that read as the person using this computer' },
   'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the local cap while the person uses this computer, for local-only tickets' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
+  'person-use-max-h': { ok: (n) => n > 0, want: 'a number of hours over 0', why: 'hours the mode may hold the local cap at the floor before the cap comes back anyway and /desk-needs-you names the hold; 2 when unset' },
   // The worker-cap rows (worker-cap.mjs): each unset reads as its default, worked out from the profile.
   'worker-cap-adjust': onOffRule('worker-cap-adjust',
     'on raises or lowers the cap in autopilot-concurrency by one from measured memory, swap, lock waits, usage and open PRs, between worker-cap-floor and worker-cap-ceiling; off when unset'),
@@ -193,6 +197,9 @@ const BENCH_RULES = Object.freeze({
   [CLOUD_WINDOW_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
     why: 'minutes every cloud signal must stay good before the cloud cap rises, and between changes; 60 when unset' },
 });
+// The on/off lever rows, each a machine row of the behaviour registry (behaviours.mjs; test_behaviours
+// fails on one that is not).
+export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
 const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off']]);
 

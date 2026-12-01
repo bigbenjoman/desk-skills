@@ -50,6 +50,10 @@ EOF_C
   log "merge driver exited $rc"
 }
 trap r_exit EXIT
+# While this driver waits with nothing to merge, <lock>/idle holds its pid, so the supervisor's keep-awake
+# does not count it as work. Not while a batch's own merge driver runs that batch, which may be merging.
+# The mark goes with the lock, or as soon as a sweep begins.
+mark_idle(){ if [ -z "$OTHERS" ]; then echo "$$" > "$R_LOCK/idle" 2>/dev/null; else rm -f "$R_LOCK/idle"; fi; }
 command -v jq >/dev/null 2>&1 || { echo "FAIL: jq is required" >&2; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "FAIL: gh is required" >&2; exit 1; }
 idle_settings
@@ -106,17 +110,17 @@ DUE="$R_STATE/merge-driver/confirm-due"
 SWEEP=0
 while true; do
   stop_if_asked
-  SWEEP=$((SWEEP + 1)); touch "$R_MARK"
+  SWEEP=$((SWEEP + 1)); touch "$R_MARK"; rm -f "$R_LOCK/idle"
   SAID_LAST="$SAID_NOW"; SAID_NOW=""
   if [ -n "$LOG" ] && ! [ /dev/fd/1 -ef "$R_STATE/merge-driver.log" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
   list=$(batches </dev/null) || { say "could not list the repo's batches"; list=""; }
-  COVER=""; kept=""; wakes=("${R_EXITS:-$R_STATE/no-exits}")
+  COVER=""; kept=""; OTHERS=""; wakes=("${R_EXITS:-$R_STATE/no-exits}")
   while IFS="$TAB" read -r name state keys; do
     [ -n "$state" ] || continue
     if ! point "$state"; then
       if [ -n "$LOCK_HOLDER" ]; then say "batch ${name/#:/standing}: its own merge driver (pid $LOCK_HOLDER) runs it, so this one leaves it"
       else say "batch ${name/#:/standing}: a merge driver of its own is starting, so this one leaves it"; fi
-      continue
+      OTHERS=1; continue
     fi
     kept="$kept$state$NL"
     COVER="$COVER$name$TAB$state$TAB$keys$NL"; wakes+=("$state/merge-driver/wake")
@@ -131,7 +135,7 @@ EOF_L
 $POINTED
 EOF_P
   POINTED="$kept"
-  if [ -z "$COVER" ]; then say "no batch has tickets to merge"; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  if [ -z "$COVER" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
   say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
   raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \
@@ -173,5 +177,5 @@ EOF_C
   elif [ -n "$busy" ]; then
     IDLE_RUN=0; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
     if [ -n "$due" ]; then pause "$(hold_left "$due")"; else pause 120; fi
-  else idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
+  else mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
 done

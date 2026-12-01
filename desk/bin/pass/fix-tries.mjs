@@ -36,7 +36,9 @@
 //   human-seen {key, pr}                -> whether anyone but the user's handle, and not a bot, reviewed or commented on it
 //   reads {key, dirty, dirtyFiles}      -> the reads fix-tries.mjs's calls make, each run only when called: fixCall's
 //                                          ctx, with baseMerge, moves() (the head against the base, read afresh),
-//                                          comments(id) (a review's inline comments) and atHead(payload, carry, scope)
+//                                          comments(id) (a review's inline comments), atHead(payload, carry, scope)
+//                                          and verdict(payload, carry, scope) (the verdict at the head, read
+//                                          whether or not anything waits on it: mergeOnlyOf)
 //   feedback {key, pr}                  -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null
 //   settle-worked {key, pr, head, worked}   -> the ids of the threads a finished feedback try worked, replied on and resolved
 //   check-build {key, pr, head, call}   -> the build's record: `call` 'person' where it could not start or re-run
@@ -44,7 +46,7 @@
 //   external-seen {key, pr, head, login, reviewedAtHead, last}   an outside reviewer's review read on a ready PR
 //   external-wait {key, pr, head, login, line}   the PR waits on that reviewer: `line` is its report line, which
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
-import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX } from '../fix-tries.mjs';
 import { reviewerGated, set, say } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
@@ -71,6 +73,27 @@ export function* decideFixTries(s) {
   }
 }
 
+// ---- base red holds released ---------------------------------------------------
+// A PR held on a base red check is read against the base again every pass, at the head its hold read,
+// whatever route the PR goes after: each held check that has passed there is released
+// (failure-class.mjs releasedHold), so it is the PR's own to the outage, undraft and fix tries steps,
+// which run after this one, and needs-you stops listing it.
+//
+// The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), dry }.
+// Actions: base-release {key, head} -> the released record, or null where nothing has passed; then `out`,
+// and base-red {key, record}: write the ticket's base_red so, and let the steps after this one read it
+// (none on a dry run).
+export function* decideBaseRelease(s) {
+  for (const { t, s: p } of s.prs ?? []) {
+    if (!p.head || t.base_red?.head !== p.head || !t.base_red.checks?.length) continue;
+    const record = yield { type: 'base-release', key: t.key, head: p.head };
+    if (!record) continue;
+    const passed = record.cleared.filter((n) => t.base_red.checks.includes(n));
+    yield out(`base red: ${s.dry ? '(dry run) would release' : 'released'} PR #${p.pr} (${t.key}) from its hold on ${passed.map((n) => `"${n}"`).join(', ')}, which ${passed.length === 1 ? 'has' : 'have'} passed on its base since, so ${passed.length === 1 ? 'it is' : 'they are'} the PR's own to fix`);
+    if (!s.dry) yield { type: 'base-red', key: t.key, record };
+  }
+}
+
 // ---- the outage hold ---------------------------------------------------------
 // A check red with the same platform line on several open PRs at once is one outage for the batch
 // (fix-tries.mjs outagePlan): said once as waiting, every PR red with it held from fix tries (fixCall,
@@ -80,7 +103,10 @@ export function* decideFixTries(s) {
 // The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), gate, was (the hold kept from the
 // last pass, or {}), now (ms), unread (a Set of the PRs whose read failed this pass: what the hold
 // keeps of one stays; a PR it holds that the pass neither read nor tried to is gone), dry, rowErrors,
-// recorded (the queue's `platform_outage`, or null), base (the default branch), staleOf (t, s, names)
+// recorded (the queue's `platform_outage`, or null), base (the default branch, a named batch's base),
+// repoDefault (§0 Default branch; unset, base), baseRed (that base is red: the queue's `base_red` for it
+// or base-red.mjs liveBaseRed), rerunsMax (config §3b
+// "Outage re-runs per run", outageRerunsMax), staleOf (t, s, names)
 // -> the names red only as its base was, green on the base since (fix-tries.mjs staleChecks), or absent }.
 // Actions, beside `report` and `out`:
 //   set-batch {fields}                        the batch's outage record (outageRecord)
@@ -93,11 +119,16 @@ export function* decideFixTries(s) {
 // A PR's checks its base red hold names at its head (held or cleared), and, where s.staleOf reads them
 // (§3 pr-update-branch yes), those red on its base where it branched and green on the base since
 // (fix-tries.mjs staleChecks), are red because its base was, not because a platform fails: the outage
-// reads the PR without them, so they neither start, join nor re-run a hold, and its fix tries update
-// its branch from the base (staleBase).
-const baseOut = (staleOf) => (e) => {
+// reads the PR without them, so they neither start, join nor re-run a hold: its fix tries take a held
+// one the base passes since, and update its branch from the base for one never held (staleBase). So is
+// every red check of a PR into a branch other than the repo's default (s.repoDefault, §0 Default branch: a feature base, the batch's own base in a feature
+// batch), and of a PR into the base while that is recorded red (s.baseRed): such a PR waits on its
+// base's repair, not on a platform.
+const baseOut = ({ staleOf, base, repoDefault, baseRed }) => (e) => {
   const red = [...new Set((e.s?.checks ?? []).filter((c) => FAILED.has(String(c.conclusion ?? '').toLowerCase())).map((c) => c.name))];
-  const off = new Set([...baseHeldAt(e.t, e.s?.head), ...(red.length && staleOf ? staleOf(e.t, e.s, red) : [])]);
+  const into = e.s?.base ?? base;
+  const offBase = red.length && (into !== (repoDefault ?? base) || baseRed) ? red : [];
+  const off = new Set([...baseHeldAt(e.t, e.s?.head), ...offBase, ...(red.length && staleOf ? staleOf(e.t, e.s, red) : [])]);
   return off.size ? { ...e, s: { ...e.s, checks: (e.s.checks ?? []).filter((c) => !off.has(c.name)) } } : e;
 };
 const clock = (ms) => new Date(ms).toISOString().slice(11, 16);
@@ -105,7 +136,7 @@ const prList = (prs) => `#${prs.join(', #')}`;
 export function* decideOutage(s) {
   if (s.rowErrors?.length) return;
   // A review or approval gate red on many PRs waits on its reviewer, so it is left out (reviewGates).
-  const plan = outagePlan({ prs: (s.prs ?? []).map(baseOut(s.staleOf)), lists: { ...s.gate, gates: reviewGates(s.stateChecks) }, was: s.was ?? {}, now: s.now, unread: s.unread ?? null });
+  const plan = outagePlan({ prs: (s.prs ?? []).map(baseOut(s)), lists: { ...s.gate, gates: reviewGates(s.stateChecks) }, was: s.was ?? {}, now: s.now, unread: s.unread ?? null, rerunsMax: s.rerunsMax });
   const keep = { ...plan.keep };
   // A PR a cleared hold still owes a re-run waits for it, with no fix try, until it is made.
   const reran = [...plan.owing];
@@ -144,8 +175,11 @@ export function* decideOutage(s) {
   for (const [name, h] of plan.held) {
     const n = keep[name].reruns.length;
     const next = tried.has(name) ? s.now + outageGap(n) * 1000 : Math.max(h.due, s.now);
+    const runs = (h.spent ?? []).map((x) => `run ${x.run} on PR #${x.pr}`).join(', ');
     const how = !h.runnable
       ? 'No Actions run reports it, so nothing desk re-runs turns it green: once the platform is back, redeploy there or push to the PRs'
+      : h.spent
+        ? `${probed.has(name) ? `It ${probed.get(name)}. ` : ''}It has been re-run ${outageRerunsMax(s.rerunsMax)} times at the same head (${runs}) and stayed red, so the pass re-runs it no more (config §3b "Outage re-runs per run"): check the platform's status, then re-run ${h.spent.length === 1 ? 'that run' : 'one of those runs'} or push to the PR`
       : `${probed.has(name) ? `It ${probed.get(name)}; the` : 'The'} next re-run on one PR whose run has completed is due at ${clock(next)} UTC (${Math.round(outageGap(n) / 60)} minutes after the last, doubling to ${Math.round(OUTAGE_GAP_MAX_S / 60)}); once one passes, the hold clears and the other PRs' runs are re-run`;
     yield say(null, 'waiting', `OUTAGE — the deploy platform is failing for every PR: "${name}" is red on ${h.prs.length} open PRs (${prList(h.prs)}) with the same error, "${h.text}", so no fix try is spent on it and none of them is stuck. ${how}`);
   }
@@ -166,10 +200,38 @@ function* outageRecord(s, held, keep) {
   const check = [...held.keys()].map((n) => `"${n}"`).join(', ');
   const since = was?.since ?? [...held.keys()].map((n) => keep[n]?.since).filter(Boolean).sort()[0] ?? new Date(s.now).toISOString();
   const rec = was ? { ...was, check } : { check, since, deadline: new Date(Date.parse(since) + OUTAGE_MS).toISOString() };
-  const runnable = [...held.values()].some((h) => h.runnable);
-  const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable });
+  const runnable = [...held.values()].some((h) => h.runnable && !h.spent);
+  const spent = !runnable && [...held.values()].some((h) => h.spent);
+  const { rec: next, line } = outageWait(rec, new Date(s.now).toISOString(), s.base ?? 'the base', { runnable, spent });
   if (line) yield say(null, 'waiting', line);
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) yield { type: 'set-batch', fields: [`platform_outage=${JSON.stringify(next)}`] };
+}
+
+// ---- tries given back (issue-1919) ----------------------------------------------
+// A fix try that failed while a red base, an outside reviewer down or a full disk held is given back
+// (fix-tries.mjs refundsFor): marked `refunded` on `fix_tries`, so it counts toward none of the PR's
+// caps, with a line naming the try and the condition. Runs before the undraft and fix tries steps, so
+// both read the tries left after it.
+//
+// The snapshot: { prs (the pass's drafts and ready PRs, [{ t, s }]), spells ([{ cond, from, to, login? }]),
+// gate (config §4 Required and Advisory checks), now (ms), at (the pass's time, ISO), dry }.
+// Actions: `out`, and refund {key, tries}: write the ticket's fix_tries so, and let the steps after
+// this one read them (none on a dry run).
+const when = (iso) => (iso ? String(iso).slice(0, 16).replace('T', ' ') : null);
+const COND_TEXT = { 'base red': 'its base was red', 'reviewer outage': 'its outside reviewer was down', 'disk full': 'the disk or /tmp was full' };
+const condText = (p) => `${p.cond === 'reviewer outage' && p.login ? `${p.login} was down` : COND_TEXT[p.cond] ?? p.cond} (${p.to ? `${when(p.from)} to ${when(p.to)} UTC` : `since ${when(p.from)} UTC`})`;
+export function* decideRefunds(s) {
+  for (const { t, s: p } of s.prs ?? []) {
+    const back = refundsFor(t, s.spells, { now: s.now, needsFix: needsFixNow(p, s.gate), head: p.head ?? null });
+    if (!back.length) continue;
+    const marks = new Map(back.map((b) => [b.index, b]));
+    const tries = t.fix_tries.map((x, i) => (marks.has(i) ? { ...x, refunded: s.at, refunded_why: marks.get(i).cond } : x));
+    for (const b of back) {
+      const x = t.fix_tries[b.index];
+      yield out(`fix tries: ${s.dry ? '(dry run) would give back' : 'gave back'} ${tryLabel({ ...x, of: x.of ?? FIX_TRIES_MAX })} on PR #${p.pr} (${t.key}), ${x.what ?? x.kind ?? 'fix'}: it failed while ${condText(b.spell)}, so it no longer counts toward the PR's tries`);
+    }
+    if (!s.dry) yield { type: 'refund', key: t.key, tries };
+  }
 }
 
 // How the report names a try: "capture try", "extra review try", "protected files try 1 of 2".
@@ -285,7 +347,14 @@ function* fixTry(t, p, s) {
   if (less !== undefined && !s.dry) { yield set(t.key, `stuck=${JSON.stringify(less)}`); t = { ...t, stuck: less }; }
   // A red check a change on the branch may clear (an unneeded protected file, a stale verdict) goes to a
   // worker before anything is put to the person.
-  let c = gateTry(t, p, { ...ctx, baseMerge }) ?? fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
+  let c = gateTry(t, p, { ...ctx, baseMerge });
+  // A stale-verdict review try on a head that merges from the base alone moved since its last clean
+  // verdict says it is free: the head's review is read only for such a try.
+  if (c?.call === 'requeue' && c.fix?.kind === 'rereview') {
+    const fb = yield { type: 'feedback', key: t.key, pr: n };
+    if (fb && fb.head === p.head && mergeOnlyOf(fb, reads, reads.moves())()) c = gateTry(t, p, { ...ctx, baseMerge, mergeOnly: () => true });
+  }
+  c ??= fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
   // Waiting on an outside reviewer leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
@@ -328,11 +397,25 @@ function* heldTry(t, p, s) {
   if (!atHead) return;
   let c = worked;
   if (!review && s.reviewer?.kind === 'mismatch') {
-    const { carry, scope, baseMerge } = reads.moves();
-    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge });
+    const moves = reads.moves();
+    const { carry, scope, baseMerge } = moves;
+    const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
     c = r?.call === 'requeue' ? r : null;
   }
   if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
+}
+// Whether merges from the base alone moved a ready PR's head since its last clean verdict,
+// read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older
+// head that does not hold here (`cleanAt`), and no commit of the PR's own since it (undraft.mjs mergedOnly).
+// The verdict is read with reads.verdict, not atHead, so the answer stands where nothing waits on a verdict
+// for a merge (no §4 Local review command, or no merge grant) and only a red verdict state check holds it.
+function mergeOnlyOf(fb, reads, { carry, scope, mergedOnly }) {
+  let got;
+  return () => (got ??= (() => {
+    if (fb.review) return false;
+    const v = reads.verdict?.(fb.payload, carry, scope);
+    return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
+  })());
 }
 // The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready.
 function findingsFix(t, p, s, fb, reads) {
@@ -365,15 +448,27 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rf = findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
-  const ff = !s.feedbackFirst ? null
-    : feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) });
+  const moves = reads.moves();
+  const { carry, scope, baseMerge } = moves;
+  const atHead = () => reads.atHead(fb.payload, carry, scope);
+  const mergeOnly = mergeOnlyOf(fb, reads, moves);
+  // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
+  // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
+  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
+  // A head that merges from the base alone moved since its last clean verdict owes a review
+  // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
+  // no fix try, whose tries may be spent, and the review try is free of them. Only where that review try
+  // goes: where nothing waits on a verdict (no red verdict check, no driver's hold), the threads keep
+  // their feedback route as before.
+  if (feedback && mergeOnly()) {
+    const rv = review();
+    if (rv?.call === 'requeue') return rv;
+  }
+  const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) }) : null;
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
   const gaps = fb.review ? personGapsCall(fb.review, { judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
   if (gaps) return gaps;
-  // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
-  // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
-  const { carry, scope, baseMerge } = reads.moves();
-  const atHead = () => reads.atHead(fb.payload, carry, scope);
-  return verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge });
+  return review();
 }

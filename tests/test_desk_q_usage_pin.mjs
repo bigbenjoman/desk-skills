@@ -101,7 +101,7 @@ t('AC4 the dropdown closes', isOpen(f), false);
 t('AC4 its SET reads ● pinned, and spare\'s USE goes up by one', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '● pinned | ● 1 repo');
 t('AC5 the message lines', message(f)?.join('\n'),
   '✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.\n  Saved to its config as | Subscription | spare@example.test |. Pick Default to unpin.');
-t('AC14 a repo row selected after a save: the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–6 view · enter change subscription · a add · u undo · : command · q quit');
+t('AC14 a repo row selected after a save: the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · u undo · : command · q quit');
 
 // ---- AC10: u puts it back on the default
 await S.press('u');

@@ -16,19 +16,22 @@
 //   person-idle-min      minutes since input that is use   5
 //   person-baseline-gb   GB others hold at rest           15% of memory-gb (2 where unknown)
 //   person-baseline-cpu  cores others keep busy at rest    5% of cpu-cores, at least 0.5
+//                        (`desk-env machine calibrate` measures both baseline rows instead)
 //   person-use-gb        GB over the baseline that is use  10% of memory-gb, at least 2
 //   person-use-cpu       cores over the baseline that is use  25% of cpu-cores, at least 1
 //   person-use-floor     the local cap while in use        1
 //   person-use-calm-min  minutes under it before the cap returns  10
+//   person-use-max-h     hours on before the cap returns anyway   2
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
+import { quantile } from './quantile.mjs';
 
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
 const round1 = (n) => Math.round(n * 10) / 10;
 
 // The rows through `get(key)` (a profile value or null), each with its default where unset:
-// -> { on, idleMin, baselineGb, baselineCpu, overGb, overCpu, floor, calmMin, problems }. A row set but
+// -> { on, idleMin, baselineGb, baselineCpu, overGb, overCpu, floor, calmMin, maxH, problems }. A row set but
 // unreadable reads as its default and is a problem naming it. The mode is on only where `person-use`
 // is exactly `on`; while it is off the other rows still read as values, but only that row's problem
 // is reported, since nothing acts on the rest.
@@ -47,8 +50,9 @@ export function personUseRows(get) {
     'person-use-cpu': Number.isFinite(cores) ? Math.max(1, round1(cores * 0.25)) : 1,
     'person-use-floor': 1,
     'person-use-calm-min': 10,
+    'person-use-max-h': 2,
   };
-  const ok = { 'person-idle-min': (n) => n > 0, 'person-use-floor': (n) => Number.isInteger(n) && n >= 0, 'person-use-gb': (n) => n > 0, 'person-use-cpu': (n) => n > 0 };
+  const ok = { 'person-idle-min': (n) => n > 0, 'person-use-floor': (n) => Number.isInteger(n) && n >= 0, 'person-use-gb': (n) => n > 0, 'person-use-cpu': (n) => n > 0, 'person-use-max-h': (n) => n > 0 };
   const v = {};
   for (const [k, d] of Object.entries(defaults)) {
     const raw = get(k);
@@ -60,7 +64,7 @@ export function personUseRows(get) {
   const on = mode === 'on';
   return {
     on, idleMin: v['person-idle-min'], baselineGb: v['person-baseline-gb'], baselineCpu: v['person-baseline-cpu'], overGb: v['person-use-gb'],
-    overCpu: v['person-use-cpu'], floor: v['person-use-floor'], calmMin: v['person-use-calm-min'], problems: on ? problems : modeProblems,
+    overCpu: v['person-use-cpu'], floor: v['person-use-floor'], calmMin: v['person-use-calm-min'], maxH: v['person-use-max-h'], problems: on ? problems : modeProblems,
   };
 }
 
@@ -198,9 +202,22 @@ const FALLBACK = 'no input idle time on this computer, so memory and CPU decide'
 // null), `now` an ISO string. `idleS` is the input idle time in seconds: where it is read, it alone
 // decides, on while under person-idle-min and off at once past it. Where it is null, `held` decides
 // (null where it could not be taken either: the mode stays as it was): on at once while over the
-// threshold, off only once under it since calm_since for calmMin minutes.
-// -> { on, since, calm_since, gb, cpu, why }
+// threshold, off only once under it since calm_since for calmMin minutes. On for longer than maxH hours,
+// the mode stays on, counting from `since`, but is `lifted`: the cap returns until the mode goes off.
+// -> { on, since, calm_since, gb, cpu, why, lifted }
 export function nextMode(prev, held, rows, now, idleS = null) {
+  const m = readMode(prev, held, rows, now, idleS);
+  // A lift lasts the episode: raising person-use-max-h after it does not bring the floor back.
+  const kept = prev?.lifted === true && m.on === true && m.since === prev.since;
+  return { ...m, lifted: kept || (m.on === true && m.since != null && Date.parse(now) - Date.parse(m.since) > rows.maxH * 3_600_000) };
+}
+
+// What a mode from nextMode holds: `floor` is the local cap held at person-use-floor, which a lift lets
+// go; `inUse` is the person still using the computer, which a lift does not change, so worker-cap-adjust
+// still never raises the cap during the episode.
+export const modeHolds = (m) => ({ floor: m?.on === true && !m.lifted, inUse: m?.on === true });
+
+function readMode(prev, held, rows, now, idleS) {
   const was = prev?.on === true;
   const base = { gb: held?.gb ?? null, cpu: held?.cpu ?? null };
   if (!rows.on) return { on: false, since: null, calm_since: null, ...base, why: 'person-use is off' };
@@ -217,5 +234,71 @@ export function nextMode(prev, held, rows, now, idleS = null) {
   return { on: true, since: prev.since, calm_since: calm, ...base, why: `${FALLBACK}: under the threshold since ${calm}; the cap returns after ${rows.calmMin} min of that` };
 }
 
-// The line desk-q and the pass show while the mode is on.
-export const modeLine = (floor) => `you're using this computer: local cap ${floor}, cloud first`;
+// The line desk-q and the pass show while the mode is on: "cloud first" only where `cloud` says
+// cloud-able tickets are waiting, as with none the mode sends nothing to the cloud.
+export const modeLine = (floor, { cloud = false } = {}) => `you're using this computer: local cap ${floor}${cloud ? ', cloud first' : ''}`;
+// What the person runs to turn the mode off on this computer.
+export const PERSON_OFF = 'desk-env machine set person-use=off';
+
+// ---- measuring the baseline -------------------------------------------------------------------
+// `desk-env machine calibrate`: what processes other than desk's hold, read every `everyS` seconds for
+// `minutes` with no keyboard or mouse input, and the baseline rows set to the median of the readings
+// plus a margin of `marginPct` of it, at least `minGb` GB and `minCpu` cores.
+export const CALIBRATE = Object.freeze({ minutes: 5, everyS: 10, marginPct: 10, minGb: 0.5, minCpu: 0.25 });
+
+const median = (xs) => quantile(xs, 0.5);
+
+// Readings [{ gb, cpu }] -> { gb, cpu, medianGb, medianCpu, marginGb, marginCpu, n }, or null for none.
+export function baselineOf(readings, { marginPct = CALIBRATE.marginPct, minGb = CALIBRATE.minGb, minCpu = CALIBRATE.minCpu } = {}) {
+  if (!readings.length) return null;
+  const medianGb = round1(median(readings.map((r) => r.gb)));
+  const medianCpu = round1(median(readings.map((r) => r.cpu)));
+  const marginGb = round1(Math.max(minGb, medianGb * marginPct / 100));
+  const marginCpu = Math.round(Math.max(minCpu, medianCpu * marginPct / 100) * 100) / 100;
+  return { gb: round1(medianGb + marginGb), cpu: round1(medianCpu + marginCpu), medianGb, medianCpu, marginGb, marginCpu, n: readings.length };
+}
+
+// Input seen this much after the last one known counts as new input, not a reading's own jitter.
+const INPUT_SLACK_MS = 2000;
+
+// Samples until `minutes` pass with no input, starting again, and saying so, whenever input is seen.
+// `idle()` gives seconds since input or null, `held()` { gb, cpu } or null where processes could not be
+// read, `sleep(ms)` waits, `now()` is ms and `say(line)` prints.
+// -> { ok: true, readings, restarts } | { ok: false, why }
+export async function sampleBaseline({ idle, held, sleep, now = Date.now, say = () => {}, minutes = CALIBRATE.minutes, everyS = CALIBRATE.everyS }) {
+  const first = idle();
+  if (first == null) return { ok: false, why: 'cannot tell idle time on this computer (no keyboard or mouse reading), so it cannot tell a reading with nobody at it' };
+  let lastInput = now() - first * 1000;
+  let start = now();
+  let readings = [];
+  let restarts = 0;
+  say(`sampling for ${minutes} min, one reading every ${everyS} s: leave the keyboard and mouse alone until it ends`);
+  for (;;) {
+    const r = held();
+    if (r) readings.push({ gb: r.gb, cpu: r.cpu });
+    if (now() - start >= minutes * 60_000) break;
+    await sleep(everyS * 1000);
+    const s = idle();
+    if (s == null) return { ok: false, why: 'idle time stopped reading part way, so it cannot tell whether the readings had nobody at the computer' };
+    const input = now() - s * 1000;
+    if (input > lastInput + INPUT_SLACK_MS) {
+      lastInput = input;
+      readings = [];
+      start = now();
+      restarts += 1;
+      say(`keyboard or mouse input seen: sampling restarts, ${minutes} min from now`);
+    }
+  }
+  if (!readings.length) return { ok: false, why: 'this computer\'s processes could not be read' };
+  return { ok: true, readings, restarts };
+}
+
+// The pass's line where person-use is on and a baseline row is unset, so the baseline is the formula
+// personUseRows defaults to; null otherwise. `get` as personUseRows takes it.
+export function baselineFormulaLine(get) {
+  const rows = personUseRows(get);
+  if (!rows.on) return null;
+  const unset = ['person-baseline-gb', 'person-baseline-cpu'].filter((k) => get(k) == null || String(get(k)).trim() === '');
+  if (!unset.length) return null;
+  return `person in use: ${unset.join(' and ')} ${unset.length === 1 ? 'is' : 'are'} unset, so the baseline (${rows.baselineGb} GB, ${rows.baselineCpu} cores) is a formula from this computer's memory and cores, not measured: desk-env machine calibrate measures it`;
+}

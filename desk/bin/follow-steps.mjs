@@ -251,6 +251,9 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
   return { ...run, steps: steps.map((s) => ({ step: s.step, ...(s.after && s.after !== 'merge' ? { after: s.after } : {}) })), ...(findings.length ? { findings } : {}) };
 }
 
+// `tried` lists each command the checker ran, in full (the prompt asks for that), so it gets more room
+// than a one-line finding: three commands on long state paths run past 300 characters.
+const TRIED_MAX = 2000;
 const line = (s, n = 300) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
 const RESULTS = ['pass', 'fail', 'pending', 'broken', 'unchecked'];
 
@@ -290,7 +293,7 @@ export function readFollow(out, steps) {
     const issue = Number.isInteger(x?.issue) && x.issue > 0 ? x.issue : null;
     return { ...s, result, found: total?.found ?? (line(x?.found) || (x ? said[result] : 'the checker gave no result for it')), evidence: line(x?.evidence) || out,
       ...(result === 'broken' ? { source: line(x?.source, 120) || 'the step that makes its evidence', issue } : {}),
-      ...(result === 'unchecked' ? { tried: line(x?.tried) || 'it did not say' } : {}) };
+      ...(result === 'unchecked' ? { tried: line(x?.tried, TRIED_MAX) || 'it did not say' } : {}) };
   });
   return { cost, results };
 }

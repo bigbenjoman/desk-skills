@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import * as ST from '../desk/bin/stuck-time.mjs';
 import { append as ledgerAppend, fold } from '../desk/bin/ticket-ledger.mjs';
-import { renderPage } from '../desk/bin/levers-page.mjs';
+import { renderPages } from '../desk/bin/levers-page.mjs';
 import { REGISTRY, GUARDRAILS, reasonWording } from '../desk/bin/lever-registry.mjs';
 
 let fails = 0;
@@ -158,6 +158,82 @@ const open = (S) => intervals(S).filter((e) => e.end == null).map((e) => `${e.ke
   t('a retried event keeps its id, so the fold takes it once', j([events.length, new Set(events.map((e) => e.id)).size, fold(L).seq >= 3]), j([3, 2, true]));
 }
 
+// ---- a finished ticket's intervals close at its finish, and it opens none ----------------------------------------
+{
+  const S = scratch('stuck-time-finished-');
+  // 09:00: A parked, B held on usage, C collided, D parked.
+  const all = [{ key: 'A', kind: 'question', since: D(24, 9) }, { key: 'D', kind: 'question', since: D(24, 9) }];
+  ST.stuckStep(S, { batch: null, parked: all, waits: [{ key: 'B', cause: 'usage' }, { key: 'C', cause: 'collision' }], now: D(24, 9) });
+  // 12:00: A merged at 10:30, B failed at 11:00 yet still named by a wait, C finished at an unreadable time, D's
+  // finish is stamped before its park began.
+  ST.stuckStep(S, { batch: null, parked: [{ key: 'A', kind: 'question', since: D(24, 9) }], waits: [{ key: 'B', cause: 'usage' }],
+    finished: [{ key: 'A', at: D(24, 10, 30) }, { key: 'B', at: D(24, 11) }, { key: 'C', at: 'soon' }, { key: 'D', at: D(24, 8) }], now: D(24, 12) });
+  const ends = Object.fromEntries(intervals(S).filter((e) => e.end != null).map((e) => [e.key, e.end]).sort(([a], [b]) => a.localeCompare(b)));
+  t('a finished ticket\'s interval closes at its finish, at the pass where that is unreadable, never before its start',
+    j(ends), j({ A: D(24, 10, 30), B: D(24, 11), C: D(24, 12), D: D(24, 9) }));
+  t('a finished ticket opens no interval, even one a park or wait still names', j(open(S)), j([]));
+  t('a finish after the pass closes at the pass', (() => {
+    const F = scratch('stuck-time-finished-late-');
+    ST.stuckStep(F, { batch: null, waits: [{ key: 'E', cause: 'lock' }], now: D(24, 9) });
+    ST.stuckStep(F, { batch: null, finished: [{ key: 'E', at: D(24, 20) }], now: D(24, 10) });
+    return intervals(F).find((e) => e.key === 'E' && e.end)?.end;
+  })(), D(24, 10));
+}
+
+// ---- the causes a park's kind does not name: merge-held, person-wait, put-off, unpromoted ------------------------
+{
+  const done = (x) => ({ key: 'M', state: 'done', result: { pr: 12 }, ...x });
+  t('a done ticket whose open PR a merge hold keeps is merge-held, by its person\'s steps, the merge order or the driver\'s note', j([
+    ST.waitCause(done({ merge_after: 'DS-1' })), ST.waitCause(done({ merge_order: 'DS-3' })), ST.waitCause(done({ merge_blocked: 'merge hold: infra — terraform/**' })),
+    ST.waitCause(done({ merge_after: 'DS-1', merged_at: D(22, 9), merge: { pr: 11, at: D(22, 9) } })),
+    ST.waitCause(done({ merge_after: 'DS-1', merged_at: D(24, 9) })), ST.waitCause(done({ merge_after: 'DS-1', result: {} })), ST.waitCause(done({ merge_blocked: 'review feedback: x' })),
+    ST.waitCause(done({ merge_after: 'DS-1', pr_status: { pr: 12, state: 'CLOSED' } })), ST.waitCause({ ...done({ merge_after: 'DS-1' }), state: 'running' }),
+  ]), j(['merge-held', 'merge-held', 'merge-held', 'merge-held', null, null, null, null, null]));
+  t('a ticket finishes when it fails, or is done with no PR, or its own PR merged or closed; an earlier round\'s merge does not finish it', j([
+    ST.finishedAt({ state: 'failed', updated_at: D(24, 11) }, D(24, 12)), ST.finishedAt({ state: 'failed' }, D(24, 12)),
+    ST.finishedAt(done({ result: {}, updated_at: D(24, 10) }), D(24, 12)), ST.finishedAt(done({ merged_at: D(24, 9) }), D(24, 12)),
+    ST.finishedAt(done({ merged_at: D(22, 9), merge: { pr: 12, at: D(24, 9, 30) } }), D(24, 12)),
+    ST.finishedAt(done({ merged_at: D(22, 9), merge: { pr: 11, at: D(22, 9) } }), D(24, 12)),
+    ST.finishedAt(done({ pr_status: { pr: 12, state: 'CLOSED' }, updated_at: D(24, 10) }), D(24, 12)),
+    ST.finishedAt(done({}), D(24, 12)), ST.finishedAt({ state: 'parked' }, D(24, 12)),
+  ]), j([D(24, 11), D(24, 12), D(24, 10), D(24, 9), D(24, 9, 30), null, D(24, 10), null, null]));
+  const parked = (x) => ({ key: 'P', state: 'parked', park: { question: 'q' }, ...x });
+  const behind = (since) => parked({ park: { question: 'held by orchestrator: blocked by DS-2' }, held_by: 'DS-2', held_outside: 'DS-2', unpromoted: { 'DS-2': { branch: 'epic/DS-9', since } } });
+  t('a park on the person\'s step, or held behind one, is person-wait, one put off is put-off, a hold behind an unpromoted blocker is unpromoted', j([
+    ST.waitCause(parked(), { kind: 'person-step', putOff: true }), ST.waitCause(behind(D(22, 9)), { kind: 'hold', personHold: true }),
+    ST.waitCause(parked(), { kind: 'question', putOff: true }),
+    ST.waitCause(behind(D(22, 9)), { kind: 'hold', now: D(24, 9) }), ST.waitCause(behind(D(24, 8)), { kind: 'hold', now: D(24, 9) }),
+    ST.waitCause({ ...behind(D(22, 9)), held_by: null }, { kind: 'hold', now: D(24, 9) }), ST.waitCause(parked({ unpromoted: {} }), { kind: 'hold' }),
+    ST.waitCause(parked(), { kind: 'question' }),
+  ]), j(['person-wait', 'person-wait', 'put-off', 'unpromoted', null, null, null, null]));
+  {
+    const S = scratch('stuck-time-recaused-');
+    ST.stuckStep(S, { batch: null, parked: [{ key: 'Q', kind: 'question', since: D(24, 8) }], now: D(24, 9) });
+    ST.stuckStep(S, { batch: null, parked: [{ key: 'Q', kind: 'question', since: D(24, 8), cause: ST.PUT_OFF }], now: D(24, 12) });
+    t('a park whose cause changes while parked opens the new cause at the pass, so no hour counts twice', j(intervals(S).map((e) => `${e.cause} ${e.start} ${e.end}`).sort()),
+      j([`park: question ${D(24, 8)} ${D(24, 12)}`, `put-off ${D(24, 12)} null`]));
+    t('and the week counts the park\'s hours once', ST.weekSummary(S, { now: Date.parse(D(24, 14)) }).hours, 6);
+  }
+  {
+    const S = scratch('stuck-time-dropped-'), B = join(S, 'batch');
+    mkdirSync(B, { recursive: true });
+    ST.stuckStep(S, { batch: null, batchState: B, parked: [{ key: 'X', kind: 'question', since: D(24, 8) }], waits: [{ key: 'Y', cause: 'usage' }], now: D(24, 9) });
+    const said = ST.closeTicket(S, { batchState: B, key: 'X', at: D(24, 10) });
+    t('a dropped ticket\'s intervals close at its drop, and no other ticket\'s', j([said, open(S), intervals(S).find((e) => e.key === 'X')?.end]),
+      j([[], [`Y usage ${D(24, 9)}`], D(24, 10)]));
+    t('a drop in a batch no pass has begun closes nothing', j(ST.closeTicket(S, { batchState: join(S, 'none'), key: 'Y', at: D(24, 10) })), j([]));
+  }
+  const S = scratch('stuck-time-causes-');
+  ST.stuckStep(S, { batch: null, parked: [{ key: 'P', kind: 'person-step', since: D(24, 8), cause: ST.waitCause(parked(), { kind: 'person-step' }) }, { key: 'Q', kind: 'question', since: D(24, 8), cause: null }],
+    waits: [{ key: 'M', cause: ST.MERGE_HELD }], now: D(24, 9) });
+  t('a park\'s cause, where set, stands in for its kind; with none, its kind names it', j(open(S)),
+    j([`M merge-held ${D(24, 9)}`, `P person-wait ${D(24, 8)}`, `Q park: question ${D(24, 8)}`]));
+  t('merge-held and put-off count as holds, person-wait and unpromoted as stalls',
+    j([ST.MERGE_HELD, ST.PUT_OFF, ST.PERSON_WAIT, ST.UNPROMOTED].map(ST.isHold)), j([true, true, false, false]));
+  t('each new cause has words a person knows it by', j([ST.MERGE_HELD, ST.PUT_OFF, ST.PERSON_WAIT, ST.UNPROMOTED].map(ST.causeName)),
+    j(['held for a merge', 'question put off', 'waiting on your step', 'blocker not yet on the default branch']));
+}
+
 // ---- spawn holds name their cause -----------------------------------------------------------------------------
 t('the spawn holds the pass counts name their cause', j([
   ST.spawnHoldCause({ why: 'usage', held: 'x' }), ST.spawnHoldCause({ why: 'memory', harm: 'VMMEM-HIGH' }), ST.spawnHoldCause({ why: 'memory' }), ST.spawnHoldCause({ why: 'lock' }),
@@ -170,8 +246,9 @@ t('the spawn holds the pass counts name their cause', j([
   const S = scratch('stuck-time-links-');
   const cwd = scratch('stuck-time-cwd-');
   const env = { ...process.env, DESK_AUTOPILOT_STATE: S, DESK_GH_REPO: 'acme/app', HOME: cwd };
-  for (const k of Object.keys(env)) if (/^DESK_BATCH$/.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^DESK_(BATCH|STUCK_NOW)$/.test(k)) delete env[k];
   const cli = (...a) => spawnSync('node', [BIN, ...a], { encoding: 'utf8', env, cwd });
+  const cliAt = (now) => spawnSync('node', [BIN], { encoding: 'utf8', env: { ...env, DESK_STUCK_NOW: now }, cwd });
   writeFileSync(join(S, 'stuck-intervals.jsonl'), [
     { key: 'A', batch: null, cause: 'usage', start: D(23, 0), end: D(23, 10) },
     { key: 'B', batch: null, cause: 'usage', start: D(23, 0), end: D(23, 5) },
@@ -188,21 +265,23 @@ t('the spawn holds the pass counts name their cause', j([
   t('the line names the week, its hours and tickets, and the top three causes with their tracking issues', ST.stuckLine(s),
     'time parked by cause, week 2026-W48: 20h over 5 tickets; top: usage limit 15h (2 tickets, #1377) · parked: question 3.0h (1 ticket, #88) · waiting on shared files 1.0h (1 ticket)');
   t('with nothing stuck that week there is no line', ST.stuckLine(ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 2 })), null);
-  t('the CLI prints this week\'s line and last week\'s', cli().stdout.split('\n')[1], 'time parked by cause, week 2026-W47: none recorded');
+  const none = (week) => `time parked by cause, week ${week}: none recorded`;
+  const weekLines = (now) => cliAt(now).stdout.split('\n').filter(Boolean);
+  t('the CLI prints this week\'s line and last week\'s, at the time it is given, across a year\'s end too', j([
+    weekLines(D(25, 12)), weekLines('2026-12-02T12:00:00.000Z'), weekLines('2026-12-30T12:00:00.000Z'), weekLines('2027-01-05T12:00:00.000Z'),
+  ]), j([[ST.stuckLine(s), none('2026-W47')], [none('2026-W49'), ST.stuckLine(s)], [none('2026-W53'), none('2026-W52')], [none('2027-W01'), none('2026-W53')]]));
+  t('a time that is no date is refused', cliAt('soon').status, 2);
   const un = cli('unlink', 'usage');
   t('unlink drops a cause\'s link', j([un.status, 'usage' in links(S), cli('unlink', 'usage').status]), j([0, false, 1]));
   cli('link', 'usage', '#1377');
 
   const view = (repos) => ({ v: 1, generated_at: D(25, 12), tz: 'UTC', repos: [], baseline: null, line: { state: 'today' },
-    panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, overhead: {}, data_quality: {}, trends: { metrics: {} }, stuck_time: { repos } } });
-  let page = '';
-  try { page = renderPage(view([{ name: 'app', weeks: [ST.weekSummary(S, { now: Date.parse(D(25, 12)) }), ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 1 })] }])); } catch (err) { page = `threw: ${err.message}`; }
-  t('the levers report has a time-parked-by-cause table per repo and week, each cause linked to its tracking issue',
-    j([/Time parked by cause/.test(page), /app · week 2026-W48 · 20h over 5 tickets/.test(page), /<th scope="row" class="td">usage<\/th><td class="td n">15h<\/td><td class="td n">2<\/td><td class="td"><a href="https:\/\/github.com\/acme\/app\/issues\/1377">#1377<\/a><\/td>/.test(page), /<th scope="row" class="td">lock<\/th><td class="td n">0.5h<\/td><td class="td n">1<\/td><td class="td">—<\/td>/.test(page), /week 2026-W47/.test(page)]),
-    j([true, true, true, true, false]));
-  let bare = '';
-  try { bare = renderPage(view([])); } catch (err) { bare = `threw: ${err.message}`; }
-  t('with nothing stuck the report has no such section', /Time parked by cause/.test(bare) || /^threw/.test(bare), false);
+    panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, change_log: { entries: [] }, overhead: {}, data_quality: {}, trends: { metrics: {} }, stuck_time: { repos } } });
+  // DS-1069 AC9: the Levers pages leave time parked by cause to desk-q, which keeps the line above.
+  let pages = {};
+  try { pages = renderPages(view([{ name: 'app', weeks: [ST.weekSummary(S, { now: Date.parse(D(25, 12)) }), ST.weekSummary(S, { now: Date.parse(D(25, 12)), weeksAgo: 1 })] }])); } catch (err) { pages = { threw: err.message }; }
+  t('DS-1069 AC9 with time parked recorded, the Levers pages render and none has the time-parked table',
+    j([Object.keys(pages).includes('index.html'), Object.values(pages).some((h) => /Time parked by cause|app · week 2026-W48/.test(h))]), j([true, false]));
 }
 
 // ---- stalls apart from deliberate holds: each its own group and total, the repo's total their sum ------------------
@@ -228,18 +307,8 @@ t('the spawn holds the pass counts name their cause', j([
     j([side(s.groups.stalled), side(s.groups.held)]), j([[4.5, 3, ['park: question', 'usage', 'lock']], [14, 2, ['park: hold', 'park: hold (dependency wait)']]]));
   t('the repo\'s hours are the two groups\' summed', j([s.hours, s.tickets]), j([18.5, 4]));
   t('a cause like a hold that is not one stays a stall', j([ST.isHold('park: hold'), ST.isHold('park: hold (dependency wait)'), ST.isHold('park: holding'), ST.isHold('usage')]), j([true, true, false, false]));
-
-  const view = (repos) => ({ v: 1, generated_at: D(25, 12), tz: 'UTC', repos: [], baseline: null, line: { state: 'today' },
-    panels: { status: {}, waiting: { items: [] }, cost: {}, guardrails: {}, board: { levers: [] }, changes: {}, overhead: {}, data_quality: {}, trends: { metrics: {} }, stuck_time: { repos } } });
-  let page = '';
-  try { page = renderPage(view([['both', both], ['only-hold', onlyHold], ['no-hold', noHold]].map(([name, S]) => ({ name, weeks: [ST.weekSummary(S, { now })] })))); } catch (err) { page = `threw: ${err.message}`; }
-  const repo = (name) => { const at = page.indexOf(`${name} · week`); const next = page.indexOf('<tr class="grp"', at); return page.slice(at, next < 0 ? page.indexOf('</tbody>', at) : next); };
-  const order = (h) => [...h.matchAll(/class="td sgrp">([^<]+)<|<th scope="row" class="td">([^<]+)<|class="td muted small">([^<]+)</g)].map((m) => m[1] ?? m[2] ?? m[3]);
-  t('a repo with holds and stalls: its total, then Stalled with its total and causes, then Waiting on purpose with its own',
-    j([/both · week 2026-W48 · 19h over 4 tickets/.test(page), order(repo('both'))]),
-    j([true, ['Stalled · 4.5h over 3 tickets', 'park: question', 'usage', 'lock', 'Waiting on purpose · 14h over 2 tickets', 'park: hold', 'park: hold (dependency wait)']]));
-  t('a repo with only holds says it had no stalls', j(order(repo('only-hold'))), j(['Stalled · 0.0h over 0 tickets', 'No stalls this week', 'Waiting on purpose · 2.0h over 1 ticket', 'park: hold']));
-  t('a repo with no holds has no Waiting on purpose group', j(order(repo('no-hold'))), j(['Stalled · 1.0h over 1 ticket', 'usage']));
+  t('a repo with only holds has no stalls', j(side(ST.weekSummary(onlyHold, { now }).groups.stalled)), j([0, 0, []]));
+  t('a repo with no holds has nothing waiting on purpose', j(side(ST.weekSummary(noHold, { now }).groups.held)), j([0, 0, []]));
 }
 
 // ---- the guardrail: parked hours per ticket is one, on every lever ------------------------------------------------
