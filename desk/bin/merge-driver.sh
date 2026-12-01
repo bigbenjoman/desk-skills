@@ -1126,31 +1126,13 @@ EOF_TICKETLESS
 }
 
 # prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging
-# deploys production: §4 Main deploys production, read afresh, is anything but `no`. The person gets one
-# needs-you item for the PR, raised once (prod-gate-<n>); one that could not be raised is tried next loop.
+# deploys production: §4 Main deploys production, read afresh, is anything but `no`. The person's one item
+# is the PR's own ticketless item in needs-you, which says so from the same row and goes with the PR.
 prod_gate(){
-  local row text r why
+  local row
   row=$(node "$DESK_ENV_MJS" get main-deploys-prod 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}')
   [ "$row" = no ] && return 1
-  why="merging it into $BASE_BRANCH deploys production (§4 Main deploys production is ${row:-unset})"
-  if [ -f "$SD/prod-gate-$1" ]; then log "#$1 green and clean-reviewed at ${2:0:9}, HELD: $why — on needs-you for a person to merge"; return 0; fi
-  text="merge PR #$1 into $BASE_BRANCH yourself, or close it: it is a desk PR no ticket owns, green and clean-reviewed, but $why, so desk does not merge it"
-  [ -n "$row" ] || text="$text; if a merge into $BASE_BRANCH deploys nothing, set the row to no with /desk-setup"
-  if r=$(node --input-type=module - "$DESK_RUN_BIN/asks.mjs" "$DESK_ENV_MJS" "$DESK_STATE" "$text" <<'NODE' 2>&1
-import { pathToFileURL } from 'node:url';
-const [asks, env, state, text] = process.argv.slice(2);
-const { addAsk } = await import(pathToFileURL(asks).href);
-const { repoStateOf } = await import(pathToFileURL(env).href);
-const { id, added } = addAsk(repoStateOf(state), text);
-// No apostrophes or backticks in this heredoc: bash 3.2 reads quotes inside one within a command substitution.
-console.log("ask:" + id + (added ? " recorded" : " already recorded"));
-NODE
-  ); then
-    touch "$SD/prod-gate-$1"
-    log "#$1 green and clean-reviewed at ${2:0:9}, HELD: $why — needs-you $r for a person to merge it"
-  else
-    log "#$1 green and clean-reviewed at ${2:0:9}, HELD: $why — its needs-you item could not be raised ($(printf '%s' "$r" | tail -1)); trying again next loop"
-  fi
+  log "#$1 green and clean-reviewed at ${2:0:9}, HELD: merging it into $BASE_BRANCH deploys production (§4 Main deploys production is ${row:-unset}) — needs-you lists it for a person to merge"
   return 0
 }
 
@@ -1428,7 +1410,8 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
   met=$(printf '%s' "$g" | jq -r '(.holdsMet // [])[] | "\(.why) — \(.glob)"' | paste -sd ';' -)
   [ -n "$met" ] && log "#$n §4 Merge holds met with no person: $met"
   [ -n "$holds" ] || blocked_clear "$key" "merge hold:"
-  if [ -n "$holds" ] && [ "$(printf '%s' "$g" | jq -r .holdsApply)" = false ]; then
+  # A PR no ticket owns has no ticket to carry a hold to the base's own PR, so its holds apply on any base.
+  if [ -n "$holds" ] && [ -z "$TICKETLESS" ] && [ "$(printf '%s' "$g" | jq -r .holdsApply)" = false ]; then
     carried=$(printf '%s' "$holds" | paste -sd ';' -)
     log "#$n touches §4 Merge holds ($carried), but its base $BASE_BRANCH is not $(printf '%s' "$g" | jq -r .defaultBranch), so merging it deploys nothing; once it merges, the hold is the pass's to report on $BASE_BRANCH's own PR"
   elif [ -n "$holds" ]; then
@@ -1514,7 +1497,8 @@ EOF_RESOLVE
       waived=""
       if [ "$state" = fail ]; then
         stale_base "$n" "$sha" "$g" "$key" && return 1
-        waivable "$n" "$sha" "$g" "$key" && waived=1
+        # A PR no ticket owns merges only with every check green: no waiver for a known flake.
+        [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key" && waived=1
         if [ -z "$waived" ]; then
           log "#$n BEHIND at ${sha:0:9}, but not next in order (it is red) — not updated this loop"
           rerun "$n" "$sha" "$g"; return 1
@@ -1558,7 +1542,7 @@ EOF_RESOLVE
         log "#$n at ${sha:0:9} reran its state check for a review it had not seen — read again once it finishes"; return 1
       fi
       # A waiver only lets a head merge, which one awaiting an approval may not, and its note would replace the approval's.
-      if [ -z "$review_required" ] && [ -z "$awaiting" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
+      if [ -z "$review_required" ] && [ -z "$awaiting" ] && [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
       else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; return 1; fi ;;
     *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
        # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
@@ -1607,6 +1591,12 @@ EOF_RESOLVE
   external_ok=$(printf '%s' "$g" | jq -r '.externalReview // empty | "\(.name) (\(.login))"')
   if [ -n "$REVIEW_HOLD" ] && [ -n "$external_ok" ]; then
     log "#$n its review at ${sha:0:9} is the outside reviewer's: $external_ok passed there, so no desk verdict is needed at that head"
+  elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
+    # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
+    disarm "$n" "$g"
+    rm -f "$SD/green-$n"
+    log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
+    return 1
   elif [ -n "$REVIEW_HOLD" ]; then
     verdict=$(head_verdict "$n" "$want" "$key")
     if [ -z "$verdict" ]; then log "#$n could not read its review verdict — not merging it this loop"; return 1; fi
@@ -1655,6 +1645,12 @@ EOF_RESOLVE
 
   if ! grant=$(node "$DESK_ENV_MJS" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1
+  fi
+  # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own grant.
+  if [ -n "$TICKETLESS" ] && [ "${grant%%"$TAB"*}" != config ]; then
+    disarm "$n" "$g"; next_release "$n"
+    log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
+    return 1
   fi
   # Last before the merge, so a routine never runs for a PR that would not merge after it. The row is
   # read again here, as the grant is, so revoking it stops a driver that is already running.

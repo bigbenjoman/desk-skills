@@ -4,7 +4,7 @@
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR the
 # pass recorded on the queue's ticketless_prs merges when it carries desk's fence and is green and
 # clean-reviewed at its head, outside §4 Merge holds; one with no fence is only listed; red or with open
-# review findings it is not merged; and into main where §4 Main deploys production is yes, or unset, it
+# review findings, or with no review command to read one, it is not merged; and into main where §4 Main deploys production is yes, or unset, it
 # is held with one needs-you item.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -63,16 +63,33 @@ tl_prs threads "301|$SHA301|yes|false|SUCCESS|NONE 1"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
 check "DS-1121 AC4: an unresolved review thread keeps it from merging, with nothing noted on a ticket" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 has outstanding review feedback" && [ "$(qf T-1 .merge_blocked)" = null ]'
 
+tl_prs flaky "301|$SHA301|yes|false|SUCCESS"
+jq --arg s "$SHA301" '.["301"].checks += [["e2e", "FAILURE", 9301]] | .["301"].files = ["src/x.ts"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+for f in reruns reruns-ok; do printf 'e2e\ne2e\n' > "$SD/$f-301-$SHA301"; done
+cp "$T/config-prod-no.md" "$T/config-flaky.md"; echo '| Known flaky checks | `e2e: e2e/**` |' >> "$T/config-flaky.md"
+RV_CONFIG="$T/config-flaky.md"; rvloop; rvloop
+check "DS-1121 AC4: a check red only on a known flake, its reruns spent, is not waived for it" '[ -z "$(merged)" ] && ! echo "$out" | grep -q "#301.*WAIVED" && echo "$out" | grep -q "#301 red at e30111111"'
+rm -f "$SD"/reruns-301-* "$SD"/reruns-ok-301-*
+
+tl_prs batchgrant "301|$SHA301|yes|false|SUCCESS"
+sed -e 's/^| `autopilot-merge` \(.*\)| `yes` |$/| `autopilot-merge` \1| `ask` |/' -e 's/^| `pr-merge-green` \(.*\)| `yes` |$/| `pr-merge-green` \1| `ask` |/' "$T/config-prod-no.md" > "$T/config-ask.md"
+q set-batch approved.merge=true
+RV_CONFIG="$T/config-ask.md"; rvloop; rvloop
+check "DS-1121: merging allowed only by the batch's Stage 3 approval does not cover it" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green at e30111111, HELD: no ticket owns it, and desk may merge it only by the batch'"'"'s Stage 3 approval"'
+
+tl_prs noreview "301|$SHA301|yes|false|SUCCESS"
+cp "$T/config.md" "$T/config-noreview.md"; echo '| Main deploys production | `no` |' >> "$T/config-noreview.md"
+RV_CONFIG="$T/config-noreview.md"; rvloop; rvloop
+check "DS-1121 AC1: with no §4 Local review command there is no review to read, so it is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green at e30111111, HELD: no review can be read at its head"'
+
 tl_prs prod "301|$SHA301|yes|false|SUCCESS"
 RV_CONFIG="$T/config-prod-yes.md"; rvloop; rvloop
-check "DS-1121 AC3: with main-deploys-prod yes it is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green and clean-reviewed at e30111111, HELD: merging it into main deploys production (§4 Main deploys production is yes)"'
-check "DS-1121 AC3: and one needs-you item asks the person to merge it" '[ "$(asks 301)" = 1 ] && jq -r ".asks[0].text" "$T/state/asks.json" | grep -q "^merge PR #301 into main yourself, or close it"'
-rvloop; rvloop
-check "DS-1121 AC3: later loops raise no second item" '[ -z "$(merged)" ] && [ "$(asks 301)" = 1 ]'
+check "DS-1121 AC3: with main-deploys-prod yes it is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green and clean-reviewed at e30111111, HELD: merging it into main deploys production (§4 Main deploys production is yes) — needs-you lists it for a person to merge"'
+check "DS-1121 AC3: the driver raises no ask of its own beside the PR's needs-you item" '[ "$(asks 301)" = 0 ]'
 
 tl_prs unset "301|$SHA301|yes|false|SUCCESS"
 RV_CONFIG="$T/config-rv.md"; rvloop; rvloop
-check "DS-1121 AC3: with the row unset it is held the same way, and the item says how to set it" '[ -z "$(merged)" ] && [ "$(asks 301)" = 1 ] && jq -r ".asks[0].text" "$T/state/asks.json" | grep -q "(§4 Main deploys production is unset).*set the row to no with /desk-setup"'
+check "DS-1121 AC3: with the row unset it is held the same way" '[ -z "$(merged)" ] && echo "$out" | grep -q "HELD: merging it into main deploys production (§4 Main deploys production is unset)"'
 RV_CONFIG=""
 
 finish ticketless
