@@ -8,7 +8,12 @@
 #   - reads the author's open PRs on every base in one `gh pr list`, into <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
-#     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop.
+#     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
+#   - then, where no one batch is named and the standing batch's grant stands, runs a light loop
+#     (merge-driver.sh --base <base>) for each base of those PRs that no live batch owns, §0 Default
+#     branch and a production branch aside: under the standing batch's state, whose lock it points for
+#     it, it merges the desk-fenced PRs into that base when green and lists the rest. With no batch to
+#     cover, the PRs are still read for these.
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting (or only until the
 # soonest confirmation hold a batch's loop reported ends), and otherwise backs off
 # as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft.
@@ -45,6 +50,7 @@ EOF_P
   while IFS="$TAB" read -r _ d _; do [ -n "$d" ] && rm -rf "$d/merge-driver/said.$$"; done <<EOF_C
 $COVER
 EOF_C
+  rm -rf "$R_STATE"/merge-driver/bases/*/"said.$$"
   # Only while the lock is still this driver's: one moved or taken over is another driver's now.
   [ -n "$R_HELD" ] && [ "$(cat "$R_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$R_LOCK"
   log "merge driver exited $rc"
@@ -74,7 +80,11 @@ point(){
 }
 unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$1/merge-driver.lock.d"; fi; }
 
-# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`.
+# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`. Then, where
+# no one batch is named and the standing batch's grant stands (§3's, or its Stage 3 approval), one line
+# `@light\t-\t<bases>\t<production>`: every base a live batch (handed over, with tickets, not archived)
+# owns, and §0 Default branch, then the pattern of a production branch, which a batch never merges into.
+# An open PR into any other base gets the light loop.
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
 import { existsSync } from 'node:fs';
@@ -83,16 +93,42 @@ import { pathToFileURL } from 'node:url';
 const [bin] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const E = await at('desk-env.mjs');
-const { runBatches } = await at('batches.mjs');
+const { runBatches, batchPinned } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
+const home = E.defaultBranch();
+const live = new Set([home]);
+let standing = null;
 for (const b of runBatches()) {
   let q;
   try { q = readQueue(b.queue); } catch { continue; }
+  if (b.name == null) standing = q;
   const keys = Object.keys(q.tickets ?? {});
-  if (q.supervised !== true || !keys.length || existsSync(join(b.state, 'archive-driver-stopped.json')) || !E.mergeGrant(q).by) continue;
+  if (q.supervised !== true || !keys.length || existsSync(join(b.state, 'archive-driver-stopped.json'))) continue;
+  live.add(typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home);
+  if (!E.mergeGrant(q).by) continue;
   console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
 }
+if (!batchPinned() && E.mergeGrant(standing).by) console.log(['@light', '-', [...live].join(' '), E.PRODUCTION_BRANCH.source].join('\t'));
 NODE
+}
+
+# run_loop <label> <merge-driver.sh arguments>: one loop of a batch's driver, or of a base's light loop,
+# reading the sweep's PR list; its exit sets `merged` or `busy` for the sweep's wait.
+run_loop(){
+  local label="$1" rc; shift
+  MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_SWEEP=$$ MERGE_DRIVER_LOOP=$SWEEP MERGE_DRIVER_OPEN_PRS="$shared" MERGE_DRIVER_DUE="$DUE" \
+    "$DESK_ENV_DIR/merge-driver.sh" "$@" ${LOG:+--log} </dev/null &
+  CHILD=$!
+  wait "$CHILD"; rc=$?
+  while kill -0 "$CHILD" 2>/dev/null; do wait "$CHILD"; rc=$?; done
+  CHILD=""
+  case "$rc" in
+    0) ;;
+    "$SWEEP_MERGED") merged=1 ;;
+    "$SWEEP_BUSY") busy=1 ;;
+    *) [ -n "$STOP" ] || say "$label: its loop stopped with exit $rc; its merge-driver.log says why" ;;
+  esac
+  stop_if_asked
 }
 
 # A line is logged only when the sweep before did not log it, so a repo at rest stays quiet.
@@ -114,9 +150,10 @@ while true; do
   SAID_LAST="$SAID_NOW"; SAID_NOW=""
   if [ -n "$LOG" ] && ! [ /dev/fd/1 -ef "$R_STATE/merge-driver.log" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
   list=$(batches </dev/null) || { say "could not list the repo's batches"; list=""; }
-  COVER=""; kept=""; OTHERS=""; wakes=("${R_EXITS:-$R_STATE/no-exits}")
-  while IFS="$TAB" read -r name state keys; do
+  COVER=""; kept=""; OTHERS=""; LIVE=""; PROD=""; wakes=("${R_EXITS:-$R_STATE/no-exits}")
+  while IFS="$TAB" read -r name state keys prod; do
     [ -n "$state" ] || continue
+    if [ "$name" = @light ]; then LIVE=" $keys "; PROD="$prod"; continue; fi
     if ! point "$state"; then
       if [ -n "$LOCK_HOLDER" ]; then say "batch ${name/#:/standing}: its own merge driver (pid $LOCK_HOLDER) runs it, so this one leaves it"
       else say "batch ${name/#:/standing}: a merge driver of its own is starting, so this one leaves it"; fi
@@ -135,8 +172,10 @@ EOF_L
 $POINTED
 EOF_P
   POINTED="$kept"
-  if [ -z "$COVER" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
-  say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
+  # With light loops allowed, the PRs are read even with no batch to cover: one may be into a base no live
+  # batch owns.
+  if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  [ -z "$COVER" ] || say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
   raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \
       --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus 2>"$GH_ERR"); rc=$?
@@ -151,27 +190,37 @@ EOF_P
     say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep"; shared=""
   fi
 
+  # The bases of the author's open PRs that no live batch owns, each run by a light loop under the standing
+  # batch's state, whose lock this driver points for it. Never a production branch.
+  LIGHT=""
+  [ -z "$LIVE" ] || LIGHT=$(jq -r --arg live "$LIVE" --arg prod "$PROD" '[.[].baseRefName | select(type == "string" and . != "")] | unique | .[]
+      | select(. as $b | $live | contains(" " + $b + " ") | not) | select($prod == "" or (test($prod; "i") | not))' "$OPEN_PRS" 2>/dev/null)
+  if [ -n "$LIGHT" ]; then
+    case "$NL$kept" in
+      *"$NL$R_STATE$NL"*) ;;
+      *)
+        if point "$R_STATE"; then kept="$kept$R_STATE$NL"; POINTED="$kept"; wakes+=("$R_STATE/merge-driver/wake")
+        else say "bases no live batch owns ($(printf '%s' "$LIGHT" | paste -sd ' ' -)): the standing batch's own merge driver holds its lock, so no light loop runs them"; LIGHT=""; OTHERS=1; fi ;;
+    esac
+  fi
+  [ -z "$LIGHT" ] || say "bases no live batch owns, each run by a light loop: $(printf '%s' "$LIGHT" | paste -sd ' ' -)"
+  if [ -z "$COVER$LIGHT" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+
   merged=""; busy=""; : > "$DUE"
   while IFS="$TAB" read -r name state keys; do
     [ -n "$state" ] || continue
     set -- --tickets "$keys"
     [ "$name" = : ] || set -- --batch "$name" "$@"
-    MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_SWEEP=$$ MERGE_DRIVER_LOOP=$SWEEP MERGE_DRIVER_OPEN_PRS="$shared" MERGE_DRIVER_DUE="$DUE" \
-      "$DESK_ENV_DIR/merge-driver.sh" "$@" ${LOG:+--log} </dev/null &
-    CHILD=$!
-    wait "$CHILD"; rc=$?
-    while kill -0 "$CHILD" 2>/dev/null; do wait "$CHILD"; rc=$?; done
-    CHILD=""
-    case "$rc" in
-      0) ;;
-      "$SWEEP_MERGED") merged=1 ;;
-      "$SWEEP_BUSY") busy=1 ;;
-      *) [ -n "$STOP" ] || say "batch ${name/#:/standing}: its loop stopped with exit $rc; its merge-driver.log says why" ;;
-    esac
-    stop_if_asked
+    run_loop "batch ${name/#:/standing}" "$@"
   done <<EOF_C
 $COVER
 EOF_C
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    run_loop "base $b" --base "$b"
+  done <<EOF_B
+$LIGHT
+EOF_B
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   if [ -n "$merged" ]; then IDLE_RUN=0; pause 30
   elif [ -n "$busy" ]; then

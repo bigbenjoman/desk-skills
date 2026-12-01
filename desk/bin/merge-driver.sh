@@ -16,6 +16,12 @@
 # --all-batches  in place of --tickets and --deps: one driver for every handed-over batch of the repo,
 #            as the supervisor runs it (merge-driver-repo.sh). Each sweep reads the author's open PRs
 #            once and runs one loop of this driver per batch, onto that batch's base.
+# --base     only inside such a sweep, in place of --tickets and --deps: the light loop for a base no
+#            live batch owns, under the standing batch's state and grant. It reads the author's open PRs
+#            into that base with their bodies: each carrying desk's body fence (pass/ticketless-prs.mjs
+#            DESK_PR_FENCE), out of draft, goes through the gate as a desk PR no ticket owns does; one
+#            without it is listed only, in this log. Its own records, the base-red one too, are kept
+#            under <state>/merge-driver/bases/<base, its slashes as ~>, apart from the standing batch's.
 #
 # Which PRs are the batch's: open, authored by config §1's GitHub handle, based on §0 Default branch
 # (never a promotion PR such as main -> production), and whose head branch is the branch recorded in
@@ -237,7 +243,7 @@
 # Once its arguments are accepted, the last line it writes is always `merge driver exited <code>`.
 set -uo pipefail
 
-usage(){ echo "usage: merge-driver.sh --tickets \"<TICKET> <TICKET>\" [--deps \"<succ>:<pred>[,<pred>]\"] [--log] [--batch <name>] | --all-batches [--log]" >&2; exit 2; }
+usage(){ echo "usage: merge-driver.sh --tickets \"<TICKET> <TICKET>\" [--deps \"<succ>:<pred>[,<pred>]\"] [--log] [--batch <name>] | --all-batches [--log] | --base <branch> [--log] (inside --all-batches only)" >&2; exit 2; }
 
 # shellcheck source=desk-env.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/desk-env.sh"
@@ -247,16 +253,22 @@ usage(){ echo "usage: merge-driver.sh --tickets \"<TICKET> <TICKET>\" [--deps \"
 # ---- arguments: validated before anything else runs ---------------------------------------------
 desk_take_batch "$@" || exit 2
 set -- ${DESK_ARGS[@]+"${DESK_ARGS[@]}"}
-TICKETS=""; DEPS=""; LOG=""; ALL=""
+TICKETS=""; DEPS=""; LOG=""; ALL=""; BASE_ONLY=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --tickets) [ "$#" -ge 2 ] || usage; TICKETS="$2"; shift 2 ;;
     --deps)    [ "$#" -ge 2 ] || usage; DEPS="$2"; shift 2 ;;
     --log)     LOG=1; shift ;;
     --all-batches) ALL=1; shift ;;
+    --base)    [ "$#" -ge 2 ] && [ -n "$2" ] || usage; BASE_ONLY="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
+if [ -n "$BASE_ONLY" ]; then
+  [ -z "$TICKETS$DEPS$ALL" ] && [ -z "${DESK_BATCH:-}" ] || usage
+  [ -n "${MERGE_DRIVER_SWEEP:-}" ] || { echo "FAIL: --base runs only as a loop of an --all-batches driver" >&2; exit 2; }
+  git check-ref-format --branch "$BASE_ONLY" >/dev/null 2>&1 || { echo "FAIL: --base '$BASE_ONLY' is not a branch name" >&2; exit 2; }
+fi
 if [ -n "$ALL" ]; then
   [ -z "$TICKETS$DEPS" ] || usage
   # shellcheck source=merge-driver-repo.sh
@@ -275,7 +287,7 @@ for t in $(printf '%s' "$TICKETS" | tr ',\n\t' '   '); do
   is_key "$t" || { echo "FAIL: --tickets entry: $(key_error "$t")" >&2; exit 2; }
   KEY_LIST+=("$t")
 done
-[ "${#KEY_LIST[@]}" -gt 0 ] || { echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2; }
+[ "${#KEY_LIST[@]}" -gt 0 ] || [ -n "$BASE_ONLY" ] || { echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2; }
 DEP_LIST=()
 for pair in $(printf '%s' "$DEPS" | tr '\n\t' '  '); do
   succ=${pair%%:*}; preds=${pair#*:}
@@ -460,7 +472,12 @@ AUTHOR="$DESK_GITHUB_HANDLE"
 # The logins whose review verdicts are desk's own: the handle, and the §4 Review account it posts from.
 VERDICT_BY="$(node "$DESK_ENV_MJS" verdict-logins 2>/dev/null || printf '%s' "$AUTHOR")"
 BASE_BRANCH="$DESK_DEFAULT_BRANCH"
-SD="$DESK_STATE/merge-driver"; mkdir -p "$SD"
+SD="$DESK_STATE/merge-driver"
+# Where base-red.mjs keeps its record of the base: the light loop's is its own base's, never the one the
+# standing batch's pass reports and repairs.
+RED_STATE="$DESK_STATE"
+if [ -n "$BASE_ONLY" ]; then BASE_BRANCH="$BASE_ONLY"; SD="$SD/bases/$(printf '%s' "$BASE_ONLY" | tr '/' '~')"; RED_STATE="$SD"; fi
+mkdir -p "$SD"
 # The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
 # local review is queued until it is logged, and one with a missed P0/P1 until a later head's is clean.
 SHADOW="$DESK_RUN_BIN/shadow-review.mjs"
@@ -476,6 +493,13 @@ else
   rm -rf "$SD"/said.*; SAID="$SD/said.$$"; mkdir -p "$SAID"
 fi
 GREEN_HOLD_SECS="${MERGE_DRIVER_GREEN_SECS:-60}"
+# The line desk-pr opens a PR body with, as the pass's ticketless step reads it: the light loop judges by it.
+DESK_FENCE=""
+if [ -n "$BASE_ONLY" ]; then
+  DESK_FENCE=$(node --input-type=module -e "import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.argv[1]).href); console.log(m.DESK_PR_FENCE)" \
+    "$DESK_RUN_BIN/pass/ticketless-prs.mjs" 2>/dev/null)
+  [ -n "$DESK_FENCE" ] || { log "FAIL: could not read desk's PR body fence from pass/ticketless-prs.mjs"; exit 1; }
+fi
 
 # The id -> (branch, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
 # A recorded branch is matched exactly; only an id with none falls back to the bounded regex.
@@ -1132,6 +1156,24 @@ $rec
 EOF_TICKETLESS
 }
 
+# The light loop's PRs (--base): the author's open PRs into the base, read with their bodies, as no queue
+# records them. Each with desk's fence, out of draft, -> `<n>\t-\tticketless` to try; one with no fence is
+# listed only. A PR from §0 Default branch is a sync of the base, not a desk PR. Runs in a $( ) too.
+base_prs(){
+  local raw n draft fenced
+  raw=$(gh pr list --repo "$REPO" --state open --author "$AUTHOR" --base "$BASE_BRANCH" --limit 100 \
+      --json number,isDraft,headRefName,body 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; return 0; }
+  while IFS="$TAB" read -r n draft fenced; do
+    [ -n "$n" ] || continue
+    if [ "$fenced" != true ]; then log "#$n listed only: it is into $BASE_BRANCH, which no live batch owns, and it has no desk fence, so desk does not merge it" >&2
+    elif [ "$draft" = true ]; then log "#$n draft (still reviewing), a desk PR into $BASE_BRANCH, which no live batch owns" >&2
+    else printf '%s\t-\tticketless\n' "$n"; fi
+  done <<EOF_BASE
+$(printf '%s' "$raw" | jq -r --arg fence "$DESK_FENCE" --arg home "$DESK_DEFAULT_BRANCH" --arg b "$BASE_BRANCH" \
+    'sort_by(.number) | .[] | select(.baseRefName == $b and .headRefName != $home) | "\(.number)\t\(.isDraft)\t\((.body // "") | contains($fence))"' 2>/dev/null)
+EOF_BASE
+}
+
 # prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging
 # deploys production: §4 Main deploys production, read afresh, is anything but `no`. The person's one item
 # is the PR's own ticketless item in needs-you, which says so from the same row and goes with the PR.
@@ -1749,6 +1791,8 @@ EOF_RESOLVE
       case "$mat" in 0001-*) mat= ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;; *) mat= ;; esac
       if [ -n "$mat" ] && node "$Q" set-batch "promotion.merged_at=$mat" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
       else log "#$n epic PR merge not recorded on the queue — the next pass reads it from GitHub"; fi
+    elif [ -n "$BASE_ONLY" ]; then
+      log "#$n no ticket or batch to record the merge on: the merge log holds it"
     elif [ -n "$TICKETLESS" ]; then
       log "#$n no ticket to record the merge on: the next pass finds it merged and drops its ticketless_prs record"
     else
@@ -1774,7 +1818,9 @@ EOF_RESOLVE
   return 1
 }
 
-[ -n "${MERGE_DRIVER_SWEEP:-}" ] && [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"
+if [ -n "$BASE_ONLY" ]; then
+  [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR light loop: no live batch owns this base, so desk-fenced PRs into it merge under the standing batch's grant (merge-by=$GRANT_BY) and the rest are listed only"
+elif [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "$SWEEP_FIRST" ]; then log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"; fi
 # One release pass and out: for tests, and for checking by hand what would be released now.
 if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 0; fi
 # pause <secs> [<one-loop exit code>]: the wait between loops (merge-driver-lib.sh pause_for), or the
@@ -1783,8 +1829,12 @@ SWEEP_RC=0
 outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # The self-hosted runners this loop's PRs wait on, kept in <state>/offline-runners.json for needs-you's
 # one item per runner (gate.mjs offline-record); a loop that read every ready PR and found none removes
-# it. offline_record --keep, for a loop that read only some, adds what it found to what is kept.
-offline_record(){ node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true; }
+# it. offline_record --keep, for a loop that read only some, adds what it found to what is kept. The
+# light loop (--base) reads only its base's PRs, so it always keeps: the record is the batch driver's too.
+offline_record(){
+  if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then set -- --keep "$@"; fi
+  node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true
+}
 pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then exit "${2:-$SWEEP_RC}"; fi
   pause_for "$1"
@@ -1799,10 +1849,10 @@ while true; do
   touch "$LOOP_MARK"
   reopen_log
   : > "$SD/offline-seen"
-  join_queue_tickets
-  release_chain
+  # The light loop (--base) has no tickets, chain or epic PR: only the desk PRs into its base.
+  if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
-  list=$(prs open); rc=$?
+  if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(prs open); rc=$?; fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
   if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
@@ -1810,10 +1860,11 @@ while true; do
   note_repairs </dev/null
   drafts=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "true" { printf "#%s ", $1 }'); [ -n "$drafts" ] && log "draft (still reviewing): $drafts"
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
-  epic=$(epic_pr </dev/null)
+  epic=""; [ -n "$BASE_ONLY" ] || epic=$(epic_pr </dev/null)
   [ -n "$epic" ] && ready="${ready:+$ready$'\n'}$epic"
   # A desk PR no ticket owns is tried after the batch's own, and never twice where a ticket's key matched it.
-  ticketless=$(ticketless_prs </dev/null | awk -F'\t' -v have=" $(printf '%s\n' "$list" | cut -f1 | paste -sd' ' -) " 'index(have, " " $1 " ") == 0')
+  if [ -n "$BASE_ONLY" ]; then ticketless=$(base_prs </dev/null)
+  else ticketless=$(ticketless_prs </dev/null | awk -F'\t' -v have=" $(printf '%s\n' "$list" | cut -f1 | paste -sd' ' -) " 'index(have, " " $1 " ") == 0'); fi
   [ -n "$ticketless" ] && ready="${ready:+$ready$'\n'}$ticketless"
 
   # The base is read every loop, PRs ready or not, so the record the pass reports from is current: a
@@ -1824,7 +1875,7 @@ while true; do
   # Each ready PR's ticket key, so a red base also lets in an earlier spell's repair still open (the pass
   # admits no second one while it is).
   rkeys=$(printf '%s\n' "$ready" | cut -f2 | paste -sd, -)
-  if base_state=$(node "$DESK_RUN_BIN/base-red.mjs" check --branch "$BASE_BRANCH" --repo "$REPO" --state "$DESK_STATE" --by "$MERGER" --cache "$SD/base-runs.json" --keys "$rkeys" 2>/dev/null </dev/null); then
+  if base_state=$(node "$DESK_RUN_BIN/base-red.mjs" check --branch "$BASE_BRANCH" --repo "$REPO" --state "$RED_STATE" --by "$MERGER" --cache "$SD/base-runs.json" --keys "$rkeys" 2>/dev/null </dev/null); then
     case "$(printf '%s' "$base_state" | jq -r '.state // empty' 2>/dev/null)" in
       red)
         log "$(printf '%s' "$base_state" | jq -r .line)"
@@ -1845,7 +1896,7 @@ while true; do
   if [ -z "$ready" ]; then
     # A driver started on the wrong base lists nothing and would say only that, forever: name the batch
     # PRs open on any other base, so the mismatch shows in the log.
-    elsewhere=$(PRS_BASE='' prs open </dev/null | awk -F'\t' -v b="$BASE_BRANCH" '$4 != b { printf "%s#%s (%s) on %s", s, $1, $3, $4; s = ", " }')
+    elsewhere=""; [ -n "$BASE_ONLY" ] || elsewhere=$(PRS_BASE='' prs open </dev/null | awk -F'\t' -v b="$BASE_BRANCH" '$4 != b { printf "%s#%s (%s) on %s", s, $1, $3, $4; s = ", " }')
     if [ -n "$elsewhere" ]; then log "no ready batch PRs on $BASE_BRANCH, the only base this driver watches; batch PRs open on another base: $elsewhere"
     else log "no ready batch PRs"; fi
     offline_record

@@ -5,7 +5,9 @@
 # batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
 # an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch
 # merges onto that batch's base, a red base holds only its own batch, one `gh pr list` serves a sweep,
-# a sweep's lines are not said again on the next, and TERM lets every lock go.
+# a sweep's lines are not said again on the next, and TERM lets every lock go. A desk PR no ticket owns
+# into a live batch's base merges in that batch's loop; into a base no live batch owns, in a light loop
+# under the standing grant, which lists a PR without desk's fence and leaves a production branch alone.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -158,6 +160,49 @@ rm -f "$T/idle.log"; sweep
 check "with every batch left to a driver of its own, it waits with no idle mark" 'echo "$out" | grep -q "its own merge driver (pid $OWN) runs it" && [ "$(idles)" = none ]'
 kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
 for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
+
+# ---- desk PRs into a feature base: its live batch's loop, else a light loop -------------------------
+# Under a config that reads a clean desk-review verdict, as a desk PR no ticket owns needs to merge.
+write_rv_config
+rvsweep(){ DESK_CONFIG="${RV_CONFIG:-$T/config-rv.md}" sweep; }
+FENCE='<!-- desk-pr: body -->'
+SHA5=5555555555555555555555555555555555555555; SHA6=6666666666666666666666666666666666666666
+SHA7=7777777777777777777777777777777777777777; SHA8=8888888888888888888888888888888888888888
+# addpr <n> <head> <base> <sha> <body>: an open, green PR with a clean desk-review verdict at its head.
+addpr(){
+  vp "$1" "$4" "$CLEAN"
+  node -e 'const [f, n, head, base, sha, body, pl] = process.argv.slice(1); const p = JSON.parse(require("fs").readFileSync(f, "utf8"));
+    p[n] = { head, base, sha, body, state: "open", draft: false, payload: pl, checks: [["test", "SUCCESS"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' \
+    "$T/prs.json" "$1" "$2" "$3" "$4" "$5" "$T/vp-$1.json"
+}
+checks204 SUCCESS
+addpr 205 fix/stray-205 feat/x "$SHA5" "$FENCE"
+addpr 206 fix/stray-206 feat/z "$SHA6" "$FENCE"
+addpr 207 fix/hand-207 feat/z "$SHA7" "a PR opened by hand"
+addpr 208 main release "$SHA8" "$FENCE"
+# The pass records #205 on X-1's queue as a desk PR no ticket owns.
+cp "$XQ" "$T/xq.json"; jq '.ticketless_prs = [{ pr: 205, title: "t", branch: "fix/stray-205", since: "2026-11-29T10:00:00Z" }]' "$T/xq.json" > "$XQ"
+# Under §3's ask, and an approval only X-1 has, the standing batch has no grant: no light loop.
+ask_config(){ node -e 'const fs = require("fs"); fs.writeFileSync(process.argv[2], fs.readFileSync(process.argv[1], "utf8").replace("| Merge batch PRs | `no` | `yes` |", "| Merge batch PRs | `no` | `ask` |"))' "$T/config-rv.md" "$T/config-ask.md"; }
+ask_config; cp "$XQ" "$T/xq.json"; jq '.approved.merge = true' "$T/xq.json" > "$XQ"
+RV_CONFIG="$T/config-ask.md" rvsweep; RV_CONFIG="$T/config-ask.md" rvsweep
+check "DS-1154 AC2: with no standing grant, no light loop runs for a base no live batch owns" '! echo "$out" | grep -q "base=feat/z" && ! grep -q "^206 " "$T/merges.log"'
+cp "$T/xq.json" "$XQ"
+rvsweep; rvsweep
+check "DS-1154 AC1: a desk PR into a live batch's base merges in that batch's loop, onto that base" 'grep -qx "205 feat/x $SHA5" "$T/merges.log" && echo "$out" | grep -q "#205 MERGED (a desk PR no ticket owns)"'
+check "DS-1154 AC2: a desk PR into a base no live batch owns merges in a light loop under the standing grant" 'grep -qx "206 feat/z $SHA6" "$T/merges.log" && echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop"'
+check "DS-1154 AC2: the sweep names the bases its light loops run, and none for a live batch's base or main" 'echo "$out" | grep -q "bases no live batch owns, each run by a light loop: feat/z$" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
+check "DS-1154 AC3: a PR into that base without desk's fence is listed only" '! grep -q "^207 " "$T/merges.log" && echo "$out" | grep -q "#207 listed only: it is into feat/z, which no live batch owns, and it has no desk fence"'
+check "DS-1154: a production branch gets no light loop, whatever its PR carries" '! grep -q "^208 " "$T/merges.log" && ! echo "$out" | grep -q "base=release"'
+check "DS-1154: the light loop keeps its records apart from the standing batch's" '[ -d "$SS/merge-driver/bases/feat~z" ] && ! jq -e "select(.branch == \"feat/z\")" "$SS/base-red.json" >/dev/null 2>&1'
+check "DS-1154: the light loop runs under the standing batch's lock, which the sweep lets go" '[ "$(locks)" = "- - - -" ]'
+# With no batch handed over, the PRs are still read, and a base no live batch owns still gets its loop.
+SHA9=9999999999999999999999999999999999999999
+addpr 209 fix/stray-209 feat/w "$SHA9" "$FENCE"
+for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+rvsweep; rvsweep
+check "DS-1154 AC2: with no batch to cover, a desk PR into a base no live batch owns still merges" 'grep -qx "209 feat/w $SHA9" "$T/merges.log" && ! echo "$out" | grep -q "no batch has tickets to merge"'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
