@@ -18,13 +18,13 @@
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
 //     since <time>; repairState: the state with them (and their runs) left out, which a red-base
-//     repair merges on (merge-driver.sh, DS-1213)
+//     repair merges on (merge-driver.sh)
 //   offlineQueued(checks, { required, advisory, extra, jobOf, now }) -> [{ name, runId, jobId, labels, since }]
 //     the checks no §4 row names that have sat queued, never started, on a self-hosted runner for
 //     OFFLINE_RUNNER_MS; jobOf(jobId) -> the Actions job ({ status, labels, created_at }) or null
-//   offlineRecord(seen, { at }) / liveOffline(state) the runners those checks wait on, one per label
-//     set with the runs queued on it, as the driver keeps them in <state>/offline-runners.json for
-//     needs-you's one item per runner
+//   offlineRecord(seen, { at }) the runners those checks wait on, one per label set with the runs
+//     queued on it, as the driver keeps them in <state>/offline-runners.json (OFFLINE_FILE) for
+//     needs-you's one item per runner (base-red.mjs liveOffline reads it back)
 //   untriggeredChecks(required, base, workflows, { branch }) -> { <check>: <why> } the required checks
 //     no workflow runs on a PR into base from branch (its trigger filters), for evaluateGate's `untriggered`
 //   staleTriggers(untriggered, base, { branch, atBase, atDefault, defaultBranch }) -> { untriggered, behind, reopen }
@@ -123,7 +123,7 @@ export const PREVIEW_CHECK = '(^|[^a-zA-Z0-9])(vercel|netlify|preview)([^a-zA-Z0
 // job timeout-minutes (360), past which a job that is still running has lost its runner.
 export const PENDING_LIMIT_MS = 6 * 60 * 60 * 1000;
 // How long a check may sit queued, never started, on a self-hosted runner before that runner is taken
-// as offline (DS-1213): a runner that is up takes a queued job within minutes, and a red base's repair
+// as offline: a runner that is up takes a queued job within minutes, and a red base's repair
 // has 60 minutes before its deadline.
 export const OFFLINE_RUNNER_MS = 20 * 60 * 1000;
 export const OFFLINE_FILE = 'offline-runners.json';
@@ -461,14 +461,7 @@ export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
   });
   return runners.length ? { at, runners } : null;
 }
-// The record while a running driver keeps it (rewritten each loop it reads a PR), else null.
-export const OFFLINE_STALE_MS = 30 * 60 * 1000;
-export function liveOffline(state, { now = Date.now() } = {}) {
-  let r;
-  try { r = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { return null; }
-  const at = Date.parse(r?.at);
-  return Array.isArray(r?.runners) && Number.isFinite(at) && now - at <= OFFLINE_STALE_MS ? r : null;
-}
+
 
 // The §4 Merge holds grammar (parseHolds, ROUTINE_MARK, NO_REASON) is the config schema's
 // (config-schema.mjs).

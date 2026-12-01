@@ -1479,7 +1479,7 @@ EOF_RESOLVE
 
   # A red base's repair, its required checks green, is not held by a check the base does not require
   # that sits queued on an offline self-hosted runner (gate.mjs offlineQueued); any other PR still is,
-  # under that reason, unless §4 Advisory checks names the check (DS-1213).
+  # under that reason, unless §4 Advisory checks names the check.
   if [ "$state" = pending ] && [ -n "${fixkey:-}" ] && [ "$(printf '%s' "$g" | jq -r '.gate.repairState // empty')" = pass ]; then
     case " $fixkey " in *" $key "*)
       log "#$n is the red base's repair and its required checks are green at ${sha:0:9}; not held by $(printf '%s' "$g" | jq -r '[.gate.reasons[] | select(test("queued on an offline runner"))] | join("; ")')"
@@ -1791,8 +1791,9 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
-  # A merge ends the loop before the PRs after it are read, so their record is kept as it was.
-  [ -n "$merged" ] || offline_record
+  # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
+  # either keeps the record as it was.
+  [ -n "$merged" ] || [ -n "$fixkey" ] || offline_record
   if [ -n "$merged" ]; then outcome 10; pause 30
   elif [ -n "$CONFIRM_DUE" ]; then
     # A PR left confirming is looked at again as its hold ends, not after the full idle pause. In a

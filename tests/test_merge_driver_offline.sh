@@ -57,6 +57,15 @@ check "DS-1213 AC3: an ordinary PR with the same check queued on the offline run
 check "DS-1213 AC2: the loop keeps the runner once, by its labels, with the run queued on it" \
   'jq -e --arg v "$VERA" --arg s "$OLD" ".runners | length == 1 and .[0].labels == \"self-hosted, vera\" and .[0].since == \$s and .[0].runs == [{pr: 1302, check: \$v, runId: \"9321\", since: \$s}]" "$T/state/offline-runners.json" >/dev/null'
 
+# A red main's loop reads its repair alone (red here, so it does not merge): the record of the
+# ordinary PR's run on the offline runner is kept as it was, not rewritten from the repair.
+jq --arg s 1304130413041304130413041304130413041304 '."1304" = {head: "fix/base-red-main-20261121090000", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "FAILURE", 9340, 9340]]}' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+red_main; dloop
+check "DS-1213 AC2: a loop on a red base, reading only its repair, keeps the runner's record" \
+  'echo "$out" | grep -q "#1304 red" && ! echo "$out" | grep -q "#1302 " && jq -e ".runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
+jq 'del(."1304")' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+green_main; rm -f "$T/state/base-red.json"
+
 # ---- AC1: §4 Advisory checks naming it, the ordinary PR merges ------------------------------------
 cp "$T/config.md" "$T/config-adv.md"; echo "| Advisory checks | \`$VERA\` |" >> "$T/config-adv.md"
 DESK_CONFIG="$T/config-adv.md" dloop; DESK_CONFIG="$T/config-adv.md" dloop

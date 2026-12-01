@@ -115,7 +115,8 @@
 // minutes (done records nothing; the driver's next read of a head with a run clears it).
 // `offline-runner:<labels>` is a batch's: a self-hosted runner, by its labels, has started none of the
 // jobs queued on it in 20 minutes, naming the PRs' runs waiting on it (done records nothing; the
-// driver's next loop that reads none queued there clears it).
+// driver's next loop that reads every ready PR and none queued there clears it, as does a record
+// 30 minutes old).
 // `base-sync` is a batch's: its base sync failed (could not push, fetch or recreate the base) while that
 // holds every spawn, so every ticket ready to spawn is frozen; listed first, naming the failure and, for a
 // refused push, the command that pushes it (done records nothing; the next pass clears it once the base is current).
@@ -157,6 +158,7 @@ import {
   MERGES_SHOWN,
   liveBaseRed,
   liveNoCi,
+  liveOffline,
 } from './base-red.mjs';
 import {
   EXIT,
@@ -350,7 +352,6 @@ import {
   globToRegExp,
   holdNeedsPerson,
   latestPerCheck,
-  liveOffline,
   normaliseRollup,
   promotionStatus,
   utcMinute,
