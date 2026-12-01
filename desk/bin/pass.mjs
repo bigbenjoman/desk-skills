@@ -385,6 +385,7 @@ import {
   WAITING_CLASSES,
   fixClass,
   keptHold,
+  releasedHold,
 } from './failure-class.mjs';
 import {
   defaultFull,
@@ -664,6 +665,7 @@ import {
 } from './pass/eligibility.mjs';
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
+  decideBaseRelease,
   decideFixTries,
   decideOutage,
   decideRefunds,
@@ -724,7 +726,9 @@ import {
   mergeGaps,
   rebuiltLine,
   recordLine,
+  unexplainedFinding,
   verdictOf,
+  whyIdle,
 } from './pass/report.mjs';
 import {
   runPhase,
@@ -6898,7 +6902,11 @@ const SPAWN_HANDLERS = {
     try { return { ok: true, up: DRY ? UQ.inFlight(UQ.readUploadQueue(), QUEUE_FILE, a.key) : UQ.claimForSpawn(QUEUE_FILE, a.key) }; } catch (e) { return { ok: false, why: e.message }; }
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
-  login: () => repoLogin(),
+  login: (a) => {
+    const pick = repoLogin();
+    if (!pick) loginRefused.push(a.key);
+    return pick;
+  },
   'take-slot': () => { attempts += 1; },
   'take-cloud-slot': () => { cloudAttempts += 1; },
   // Its place at start: location says where it runs from here on (cloud_ok keeps that it could run in
@@ -6954,6 +6962,11 @@ let slotStopAt = null;
 const slotless = (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
+// For the why-idle line: the tickets placed in the cloud and held there this pass (its cloud starts full
+// or shut off), those refused a local slot (a deferred retry's too), and those stopped at the login step.
+const cloudFull = [];
+const slotFull = [];
+const loginRefused = [];
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
 // The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
@@ -7041,6 +7054,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict?.type === 'skip' && verdict.full) {
     // A deferred retry comes after every ticket in spawnable: none is left behind it.
     if (!verdict.cloud && !memStop && slotStopAt == null) slotStopAt = step.deferred ? spawnable.length : spawnable.indexOf(t);
+    (verdict.cloud ? cloudFull : slotFull).push(t.key);
     continue;
   }
   if (verdict?.type !== 'start') continue;
@@ -8292,6 +8306,20 @@ runSteps({
   report,
 });
 runSteps({
+  name: 'base red release',
+  snapshot: () => ({ prs: [...drafts, ...undrafted], dry: DRY }),
+  decide: decideBaseRelease,
+  handlers: {
+    ...OUT_HANDLERS,
+    'base-release': (a) => releasedHold([...drafts, ...undrafted].find((e) => e.t.key === a.key).t.base_red, a.head, BASE_READS.forHead(a.head)),
+    'base-red': (a) => {
+      q('set', a.key, `base_red=${JSON.stringify(a.record)}`);
+      for (const e of [...drafts, ...undrafted]) if (e.t.key === a.key) e.t.base_red = a.record;
+    },
+  },
+  report,
+});
+runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
     baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'),
@@ -9438,8 +9466,8 @@ runSteps({
 });
 
 // ---- ticketless PRs --------------------------------------------------------
-// The open PRs into the base that a desk session opened and no ticket in any of the repo's batches owns:
-// pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you.
+// The open PRs into the base under §1's handle that no ticket in any of the repo's batches owns:
+// pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you and the merge driver.
 runPhase({
   name: 'ticketless PRs',
   snapshot: () => {
@@ -9710,6 +9738,31 @@ const HOLD = holdOf({
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
 });
 const heldWhy = heldText(HOLD);
+// The eligible tickets still unspawned as the pass ends, and the local workers running, beside the
+// batch's number (a cloud session holds no slot): the why-idle line and the pass metrics read both.
+const unspawnedKeys = eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key);
+const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
+// Eligible work and no spawn: the why-idle line names what kept each ticket waiting, and a ticket
+// nothing accounts for is logged as a desk finding.
+{
+  const idleWhy = whyIdle({
+    spawned: report.spawned.length, unspawned: unspawnedKeys,
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: noLoginWhy ? { why: noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
+    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
+    slotted: slotFull, slotsStarted: slotsAllStarted,
+    said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
+  });
+  if (idleWhy) {
+    let logged = '';
+    if (idleWhy.unexplained.length && !DRY) {
+      try {
+        const fresh = addFindings([findingEntry({ finding: unexplainedFinding(idleWhy.unexplained), source: 'pass' })], STATE);
+        logged = fresh.length ? ' (logged as a desk finding)' : ' (logged as a desk finding already)';
+      } catch (e) { logged = ` (not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]})`; }
+    }
+    lines.push(`${idleWhy.line}${logged}`);
+  }
+}
 const heldEnd = Object.values(qEnd.tickets).filter(isHeld).map((t) => t.key);
 const mergedEnd = Object.values(qEnd.tickets).filter((t) => t.merged_at).map((t) => t.key);
 const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
@@ -9753,9 +9806,6 @@ let collisionRec = {};
 const AUDIT_TIMEOUT_MS = 60_000;
 if (!DRY) {
   const prevPass = (() => { try { return readQueue(QUEUE_FILE).pass ?? {}; } catch { return {}; } })();
-  // The local workers, beside the batch's number: a cloud session holds no slot.
-  const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
-  const unspawnedKeys = eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => r.key);
   const unspawned = unspawnedKeys.length;
   // Those the spawn loop held behind a higher priority, still unspawned as the pass ends.
   const priorityKeys = unspawnedKeys.filter((k) => priorityHeld[k]);

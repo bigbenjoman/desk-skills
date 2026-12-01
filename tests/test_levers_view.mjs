@@ -333,6 +333,22 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC15 the change list holds this week\'s changes only', v.panels.changes.events.map((e) => e.kind).join(), 'transition');
 }
 
+// DS-1069 AC5 with DS-1195: a recount that leaves a trial under half its tickets is decided by counting it
+// on today's code or turning it off, never by testing it again, on the Overview line and the lever page.
+{
+  const P = await import('../desk/bin/levers-page.mjs');
+  const log = [
+    { v: 1, id: 'a', at: iso(3 * DAY), repo: DS, lever: 'codex', kind: 'transition', from: 'off', to: 'trial', actor: 'controller', reason_code: 'adopt_all_conditions', reason: 'started', eval_id: 'e', evidence_file: 'f' },
+    { v: 1, id: 'b', at: iso(DAY), repo: DS, lever: 'codex', kind: 'needs_you', actor: 'levers-evaluate', reason_code: 'recount_review', lever_state: 'trial', before: { on: 20, off: 19 }, after: { on: 8, off: 9 }, changed_files: [], reason: 'codex is on trial; count it on today\'s code or turn it off' },
+  ];
+  const v = view(machine({ repos: autoRepos, files: { [`${DS}/levers.jsonl`]: jsonl(log) } }));
+  const item = v.panels.waiting.items.find((i) => i.kind === 'lever' && i.lever === 'codex');
+  t('DS-1069 AC5 a trial recount offers the accept-reset command and turning it off', j(item?.choices), j([{ choice: 'accept-reset', command: 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset' }, { choice: 'off', command: 'levers decide desk-skills codex off' }]));
+  const html = P.renderPages(v);
+  t('DS-1069 AC5 the Overview line names both commands and not trial', [html['index.html'].includes('levers-evaluate.mjs --recount --accept-reset'), html['index.html'].includes('levers decide desk-skills codex off'), html['index.html'].includes('codex trial')].join(), 'true,true,false');
+  t('DS-1069 AC5 the lever page offers counting it on today’s code', [(html['lever-codex.html'] ?? '').includes('Count it on today’s code'), (html['lever-codex.html'] ?? '').includes('It also counts on today’s code every other trial a recount is holding, in every repo')].join(), 'true,true');
+}
+
 // An auto repo whose lever log cannot be read as far as the assignment's item is one item saying the
 // repo cannot be assigned trial arms.
 {
@@ -579,6 +595,14 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     t('DS-1068 AC6 this week, which has no point, is not marked', w.some((x) => x.week === '2026-11-09'), false);
     t('DS-1068 AC6 the months too', S.trendsSlice(v).metrics.cost.markers.monthly.map((x) => `${x.month}:${x.count}:${x.kinds.join('+')}`).join(), '2026-10:2:transition+trip,2026-11:6:transition');
     t('DS-1068 AC2 the overview chart carries the same markers', j(S.overviewSlice(v).chart.markers), j(m.markers));
+    // DS-1069 AC3: the Overview draws the weeks beside the months, so the two share one budget of 5.
+    const busy = structuredClone(v);
+    busy.panels.changes.all = [...(v.panels.changes.all ?? []), ...[...m.weekly.map((p) => p.week), ...m.monthly.map((p) => `${p.month}-15`)]
+      .map((d, i) => ({ at: `${d}T12:00:00.000Z`, kind: 'transition', lever: 'codex', repo: 'desk-skills', from: 'off', to: 'trial', id: `x${i}` }))];
+    const both = (mk) => mk.weekly.length + mk.monthly.length;
+    const ov = S.overviewSlice(busy).chart.markers;
+    t('DS-1069 AC3 a busy 6 weeks · 12 months: Trends marks more than 5, the Overview 5 in all, the weeks first',
+      `${both(S.trendsSlice(busy).metrics.cost.markers) > 5} ${both(ov)} ${ov.weekly.length}`, 'true 5 5');
   }
   {
     // In the week of 2 Nov, which has a weekly point, so the weeks would mark them if they took them.
@@ -691,7 +715,8 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 
 // DS-1070: time per ticket, the median hours from first start to merge, beside cost and tokens.
 {
-  const { renderPage } = await import('../desk/bin/levers-page.mjs');
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const renderPage = (view) => renderPages(view)['index.html'];
   const at = (h) => iso(9 * DAY - h * HOUR);
   const rows = [
     // 4 hours from the first of two starts, and 6 hours.
@@ -718,15 +743,18 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC5 below the minimum sample, as cost', `${V.timeView({ ratio: 1.2, lo90: 1.1, hi90: 1.3, n: { on: 12, off: 40 } }, 30).label}`, 'too early: 12 of 30');
   t('DS-1070 AC5 a time interval over the margin can\'t rule out slower', V.timeView({ lo90: 0.98, hi90: 1.12, n: { on: 31, off: 31 } }, 30).verdict, 'cant_rule_out_slower');
   t('DS-1070 AC6 the verdict line names time', `${v.line.state} ${v.line.time} ${v.line.faster_pct}`, 'working faster 37.5');
+  // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);
-  t('DS-1070 AC6 and the Overview says it', page.includes('cost <b>4.1% less</b> and finished <b>37.5% faster</b> than before levers'), true);
+  t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
   t('DS-1070 AC8 How desk decides says kept only if cheaper and no slower', page.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
   const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
   const slowerPage = renderPage(slower);
-  t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finished <b>25.0% slower</b>')}`, 'slower true');
-  t('DS-1070 AC6 and slower is never followed by nothing has got worse', `${/finished <b>25\.0% slower<\/b> than before levers\. /.test(slowerPage)} ${slowerPage.includes('nothing has got worse')}`, 'true false');
+  t('DS-1070 AC6 slower than before levers is named too', `${slower.line.time} ${slowerPage.includes('finish 25% slower than before levers')}`, 'slower true');
+  const verdict = /<section class="verdict[^]*?<\/section>/.exec(slowerPage)?.[0] ?? '';
+  t('DS-1070 AC6 and slower is never followed by reassurance: the head ends there, and the verdict says nothing got worse nowhere',
+    `${/finish 25% slower than before levers\.<\/h2>/.test(verdict)} ${/nothing (else )?(got|has got) worse|nothing worse/.test(verdict)}`, 'true false');
   const same = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 5.02') } }));
-  t('DS-1070 AC6 about the same is not named', `${same.line.time} ${renderPage(same).includes('finished <b>')}`, 'same false');
+  t('DS-1070 AC6 about the same is not named', `${same.line.time} ${/finish \d+%/.test(renderPage(same))}`, 'same false');
   const old = view(machine({ files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
@@ -849,6 +877,101 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   const { files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
   const kb = files.changes.reduce((n, f) => n + readFileSync(f).length, 0) / 1024;
   t(`Verification the slices for a live-sized log are under 300 KB together (${Math.round(kb)} KB)`, kb < 300, true);
+}
+
+// DS-1069 AC1: a busy week is split across pages of at most PAGE_BYTES of rendered changes, newest
+// first, each page under 300 KB, and an older week keeps a page of its own after them. Two weeks: one of
+// 420 PRs, and one of 121 PRs with 30 settings edits of six long list rows each.
+{
+  const P = await import('../desk/bin/levers-page.mjs');
+  const { PAGE_BYTES } = await import('../desk/bin/changes-slices.mjs');
+  const side = (n) => ({ accepted: n, costed: n, median_usd: 15.37, audited: 3, p0: 0, p1: 0.33, p2: 1.67 });
+  const pr = (i, at) => ({ kind: 'pr', at, pr: 2000 + i, ticket: `DS-${2000 + i}`, title: `fix(levers-view): #${2000 + i} DS-${2000 + i} a busy week's change with a long title that fills its row in plain words`,
+    summary: null, sha: 'ef'.repeat(20), paths: Array.from({ length: 6 }, (_, k) => `desk/bin/worker-file-${k}.mjs`), before: side(180), after: side(170) });
+  const older = { kind: 'pr', at: iso(9 * DAY), pr: 1999, ticket: 'DS-1999', title: 'fix: an older week', summary: null, sha: 'ab'.repeat(20), paths: [], before: side(1), after: side(1) };
+  const list = (n, tag) => Array.from({ length: 20 }, (_, k) => `${tag}-value-${n}-${k}-with-a-long-name`);
+  const weeks = {
+    prs: Array.from({ length: 420 }, (_, i) => pr(i, iso(i * 20 * MIN))),
+    // Scrubbing turns each /a/b into "a file path", more than doubling a title still under the 300
+    // characters a page shows, so a change measured before it was scrubbed would overfill its page.
+    paths: Array.from({ length: 420 }, (_, i) => ({ ...pr(i, iso(i * 20 * MIN)), summary: `/a/b ${i} ${'/a/b '.repeat(19)}` })),
+    settings: [
+      ...Array.from({ length: 121 }, (_, i) => pr(i, iso(i * 60 * MIN))),
+      ...Array.from({ length: 30 }, (_, g) => Array.from({ length: 6 }, (_, r) => ({ kind: 'config', at: iso(g * 4 * HOUR + 30 * MIN + r * 1000), row: `§3b Long list row ${r}`, from: list(g, 'old'), to: list(g, 'new'), before: side(180), after: side(170) }))).flat(),
+    ],
+  };
+  for (const [name, week] of Object.entries(weeks)) {
+    const m = machine();
+    const out = join(m.out, `busy-${name}`);
+    const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: [...week, older] }, error: null } : { log: null, error: null });
+    const { view, files } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out, changeLogs });
+    const pages = files.changes.map((f) => JSON.parse(readFileSync(f, 'utf8')));
+    const n = pages.length - 1;
+    const ids = (p) => p.days.flatMap((d) => d.entries.map((e) => e.id));
+    t(`DS-1069 AC1 ${name}: a busy week takes several pages, then the older week its own`, j([n > 1, pages.map((p) => [p.page, p.pages, p.week, p.part, p.parts])]),
+      j([true, [...Array.from({ length: n }, (_, i) => [i + 1, n + 1, 1, i + 1, n]), [n + 1, n + 1, 2, 1, 1]]]));
+    const all = pages.slice(0, n).flatMap(ids);
+    const at = new Map(pages.flatMap((p) => p.days.flatMap((d) => d.entries)).map((e) => [e.id, Date.parse(e.at)]));
+    t(`DS-1069 AC1 ${name}: the split pages run newest first with every change once`, j([new Set(all).size, all.length, pages.slice(0, n).reduce((k, p) => k + p.counts.all, 0), all.every((id, i) => !i || at.get(all[i - 1]) >= at.get(id))]), j([all.length, all.length, all.length, true]));
+    t(`DS-1069 AC1 ${name}: each split page holds at most PAGE_BYTES of changes`, pages.every((p) => p.days.flatMap((d) => d.entries).reduce((b, e) => b + P.changeBytes(e, 'UTC', NOW), 0) <= PAGE_BYTES), true);
+    t(`DS-1069 AC1 ${name}: each split page names its week`, j(pages.map((p) => [p.from_day, p.to_day])), j([...Array(n).fill(['2026-11-09', '2026-11-15']), ['2026-11-02', '2026-11-08']]));
+    // The pages are aged from the view's build time, so the view is built as of the fixture's clock.
+    const html = P.renderPages({ ...view, generated_at: new Date(NOW).toISOString() });
+    const files_ = Object.keys(html).filter((f) => f.startsWith('changes'));
+    t(`DS-1069 AC1 ${name}: the pages hold the slices' split`, files_.length, n + 1);
+    const big = files_.map((f) => [f, Math.round(Buffer.byteLength(html[f]) / 1024)]);
+    t(`DS-1069 AC1 ${name}: every Changes page of a busy week is under 300 KB (${j(big)})`, j(big.filter(([, kb]) => kb >= 300)), '[]');
+    t(`DS-1069 AC1 ${name}: a split page says which part of its week it is`, html['changes-2.html'].includes(`part 2 of ${n}`) && !html[`changes-${n + 1}.html`].includes(' part '), true);
+    t(`DS-1069 AC1 ${name}: only the first part of this week labels today`, [html['changes.html'].includes('Today, '), html['changes-2.html'].includes('Today, ')].join(), 'true,false');
+  }
+  // One save that rewrites 45 rows, each a list of 340 values, is one change: the page shows 30 rows and
+  // 300 characters of each side, and says how many more, so it stays under 300 KB on its own.
+  const save = Array.from({ length: 45 }, (_, r) => ({ kind: 'config', at: iso(2 * HOUR + 30_000 + r * 100), row: `§3b Long list row ${r}`, from: Array.from({ length: 340 }, (_, k) => `old-${r}-${k}`), to: Array.from({ length: 340 }, (_, k) => `new-${r}-${k}-"quoted"&<tag>`) }));
+  const m = machine();
+  const changeLogs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: save }, error: null } : { log: null, error: null });
+  const { view } = V.build({ root: m.root, configRoot: m.configRoot, now: NOW, tz: 'UTC', out: join(m.out, 'one-save'), changeLogs });
+  const page = P.renderPages({ ...view, generated_at: new Date(NOW).toISOString() })['changes.html'];
+  const kb = Math.round(Buffer.byteLength(page) / 1024);
+  t(`DS-1069 AC1 one save of 45 long list rows is one page under 300 KB (${kb} KB)`, kb < 300, true);
+  const rows = /<ul class="srows">(.*?)<\/ul>/s.exec(page)?.[1] ?? '';
+  t('DS-1069 AC1 it shows 30 rows and says how many more', [(rows.match(/<li>/g) ?? []).length, rows.endsWith('<li class="muted">and 15 more rows</li>')].join(), '30,true');
+  // A save of 30 rows whose labels and values are all characters HTML escapes would still pass 120 KB as
+  // one change, so it shows only its summary line.
+  {
+    const amp = Array.from({ length: 30 }, (_, r) => ({ kind: 'config', at: iso(3 * HOUR + 30_000 + r * 100), row: `§3b ${'&'.repeat(400)} ${r}`, from: ['&'.repeat(400)], to: ['<'.repeat(400)] }));
+    const m3 = machine();
+    const logs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: amp }, error: null } : { log: null, error: null });
+    const { view: v3 } = V.build({ root: m3.root, configRoot: m3.configRoot, now: NOW, tz: 'UTC', out: join(m3.out, 'amp'), changeLogs: logs });
+    const h3 = P.renderPages({ ...v3, generated_at: new Date(NOW).toISOString() })['changes.html'];
+    const kb3 = Math.round(Buffer.byteLength(h3) / 1024);
+    t(`DS-1069 AC1 a change over 120 KB shows its summary line and says why (${kb3} KB)`, [kb3 < 60, h3.includes('30 settings changed at once'), h3.includes('Too long to show here: desk-changes lists it in full.'), h3.includes('class="srows"')].join(), 'true,true,true,false');
+  }
+  // A lever with 60 changes whose reasons are long and all quotes, and five quote-heavy commits a day for
+  // five days: its page shows the newest 50 and how many more, and Trends keeps its marker words short.
+  {
+    const q = '"'.repeat(400);
+    const lev = jsonl(Array.from({ length: 60 }, (_, i) => ({ kind: 'override', lever: 'memory', to: i % 2 ? 'on' : 'off', actor: 'ben', reason_code: 'not-a-known-code', reason: `${i} ${q}`, at: iso(i * 7 * HOUR + 5 * MIN) })));
+    const commits = Array.from({ length: 25 }, (_, i) => ({ kind: 'pr', at: iso(Math.floor(i / 5) * DAY + (i % 5) * HOUR + 10 * MIN), pr: null, sha: `${i}`.padStart(40, 'a'), title: `Commit ${i} ${q}`, summary: null, paths: [] }));
+    const m4 = machine({ files: { [`${DS}/levers.jsonl`]: lev } });
+    const logs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: commits }, error: null } : { log: null, error: null });
+    const { view: v4 } = V.build({ root: m4.root, configRoot: m4.configRoot, now: NOW, tz: 'UTC', out: join(m4.out, 'quotes'), changeLogs: logs });
+    const h4 = P.renderPages({ ...v4, generated_at: new Date(NOW).toISOString() });
+    const sizes = Object.entries(h4).map(([f, h]) => [f, Math.round(Buffer.byteLength(h) / 1024)]);
+    t(`DS-1069 AC1 long lever reasons and quote-heavy commits leave every page under 300 KB (${j(sizes.filter(([, kb]) => kb > 50))})`, sizes.every(([, kb]) => kb < 300), true);
+    t('DS-1069 AC1 a lever page shows its newest 50 changes and how many more', (h4['lever-memory.html'] ?? '').includes('and 10 earlier changes, on Changes'), true);
+  }
+  // A commit with no PR is titled by its whole subject: the pages show its first 300 characters.
+  {
+    const m2 = machine();
+    const huge = { kind: 'pr', at: iso(HOUR), pr: null, sha: 'cd'.repeat(20), title: `Huge ${'& '.repeat(30_000)}`, summary: null, paths: [] };
+    const logs = (r) => (r.slug === DS ? { log: { v: 1, window_days: 7, entries: [huge] }, error: null } : { log: null, error: null });
+    const { view: v2 } = V.build({ root: m2.root, configRoot: m2.configRoot, now: NOW, tz: 'UTC', out: join(m2.out, 'huge'), changeLogs: logs });
+    const h2 = P.renderPages({ ...v2, generated_at: new Date(NOW).toISOString() });
+    const sizes = Object.entries(h2).map(([f, h]) => [f, Math.round(Buffer.byteLength(h) / 1024)]);
+    t(`DS-1069 AC1 a 60 KB commit subject leaves every page under 300 KB (${j(sizes.filter(([, kb]) => kb > 50))})`, sizes.every(([, kb]) => kb < 300), true);
+    t('DS-1069 AC1 its title is cut to 300 characters', h2['changes.html'].includes(`<span class="t">Huge ${'&amp; '.repeat(147)}&amp;…</span>`), true);
+  }
+  t('DS-1069 AC1 each side shows the values that fit and how many more', /<li>Long list row 44: old-44-0, old-44-1, [^<]*? <span class="muted">and \d+ more<\/span> to new-44-0-&quot;quoted&quot;&amp;&lt;tag&gt;, [^<]*? <span class="muted">and \d+ more<\/span><\/li>/.test(rows), true);
 }
 
 {

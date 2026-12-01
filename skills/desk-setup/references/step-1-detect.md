@@ -250,6 +250,12 @@ How to turn what you find into rows:
   merging a green PR the merge driver diffs its merge base against the base, and where a listed path
   changed it updates the branch under §3 `pr-update-branch` (else asks the user to) and merges once
   green at the new head, so each such update costs one more CI run on that PR.
+- **Main deploys production.** Ask whether a merge into §0 Default branch deploys production (a
+  Vercel or other host's production branch, a deploy workflow on push to it), proposing `yes` where
+  §4 Production names the default branch as what it deploys from, else `no`, and write the answer to
+  §4 Main deploys production. Say that the merge driver merges a green, clean-reviewed desk PR no
+  ticket owns into the default branch only at `no`; at `yes`, or unset, it raises one needs-you item
+  for each such PR and leaves the merge to the user.
 - **Evidence workflow.** Look in the workflows for one that takes a PR's screenshots and writes them
   into its body (a `workflow_dispatch` with a `pr` input that replaces `_drag <file>_` cells, e.g.
   `pr-evidence.yml`). Where there is one, propose it for §4 Evidence workflow as `` `<file>.yml` ``;
