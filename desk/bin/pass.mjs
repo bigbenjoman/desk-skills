@@ -403,6 +403,7 @@ import {
   EMPTY_STAGES,
   RERUN_COOLDOWN_S,
   acceptedFix,
+  adoptedCall,
   awaitsAcceptance,
   baseSpells,
   confirmMergeable,
@@ -1028,6 +1029,7 @@ import {
   postMergeSteps,
   reviewCarries,
   reviewScope,
+  withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
 import { limitName } from './usage-limit.mjs';
@@ -1953,21 +1955,32 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
 const uploadedThisPass = new Set();
 const pumpedThisPass = new Set();
 let uploadStop = null;
-function runUploadJob(job, max) {
+// The uploader run for `job` in its own repo, with `args` after the script (max given: the job's upload).
+function runUploader(job, args) {
   const own = job.queue === QUEUE_FILE;
   const env = { ...(own ? process.env : E.otherRepoEnv()) };
   if (job.approved) env.DESK_UPLOAD_APPROVED = '1';
   else delete env.DESK_UPLOAD_APPROVED;
-  // The job's own batch's state dir, where its PR's preview-database record is: another batch's job run
-  // here keeps this pass's DESK_BATCH and DESK_AUTOPILOT_STATE (otherRepoEnv), which name this batch. A
-  // job queued before jobs carried it is never run here (uploadable): it stays queued for its own pass.
-  const state = own ? STATE : job.state;
-  const run = shOut('node', [join(BIN, 'upload-images.mjs'), String(job.pr), job.dir, '--max', String(max), '--state', state], { env, ...(own ? {} : { cwd: job.root }) });
+  const run = shOut('node', [join(BIN, 'upload-images.mjs'), ...args], { env, ...(own ? {} : { cwd: job.root }) });
   return { code: run.ok ? 0 : run.code, out: run.out };
 }
+// The job's own batch's state dir, where its PR's preview-database record is: another batch's job run
+// here keeps this pass's DESK_BATCH and DESK_AUTOPILOT_STATE (otherRepoEnv), which name this batch. A
+// job queued before jobs carried it is never run here (uploadable): it stays queued for its own pass.
+const runUploadJob = (job, max) => runUploader(job, [String(job.pr), job.dir, '--max', String(max), '--state', job.queue === QUEUE_FILE ? STATE : job.state]);
 const uploadable = (job) => job.queue === QUEUE_FILE || !!job.state;
+let selfTested = false;
 function pumpUploads() {
   if (DRY) return;
+  // Once after each install, before any upload: the uploader's self-test on the first queued job's PR,
+  // which pauses the queue where GitHub's page takes no file and clears a pause where it does.
+  if (!selfTested) {
+    selfTested = true;
+    try {
+      const said = UQ.selfTest({ run: (job) => runUploader(job, ['--selftest', String(job.pr)]), eligible: uploadable });
+      if (said) report.advanced.push(said);
+    } catch (e) { report.failed.push(`the uploader's self-test did not run: ${e.message}; the next pass tries again`); }
+  }
   try {
     uploadStop = UQ.pump({ run: runUploadJob, tried: pumpedThisPass, eligible: uploadable }).stop;
   } catch (e) { report.failed.push(`the machine's upload queue did not run: ${e.message}; the next pass tries again`); }
@@ -6854,7 +6867,8 @@ function setUpWorktree(t) {
   // --for-worker: the human's own .claude/settings.local.json never reaches a worker's worktree.
   // A cloud ticket's review try reviews the session's branch, which is on origin only: it is checked
   // out from there, never cut afresh from the base.
-  const fromOrigin = fromCloudPr(t) ? { DESK_BRANCH_FROM_ORIGIN: '1' } : {};
+  // So is an adopted PR's (queue.mjs adopt with its ticket): its fix tries work on the PR's own branch.
+  const fromOrigin = fromCloudPr(t) || t.adopted ? { DESK_BRANCH_FROM_ORIGIN: '1' } : {};
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
@@ -8213,6 +8227,14 @@ const UNDRAFT_HANDLERS = {
   // The update is a new head, so a new preview build: it takes the branch's preview-build unit first.
   'update-branch': (a) => updateBranch(a.t, a.pr, a.branch),
   comment: (a) => shOut('gh', ['pr', 'comment', String(a.pr), '--repo', GH_REPO, '--body', a.body]),
+  'body-note': (a) => {
+    if (E.permission('pr-edit') !== 'yes') return { ok: false, denied: true, out: `config §3 ${E.permissionKey('pr-edit')} is "${E.permission('pr-edit')}"` };
+    const { body, why } = prBody(a.pr);
+    if (body == null) return { ok: false, out: why };
+    const next = withQueuedNote(body, a.queued);
+    if (next === body) return { ok: true, already: true };
+    return shOut('gh', ['pr', 'edit', String(a.pr), '--repo', GH_REPO, '--body-file', '-'], { input: next, stdio: ['pipe', 'pipe', 'pipe'] });
+  },
   'verdict-read': (a) => {
     recordVerdict(a.key, a.pr, a.head, a.location);
     if (a.location === 'cloud') enrollShadow(a.key, a.pr, a.head, a.reviews, a.handle ?? conflictHandle, a.base);
@@ -8344,6 +8366,7 @@ runSteps({
       uploadHold: (n, t, shots) => uploadHold(STATE, n, ticketShotDir(t, STATE), shots),
       missingShots: (body, t) => missingShots(body, ticketShots(t, STATE)), shotDir: (t) => ticketShotDir(t, STATE),
       nonUi: (t) => { const rec = triageRec(t.key); return !!rec && rec.renders !== true; },
+      uploadBroken: (t, names) => UQ.uploadBroken(QUEUE_FILE, t.key, { names }),
       baseReads, reviewComments,
     },
   }),
@@ -8806,7 +8829,9 @@ function refreshBranch(t, n, head, c) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
-function applyFix(t, n, head, c, { requeue = true, fields = {}, instead = null } = {}) {
+function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
+  // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
+  const c = adoptedCall(n, c0, E.adoptedTicketless(t));
   const rec = keptHold(t.base_red, c, PASS_AT);
   if ('base_red' in c && JSON.stringify(t.base_red ?? null) !== JSON.stringify(rec)) {
     if (!DRY) q('set', t.key, `base_red=${JSON.stringify(rec)}`);
