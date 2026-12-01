@@ -3344,6 +3344,17 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
       i.putOffKey = putOffKey(i.r, i.t, i);
     }
   }
+  // So does a gap item's: once its row reads yes its parks no longer group, and done arms them then.
+  if (!i && ticket.startsWith(GAP) && c.named && action.split(/\s+/)[0] === 'done') {
+    const parked = repos.filter((b) => b.slug === c.named.slug && !b.error && b.q)
+      .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && !x.t.park?.clears_when && gapKey(gapSignature(x.t.park?.question, () => 'no') ?? { step: '', row: '' }) === ticket).map((x) => ({ r: b, t: x.t })));
+    if (parked.length >= GAP_MIN) {
+      const sig = gapSignature(parked[0].t.park?.question, () => 'no');
+      const r = standingOf(repos, c.named);
+      i = { r, t: { key: ticket }, ...gapItem({ r, ...sig, setting: repoPermission(r.slug, sig.row), parked }) };
+      i.putOffKey = putOffKey(i.r, i.t, i);
+    }
+  }
   const [verb] = action.split(/\s+/);
   // A drop names one session, so it still finds that session's archive item once the key has moved
   // (another session joined or left the list since it was shown): the batch's item as it stands now.

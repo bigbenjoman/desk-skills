@@ -312,9 +312,11 @@ export function queuedIn(ticket, repo, queues, live) {
 // park stored before the question was read this way is put to the person too. Any condition a pass checks
 // is the person's where the question waits on an approval or sign-off (waitsOnSignOff): a check that
 // passes only once they sign off, or a PR that merges only then, waits on them, though a pass still reads it.
+// A row-granted waits on no sign-off: the approval its park awaited is that row, which done arms it
+// only once the person has set.
 export const personClears = (c, question) => c?.kind === 'links-made'
   || (c?.kind === 'file-exists' && (c.person === true || answerFile(c) || asksStep(question)))
-  || (recorded(c) && waitsOnSignOff(question));
+  || (recorded(c) && c.kind !== 'row-granted' && waitsOnSignOff(question));
 // Whether a file-exists condition names a file under $DESK_STATE/answers/.
 const answerFile = (c) => c.root === 'state' && /^answers\//.test(c.path);
 
