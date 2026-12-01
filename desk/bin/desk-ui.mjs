@@ -651,7 +651,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (p.refuse) return p;
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
-        return { ran: p.then ? { ...ran, ...p.then() } : ran };
+        return { ran: p.readBack ? { ...ran, ...p.readBack() } : ran };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
@@ -707,9 +707,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // Read back from the queue file itself, as the command left it.
       const after = () => { try { return stateOf(JSON.parse(readFileSync(r.queuePath, 'utf8')).tickets?.[key]); } catch { return null; } };
       // A pass running now is waited for, but only so long that the command answers before the write's own timeout.
+      // Never name the read-back `then`: plan() is awaited, and a thenable would never settle.
       return { args: ['stop', key], shown: ['stop', key], extra: { batch: r.word ?? null },
         at: { cwd: at.cwd, env: { ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir, DESK_STOP_PASS_WAIT_MS: String(STOP_PASS_WAIT_MS) } },
-        then: () => ({ before, after: after() }) };
+        readBack: () => ({ before, after: after() }) };
     });
   }
 
