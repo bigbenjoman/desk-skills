@@ -230,6 +230,7 @@ import {
   since,
   skippedOnly,
 } from './gate.mjs';
+import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
   logStage,
@@ -324,10 +325,7 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
-import {
-  blockersOf,
-  requeueStage,
-} from './queue-states.mjs';
+import { blockersOf } from './queue-states.mjs';
 import {
   attachArchive,
   everyTicket,

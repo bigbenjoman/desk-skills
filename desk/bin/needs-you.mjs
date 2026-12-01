@@ -378,6 +378,7 @@ import {
   normaliseRollup,
   promotionStatus,
 } from './gate.mjs';
+import { requeueStage } from './handoff.mjs';
 import {
   followOnPending,
   postMergeOwed,
@@ -441,10 +442,7 @@ import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
 import { promotionRef } from './promotion.mjs';
-import {
-  blockersOf,
-  requeueStage,
-} from './queue-states.mjs';
+import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
