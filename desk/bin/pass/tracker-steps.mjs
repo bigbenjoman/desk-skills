@@ -21,11 +21,10 @@
 //   { type: 'status', key }                  → { ok, status, out }: the ticket's status name
 //   { type: 'transitions', key }             → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }          → { ok, out }
-import { set, say } from './shared.mjs';
+import { set, say, sameState as same } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 
 export const cloudMark = (key) => `(${key}/desk-autopilot cloud PR)`;
-const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
 export function* decideTrackerSteps(s) {
   for (const t of Object.values(s.tickets)) {

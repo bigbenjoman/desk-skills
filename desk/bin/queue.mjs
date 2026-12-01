@@ -1790,7 +1790,7 @@ switch (cmd) {
     if (pr != null || t.merge == null) {
       t.merge = { by: got['--by']?.v ?? null, pr: pr == null ? null : Number(pr), head_sha: sha, base: got['--base']?.v ?? null, at: new Date(when).toISOString() };
     }
-    // Its first merge owes the ticket its tracker Done step (pass/tracker-done.mjs, DS-1216), unless the
+    // Its first merge owes the ticket its tracker Done step (pass/tracker-done.mjs), unless the
     // merge driver made it: the driver moves the tickets it merges itself (merge-driver.sh close_merged).
     if (first && !/^merge-driver\b/.test(t.merge?.by ?? '')) t.tracker_done = 'due';
     t.updated_at = new Date().toISOString();

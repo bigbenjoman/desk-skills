@@ -7938,7 +7938,7 @@ runSteps({
 
 // ---- a merged tracker ticket's Done step ----------------------------------
 // The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
-// outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done (DS-1216).
+// outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done.
 runSteps({
   name: 'tracker Done step',
   snapshot: () => ({
@@ -7951,6 +7951,11 @@ runSteps({
   handlers: {
     ...TRACKER_HANDLERS,
     out: (a) => out.push(a.line),
+    // As the merge driver's close_issues: each line linked-issues.mjs prints is the pass's, by the ticket.
+    'close-issues': (a) => {
+      const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
+      for (const l of r.out.split('\n').filter((x) => x.trim())) out.push(`${a.key} ${l}`);
+    },
     // Every PR open on the key, by anyone, on any base, but the merged one: its title or branch names the key.
     'open-prs': (a) => {
       const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--search', a.key, '--limit', '100', '--json', 'number,title,headRefName']);

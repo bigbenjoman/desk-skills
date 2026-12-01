@@ -160,6 +160,9 @@ export function archivable(q, key) {
   // A PR the pass still owes a reopen (its retry was refused) is kept whatever its stored state, which a
   // failed reopen leaves as last read (OPEN): the next pass retries it.
   if (owesReopen(t)) return false;
+  // A tracker Done step the pass still owes (pass/tracker-done.mjs: a read that failed, or another PR on
+  // the key still open) keeps it, so the next pass makes it.
+  if (t.tracker_done === 'due') return false;
   // A merged PR's criteria its review left for after the merge that the pass has not made follow-on
   // steps yet: an append it skipped is owed to the next pass, so the ticket stays.
   if (!closed && postMergeUnmade(t)) return false;
