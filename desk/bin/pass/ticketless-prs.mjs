@@ -1,7 +1,8 @@
-// The "ticketless PRs" step of a pass, as a decision: the open PRs into the batch's base that a desk
-// session opened and no queued ticket owns. The merge driver merges only a ticket's PR, so nothing
-// merges one of these; the batch records them as `ticketless_prs`, and needs-you lists each one until it
-// is merged or closed. Pure: it reads only the snapshot it is given.
+// The "ticketless PRs" step of a pass, as a decision: the open PRs into the batch's base under §1's
+// handle that no queued ticket owns. The batch records them as `ticketless_prs`, and needs-you lists each
+// one until it is merged or closed. One carrying desk's body fence a desk session opened, and the merge
+// driver merges it once green and clean-reviewed at its head; one without it is recorded `fence: false`
+// and only listed. Pure: it reads only the snapshot it is given.
 //
 // The snapshot:
 //   prs       the open PRs as gh lists them ({ number, title, headRefName, baseRefName, body, createdAt,
@@ -28,14 +29,15 @@ export function ownerOf(pr, tickets) {
     || prNames(t.key)(pr))?.key ?? null;
 }
 
-// The PRs of `s` that a desk session opened into the base and no ticket owns, as the queue records
-// them, in PR order.
+// The PRs of `s` opened under the handle into the base that no ticket owns, as the queue records them,
+// in PR order: one without desk's fence carries `fence: false`.
 export function ticketlessPrs(s) {
   if (!s.handle || !Array.isArray(s.prs)) return [];
   return s.prs
     .filter((p) => p.baseRefName === s.base && p.author?.login?.toLowerCase() === s.handle.toLowerCase()
-      && String(p.body ?? '').includes(DESK_PR_FENCE) && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
-    .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null }))
+      && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
+    .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null,
+      ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }) }))
     .sort((a, b) => a.pr - b.pr);
 }
 
@@ -52,7 +54,9 @@ export function decideTicketless(s) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });
   }
   for (const p of now.filter((x) => !was.some((w) => Number(w.pr) === x.pr))) {
-    out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} was opened by a desk session and no ticket owns it, so nothing will merge it: listed in needs-you` });
+    out.push({ type: 'out', line: p.fence === false
+      ? `PR #${p.pr} (${p.branch}) into ${s.base} has no desk fence and no ticket owns it, so nothing will merge it: listed in needs-you`
+      : `PR #${p.pr} (${p.branch}) into ${s.base} was opened by a desk session and no ticket owns it: the merge driver merges it once green and clean-reviewed at its head; listed in needs-you` });
   }
   return out;
 }
