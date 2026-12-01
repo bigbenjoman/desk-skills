@@ -229,6 +229,14 @@ export function spendRefusal(r) {
   return line ? line.slice(REFUSED_PREFIX.length) : null;
 }
 
+// What the pass puts to the person for handleRequest's result `r` on `handler`, or null when it ran: a
+// spend refusal names the budget and comes before any other failure, as no paid call was made.
+export function hostActionAsk(handler, r) {
+  if (r.spend) return `host action ${handler} stopped on the spend budget, so no paid call was made: ${r.spend}`;
+  if (!r.ok) return `host action ${handler} did not run to the end: ${r.error}`;
+  return null;
+}
+
 // The repo's host action log, one JSON line per request: { at, key, head, handler, capability, outcome
 // (refused | ran | failed | spend-refused), why }, the capability always the handler definition's.
 export const logFile = (dir) => join(dir, 'host-actions.jsonl');

@@ -20,7 +20,7 @@ import {
   spendRow,
   totals,
 } from '../desk/bin/desk-spend.mjs';
-import { DESK_CODE, createRegistry, handleRequest, logFile, actionRecord, spendRefusal } from '../desk/bin/host-actions.mjs';
+import { DESK_CODE, createRegistry, handleRequest, hostActionAsk, logFile, actionRecord, spendRefusal } from '../desk/bin/host-actions.mjs';
 import { benchSettingError } from '../desk/bin/machine.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { scratch } from './scratch.mjs';
@@ -185,8 +185,9 @@ const run = (args, env) => new Promise((done) => {
   t('a granted reservation runs as before', `${ok.ok} ${ok.spend ?? 'none'}`, 'true none');
   t('a failure that is not the ledger\'s is not a spend refusal', spendRefusal({ code: REFUSED_EXIT, err: 'something else' }), null);
   t('a refusal line on another exit code is not a spend refusal', spendRefusal({ code: 1, err: 'desk-spend: refused: x' }), null);
-  const pass = readFileSync(fileURLToPath(new URL('../desk/bin/pass.mjs', import.meta.url)), 'utf8');
-  t('AC8 the pass puts a spend refusal to the person before any other failure', /if \(r\.spend\) \{ toPerson\(`host action \$\{c\.handler\} stopped on the spend budget/.test(pass), true);
+  t('AC8 the pass puts a refused reservation to the person as one ask naming the budget', hostActionAsk('fixture-paid', r), "host action fixture-paid stopped on the spend budget, so no paid call was made: $0.50 is over forewatt's per-call limit of $0.10");
+  t('a failure that is not the ledger\'s is put to the person as a failure', hostActionAsk('fixture-paid', { ok: false, error: 'handler fixture-paid exited 1' }), 'host action fixture-paid did not run to the end: handler fixture-paid exited 1');
+  t('a run that finished asks nothing', hostActionAsk('fixture-paid', ok), null);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');

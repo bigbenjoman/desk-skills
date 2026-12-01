@@ -18,8 +18,7 @@
 // The ledger is one file per computer, <dir>/ledger.jsonl (DESK_SPEND_DIR overrides
 // ~/.desk-autopilot/spend), one JSON line per event: reserve {id, repo, ticket, cents}, settle {id,
 // cents} and freeze {repo, day}. A settled reservation counts at its actual cost. One not settled within
-// UNSETTLED_MS counts at its reserved size until the daily provider check replaces it (DS-1177), and a
-// late settle never lowers it: an expiry can never free budget that was really spent. An actual cost
+// UNSETTLED_MS counts at its reserved size, and a late settle never lowers it: an expiry can never free budget that was really spent. An actual cost
 // over FREEZE_RATIO times its reservation freezes the repo for the rest of the day. Days and months are
 // UTC, as provider usage is. Budgets are never raised by desk.
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -35,9 +34,9 @@ export const FREEZE_RATIO = 1.5;
 export const REFUSED_EXIT = 3;
 export const REFUSED_PREFIX = 'desk-spend: refused: ';
 
-// Each repo's spend row, in cents: its monthly budget, its daily brake (a quarter of the budget,
-// Ben 2026-11-29) and its per-call limit. Plan D6: $44 a month across both computers, never raised by
-// desk. A repo not named here gets DEFAULT_ROW: no budget at all.
+// Each repo's spend row, in cents: its monthly budget, its daily brake (a quarter of the budget) and its
+// per-call limit: $44 a month across both computers, never raised by desk. A repo not named here gets
+// DEFAULT_ROW: no budget at all.
 const PER_CALL = 10;
 export const DEFAULT_ROW = Object.freeze({ monthly: 0, daily: 0, perCall: PER_CALL });
 export const SPEND_ROWS = Object.freeze({
