@@ -258,7 +258,7 @@ function slots(s) {
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   const s = slotsSnap(e, { concurrency: 1, borrowOn: true, machineCap: 4 });
-  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0 }));
+  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0, plain: 0 }));
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
 }
@@ -528,6 +528,10 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   // A live base conflict fix holds one of the batch's own number, so it counts toward a full batch.
   const baseFix = full({ running: 1, ownBaseFix: 1 });
   t('DS-208 AC4 a live base conflict fix fills the batch\'s own number with the running ticket', j([baseFix.slots, baseFix.expedite]), j([1, { key: 'X', extra: true, why: null }]));
+  // A base fix the sync ended this pass frees an own slot: no extra one, so every ticket may take it.
+  const before = full({ running: 1, ownBaseFix: 1, cap: 5 });
+  const ended = ticketSlotsOf(slotsSnap(e, { running: 1, ownBaseFix: 1, cap: 5, expedite: { key: 'X', paced: false } }), before.slots, { baseFixLive: false, baseFixOn: false, plainSlots: before.plainSlots });
+  t('DS-208 AC4 a base fix ended mid-pass earns no extra slot', j([before.slots, before.plainSlots, ended.slots, ended.plain]), j([2, 1, 1, 1]));
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

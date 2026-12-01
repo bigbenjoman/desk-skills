@@ -5632,10 +5632,13 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
 let EXPEDITE_TOOK = false;
 let EXPEDITE_WHY = null;
-const slotsFor = (t, ahead) => {
-  const less = EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0;
-  return FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketSlots - less, localSlots: Math.min(ticketSlots - less, PERSON_ROOM), attempts });
-};
+// The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor (localFor).
+const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0);
+const localFor = (t) => Math.min(ticketsFor(t), PERSON_ROOM);
+const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
+// The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
+// pass freed an own slot instead).
+const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
@@ -7210,7 +7213,7 @@ const priorityHeldBy = (t, ahead) => {
   const waiting = Object.values(fresh.tickets).filter((x) => unstarted(x) && !startedNow.has(x.key) && !(mine && heldBehind(x, mine))).map((x) => x.key);
   // The slot it would take, as decideSpawn places it: a cloud-able ticket with the cloud full may still
   // take a local one (pass/shared.mjs priorityPool), its reserve read as localOnlyAhead reads it.
-  const pool = priorityPool(t, ahead, { local: (memStop ? 0 : localSlots) - attempts, cloud: cloudSlots - cloudAttempts,
+  const pool = priorityPool(t, ahead, { local: (memStop ? 0 : localFor(t)) - attempts, cloud: cloudSlots - cloudAttempts,
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
   const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
@@ -7230,6 +7233,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; continue; }
   const gap = cloudGap();
   if (startsInCloud(t) || cloudFixOf(t) === 'new') sayCloudGap(gap);
+  const attemptsBefore = attempts;
   const [verdict] = runSteps({
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
@@ -7243,12 +7247,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     handlers: SPAWN_HANDLERS,
     report,
   }).slice(-1);
-  if (verdict?.type === 'skip' && verdict.stop) break;
-  FRONT_SLOTS.verdict(t, verdict);
+  // The expedited ticket has its slot once it took a local one, whatever its verdict (a setup that failed
+  // after it still spent it).
   if (t.key === EXPEDITE_SLOT?.key) {
-    if (verdict?.type === 'start' && verdict.how !== 'cloud' && verdict.how !== 'send') EXPEDITE_TOOK = true;
+    if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
+  if (verdict?.type === 'skip' && verdict.stop) break;
+  FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
   if (verdict?.type === 'skip' && verdict.full) {
     // A deferred retry comes after every ticket in spawnable: none is left behind it.
@@ -7417,7 +7423,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
 for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
 // An expedited ticket's extra slot: taken, or the gate that held it (pass/eligibility.mjs expediteLine).
 {
-  const said = expediteLine(EXPEDITE_SLOT, { started: !!EXPEDITE_SLOT && runningKeys.has(EXPEDITE_SLOT.key), share: concurrency, cap: SLOTS_SNAP.cap, why: EXPEDITE_WHY });
+  const said = expediteLine(EXPEDITE_SAID, { started: !!EXPEDITE_SAID && runningKeys.has(EXPEDITE_SAID.key), share: concurrency, cap: SLOTS_SNAP.cap, why: EXPEDITE_WHY });
   if (said?.cause) sayWait(said.cause, said.line);
   else if (said) report.advanced.push(said.line);
 }

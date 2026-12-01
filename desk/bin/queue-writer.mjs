@@ -77,6 +77,7 @@ export function toFront(q, key) {
   // An expedited ticket is already ahead of every other; it keeps its place among the expedited ones, so
   // they keep the order they were admitted in.
   if (q.tickets[key].expedited) {
+    if (q.tickets[key].state === 'triaged' || q.tickets[key].state === 'queued') q.tickets[key].fronted = true;
     expeditedFirst(q);
     return `stays at position ${position(q, key)} of the spawn order, among the expedited tickets in the order they were admitted`;
   }

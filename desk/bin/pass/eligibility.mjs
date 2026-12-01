@@ -262,7 +262,8 @@ export function decideSlots(s) {
 export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn, plainSlots = slots }) {
   const workers = s.running + (baseFixLive ? 1 : 0);
   const on = s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1);
-  const plan = planOf(s, workers, on, baseFixLive ? 1 : 0);
+  // A base fix the sync ended this pass no longer fills the batch's own number, so it earns no extra slot.
+  const plan = planOf({ ...s, ownBaseFix: baseFixLive ? 1 : 0 }, workers, on, baseFixLive ? 1 : 0);
   const bare = planOf({ ...s, expedite: null }, workers, on, baseFixLive ? 1 : 0);
   return { workers, plan, slots: Math.min(slots, plan.slots), plain: Math.min(plainSlots, bare.slots, slots, plan.slots) };
 }
