@@ -48,9 +48,11 @@
 // pass.mjs runs it through the machine's one upload queue (upload-queue.mjs), which sets --max to
 // what the pace leaves.
 //
-// --selftest <pr> opens PR <pr>'s page, focuses its composer and says which route a file would take
-// (pr-composer.mjs ROUTES), uploading and submitting nothing: exit 0 with a `selftest:` line naming
-// it, 7 where GitHub's PR page changed, and the codes above for the rest. The pass runs it once after
+// --selftest <pr> opens PR <pr>'s page, focuses its composer and says which route a file takes,
+// submitting nothing: a file input or add-files button is named as found, uploading nothing; with
+// neither, a one-pixel probe image is dropped (else pasted) on the textarea to prove the route, and the
+// textarea is put back as it was. Exit 0 with a `selftest:` line naming the route, 7 where GitHub's
+// PR page changed (no composer, or one that took no probe), and the codes above for the rest. The pass runs it once after
 // each install, on the PR of the first job in the upload queue (upload-queue.mjs selfTest).
 import { existsSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -186,17 +188,27 @@ const record = (file, result, at) => {
   if (result === 'throttled') console.error(`[upload] stalled on ${file}, logged as throttled in ${uploadLogFile()}`);
 };
 
-// The self-test: the route a file would take, with nothing uploaded or submitted.
+// The self-test: the route a file takes, with nothing submitted (and only a probe uploaded, for a drop or paste).
 const ROUTE_SAID = {
   input: "the composer's file input",
   chooser: "the composer's add-files button's file chooser",
-  drop: 'a drop or paste on the textarea, as the composer shows no file input or add-files button (only an upload proves it takes one)',
+  drop: 'a drop on the textarea, as the composer shows no file input or add-files button (a one-pixel probe image proved it; nothing was posted)',
+  paste: 'a paste into the textarea, as the composer shows no file input or add-files button and took no drop (a one-pixel probe image proved it; nothing was posted)',
 };
+// A 1x1 transparent PNG: what the probe drops, as only a file the textarea answers proves a drop or paste route.
+const PROBE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 if (selftest) {
   let code = 0;
   try {
-    const { route } = await openComposer();
-    console.log(`[upload] selftest: ${REPO} #${pr} signed in as ${user}: files go in by ${ROUTE_SAID[route]}; nothing was uploaded`);
+    const { route, textarea, setFiles } = await openComposer();
+    let said = route;
+    if (route === 'drop') {
+      // Throws UploadStop NO_FILE_ROUTE (exit 7) where neither a drop nor a paste answers.
+      const saved = await textarea.inputValue();
+      said = await setFiles([{ name: 'desk-selftest.png', mimeType: 'image/png', buffer: PROBE_PNG }]);
+      await textarea.fill(saved);
+    }
+    console.log(`[upload] selftest: ${REPO} #${pr} signed in as ${user}: files go in by ${ROUTE_SAID[said]}${route === 'drop' ? '' : '; nothing was uploaded'}`);
   } catch (e) {
     if (!(e instanceof UploadStop)) throw e;
     code = e.code;

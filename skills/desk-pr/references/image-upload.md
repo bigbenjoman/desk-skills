@@ -68,7 +68,9 @@ Playwright reads `PLAYWRIGHT_BROWSERS_PATH` once, on first import.
    `dragenter`, `dragover` and `drop` events), else paste them (a `paste` event carrying it), and
    keep the route only once the textarea's value changes, which GitHub's "Uploading <file>" does at
    once. A textarea that changes for neither is a page change (exit 7), never a stall.
-   `upload-images.mjs --selftest <pr>` says which route a PR's page gives, uploading nothing. Either way it is `multiple`; setting up to 15 files in one `setInputFiles` works **provided the wait in
+   `upload-images.mjs --selftest <pr>` says which route a PR's page gives, submitting nothing: a file
+   input or add-files button uploads nothing, and a drop or paste route is proved by a one-pixel probe
+   image (one unreferenced asset), the textarea then put back. Either way it is `multiple`; setting up to 15 files in one `setInputFiles` works **provided the wait in
    step 5 is per file**. Set only the files the cells name, 15 at a time, and record each batch's
    links before the next. `input.files.length` reads 0 afterwards because GitHub consumes it.
 5. **Wait per file, on that file's own finished tag.** GitHub inserts an HTML `<img>` into the

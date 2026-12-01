@@ -202,7 +202,7 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   r = served('react-current', SELFTEST);
   t('#1982 AC3: the self-test on the current page exits 0 naming the add-files chooser', `${r.status} ${/selftest: acme\/widgets #7 .*add-files button's file chooser; nothing was uploaded/.test(r.stdout)}`, '0 true');
   r = served('react-drop', SELFTEST);
-  t('#1982 AC3: on the new markup it names the drop or paste route', `${r.status} ${/selftest: .*a drop or paste on the textarea/.test(r.stdout)}`, '0 true');
+  t('#1982 AC3: on the new markup it names the drop route, proven by a probe image', `${r.status} ${/selftest: .*a drop on the textarea, .*a one-pixel probe image proved it; nothing was posted/.test(r.stdout)}`, '0 true');
   r = served('no-composer', SELFTEST);
   t('#1982 AC3: with no composer it exits 7 saying GitHub\'s PR page changed', `${r.status} ${r.stderr.includes(`[upload] ${NO_COMPOSER}`)}`, '7 true');
   r = upload({}, [], ['--selftest', '7', 'extra']);
@@ -213,6 +213,8 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   writeFileSync(noRoute, readFileSync(fixture('react-drop'), 'utf8').replace("document.querySelectorAll('textarea').forEach(wire);", ''));
   r = served(noRoute);
   t('#1982 AC4: markup that takes no file by any route exits 7 saying GitHub\'s PR page changed', `${r.status} ${r.stderr.includes(`[upload] ${NO_FILE_ROUTE}`)}`, '7 true');
+  r = served(noRoute, SELFTEST);
+  t('#1982 AC3: the self-test on markup that takes no probe by drop or paste exits 7 saying so', `${r.status} ${r.stderr.includes(`[upload] ${NO_FILE_ROUTE}`)} ${/selftest:/.test(r.stdout)}`, '7 true false');
   let logged = ''; try { logged = readFileSync(join(deskHome, 'upload-log.jsonl'), 'utf8'); } catch { /* none written */ }
   t('#1982 AC4: and it is not logged as GitHub\'s rate limit', /throttled/.test(logged), false);
 
