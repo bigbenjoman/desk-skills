@@ -181,6 +181,13 @@ export const WORKER_BUDGET_ROW = `config §${CONFIG_ROWS['worker-budget'].sectio
 // The stages a session hands off to, in stage order: Object.keys lists an integer-like key (7) before '4b'.
 export const HANDOFF_ORDER = Object.keys(HANDOFF_STAGES).sort((a, b) => parseFloat(a) - parseFloat(b));
 export const FROM_ZERO = (t) => `To start it again from Stage 0 instead: queue.mjs set ${t.key} handoff_stage=null, then queue.mjs requeue ${t.key}`;
+// A park after repeated mid-stage handoffs: resuming at `stage` with handoff_pct `next` first, and Stage
+// 0, which throws the branch's work away, second. `cap` is the threshold when it cannot be raised any
+// further: an interactive session at the stage is recommended then. `next` null names no value.
+export const RESUME_OR_ZERO = (t, stage, { next = null, cap = null } = {}) => `${cap != null
+  ? `Its handoff threshold is already at the cap (${cap}%), so a higher one cannot help. Recommended: carry Stage ${stage} on in an interactive session in its worktree${t.worktree ? ` ${t.worktree}` : ''}`
+  : `Recommended: resume it at Stage ${stage} with a higher handoff threshold: queue.mjs set ${t.key} handoff_pct=${next ?? '<higher %>'}, then queue.mjs requeue ${t.key}`}. `
+  + `Or start it again from Stage 0, which discards the work on its branch and open PR: queue.mjs set ${t.key} handoff_stage=null, then queue.mjs requeue ${t.key}`;
 // Config §3b "Resume a killed worker (times)", from its raw value and row name: unset is 2; anything but
 // a whole number is said (`bad`) and read as 0, which marks a killed worker failed.
 export function resumeSetting(raw, row) {
