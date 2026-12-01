@@ -12,6 +12,7 @@ process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { buildGraph, compareLine, loadBatches, queueGraph } = await import('../desk/bin/wait-graph.mjs');
+const { putOffEntry } = await import('../desk/bin/not-now.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -21,7 +22,7 @@ const held = (by, extra = {}) => ({ state: 'parked', held_by: by, park: { questi
 const queue = (tickets) => ({ tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) });
 // A batch as buildGraph takes it: triage records by key, and not-now entries.
 const batch = (repo, stateDir, tickets, { triage = {}, register = [] } = {}) => ({
-  repo, batch: null, stateDir, q: queue(tickets), triage: (k) => triage[k] ?? null, register: new Map(register.map((e, i) => [String(i), e])),
+  repo, batch: null, stateDir, q: queue(tickets), triage: (k) => triage[k] ?? null, register: new Map(register.map((e) => [e.key, e])),
 });
 const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dead.why}` : ''}`;
 
@@ -69,24 +70,65 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
 
 // ---- AC2: a post-launch root, by its own triage record's priority or a label, or put off: dead
 {
+  const inputs = { 'config:x': '1' };
   const g = buildGraph([
     batch('r', '/s/r', {
       P: { state: 'parked', park: { question: 'later' } }, L: { state: 'triaged' }, N: { state: 'running' },
-      'H-1': held('P'), 'H-2': held('L'), 'H-3': held('O-1', { held_outside: 'O-1' }), 'H-4': held('N'), 'H-5': held('B-1', { held_outside: 'B-1' }),
+      B: { state: 'parked', park: { question: 'B question', inputs } }, CH: { state: 'parked', park: { question: 'CH question', inputs: { 'config:x': '2' } } },
+      'H-1': held('P'), 'H-2': held('L'), 'H-3': held('O-1', { held_outside: 'O-1' }), 'H-4': held('N'), 'H-5': held('B'),
+      'H-6': held('CH'), 'H-7': held('O-2', { held_outside: 'O-2' }), 'H-8': held('O-3', { held_outside: 'O-3' }),
     }, {
       triage: {
         P: { priority: 'Post-launch' }, L: { priority: 'P1', labels: ['post_launch'] }, N: { priority: 'P1', labels: ['autopilot'] },
         'H-3': { blockers: [{ key: 'O-1', category: 'new', labels: ['postlaunch'] }] },
+        'H-7': { blockers: [{ key: 'O-2', category: 'new', priority: 'Post-launch' }] },
       },
-      register: [{ key: 'k1', ticket: 'B-1', question: 'B-1 question', by: 'Ben', at: '2026-11-30T10:00:00Z' }, { key: 'k2', ticket: 'N', claim: { item: 'x', session: 's' } }],
+      register: [
+        putOffEntry({ question: 'B question', ticket: 'B', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z' }),
+        putOffEntry({ question: 'CH question', ticket: 'CH', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z' }),
+        putOffEntry({ question: 'O-3 waits', ticket: 'O-3', by: 'Ben' }),
+        { key: 'k2', ticket: 'N', claim: { item: 'x', session: 's' } },
+      ],
     }),
   ]);
   const dead = Object.fromEntries(g.roots.map((r) => [r.key, r.dead]));
   t('DS-1139 AC2 a root whose Launch Priority names post-launch is dead', j(dead.P), j({ why: 'post-launch', from: 'priority Post-launch' }));
   t('DS-1139 AC2 a root labelled post-launch is dead', j(dead.L), j({ why: 'post-launch', from: 'label post_launch' }));
   t('DS-1139 AC2 an outside root a held ticket\'s record labels post-launch is dead', j(dead['O-1']), j({ why: 'post-launch', from: 'label postlaunch' }));
-  t('DS-1139 AC2 a root put off by the person is dead', j(dead['B-1']), j({ why: 'put off', by: 'Ben', at: '2026-11-30T10:00:00Z' }));
+  t('DS-1139 AC2 an outside root a held ticket\'s record gives a post-launch priority is dead', j(dead['O-2']), j({ why: 'post-launch', from: 'priority Post-launch' }));
+  t('DS-1139 AC2 a root whose park the person put off, with the inputs it has now, is dead', j(dead.B), j({ why: 'put off', by: 'Ben', at: '2026-11-30T10:00:00Z' }));
+  t('DS-1139 AC2 negative control: a put-off park whose inputs have changed since is not dead', dead.CH, null);
+  t('DS-1139 AC2 negative control: an outside root has no park of its own to put off', dead['O-3'], null);
   t('DS-1139 AC2 negative control: a P1 root with only a needs-you claim is not dead', dead.N, null);
+}
+
+// Keys across repos: a tracker key names one ticket everywhere, any other key only within its repo.
+// A hold on a ticket in another batch lasts after it merges, since the pass lifts it only once the code
+// is on the held batch's base.
+{
+  const g = buildGraph([
+    batch('acme__web', '/s/web', { 'issue-5': { state: 'running' }, 'KAN-3': { state: 'done', result: { pr: 9 }, pr_status: { pr: 9, state: 'MERGED' } } }),
+    batch('acme__api', '/s/api', { 'API-4': held('issue-5', { held_outside: 'issue-5' }), 'API-3': held('KAN-3', { held_outside: 'KAN-3' }) }),
+  ]);
+  const by = Object.fromEntries(g.roots.map((r) => [r.key, r]));
+  t('an issue-<n> key in another repo\'s batch is not the same ticket: it is outside, in the held ticket\'s repo',
+    `${by['issue-5']?.outside} ${by['issue-5']?.repo}`, 'true acme__api');
+  t('a merged blocker in another batch still holds its held ticket, a root owned by desk', by['KAN-3'] && rootLine(by['KAN-3']), 'KAN-3 1 desk');
+}
+
+// Owners of a parked or done root: a park whose clears-when is none is the person's, one still to be
+// restated the decider's, and a done ticket's PR that needs the person (prWhy) is theirs.
+{
+  const g = buildGraph([
+    batch('r', '/s/r', {
+      N: { state: 'parked', park: { question: 'n?', clears_when: { kind: 'none' } } },
+      U: { state: 'parked', park: { question: 'u?', clears_when: { kind: 'unreadable', at: '2026-12-01T00:00:00Z' } } },
+      D: { state: 'done', result: { pr: 5 }, pr_status: { pr: 5, state: 'OPEN' } }, E: { state: 'done', result: { pr: 6 }, pr_status: { pr: 6, state: 'OPEN' } },
+      'H-1': held('N'), 'H-2': held('U'), 'H-3': held('D'), 'H-4': held('E'),
+    }),
+  ], { prWhy: (_ctx, t) => (t.result?.pr === 5 ? 'needs your review' : null) });
+  t('owners: clears-when none is the person\'s, a restate desk\'s, a done PR the person\'s only when prWhy says so',
+    j(g.roots.map(rootLine).sort()), j(['D 1 person', 'E 1 desk', 'N 1 person', 'U 1 desk']));
 }
 
 // Edges: a merged blocker holds nothing, an archived one (read through the queue's tickets) is through,
@@ -143,14 +185,15 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   write(web, { 'WEB-1': held('KAN-1', { held_outside: 'KAN-1' }) },
     { 'triage/WEB-1.json': j({ blockers: [{ key: 'KAN-1', category: 'new', assignee: 'Dana Ops' }] }) });
   write(epic, { 'WEB-5': held('KAN-1', { held_outside: 'KAN-1' }) });
-  write(api, { 'API-7': held('KAN-1', { held_outside: 'KAN-1' }) },
-    { 'not-now.jsonl': `${j({ key: 'k', ticket: 'KAN-1', question: 'KAN-1 waits', by: 'Ben', at: '2026-11-29T09:00:00Z', inputs: {}, hash: 'h' })}\n` });
+  write(api, { 'API-7': held('KAN-1', { held_outside: 'KAN-1' }), 'API-9': { state: 'parked', park: { question: 'API-9 copy?' } }, 'API-8': held('API-9') },
+    { 'not-now.jsonl': `${j(putOffEntry({ question: 'API-9 copy?', ticket: 'API-9', by: 'Ben', at: '2026-11-29T09:00:00Z' }))}\n` });
   const { batches, unread } = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('loadBatches reads the standing and named batches of each repo', j(batches.map((b) => `${b.repo} ${b.batch}`)), j(['acme__api null', 'acme__web null', 'acme__web EP-1']));
   const g = buildGraph(batches);
-  t('DS-1139 AC1 AC2 from disk: one root over three batches in two repos, its owner from triage, put off in the other repo', j(g.roots.map(rootLine)), j(['KAN-1 3 Dana Ops dead:put off']));
+  t('DS-1139 AC1 AC2 from disk: one root over three batches in two repos with its owner from triage, and a root put off in its batch\'s register',
+    j(g.roots.map(rootLine).sort()), j(['API-9 1 person dead:put off', 'KAN-1 3 Dana Ops']));
   const own = loadBatches({ slugs: ['acme__api', 'acme__web'], own: { repo: 'acme__web', stateDir: web.state, q: queue({ 'WEB-1': { state: 'running' } }) } });
-  t('the pass\'s own queue replaces its file', j(buildGraph(own.batches).roots.map(rootLine)), j(['KAN-1 2 unknown dead:put off']));
+  t('the pass\'s own queue replaces its file', j(buildGraph(own.batches).roots.map(rootLine).sort()), j(['API-9 1 person dead:put off', 'KAN-1 2 unknown']));
   writeFileSync(api.queue, '{not json');
   const bad = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('a queue that does not read is left out and named', `${bad.batches.length} ${bad.unread.length} ${bad.unread[0]?.startsWith(api.queue)}`, '2 1 true');
