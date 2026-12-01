@@ -4915,6 +4915,57 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   delete sizing['person-use'];
 }
 
+// ---- issue-1933: a conflict desk already resolved is no step of the person's, and done clears one once it is gone.
+{
+  const conflicted = 'it has a merge conflict with its base';
+  const draftAt = (pr, head, undraft, more = {}) => { const d = draftPr(pr, passed, { action: `resolve the conflict on #${pr}; it then needs a fresh review`, pr, ...undraft }); return { ...d, ...more, pr_status: { ...d.pr_status, head, ...(more.pr_status ?? {}) } }; };
+  const dirty = { mergeable: 'CONFLICTING', mergeState: 'DIRTY' };
+  const spent = [{ try: 1, head: 'h0', kind: 'conflict' }, { try: 2, head: 'h1', kind: 'conflict' }];
+  put('c1933', { port: 5933, beat: 1, supervised: true, merge: 'yes', tickets: {
+    // The fixture PR: conflict try 1 of 2 pushed a new head, which GitHub reads MERGEABLE.
+    'C-1': draftAt(191, 'h191new', { call: 'conflict', why: conflicted, sha: 'h191old' }, { fix_tries: [{ try: 1, of: 2, pr: 191, head: 'h191old', kind: 'conflict' }] }),
+    // In conflict at its recorded head, §3 letting a conflict try go and none made yet.
+    'C-2': draftAt(192, 'h192', { call: 'conflict', why: conflicted, sha: 'h192' }, { pr_status: dirty }),
+    // In conflict where §3 lets no conflict try go: the person's.
+    'C-3': draftAt(193, 'h193', { call: 'person', why: conflicted, sha: 'h193' }, { pr_status: dirty }),
+    'C-4': draftAt(194, 'h194', { call: 'person', why: conflicted, sha: 'h194' }, { pr_status: dirty }),
+    // Out of draft and out of conflict tries.
+    'C-5': { ...greenPr(195, { fix_tries: spent }), pr_status: { ...greenPr(195).pr_status, ...dirty } },
+    // merge-tree found a conflict at the very head GitHub calls MERGEABLE.
+    'C-6': draftAt(196, 'h196', { call: 'person', why: conflicted, sha: 'h196' }, { pr_status: { ...dirty, tree_merge: { head: 'h196', base_head: 'b', files: ['a.js'] } } }),
+    // Its conflict try spent, the head moved and still in conflict: the person's still.
+    'C-7': draftAt(197, 'h197new', { call: 'conflict', why: conflicted, sha: 'h197' }, { pr_status: dirty, fix_tries: spent }),
+  } });
+  const c1933 = () => Object.fromEntries(N.collect({ word: 'c1933' }).items.map((i) => [i.t.key, i]));
+  const listed = c1933();
+  t('issue-1933 AC1 a draft whose conflict a try resolved, its new head mergeable, is no item', 'C-1' in listed, false);
+  const cr = loadRepos().find((x) => x.slug === 'acme__c1933');
+  const row = (k) => { const x = [...cr.rows, ...cr.prs].find((y) => y.t.key === k); return `${x?.k} ${rowText(cr, x)}`; };
+  t('issue-1933 AC1 desk-q shows it moving, a review try next', row('C-1'), 'merging #191 · draft · conflict resolved at its new head, a review try is next');
+  t('issue-1933 AC2 a draft in conflict with a conflict try left and allowed is no item', 'C-2' in listed, false);
+  t('issue-1933 AC2 desk-q shows the try going to a worker', row('C-2').startsWith('merging #192 · merge conflict with') && row('C-2').endsWith('the next pass sends it to a worker, try 1 of 2'), true);
+  t('issue-1933 AC2 none of its items says only you can do this step for a conflict while a try is left',
+    Object.values(listed).filter((i) => ['C-1', 'C-2'].includes(i.t.key) || (i.actions ?? []).some((a) => /only you can do this step/.test(a[1] ?? ''))).map((i) => i.t.key).sort().join(), 'C-3,C-4,C-5,C-6,C-7');
+  t('issue-1933 negative control: one §3 gives no conflict try, or whose tries are spent, is still the person\'s', ['C-3', 'C-5', 'C-7'].map((k) => `${k}:${listed[k]?.kind}`).join(), 'C-3:pr,C-5:pr,C-7:pr');
+  // AC3: done once the conflict is gone clears it, unmerged.
+  onGitHub(193, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h193new', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
+  const d193 = N.record({ word: 'c1933', ticket: 'C-3', action: 'done' });
+  const q193 = queueOf('c1933').tickets['C-3'];
+  t('issue-1933 AC3 done on a draft whose conflict is gone clears it while the PR is unmerged', `${d193.ok} ${d193.line}`,
+    'true c1933 C-3: GitHub reads PR #193 mergeable at h193new, so its conflict is gone and it is off your list; the next pass gives it a review try at its new head.');
+  t('issue-1933 AC3 it records the mergeable head and the resolved conflict', `${q193.pr_status.mergeable} ${q193.pr_status.head} ${q193.undraft.call} ${q193.undraft.sha}`, 'MERGEABLE h193new resolved h193new');
+  t('issue-1933 AC3 it is listed no more', 'C-3' in c1933(), false);
+  onGitHub(195, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h195b', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '' });
+  const d195 = N.record({ word: 'c1933', ticket: 'C-5', action: 'done' });
+  t('issue-1933 AC3 done on a ready PR out of conflict tries clears it once GitHub reads it mergeable', `${d195.ok} ${'C-5' in c1933()}`, 'true false');
+  onGitHub(194, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h194', mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', body: '' });
+  const d194 = N.record({ word: 'c1933', ticket: 'C-4', action: 'done' });
+  t('issue-1933 negative control: done while GitHub still reads a conflict is refused', `${d194.ok} ${/GitHub still shows PR #194 unmerged/.test(d194.line)} ${'C-4' in c1933()}`, 'false true true');
+  onGitHub(196, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h196', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
+  const d196 = N.record({ word: 'c1933', ticket: 'C-6', action: 'done' });
+  t('issue-1933 negative control: done where merge-tree found a conflict at that head is refused', `${d196.ok} ${'C-6' in c1933()}`, 'false true');
+}
+
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
 // no gh, git, desk-jira or launchctl process.
 t('DS-929 AC1 no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
