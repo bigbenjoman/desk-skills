@@ -2655,7 +2655,7 @@ const SPEND = spendFile(STATE);
 // the handler's definition gives, and the park stays the person's. Once per ticket head and handler.
 const hostRow = parseHostActions(E.configValues('host-actions'));
 const HOST_DIR = join(E.repoStateOf(STATE), 'host-actions');
-if (hostRow.errors.length) report.waiting.push(`host actions: none run this pass, since config §4 Host actions does not parse: ${hostRow.errors.join(', ')}. Run /desk-setup`);
+if (hostRow.errors.length) sayWait('step', `host actions: none run this pass, since config §4 Host actions does not parse: ${hostRow.errors.join(', ')}. Run /desk-setup`);
 function hostActionOf(t, question) {
   if (!t.worktree || !existsSync(t.worktree) || isSpine(t) || needsSession(t)) return null;
   const req = hostActionPark(question);
