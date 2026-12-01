@@ -87,20 +87,30 @@ export function followKind(s, labels = []) {
 }
 
 // What only a person can do: a live sign-in, a look at a page or screen, a judgement, a word with
-// someone, or anything done by hand.
-const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|browser|screenshots?|pages?|portal|screens?|ui|dashboards?|visual(?:ly)?|eyeball|looks? (?:right|good|ok)|judg(?:e|ed|ing|e?ment)|decide|opinion|by hand|manual(?:ly)?|yourself|ask|tell|approve|customers?|users?|slack|e-?mails?|phone|stripe|aws|vercel|staging|production|prod)\b/i;
+// someone (a sign-off, getting or having someone do it, checking or confirming with them), or anything
+// done by hand.
+const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screenshots?|pages?|portal|screens?|ui|dashboards?|visual(?:ly)?|eyeball|looks? (?:right|good|ok)|judg(?:e|ed|ing|e?ment)|decide|opinion|by hand|manual(?:ly)?|yourself|ask|tell|approve|(?:get|have) (?!it\b|the\b|a\b|an\b)\w+ to|(?:check|confirm|agree|talk|speak) with|customers?|users?|slack|e-?mails?|phone|stripe|aws|vercel|staging|production|prod)\b/i;
+// What changes something, which a session leaves to the person however it is run (references/follow.md:
+// a step with no row is run only where it only reads): a revert, a push, a write to a database or a
+// record, a deploy, a migration, or a script run with a flag that applies its change.
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|merge|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
 // A command a session can run (a backtick span, a desk script, gh) or a record it can read.
 const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
-// or read (a command, a record, a PR's checks) and none needs a human, else 'person'. A step a review
-// typed ops or person, one carrying a §4 Person-step label (`labels`) or one naming a §3 row is a person's.
+// or read (a command, a record, a PR's checks) and none needs a human or changes anything, else
+// 'person'. A step a review typed ops or person, one carrying a §4 Person-step label (`labels`) or one
+// naming a §3 row is a person's.
 export function followWho(steps, labels = []) {
   const agent = (s) => {
     const text = String(s?.step ?? '');
-    if (s?.row || followKind(s, labels) === 'person') return false;
-    if (followKind(s, labels) === 'runnable') return true;
+    if (s?.row) return false;
+    const kind = followKind(s, labels);
+    if (kind === 'person') return false;
     const rest = namesReport(text) ? withoutReports(text) : text;
-    return !HUMAN.test(rest) && (COMMAND.test(text) || CI.test(rest) || DESK.test(rest));
+    if (HUMAN.test(rest)) return false;
+    // A step a checker runs only reads (followKind's ELSEWHERE keeps out every write).
+    if (kind === 'runnable') return true;
+    return !WRITE.test(rest) && (COMMAND.test(text) || CI.test(rest) || DESK.test(rest));
   };
   return steps.length && steps.every(agent) ? 'agent' : 'person';
 }

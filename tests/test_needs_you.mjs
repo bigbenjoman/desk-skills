@@ -2538,8 +2538,8 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1936 AC1 the person\'s item, its count, then the For a session line and the session\'s item',
     `${personAt >= 0} ${countAt > personAt} ${sessionAt > countAt} ${agentAt > sessionAt}`, 'true true true true');
   const json = N.listItems({ word: 'split1936', reads: null });
-  t('issue-1936 AC1 list --json gives who and the for_session count',
-    `${json.count} ${json.for_session} ${json.items.filter((i) => i.kind === 'follow').map((i) => `${i.key} ${i.who}`).sort().join()}`, '2 1 follow:S-1 agent,follow:S-2 person');
+  t('issue-1936 AC1 AC2 list --json counts only the person\'s item, and gives who and the for_session count',
+    `${json.count} ${json.for_session} ${json.items.filter((i) => i.kind === 'follow').map((i) => `${i.key} ${i.who}`).sort().join()}`, '1 1 follow:S-1 agent,follow:S-2 person');
   put('solo1936', { port: 4937, beat: 1, supervised: true, merge: 'yes', tickets: { 'S-1': merged(81, 'check `node desk/bin/export.mjs` writes the export') } });
   const solo = N.listText(N.collect({ word: 'solo1936' })).split('\n');
   t('issue-1936 AC1 only a session\'s item: Nothing needs you, then For a session and the item',

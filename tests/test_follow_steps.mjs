@@ -63,6 +63,21 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     'decide whether the copy reads well',
   ];
   for (const s of PERSON) t(`issue-1936 person: ${s}`, who([s]), 'person');
+  // A command beside a human step or a write is the person's: each pairs with an agent control that
+  // differs only in that part, so the HUMAN and WRITE checks each decide a case.
+  const PAIRS = [
+    ['run `node desk/bin/totals.mjs` and check it prints the totals', 'run `node desk/bin/totals.mjs`, then get Ben to sign off on the totals'],
+    ['run `node desk/bin/totals.mjs` and check it prints the totals', 'run `node desk/bin/totals.mjs` and check the totals look right'],
+    ['run `node desk/bin/totals.mjs` and check it prints the totals', 'run `node desk/bin/totals.mjs` and check with finance it prints the totals'],
+    ['run `git log --oneline -3` on main', 'run `git revert abc123` on main'],
+    ['run `node desk/bin/backfill.mjs` and read what it would change', 'run `node desk/bin/backfill.mjs --apply`'],
+    ['run `gh pr checks 81`', 'run `psql` to update the orders table'],
+    ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then get Ben to sign off"],
+  ];
+  for (const [agent, person] of PAIRS) {
+    t(`issue-1936 agent control: ${agent}`, who([agent]), 'agent');
+    t(`issue-1936 person: ${person}`, who([person]), 'person');
+  }
   t('issue-1936 person: one person step among session steps makes the item the person\'s', who([...AGENT, PERSON[0]]), 'person');
   t('issue-1936 person: a step naming a §3 row', who([{ step: 'read audit.jsonl for the cost', row: 'staging-write' }]), 'person');
   t('issue-1936 person: a step a review typed person', who([{ step: 'the CI run on main is green', row: null, type: 'person' }]), 'person');
