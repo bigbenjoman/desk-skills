@@ -11,7 +11,9 @@
 //       review left requirement gaps quotes each gap from that review on GitHub, and a PR under a
 //       person's merge hold reads its files and checks there, to say once the hold's step is done.
 //       --no-settle skips that settling, so it writes nothing; --json prints the list as data
-//       (listItems): each item's question, actions, `cause` and how many held tickets wait behind it
+//       (listItems): each item's question, actions, `cause` and how many held tickets wait behind it,
+//       and its `contract` (needs-you-contract.mjs contractOf). Items of one batch sharing a cause are
+//       listed as one line naming each (`dependants`, in the JSON on the first; the rest name it as `root`)
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"]
 //       resume "<answer>"   answer it (digest.mjs answer), then requeue it, or mark it answered and
 //                           name the session to ask. On a lane C or D session item whose step the
@@ -46,7 +48,9 @@
 //                           the repo (queue.mjs transfer), its next worker on that batch's base; a batch
 //                           not running is refused, naming those that are
 //       approve | reject "<note>"   a feature spine's specs (queue.mjs approve or reject); approve on a
-//                           batch's `base-push` item records approved.base_push on its queue
+//                           batch's `base-push` item records approved.base_push on its queue; approve
+//                           on a `gap:` item queues its proposed §3 row for the next /desk-setup
+//                           (config-gaps.mjs), and its done arms its tickets to requeue once the row is yes
 //       override <id> "<choice>"    a decision its worker took (digest.mjs override)
 //       not-now             put it off (the not-now register), asked again once its inputs change
 //       waiting             a PR held only by a person's approval: put off the same way, with the PR's head
@@ -68,10 +72,18 @@
 //   needs-you.mjs move <repo> <TICKET> <batch>        record's move alone: the one action the decider is
 //                                                     allowed, so its allow rule names no other
 //   needs-you.mjs left [<repo>]                       how many items desk-q still counts, and where passes stopped
-//   needs-you.mjs ask <repo> "<what to do>" [--until <TICKET>[,<TICKET>...]]
+//   needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>"
+//                     --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible]
+//                     [--until <TICKET>[,<TICKET>...]]
 //                     [--options <a>|<b>[|...] [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]
 //                                                     an action a session hands the person, as an item
-//                                                     `ask:<n>` of the repo's until they say done (asks.mjs);
+//                                                     `ask:<n>` of the repo's until they say done (asks.mjs),
+//                                                     its need saying what is blocked, why the person, the
+//                                                     recommendation and what desk does if they are silent
+//                                                     (needs-you-contract.mjs): one missing any is refused,
+//                                                     naming each. --recommend stands for --recommendation
+//                                                     on a choice, and --reversible for --if-silent ("build
+//                                                     now without it, and wire it in when you answer");
 //                                                     with --until, a wait on those tickets, which a pass
 //                                                     drops once they are all merged or done. With --options,
 //                                                     a choice: each option (one word) is an action, the
@@ -189,6 +201,7 @@ import {
   promotionPr,
   promotionState,
   readQueue,
+  sessionClaim,
   sessionPark,
   settlesByScript,
   shippedSet,
@@ -231,6 +244,16 @@ import {
   recordArchived,
   recordKept,
 } from './cloud-worker.mjs';
+import {
+  GAP,
+  ROW_KEYS,
+  gapRow,
+  namesRow,
+  proposedRow,
+  queueRow,
+  queuedPath,
+  queuedRows,
+} from './config-gaps.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
   canonicalUrl,
@@ -390,6 +413,13 @@ import {
   readRearm,
 } from './loop-tick.mjs';
 import { LEASE_KINDS } from './machine.mjs';
+import {
+  CONTRACT_KEYS,
+  byRoot,
+  checkItem,
+  contractOf,
+  missingText,
+} from './needs-you-contract.mjs';
 import {
   NOT_NOW,
   addClaim,
@@ -1145,9 +1175,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // on it. The row is answered once (/desk-update asks each row the config lacks), so the tickets parked
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
-const FIXED_ROWS = new Set(['slack-send', 'merge-bypass', 'others-prs', 'product-calls', 'legal-content']);
-const ROW_KEYS = Object.keys(PERMISSION_KEYS).filter((k) => !FIXED_ROWS.has(k));
-const namesRow = (text, key) => new RegExp(`(^|[^a-z0-9-])${key}([^a-z0-9-]|$)`).test(text);
 const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
 const finite = (n) => (Number.isFinite(n) ? n : null);
 function unsetRowOf(r, t, unsetIn) {
@@ -1160,6 +1187,44 @@ function unsetItem(g) {
   return { kind: 'config', repoLevel: true, parked: g.parked,
     need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) parked because ${g.r.repo}'s desk config does not say whether workers may ${GRANT_WORDS[g.key] ?? 'take the step they need'}, so they can't. Answer it once with /desk-update in ${rootOf(g.r)}, then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
     actions: [['done', `once you have answered it, done sends ${n === 1 ? 'the ticket' : `all ${n} tickets`} parked on it back to a worker`], ['not-now']] };
+}
+// Parks refused on the same §3 row, one the config has but not at `yes` (config-gaps.mjs), are one item,
+// `gap:<row>`, once two or more share it: one alone stays its own park, whose answer can approve its one
+// write. Approve queues the proposed row for the next interactive /desk-setup permissions; done arms each
+// park to clear once the row reads `yes`, so the next pass requeues them.
+const GAP_MIN = 2;
+// The row a park groups under, or null: a live outage, or a park on design links, is listed on its own,
+// and done must find the same parks the list grouped.
+const gapOf = (question, setting) => {
+  const q = question ?? '';
+  return PRODUCTION_BROKEN.test(q) || designParkUrls(q)?.length ? null : gapRow(q, setting);
+};
+function gapItem(g) {
+  const keys = g.parked.map((p) => p.t.key);
+  const n = keys.length;
+  const proposed = proposedRow(g.row);
+  let queued = false;
+  try { queued = queuedRows(g.r.slug).some((x) => x.row === g.row); } catch { /* unreadable: approve queues it again */ }
+  return { kind: 'config', gap: true, repoLevel: true, parked: g.parked, row: g.row, proposed,
+    need: `${n} tickets (${andList(keys)}) parked on the same refused step: ${g.r.repo}'s desk config has §3 ${g.row} at "${g.setting}", so workers may not ${GRANT_WORDS[g.row] ?? 'take the step they need'}. Proposed row: ${proposed}. ${queued ? `It is queued for your next /desk-setup permissions in ${rootOf(g.r)}` : `Approve queues it for your next /desk-setup permissions in ${rootOf(g.r)}, which asks it first`}; once the row says yes, say done and the next pass sends all ${n} back to a worker`,
+    actions: [...(queued ? [] : [['approve', 'queues the proposed row for your next interactive /desk-setup permissions; desk does not write your config itself']]),
+      ['done', `once §3 ${g.row} says yes, the next pass reads your config again and sends all ${n} tickets back to a worker`], ['not-now']] };
+}
+function gapAnswer(i, verb, now, say) {
+  const keys = i.parked.map((p) => p.t.key);
+  if (verb === 'approve') {
+    try { queueRow(i.r.slug, { row: i.row, line: i.proposed, tickets: keys, at: new Date(now).toISOString() }); } catch (e) { return say(false, `queueing it was refused (${one(e.message)}), so nothing was recorded.`); }
+    return say(true, `queued ${i.proposed} for your next interactive /desk-setup permissions in ${rootOf(i.r)} (${queuedPath(i.r.slug)}); your config is unchanged until you run it. Once it is set, say done and the next pass sends ${andList(keys)} back to a worker.`);
+  }
+  const v = repoPermission(i.r.slug, i.row);
+  if (v !== 'yes') return say(false, `§3 ${i.row} is still "${v}" in ${i.r.repo}'s config, so nothing was armed. Set it with /desk-setup permissions in ${rootOf(i.r)} first${i.actions.some(([a]) => a === 'approve') ? ' (approve queues the proposed row for it)' : ''}.`);
+  const armed = [], refused = [];
+  for (const p of i.parked) {
+    const q = queueCmd(p.r, ['clears-when', p.t.key, `row ${i.row} yes`]);
+    if (q.ok) armed.push(p.t.key); else refused.push(`${p.t.key} (${q.out})`);
+  }
+  return say(!refused.length, [...(armed.length ? [`§3 ${i.row} says yes: the next pass reads it again and requeues ${andList(armed)}`] : []),
+    ...(refused.length ? [`arming the requeue was refused for ${andList(refused)}`] : [])].join('; ') + '.');
 }
 // A ticket admitted headless whose claude.ai artifact (a design, a spec page) no session has read parks
 // on it (batch-state designPark): only a session that can answer the platform's prompt to read one made
@@ -1537,6 +1602,14 @@ export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.
   const c = liveClaim(r, t.key, register, now);
   return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
 }
+// The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
+// `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
+// since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
+// pushList), the session being already on it.
+export const pushClaim = (r, q) => (key) => {
+  const t = q?.tickets?.[key];
+  return sessionClaim(t)?.session ?? parkClaim(r, t)?.session ?? null;
+};
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -1577,8 +1650,13 @@ function followItem(r, t, { gate, ready, waiting }) {
   };
   // A step's own closing period gives way to the line's; any other last character (a command's `.`) is kept.
   const stop = (x) => `${x}${x.endsWith('.') ? '' : '.'}`;
+  // A step made from a review's criterion names the criterion and the PR that left it.
+  const criterion = (s) => {
+    const pr = s.pr ?? t.result?.pr;
+    return s.gap ? `${one(s.gap)}${pr != null ? ` of PR #${pr}` : ''}: ` : '';
+  };
   const checks = ready.map(({ s, failed }) => {
-    const said = `${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
+    const said = `${criterion(s)}${reviewStep(one(s.step)).trim().replace(/([^\s.])\.$/, '$1')}${rowSaid(s.row)}`;
     const ran = !failed ? '' : broken(failed) ? brokenWords(r, failed)
       : failed.result === 'unchecked' ? ` A follow-step checker could not check it, twice: ${one(failed.found).replace(/\.$/, '')} (tried: ${one(failed.tried ?? '').replace(/\.$/, '')}; evidence: ${one(failed.evidence)}).`
       : ` A follow-step checker ran it and it failed: ${one(failed.found).replace(/\.$/, '')} (evidence: ${one(failed.evidence)}).`;
@@ -2110,18 +2188,21 @@ function leaseTrialAnswer(verb, now, say) {
 
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
+const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET>[,<TICKET>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
 const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
   // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
   // its kind and the invariant it broke.
   item: { kind: 'ask', repoLevel: true, id: a.id, ...(a.settles ? { settles: a.settles } : {}), ...(a.kind ? { ask_kind: a.kind } : {}),
-    ...(a.invariant ? { invariant: a.invariant } : {}), ...askShape(a), since: timeOf(a.at) } })));
+    ...(a.invariant ? { invariant: a.invariant } : {}), ...Object.fromEntries(CONTRACT_KEYS.filter((k) => a[k]).map((k) => [k, a[k]])), ...askShape(a), since: timeOf(a.at) } })));
 // An ask's need and actions: a plain ask is done once done; a choice offers each option, the recommended
-// one first, saying when it applies by itself (ask-defaults.mjs deadlineText).
+// one first, saying when it applies by itself (ask-defaults.mjs deadlineText). An ask recorded with its
+// contract says each part of it after its text, so it is answered in one read.
 function askShape(a, now = new Date()) {
-  if (!(a.options?.length >= 2)) return { need: a.text, actions: [['done', 'a session handed this to you; say done once it is done, and it leaves the list'], ['not-now']] };
+  const told = a.blocked ? ` Blocked: ${a.blocked}. Why you: ${a.why_you}. Recommended: ${a.recommendation}. If you are silent: ${a.if_silent}.` : '';
+  if (!(a.options?.length >= 2)) return { need: `${a.text}${told}`, actions: [['done', 'a session handed this to you; say done once it is done, and it leaves the list'], ['not-now']] };
   const when = deadlineText(a, now);
   const ordered = a.recommended ? [a.recommended, ...a.options.filter((o) => o !== a.recommended)] : a.options;
-  return { need: when ? `${a.text} (${when})` : a.text, choice: true,
+  return { need: `${when ? `${a.text} (${when})` : a.text}${told}`, choice: true,
     actions: [...ordered.map((o) => (o === a.recommended ? [o, when ?? 'the session that asked recommends it'] : [o])), ['done', 'it is settled some other way: it leaves the list, no option recorded'], ['not-now']] };
 }
 
@@ -2711,6 +2792,14 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const seen = new Map();
   const unsetIn = (slug, k) => { const id = `${slug}\t${k}`; if (!seen.has(id)) seen.set(id, repoPermissionUnset(slug, k)); return seen.get(id); };
   const groups = new Map();
+  // Tickets parked on a §3 row set but not at `yes`, by repo and refused-command signature (gapItem).
+  const settings = new Map();
+  const settingIn = (slug, k) => { const id = `${slug}\t${k}`; if (!settings.has(id)) settings.set(id, repoPermission(slug, k)); return settings.get(id); };
+  const gaps = new Map();
+  const ticketItem = (r, t, item, l, since) => {
+    if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
+    items.push({ r, t, ...item, since, broken: PRODUCTION_BROKEN.test(t.park?.question ?? '') });
+  };
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
@@ -2751,8 +2840,14 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         unread.get(r.slug).parked.push({ r, t: x.t, since, urls });
         continue;
       }
-      if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
-      items.push({ r, t: x.t, ...item, since, broken: PRODUCTION_BROKEN.test(x.t.park?.question ?? '') });
+      const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
+      if (gap) {
+        const id = `${r.slug}\t${gap}`;
+        if (!gaps.has(id)) gaps.set(id, { r: standingOf(repos, r), row: gap, setting: settingIn(r.slug, gap), parked: [] });
+        gaps.get(id).parked.push({ r, t: x.t, since, item, l });
+        continue;
+      }
+      ticketItem(r, x.t, item, l, since);
     }
   }
   // A step once for its repo, over every readable batch of it, listed where a batch in scope waits on it.
@@ -2795,6 +2890,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const g of groups.values()) repoItem(g.r, { key: `${UNSET}${g.key}` }, unsetItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
+  for (const g of gaps.values()) {
+    if (g.parked.length >= GAP_MIN) repoItem(g.r, { key: `${GAP}${g.row}` }, gapItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
+    else for (const { r, t, item, l, since } of g.parked) ticketItem(r, t, item, l, since);
+  }
   for (const g of unread.values()) repoItem(g.r, { key: ARTIFACTS }, artifactsItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
   const slugs = new Set((word ? scope : repos).map((x) => x.slug));
   for (const slug of slugs) {
@@ -2802,7 +2901,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const item = r && !r.error ? templatesItem(r, templatesRecord(slug)) : null;
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
-  for (const i of items) i.cause = causeOf(i);
+  // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
+  // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
+  for (const i of items) {
+    i.cause = causeOf(i);
+    i.contract = contractOf(i);
+    if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
+  }
   // Heads of one batch with tickets waiting behind them go in build order (its queue's), as a fork's do.
   const built = (x) => Object.keys(x.r?.q?.tickets ?? {}).indexOf(x.t.key);
   const heads = (a, b) => (a.r === b.r && (a.behind ?? 0) > 0 && built(a) >= 0 && built(b) >= 0 ? built(a) - built(b) : 0);
@@ -2835,23 +2940,33 @@ export const approvalLines = (key, a) => [
   `--- end of ${key}'s text awaiting approval ---`,
 ];
 
+// Items of one batch sharing a cause (causeOf) are one listed item naming them all (byRoot); each
+// member's own need follows on a line of its own, as each may want its own step (a review at its own
+// head, say), and record takes each ticket's answer.
+const dependantsText = (keys) => `(one root holds ${keys.length} items, ${andList(keys)}: each one's own step is below, and record takes each one's answer)`;
+const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.length ? ` (${missingText(i.contract.missing)})` : ''}`;
+
 export function listText(c, now = Date.now()) {
   if (!c.items.length) return `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c)}`;
   // A repo-level item is the person's own step, so who runs the batch says nothing about it.
   const lines = [...new Set(c.items.filter((i) => !i.repoLevel).map((i) => i.r))].map(runLine);
   const repos = [...new Set(c.items.map((i) => i.r))];
-  for (const i of c.items) {
+  const shown = byRoot(c.items);
+  for (const i of shown) {
     const waited = i.since == null ? '' : ` ${since(now - i.since)}`;
     // The need is never cut: the session asks from this line, so a recommendation or URL in it must
-    // survive. A done note follows it whole: what GitHub showed when the person last said done.
-    const need = `${i.need}${i.note ? ` ${i.note}` : ''}`;
-    lines.push(`${i.r.word} ${i.t.key} ${i.kind}${waited} | ${need} | ${i.actions.map(actionText).join(' | ')}`);
+    // survive. A done note follows it whole: what GitHub showed when the person last said done. An ask
+    // recorded without its whole contract says what it leaves out.
+    lines.push(`${i.r.word} ${i.t.key} ${i.kind}${waited} | ${i.need}${noteOf(i)} | ${i.actions.map(actionText).join(' | ')}`);
+    if (i.dependants) lines.push(`  ${dependantsText(i.dependants)}`, ...i.members.slice(1).map((m) => `  ${m.t.key}: ${m.need}${noteOf(m)}`));
     // A write its park waits for the person to approve: the exact text, verbatim, under the question.
-    const a = i.t.state === 'parked' ? i.t.park?.approve : null;
-    if (a?.body) lines.push(...approvalLines(i.t.key, a));
+    for (const m of i.members ?? [i]) {
+      const a = m.t.state === 'parked' ? m.t.park?.approve : null;
+      if (a?.body) lines.push(...approvalLines(m.t.key, a));
+    }
   }
   const n = new Set(repos.map((r) => r.slug)).size;
-  lines.push(`${c.items.length} item${c.items.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c)}`);
+  lines.push(`${shown.length} item${shown.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c)}`);
   return lines.join('\n');
 }
 
@@ -2881,7 +2996,8 @@ function itemJson(i, now) {
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
-    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null })) };
+    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null })),
+    contract: i.contract ?? null };
 }
 
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
@@ -2890,9 +3006,17 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now) : repos, reads });
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
+  // Every item stays, so each keeps its id and actions; a root's first names its dependants, the rest it.
+  const roots = new Map();
+  for (const h of byRoot(c.items)) for (const m of h.members ?? []) roots.set(m, h);
+  const json = (i) => {
+    const j = itemJson(i, now), h = roots.get(i);
+    if (!h) return j;
+    return i === h.members[0] ? { ...j, dependants: h.dependants } : { ...j, root: itemJson(h.members[0], now).id };
+  };
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
-    scope: c.named ? c.named.name : null, count: c.items.length, put_off: c.putOff, items: c.items.map((i) => itemJson(i, now)),
+    scope: c.named ? c.named.name : null, count: c.items.length, put_off: c.putOff, items: c.items.map(json),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })) };
 }
 
@@ -2983,7 +3107,7 @@ const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue']
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 export function record({ word, ticket, action, text = '', now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3364,6 +3488,25 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
       i.putOffKey = putOffKey(i.r, i.t, i);
     }
   }
+  // So does a gap item's: once its row reads yes its parks no longer group, and done arms them then. A
+  // park is read as it was grouped, its own row not yet yes, and only one waiting on the person
+  // (clears-when none) is taken: one already armed keeps its condition. One the person put off or
+  // dropped with not-now is left out, as the list leaves it out before grouping (judged).
+  if (!i && ticket.startsWith(GAP) && c.named && action.split(/\s+/)[0] === 'done') {
+    const row = ticket.slice(GAP.length);
+    const r = standingOf(repos, c.named);
+    const asGrouped = (k) => (k === row ? 'no' : repoPermission(r.slug, k));
+    const listed = (b, register, x) => !['put_off', 'dismissed'].includes(judged(b, x, register).l.status);
+    const parked = repos.filter((b) => b.slug === c.named.slug && !b.error && b.q)
+      .flatMap((b) => {
+        const register = readRegister(b.stateDir);
+        return needsRows(b).filter((x) => x.t.state === 'parked' && (x.t.park?.clears_when?.kind ?? 'none') === 'none' && gapOf(x.t.park?.question, asGrouped) === row && listed(b, register, x)).map((x) => ({ r: b, t: x.t }));
+      });
+    if (parked.length >= GAP_MIN) {
+      i = { r, t: { key: ticket }, ...gapItem({ r, row, setting: repoPermission(r.slug, row), parked }) };
+      i.putOffKey = putOffKey(i.r, i.t, i);
+    }
+  }
   const [verb] = action.split(/\s+/);
   // A drop names one session, so it still finds that session's archive item once the key has moved
   // (another session joined or left the list since it was shown): the batch's item as it stands now.
@@ -3448,6 +3591,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
   if (i.kind === ARTIFACTS) return artifactsDone(i, say);
+  if (i.gap) return gapAnswer(i, verb, now, say);
   if (i.kind === TEMPLATES) {
     let rec;
     try { rec = templatesCheck({ slug: i.r.slug, force: true, now }).record; } catch (e) { return say(false, `could not check the copies again (${one(e.message)}), so it stays on your list.`); }
@@ -3487,10 +3631,15 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
 
 // Records an action a session hands the person on the repo `word` names: { ok, line }.
 // `until`: the tickets it waits on (--until), so a pass drops it once they are all merged or done.
-export function ask({ word, text, until = [], options = [], recommend = null, applyBy = null, neverDefault: never = null, now = Date.now(), repos = loadRepos(now, word) }) {
+// `blocked`, `why`, `recommendation` and `ifSilent` are its contract (needs-you-contract.mjs), each one
+// required, the recommendation given by --recommend on a choice; `reversible` gives a missing if-silent
+// line as BUILD_WITHOUT.
+export function ask({ word, text, until = [], options = [], recommend = null, applyBy = null, neverDefault: never = null, blocked = null, why = null, recommendation = null, ifSilent = null, reversible = false, now = Date.now(), repos = loadRepos(now, word) }) {
   const what = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (!what) return { ok: false, line: 'say what the person is to do: needs-you.mjs ask <repo> "<what to do>" [--until <TICKET>[,<TICKET>...]]' };
+  if (!what) return { ok: false, line: `say what the person is to do: ${ASK_USAGE}` };
   if (until.some((k) => !SAFE_ID.test(k))) return { ok: false, line: `--until wants ticket keys, comma-separated, not "${until.join(',')}"` };
+  const checked = checkItem({ blocked, why_you: why, recommendation: recommendation ?? recommend, if_silent: ifSilent, reversible });
+  if (!checked.ok) return { ok: false, line: `${checked.line}, so nothing was recorded: ${ASK_USAGE}` };
   const r = standingOf(repos, batchesNamed(repos, word).named);
   let choice = null;
   if (options.length || recommend || applyBy || never) {
@@ -3506,7 +3655,7 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
     const at = !recommend || nd ? null : by ?? nextCheckin(c.ok ? c.times : DEFAULT_TIMES, new Date(now));
     choice = { options, recommended: recommend, apply_by: at ? at.toISOString() : null, never_default: nd };
   }
-  const { id, added, until: kept, ask: a } = addAsk(r.stateDir, what, now, { until, choice });
+  const { id, added, until: kept, ask: a } = addAsk(r.stateDir, what, now, { until, choice, contract: { ...checked.contract, ...(reversible ? { reversible: true } : {}) } });
   const when = choice ? deadlineText(a, new Date(now)) : null;
   return { ok: true, line: `${r.repo} ${ASK}${id}: ${added ? 'recorded' : 'already recorded'}; /desk-needs-you and desk-q list it until you ${choice ? `choose (${options.join(', ')})` : 'say done'}${kept.length ? `, or a pass finds ${kept.join(', ')} merged or done` : ''}${when ? `; it ${when}` : ''}.` };
 }
@@ -3547,11 +3696,16 @@ export function claim({ word = null, item, session, now = Date.now(), repos = lo
 // ask's flags after the repo and text: { until, options, recommend, applyBy, neverDefault }, or null where
 // one is unknown or has no value.
 function askFlags(args) {
-  const f = { until: [], options: [], recommend: null, applyBy: null, neverDefault: null };
+  const f = { until: [], options: [], recommend: null, applyBy: null, neverDefault: null, blocked: null, why: null, recommendation: null, ifSilent: null, reversible: false };
   for (let i = 0; i < args.length; i += 2) {
+    if (args[i] === '--reversible') { f.reversible = true; i--; continue; }
     const [k, v] = [args[i], args[i + 1]];
     if (v == null) return null;
-    if (k === '--until') f.until = v.split(',').map((x) => x.trim()).filter(Boolean);
+    if (k === '--blocked') f.blocked = v;
+    else if (k === '--why') f.why = v;
+    else if (k === '--recommendation') f.recommendation = v;
+    else if (k === '--if-silent') f.ifSilent = v;
+    else if (k === '--until') f.until = v.split(',').map((x) => x.trim()).filter(Boolean);
     else if (k === '--options') f.options = v.split('|').map((x) => x.trim()).filter(Boolean);
     else if (k === '--recommend') f.recommend = v.trim();
     else if (k === '--apply-by') f.applyBy = v.trim();
@@ -3615,7 +3769,7 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, session: rest[by + 1] });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, 'usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] | move <repo> <TICKET> <batch> | left [<repo>] | ask <repo> "<what to do>" [--until <TICKET>[,<TICKET>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]] | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n');
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] | move <repo> <TICKET> <batch> | left [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }
