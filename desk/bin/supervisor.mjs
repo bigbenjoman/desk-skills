@@ -401,6 +401,12 @@ function toMerge(q) {
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A batch
 // with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none.
+// Whether a base no live batch owns still has the handle's PRs waiting on the driver's light loop, as its
+// last sweep kept them (merge-driver-repo.sh), under §3's own grant: no queue records those PRs, so
+// after a reboot nothing else would start the driver for them.
+const lightWaiting = (state) => {
+  try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
+};
 const ticketlessToMerge = (q) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs) || !Object.keys(q.tickets ?? {}).length ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
 
@@ -595,6 +601,7 @@ function intervalRound(named) {
     }
   });
   if (!named) enterBatch(null);
+  if (!named && lightWaiting(batches[0].state)) driverWanted = true;
   try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }

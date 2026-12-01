@@ -182,12 +182,14 @@ addpr 207 fix/hand-207 feat/z "$SHA7" "a PR opened by hand"
 addpr 208 main release "$SHA8" "$FENCE"
 # The pass records #205 on X-1's queue as a desk PR no ticket owns.
 cp "$XQ" "$T/xq.json"; jq '.ticketless_prs = [{ pr: 205, title: "t", branch: "fix/stray-205", since: "2026-11-29T10:00:00Z" }]' "$T/xq.json" > "$XQ"
-# Under §3's ask, and an approval only X-1 has, the standing batch has no grant: no light loop.
+# Under §3's ask, a Stage 3 approval (here X-1's and the standing batch's) is no grant for a PR no
+# ticket owns, so no light loop runs.
 ask_config(){ node -e 'const fs = require("fs"); fs.writeFileSync(process.argv[2], fs.readFileSync(process.argv[1], "utf8").replace("| Merge batch PRs | `no` | `yes` |", "| Merge batch PRs | `no` | `ask` |"))' "$T/config-rv.md" "$T/config-ask.md"; }
 ask_config; cp "$XQ" "$T/xq.json"; jq '.approved.merge = true' "$T/xq.json" > "$XQ"
+cp "$SQ" "$T/sq.json"; jq '.approved.merge = true' "$T/sq.json" > "$SQ"
 RV_CONFIG="$T/config-ask.md" rvsweep; RV_CONFIG="$T/config-ask.md" rvsweep
-check "DS-1154 AC2: with no standing grant, no light loop runs for a base no live batch owns" '! echo "$out" | grep -q "base=feat/z" && ! grep -q "^206 " "$T/merges.log"'
-cp "$T/xq.json" "$XQ"
+check "DS-1154 AC2: with only a Stage 3 approval, no light loop runs for a base no live batch owns" '! echo "$out" | grep -q "base=feat/z" && ! grep -q "^206 " "$T/merges.log" && [ ! -s "$SS/merge-driver/light-bases" ]'
+cp "$T/xq.json" "$XQ"; cp "$T/sq.json" "$SQ"
 # Both sweeps' lines: a head confirmed green on the sweeps above merges on the first of them.
 rvsweep; first="$out"; rvsweep; out="$first
 $out"
@@ -196,14 +198,19 @@ check "DS-1154 AC2: a desk PR into a base no live batch owns merges in a light l
 check "DS-1154 AC2: the sweep names the bases its light loops run, and none for a live batch's base or main" 'echo "$out" | grep -q "bases no live batch owns, each run by a light loop: feat/z$" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
 check "DS-1154 AC3: a PR into that base without desk's fence is listed only" '! grep -q "^207 " "$T/merges.log" && echo "$out" | grep -q "#207 listed only: it is into feat/z, which no live batch owns, and it has no desk fence"'
 check "DS-1154: a production branch gets no light loop, whatever its PR carries" '! grep -q "^208 " "$T/merges.log" && ! echo "$out" | grep -q "base=release"'
-check "DS-1154: the light loop keeps its records apart from the standing batch's" '[ -d "$SS/merge-driver/bases/feat~z" ] && ! jq -e "select(.branch == \"feat/z\")" "$SS/base-red.json" >/dev/null 2>&1'
+check "DS-1154: the light loop keeps its records apart from the standing batch's" '[ "$(jq -r .branch "$SS/merge-driver/bases/feat~z/base-green.json")" = feat/z ] && [ "$(jq -r .branch "$SS/base-green.json" 2>/dev/null)" != feat/z ]'
+check "DS-1154: the sweep keeps the bases its light loops wait on, for the supervisor to start it after a reboot" '[ "$(cat "$SS/merge-driver/light-bases")" = feat/z ]'
 check "DS-1154: the light loop runs under the standing batch's lock, which the sweep lets go" '[ "$(locks)" = "- - - -" ]'
-# With no batch handed over, the PRs are still read, and a base no live batch owns still gets its loop.
+# With no batch handed over, the PRs are still read, and a base no live batch owns still gets its loop;
+# a batch with tickets keeps its own base, handed over or not, so its PRs are never a light loop's.
 SHA9=9999999999999999999999999999999999999999
 addpr 209 fix/stray-209 feat/w "$SHA9" "$FENCE"
+SHA10=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+addpr 210 fix/stray-210 feat/x "$SHA10" "$FENCE"
 for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
 rvsweep; rvsweep
 check "DS-1154 AC2: with no batch to cover, a desk PR into a base no live batch owns still merges" 'grep -qx "209 feat/w $SHA9" "$T/merges.log" && ! echo "$out" | grep -q "no batch has tickets to merge"'
+check "DS-1154: a batch with tickets not handed over keeps its base from the light loop" '! grep -q "^210 " "$T/merges.log" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
 for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------

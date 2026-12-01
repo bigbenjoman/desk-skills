@@ -17,9 +17,9 @@
 #            as the supervisor runs it (merge-driver-repo.sh). Each sweep reads the author's open PRs
 #            once and runs one loop of this driver per batch, onto that batch's base.
 # --base     only inside such a sweep, in place of --tickets and --deps: the light loop for a base no
-#            live batch owns, under the standing batch's state and grant. It reads the author's open PRs
-#            into that base with their bodies: each carrying desk's body fence (pass/ticketless-prs.mjs
-#            DESK_PR_FENCE), out of draft, goes through the gate as a desk PR no ticket owns does; one
+#            live batch owns, under the standing batch's state and §3's grant. It reads the author's open
+#            PRs into that base with their bodies: each no ticket owns and carrying desk's body fence
+#            (pass/ticketless-prs.mjs), out of draft, goes through the gate as a desk PR no ticket owns does; one
 #            without it is listed only, in this log. Its own records, the base-red one too, are kept
 #            under <state>/merge-driver/bases/<base, its slashes as ~>, apart from the standing batch's.
 #
@@ -493,13 +493,6 @@ else
   rm -rf "$SD"/said.*; SAID="$SD/said.$$"; mkdir -p "$SAID"
 fi
 GREEN_HOLD_SECS="${MERGE_DRIVER_GREEN_SECS:-60}"
-# The line desk-pr opens a PR body with, as the pass's ticketless step reads it: the light loop judges by it.
-DESK_FENCE=""
-if [ -n "$BASE_ONLY" ]; then
-  DESK_FENCE=$(node --input-type=module -e "import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.argv[1]).href); console.log(m.DESK_PR_FENCE)" \
-    "$DESK_RUN_BIN/pass/ticketless-prs.mjs" 2>/dev/null)
-  [ -n "$DESK_FENCE" ] || { log "FAIL: could not read desk's PR body fence from pass/ticketless-prs.mjs"; exit 1; }
-fi
 
 # The id -> (branch, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
 # A recorded branch is matched exactly; only an id with none falls back to the bounded regex.
@@ -1135,7 +1128,7 @@ EOF_EPIC
 # One with no fence is listed only. One no longer open into the base is the next pass's to drop. It runs
 # in a $( ): what it logs goes to stderr, as epic_pr's does.
 ticketless_prs(){
-  local rec raw n fence st
+  local rec raw
   rec=$(jq -r '(.ticketless_prs // [])[] | select(.pr != null) | "\(.pr)\t\(if .fence == false then "no" else "yes" end)"' "$DESK_QUEUE" 2>/dev/null) || return 0
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
@@ -1143,35 +1136,54 @@ ticketless_prs(){
     raw=$(gh pr list --repo "$REPO" --state open ${AUTHOR:+--author "$AUTHOR"} --base "$BASE_BRANCH" --limit 100 \
         --json number,isDraft,baseRefName 2>/dev/null) || return 0
   fi
+  try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
+}
+
+# try_unowned <n\t(yes|no) lines> <open PRs json> <why, for a listed one> <what, for a draft>: each PR
+# still open into the base, with desk's fence and out of draft, -> `<n>\t-\tticketless` to try. One with
+# no fence is listed only, in this log.
+try_unowned(){
+  local n fence st
   while IFS="$TAB" read -r n fence; do
     [ -n "$n" ] || continue
-    st=$(printf '%s' "$raw" | jq -r --argjson n "$n" --arg b "$BASE_BRANCH" \
+    st=$(printf '%s' "$2" | jq -r --argjson n "$n" --arg b "$BASE_BRANCH" \
       'first(.[] | select(.number == $n and .baseRefName == $b) | .isDraft | tostring) // ""' 2>/dev/null)
     [ -n "$st" ] || continue
-    if [ "$fence" = no ]; then log "#$n listed only: no ticket owns it and it has no desk fence, so desk does not merge it" >&2
-    elif [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR no ticket owns" >&2
+    if [ "$fence" = no ]; then log "#$n listed only: $3 and it has no desk fence, so desk does not merge it" >&2
+    elif [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $4" >&2
     else printf '%s\t-\tticketless\n' "$n"; fi
-  done <<EOF_TICKETLESS
-$rec
-EOF_TICKETLESS
+  done <<EOF_UNOWNED
+$1
+EOF_UNOWNED
 }
 
 # The light loop's PRs (--base): the author's open PRs into the base, read with their bodies, as no queue
-# records them. Each with desk's fence, out of draft, -> `<n>\t-\tticketless` to try; one with no fence is
-# listed only. A PR from §0 Default branch is a sync of the base, not a desk PR. Runs in a $( ) too.
+# records them, judged as the pass's ticketless step judges them (pass/ticketless-prs.mjs): one any
+# ticket in the repo's batches owns, or from a batch's base or §0 Default branch, is never the light
+# loop's. Runs in a $( ) too.
 base_prs(){
-  local raw n draft fenced
+  local raw rec
   raw=$(gh pr list --repo "$REPO" --state open --author "$AUTHOR" --base "$BASE_BRANCH" --limit 100 \
-      --json number,isDraft,headRefName,body 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; return 0; }
-  while IFS="$TAB" read -r n draft fenced; do
-    [ -n "$n" ] || continue
-    if [ "$fenced" != true ]; then log "#$n listed only: it is into $BASE_BRANCH, which no live batch owns, and it has no desk fence, so desk does not merge it" >&2
-    elif [ "$draft" = true ]; then log "#$n draft (still reviewing), a desk PR into $BASE_BRANCH, which no live batch owns" >&2
-    else printf '%s\t-\tticketless\n' "$n"; fi
-  done <<EOF_BASE
-$(printf '%s' "$raw" | jq -r --arg fence "$DESK_FENCE" --arg home "$DESK_DEFAULT_BRANCH" --arg b "$BASE_BRANCH" \
-    'sort_by(.number) | .[] | select(.baseRefName == $b and .headRefName != $home) | "\(.number)\t\(.isDraft)\t\((.body // "") | contains($fence))"' 2>/dev/null)
-EOF_BASE
+      --json number,title,headRefName,baseRefName,isDraft,body,createdAt,author 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; return 0; }
+  printf '%s' "$raw" > "$SD/open-prs.json" || return 0
+  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [bin, file, handle, base, home] = process.argv.slice(2);
+const at = (f) => import(pathToFileURL(join(bin, f)).href);
+const { ticketlessPrs } = await at('pass/ticketless-prs.mjs');
+const { listBatches } = await at('batches.mjs');
+const { readQueue } = await at('batch-state.mjs');
+const tickets = []; const heads = [home];
+for (const b of listBatches()) {
+  try { const q = readQueue(b.queue); tickets.push(...Object.values(q.tickets ?? {})); if (q.base) heads.push(q.base); } catch { /* owns nothing it can show */ }
+}
+const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
+for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
+NODE
+) || { log "could not judge the PRs into $BASE_BRANCH" >&2; return 0; }
+  try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"
 }
 
 # prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging
@@ -1918,7 +1930,7 @@ while true; do
   while IFS="$(printf '\t')" read -r n key kind; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.
-    if try_pr "$n" "$key" "$kind" </dev/null; then merged=1; release_chain </dev/null; break; fi
+    if try_pr "$n" "$key" "$kind" </dev/null; then merged=1; [ -n "$BASE_ONLY" ] || release_chain </dev/null; break; fi
     stop_if_asked
   done <<EOF_READY
 $ready

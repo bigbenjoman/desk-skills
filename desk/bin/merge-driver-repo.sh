@@ -9,11 +9,12 @@
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
-#   - then, where no one batch is named and the standing batch's grant stands, runs a light loop
+#   - then, where no one batch is named and §3's own grant stands, runs a light loop
 #     (merge-driver.sh --base <base>) for each base of those PRs that no live batch owns, §0 Default
 #     branch and a production branch aside: under the standing batch's state, whose lock it points for
-#     it, it merges the desk-fenced PRs into that base when green and lists the rest. With no batch to
-#     cover, the PRs are still read for these.
+#     it, it merges the desk-fenced PRs no ticket owns into that base when green and lists the rest.
+#     With no batch to cover, the PRs are still read for these, and the bases are kept in
+#     <state>/merge-driver/light-bases, from which the supervisor starts this driver after a reboot.
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting (or only until the
 # soonest confirmation hold a batch's loop reported ends), and otherwise backs off
 # as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft.
@@ -81,10 +82,10 @@ point(){
 unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$1/merge-driver.lock.d"; fi; }
 
 # The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`. Then, where
-# no one batch is named and the standing batch's grant stands (§3's, or its Stage 3 approval), one line
-# `@light\t-\t<bases>\t<production>`: every base a live batch (handed over, with tickets, not archived)
-# owns, and §0 Default branch, then the pattern of a production branch, which a batch never merges into.
-# An open PR into any other base gets the light loop.
+# no one batch is named and §3's own grant stands (a PR no ticket owns never merges by a Stage 3
+# approval), one line `@light\t-\t<bases>\t<production>`: every base a live batch (with tickets, not
+# archived, handed over or run by a session's own driver) owns, and §0 Default branch, then the pattern
+# of a production branch, which a batch never merges into. An open PR into any other base gets the light loop.
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
 import { existsSync } from 'node:fs';
@@ -103,12 +104,12 @@ for (const b of runBatches()) {
   try { q = readQueue(b.queue); } catch { continue; }
   if (b.name == null) standing = q;
   const keys = Object.keys(q.tickets ?? {});
-  if (q.supervised !== true || !keys.length || existsSync(join(b.state, 'archive-driver-stopped.json'))) continue;
+  if (!keys.length || existsSync(join(b.state, 'archive-driver-stopped.json'))) continue;
   live.add(typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home);
-  if (!E.mergeGrant(q).by) continue;
+  if (q.supervised !== true || !E.mergeGrant(q).by) continue;
   console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
 }
-if (!batchPinned() && E.mergeGrant(standing).by) console.log(['@light', '-', [...live].join(' '), E.PRODUCTION_BRANCH.source].join('\t'));
+if (!batchPinned() && E.mergeGrant(standing).by === 'config') console.log(['@light', '-', [...live].join(' '), E.PRODUCTION_BRANCH.source].join('\t'));
 NODE
 }
 
@@ -140,7 +141,7 @@ say(){
 }
 
 log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
-OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
+OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; LIGHT_BASES="$R_STATE/merge-driver/light-bases"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"
 SWEEP=0
@@ -195,6 +196,8 @@ EOF_P
   LIGHT=""
   [ -z "$LIVE" ] || LIGHT=$(jq -r --arg live "$LIVE" --arg prod "$PROD" '[.[].baseRefName | select(type == "string" and . != "")] | unique | .[]
       | select(. as $b | $live | contains(" " + $b + " ") | not) | select($prod == "" or (test($prod; "i") | not))' "$OPEN_PRS" 2>/dev/null)
+  # Kept for the supervisor, which starts this driver after a reboot while any base here still waits.
+  printf '%s' "$LIGHT" > "$LIGHT_BASES"
   if [ -n "$LIGHT" ]; then
     case "$NL$kept" in
       *"$NL$R_STATE$NL"*) ;;
