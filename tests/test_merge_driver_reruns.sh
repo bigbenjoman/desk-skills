@@ -270,17 +270,20 @@ out=$(DESK_CONFIG="$T/config-stale-plain.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVE
 check "DS-561: under a plain-text clean row, a clean plain review at the head newer than the run reruns it, not an older marker review" 'grep -q "run rerun --job 94101 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#194 \"🔐 Review gate\" failed in a run started $RAN, before a clean review verdict at c94444444 (2026-11-10T22:02:33Z)"'
 
 # ---- DS-583: a gate listed as approval that failed its verdict step takes the verdict route ---------
-SHA583=d583000000000000000000000000000000000000; SHA584=d584000000000000000000000000000000000000
+SHA583=d583000000000000000000000000000000000000; SHA584=d584000000000000000000000000000000000000; SHA585=d585000000000000000000000000000000000000
 ap 1583 "agent-pullbot|COMMENTED|2026-11-10T22:02:40Z|$SHA583|verdict"
 ap 1584 "tester|COMMENTED|2026-11-10T22:01:00Z|$SHA584"
-printf '{ %s, %s }\n' "$(gate_pr 1583 "$SHA583" '🔐 Review gate' 9583 58301)" "$(gate_pr 1584 "$SHA584" '🔐 Review gate' 9584 58401)" > "$T/prs.json"
-echo '{ "58301": "No PullBot review at d58300000 yet", "58401": "No PullBot review at d58400000 yet" }' > "$T/annotations.json"
+ap 1585 "tester|COMMENTED|2026-11-10T22:01:00Z|$SHA585"
+printf '{ %s, %s, %s }\n' "$(gate_pr 1583 "$SHA583" '🔐 Review gate' 9583 58301)" "$(gate_pr 1584 "$SHA584" '🔐 Review gate' 9584 58401)" "$(gate_pr 1585 "$SHA585" '🔐 Review gate' 9585 58501)" > "$T/prs.json"
+# 58501 is studia-web's line when the review must come from one account.
+echo '{ "58301": "No PullBot review at d58300000 yet", "58401": "No PullBot review at d58400000 yet", "58501": "No PullBot review from agent-pullbot at d58500000 yet. The Mac mini posts one by itself, or run /pullbot 1585 signed in as that account; a verdict posted from any other account does not count. This check re-runs when it lands." }' > "$T/annotations.json"
 q init merge-verdict-step
-for k in T-583 T-584; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+for k in T-583 T-584 T-585; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
 : > "$T/gh.log"
-vsloop(){ out=$(DESK_CONFIG="$T/config-stale.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-583 T-584" 2>&1); rc=$?; }
+vsloop(){ out=$(DESK_CONFIG="$T/config-stale.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-583 T-584 T-585" 2>&1); rc=$?; }
 vsloop
 check "DS-583 AC1: a ready PR red only on its verdict step records no approval note, and its log names the verdict step" '[ "$(qf T-584 .merge_blocked)" = null ] && ! echo "$out" | grep -q "#1584 at d58400000 waits on an approval" && echo "$out" | grep -qF "#1584 \"🔐 Review gate\" failed (verdict state): No PullBot review at d58400000 yet" && ! grep -q "run rerun.*\(9584\|58401\)" "$T/gh.log"'
+check "DS-1205 AC2/AC3: one whose line says no review from an account is at the head is not put to a person as an approval either" '[ "$(qf T-585 .merge_blocked)" = null ] && ! echo "$out" | grep -q "#1585 at d58500000 waits on an approval" && echo "$out" | grep -qF "#1585 \"🔐 Review gate\" failed (verdict state): No PullBot review from agent-pullbot at d58500000 yet" && ! grep -q "run rerun.*\(9585\|58501\)" "$T/gh.log"'
 check "DS-583 AC5: a clean verdict another account posted at the head after the run started reruns that check's job once" 'grep -q "run rerun --job 58301 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#1583 \"🔐 Review gate\" failed in a run started $RAN, before a clean review verdict at d58300000 (2026-11-10T22:02:40Z): rerunning it once at this head"'
 : > "$T/gh.log"
 vsloop
@@ -418,6 +421,27 @@ check "#1330 at the same head a loop later it waits for the new head: no second 
   '! grep -q "pr update-branch 1930" "$T/gh.log" && ! grep -q "run rerun 9930" "$T/gh.log" && echo "$out" | grep -qF "it waits for the run at its new head, with no re-run and no fix try"'
 q set T-930 base_refresh=null; : > "$T/gh.log"; loop930 "$T/config-930.md"
 check "#1330 with §3 pr-update-branch not yes it is rerun as before" '! grep -q "pr update-branch 1930" "$T/gh.log" && grep -q "run rerun 9930 --repo acme/widgets --failed" "$T/gh.log"'
+
+# A ready PR that branched while main was green, never classed base red, red on a check main
+# went red on after it branched and has since repaired at a commit its head lacks: its branch is updated
+# from main, not its failed job rerun on the old base, where it can only fail again.
+SHA931=f931000000000000000000000000000000000000; MB931=f93c000000000000000000000000000000000000
+BROKE931=f93d000000000000000000000000000000000000; FIX931=f93e000000000000000000000000000000000000
+jq --arg s "$SHA931" '. + { "1931": { head: "fix/T-931", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "SUCCESS", 9090], ["verify", "FAILURE", 9931]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-931 Bug A; q set T-931 branch=fix/T-931 state=done result.pr=1931
+jq -n --arg s "$SHA931" --arg mb "$MB931" --arg broke "$BROKE931" --arg fix "$FIX931" --arg red "$(runs930 failure)" --arg green "$(runs930 success)" '{
+  ("repos/acme/widgets/compare/main..." + $s): ($fix + "\t" + $mb),
+  ("repos/acme/widgets/compare/" + $mb + "...main?per_page=100"): ($fix + "\t" + $broke + "\n" + $broke + "\t" + $mb),
+  ("repos/acme/widgets/commits/" + $mb + "/check-runs?check_name=verify&filter=latest&per_page=100"): $green,
+  ("repos/acme/widgets/commits/" + $broke + "/check-runs?check_name=verify&filter=latest&per_page=100"): $red,
+  ("repos/acme/widgets/commits/" + $fix + "/check-runs?check_name=verify&filter=latest&per_page=100"): $green }' > "$T/api-out.json"
+loop931(){ out=$(DESK_CONFIG="$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-931 2>&1); rc=$?; }
+: > "$T/gh.log"; loop931 "$T/config-930-up.md"
+check "DS-1215 AC2/AC3 a PR never classed base red, red on a check main repaired since it branched, is updated, not rerun" \
+  'grep -q "^pr update-branch 1931 --repo acme/widgets" "$T/gh.log" && ! grep -q "run rerun 9931" "$T/gh.log" && [ "$(qf T-931 .base_refresh | jq -c "[.head, .ok, .checks]")" = "[\"$SHA931\",true,[\"verify\"]]" ] && [ "$(qf T-931 .base_red)" = null ]'
+jq --arg broke "$BROKE931" --arg green "$(runs930 success)" '.["repos/acme/widgets/commits/" + $broke + "/check-runs?check_name=verify&filter=latest&per_page=100"] = $green' "$T/api-out.json" > "$T/api.tmp" && mv "$T/api.tmp" "$T/api-out.json"
+q set T-931 base_refresh=null; : > "$T/gh.log"; loop931 "$T/config-930-up.md"
+check "DS-1215 a check main never failed since the PR branched is the PR's own: rerun as before, no update" '! grep -q "pr update-branch 1931" "$T/gh.log" && grep -q "run rerun 9931 --repo acme/widgets --failed" "$T/gh.log"'
 rm -f "$T/api-out.json"
 
 finish reruns

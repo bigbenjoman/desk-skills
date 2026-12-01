@@ -159,19 +159,22 @@ export const normaliseRollup = (nodes) => (nodes || []).filter((n) => n && (n.na
   ...(n.description ? { description: String(n.description) } : {}),
 }));
 
-// The latest run of each check, as GitHub's own `gh pr checks` and branch protection read it.
+// The latest run of each check. GitHub's merge box may still show a re-run attempt of an older run as
+// the check's state; desk judges by the run created last.
 // statusCheckRollup keeps EVERY check run on the head commit, so a check that failed and then passed
 // in a later workflow run (a PR closed and reopened, a new pull_request event) appears twice. Counting
 // the old failure kept a green PR red, and listed the superseded run for a rerun, which replays the
-// old event payload and fails again. Grouped by workflow and name; the newest start wins, and a
-// check not yet started (queued) is newer than any that has; ties go to the higher run id. Checks
+// old event payload and fails again. Grouped by workflow and name; the run created last wins, by its
+// run id, which GitHub gives in creation order: a re-run attempt of an older run replays that run's
+// event and finishes later, but never outranks a run created after it. Within one run the latest
+// attempt wins: the newest start, a check not yet started (queued) newer than any that has. Checks
 // with no run id (status contexts, external apps) are kept as they are: GitHub already reports only
 // the latest state of a status context.
 export function latestPerCheck(checks) {
   const keep = [];
   const best = new Map();
   const when = (c) => (c.status === 'queued' && !c.startedAt ? Infinity : Date.parse(c.startedAt ?? '') || 0);
-  const newer = (a, b) => when(a) !== when(b) ? when(a) > when(b) : Number(a.runId) > Number(b.runId);
+  const newer = (a, b) => Number(a.runId) !== Number(b.runId) ? Number(a.runId) > Number(b.runId) : when(a) > when(b);
   for (const c of checks) {
     if (!c.runId) { keep.push(c); continue; }
     const k = `${c.workflow ?? ''}\u0000${c.name}`;
@@ -809,7 +812,7 @@ export function approvalFiles(line) {
   return { files, more: Math.max(0, more) };
 }
 // An error line saying the gate reads no review verdict it accepts at the head: none posted (`No
-// PullBot review at <sha> yet` too), one for an older commit, or one in a form it does not parse (an
+// PullBot review at <sha> yet`, or `… review from <account> at <sha> yet`, too), one for an older commit, or one in a form it does not parse (an
 // old marker format). A verdict that is there and not clean is not one: that is a fix worker's. Nor is
 // a line asking an approval.
 export const staleVerdict = (line) => {
@@ -817,7 +820,7 @@ export const staleVerdict = (line) => {
   if (/\bnot clean\b|approv/i.test(s)) return false;
   const verdict = /\bverdict\b/i.test(s)
     && /\bno\b[^.]*\bverdict\b|\bnot (?:at )?the head\b|\bstale\b|\bold(?:-|\s+)format\b|\bolder (?:head|commit)\b|\boutdated\b|\blegacy\b|\b(?:cannot|could not|can't|does not|doesn't) (?:be )?(?:parse|read)|\bunparse|\bunrecogni[sz]/i.test(s);
-  return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
+  return verdict || /\bno (?:[\w.-]+ ){0,2}review (?:from \S+ )?(?:at|for|on) |\breview\b[^.]*\bnot (?:at |for )?the head\b/i.test(s);
 };
 export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });

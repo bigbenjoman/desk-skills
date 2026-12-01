@@ -13,12 +13,12 @@ import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflict
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
 import { execFileSync } from 'node:child_process';
-import { attributionForbidden } from '../desk/bin/desk-env.mjs';
+import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
-import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -64,7 +64,7 @@ t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_ser
   'local: it needs the local service typesense, which cloud environment widgets does not provide (config §3b "Cloud environment")');
 t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets: browser'), 'local: stub binaries');
 t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
-  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh to place it against widgets)');
+  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
 t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
 t('issue-1550 a lane D ticket needs the browser', cloudNeeds(rec({ lane: 'D' })).browser, true);
 
@@ -563,16 +563,15 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   chmodSync(fake, 0o755);
   const sid = 'session_01Vy49H7Z4T3CSgAhSxsuhqj';
   const sent = endCloud(sid, { claude: fake });
-  t('issue-1621 AC1 with no archive command the session is sent the closing follow-up', `${JSON.stringify(sent)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(0, 4).join('|')}`,
-    `{"ok":true,"via":"follow-up"} -p|${CLOUD_END_MSG}|--cloud|${sid}`);
-  t('issue-1621 AC1 the closing follow-up says stop, no more commits or pushes', CLOUD_END_MSG, 'The ticket is finished: stop, make no more commits or pushes');
+  t('issue-1965 AC1 with no archive command a finished session is sent no message, and claude is not run',
+    `${JSON.stringify(sent)} ${existsSync(join(d, 'args'))}`, '{"ok":true,"via":"none"} false');
   const arch = endCloud(sid, { claude: fake, archive: true });
   t('issue-1621 AC3 with one it runs claude archive <session>', `${JSON.stringify(arch)} ${readFileSync(join(d, 'args'), 'utf8').trim().split('\n').join(' ')}`, `{"ok":true,"via":"archive"} archive ${sid}`);
   const failing = join(d, 'claude-fails');
   writeFileSync(failing, '#!/bin/sh\necho "Error: not authenticated" >&2\nexit 1\n');
   chmodSync(failing, 0o755);
   t('issue-1621 AC2 a failed archive says why', JSON.stringify(endCloud(sid, { claude: failing, archive: true })), '{"error":"Error: not authenticated (exit 1)","via":"archive"}');
-  t('issue-1621 AC2 a failed follow-up says why', endCloud(sid, { claude: failing }).via === 'follow-up' && !!endCloud(sid, { claude: failing }).error, true);
+  t('issue-1965 AC1 with no archive command nothing runs to fail, even on a login that cannot send', JSON.stringify(endCloud(sid, { claude: failing })), '{"ok":true,"via":"none"}');
   rmSync(d, { recursive: true, force: true });
 
   const rec = { key: 'A', session: 'session_a', branch: 'feat/a', head: 'aaa', at: '2026-11-02T11:00:00Z', via: 'follow-up' };
@@ -591,11 +590,16 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
     ['session_p', { session: 'session_p', branch: 'feat/p', pushed_at: 'z' }],
     ['session_k', { session: 'session_k', via: 'follow-up' }],
     ['session_y', { session: 'session_y', via: 'follow-up' }],
+    ['session_q', { session: 'session_q', branch: 'feat/q', via: 'none', pushed_at: 'z' }],
   ]);
   const asks = cloudArchiveAsks([row('f'), row('g'), row('p'), row('k'), row('n'), row('x', { done: undefined }), row('y', { done: undefined })], ended);
   t('issue-1621 AC2 needs-you asks only about a failed end, a push after it, and an abandoned one no pass ended; not one ended cleanly or a done one still to end',
     asks.map((d) => `${d.key}=${d.why}`).join(' | '),
     "F=desk's closing follow-up failed: no answer in 60s | G=desk could not archive it: denied (exit 1) | P=it pushed to feat/p after desk ended it | X=null");
+  t('issue-1965 a push after a finished session desk sent nothing says so, not that desk ended it',
+    cloudArchiveAsks([row('q')], ended).map((d) => d.why).join(), 'it pushed to feat/q after desk read it finished');
+  t('issue-1965 endedAs names each way a session was left', ['none', 'abandoned', 'archive', 'follow-up'].map((via) => endedAs({ via })).join(' | '),
+    'read it finished | recorded it abandoned | ended it | ended it');
 
   const ed = join(S, 'state-1621');
   mkdirSync(ed, { recursive: true });
@@ -615,6 +619,11 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '3 true');
   recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
   t('issue-1621 one the person has since recorded archived leaves the ended list, an abandoned one too', `${readEnded(ed).size} ${readEnded(ed).has('session_e')} ${readEnded(ed).has('session_w')}`, '1 false false');
+  // DS-1192: a file no retry can read is flagged, so the pass says it as the person's step.
+  writeFileSync(join(repoStateOf(ed), 'cloud-archived.json'), '{not json');
+  let thrown = null;
+  try { recordEnded(ed, [{ session: 'session_a', pushed_head: 'ccc' }], now); } catch (e) { thrown = e; }
+  t('DS-1192 an unreadable record file refuses the write, flagged unreadable', `${thrown?.unreadable} ${/fix or remove it first/.test(thrown?.message ?? '')}`, 'true true');
 }
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------
