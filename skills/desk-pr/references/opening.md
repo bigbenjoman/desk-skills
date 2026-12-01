@@ -119,7 +119,8 @@ default branch, and it is often the only thing a Jira integration parses for a k
   call — ask. With §4 Tracker `none`, titles carry no key.
 - **A PR desk opens with no ticket key** (a red-base repair `base-red-*`, a slug: `desk-env
   ticket-kind <TICKET>` is not `tracker`) is titled in §5 PR title's form with the key left out
-  (`fix(scope): pin the clock in the date spec`), and carries §4 Ticketless PR label from
+  (`fix(scope): pin the clock in the date spec`), and carries §4 Ticketless PR label (`desk-env get
+  ticketless-label`) from
   `gh pr create`: add `--label <label>` with what `desk-env ticketless-label <TICKET>` prints. It
   prints nothing for a ticketed key or a row `none`; short of §3 `pr-edit` `yes` it says why and
   exits 3, so open without it and say so. Never ask: an unattended repair cannot wait on a person. The
