@@ -22,7 +22,7 @@ import { everyTicket } from './queue-store.mjs';
 import { promotionPr } from './batch-state.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { configValue, ownerRepoFromUrl } from './desk-env.mjs';
-import { shipRecords, shipTargets, ghDeploys, TARGETS } from './ship-times.mjs';
+import { shipRecords, shipTargets, ghDeploys, firstLine, TARGETS } from './ship-times.mjs';
 // gh with a buffer a page of runs fits in: one can pass spawnSync's 1 MiB default.
 import { gh as ghRead } from './gate.mjs';
 
@@ -239,8 +239,6 @@ export function postMergeScan({ state, queue, log, runs, latest = () => null, br
     : null;
   return { ran: true, written: [...written, ...ships.written], line };
 }
-
-function firstLine(e) { return String(e?.stderr || e?.message || e).trim().split('\n')[0]; }
 
 // The default branch's commits since `since`, from `ref` in the repo at `cwd`: every commit it reaches,
 // so a revert inside a merged PR's branch is read, each marked `first` when it is on the branch's own

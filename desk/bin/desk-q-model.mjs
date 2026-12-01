@@ -314,7 +314,7 @@ import {
   personUseRows,
 } from './person-use.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { shipTimes } from './ship-times.mjs';
+import { shipTimes, TARGETS } from './ship-times.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -5059,8 +5059,6 @@ function mergeOf(r, t, events) {
   return { text: `#${pr} merged outside desk: the merge log has no entry for it`, warn: true };
 }
 
-const SHIP_ROWS = { staging: 'staging', prod: 'production' };
-
 // `jiraUrl` adds the Jira line the interactive screen opens with o. `open` is the interactive screen's
 // set of what a, y and f unfold ('a' blockers, 'y' why lane, 'f' files); null, as in plain output,
 // shows all of it. `can` says which of them has more to show.
@@ -5188,8 +5186,8 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
   if (mergedPr(t) != null) {
     try {
       const ships = shipTimes(readPostMerge(r.stateDir), key, mergedPr(t));
-      Object.entries(SHIP_ROWS).filter(([target]) => ships[`${target}_at`]).forEach(([target, name], i) => {
-        field(i ? '' : 'Shipped', [[`${pad(name, 12)}${todayOrDay(Date.parse(ships[`${target}_at`]), now)}`, null]]);
+      ['staging', 'prod'].filter((target) => ships[`${target}_at`]).forEach((target, i) => {
+        field(i ? '' : 'Shipped', [[`${pad(TARGETS[target], 12)}${todayOrDay(Date.parse(ships[`${target}_at`]), now)}`, null]]);
         out.push({ ...segLine([[pad('', FIELD_W), null], [printable(ships[`${target}_url`]), DIM]]), whole: true });
       });
     } catch (e) { field('Shipped', [[`the post-merge record could not be read (${e.code ?? e.message})`, WARN]]); }

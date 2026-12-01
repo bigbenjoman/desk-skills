@@ -4,7 +4,8 @@
 // deployment's commit holds the merge; it shipped at the first deployment of the unbroken run of
 // successful ones that hold it. A failed deployment is passed over, and a newer success without the
 // merge, or the newest one made inactive, is a rollback.
-// post-merge.mjs records the answers in <state>/post-merge.jsonl:
+// post-merge.mjs records the answers in <state>/post-merge.jsonl, a later one for a ticket and target
+// replacing an earlier:
 //   {kind: 'shipped', target: 'prod'|'staging', ticket, pr, merged_at, prod_at|staging_at, url,
 //       deployment: {id, environment, sha}, at}
 //   {kind: 'rolled_back', target, ticket, pr, merged_at, why, at}
@@ -62,7 +63,7 @@ function onEnvironment({ merge, list, statuses, contains }) {
 
 // A target's answer for a merge over its environments [{name, list}] (a monorepo has one per app):
 // live on any is live, from the earliest. -> {state: 'live', at, url, deployment} | {state: 'off'|'none', why?}
-export function judge({ merge, environments, statuses, contains }) {
+function judge({ merge, environments, statuses, contains }) {
   const each = environments.map((e) => onEnvironment({ merge, list: e.list, statuses, contains }));
   const live = each.filter((x) => x.state === 'live').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return live[0] ?? each.find((x) => x.state === 'off') ?? { state: 'none' };
@@ -76,7 +77,7 @@ const stateKey = (r) => `${r.ticket}|${r.pr}|${r.target}`;
 export function shipRecords({ merges, have, targets, deploys, at }) {
   const out = { written: [], unshipped: [], unread: [] };
   if (!merges.length || !targets.length) return out;
-  const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r.kind]));
+  const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
   const memo = new Map();
   const statuses = (id) => { if (!memo.has(id)) memo.set(id, deploys.statuses(id)); return memo.get(id); };
   const since = new Date(Math.min(...merges.map((m) => Date.parse(m.merged_at))) - HOUR_MS).toISOString();
@@ -95,13 +96,15 @@ export function shipRecords({ merges, have, targets, deploys, at }) {
     } catch (e) { out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); continue; }
     for (const m of merges) {
       const rec = { target, ticket: m.ticket, pr: m.pr, merged_at: m.merged_at };
-      const shipped = kept.get(stateKey(rec)) === 'shipped';
+      const last = kept.get(stateKey(rec));
+      const shipped = last?.kind === 'shipped';
       if (!m.shas.length) { if (!shipped) not(target, 'no merge commit is known for it', m.ticket); continue; }
       let v;
       try { v = judge({ merge: m, environments, statuses, contains: deploys.contains }); }
       catch (e) { out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
       if (v.state === 'live') {
-        if (!shipped) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
+        // Another deployment than the one kept: rolled back and redeployed between two scans.
+        if (!shipped || last.deployment?.id !== v.deployment.id) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
       } else if (shipped) {
         // No deployment record at all is not evidence of a rollback.
         if (v.state === 'off') out.written.push({ kind: 'rolled_back', ...rec, why: v.why, at });
@@ -140,7 +143,7 @@ function pages(gh, path, rowsOf, enough = () => false) {
 
 // Whether any of `shas` is an ancestor of `head` in the repo at `cwd`, fetching `head` where it is
 // not here. -> true, false, or null where `head` cannot be read.
-export function gitContains(cwd, shas, head) {
+function gitContains(cwd, shas, head) {
   const git = (...a) => { try { execFileSync('git', ['-C', cwd, ...a], { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? -1; } };
   const here = () => git('cat-file', '-e', `${head}^{commit}`) === 0;
   if (!/^[0-9a-f]{40}$/.test(String(head))) return null;
@@ -161,4 +164,4 @@ export function ghDeploys(repo, cwd, gh = ghRead) {
   };
 }
 
-function firstLine(e) { return String(e?.stderr || e?.message || e).trim().split('\n')[0]; }
+export function firstLine(e) { return String(e?.stderr || e?.message || e).trim().split('\n')[0]; }

@@ -327,6 +327,11 @@ t('DS-1165 AC4 a recorded time is withdrawn when the deployment is rolled back',
 t('DS-1165 AC4 saying so', /T-B rolled back from production/.test(s4.line), true);
 const s5 = prodOnly('ship-later-rolled', [], { at: NOW + 50 * H });
 t('DS-1165 a read with no deployment records nothing further', s5.written.length, 0);
+prodOnly('ship-redeployed', [dep(1, SHA_B, 38, ['success'])]);
+const redeployed = [dep(3, shaP, 5, ['success']), ...rolled];
+const s9 = prodOnly('ship-redeployed', redeployed, { at: NOW + 25 * H });
+t('DS-1165 AC4 a rollback and redeploy between two scans replaces the kept evidence', s9.times.prod_url, 'https://example.com/deploy/3');
+t('DS-1165 and the replacement is recorded once', prodOnly('ship-redeployed', redeployed, { at: NOW + 50 * H }).ships.length, 0);
 
 const s6 = prodOnly('ship-502', [], { gh: () => { throw new Error('gh: HTTP 502'); } });
 t('DS-1165 unread deployments are said, and record nothing', `${s6.ships.length} ${s6.scan.deploys_unread}`, '0 production deployments: gh: HTTP 502');
