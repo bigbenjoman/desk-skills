@@ -104,12 +104,16 @@ supervisor tick moves it on too (`maintenance.mjs step`).
 pass checks origin `main` (at most once every 5 minutes, under a machine-wide lock, so one repo's
 pass installs and any other running at once skips). It installs once origin/main has moved past the
 installed commit, main's `tests` check has passed on that commit, and no worker in any repo is at
-Stage 7. A Stage 7 worker it names makes it wait. While the head's check is pending, cancelled (read
+Stage 7. A Stage 7 worker it names makes it wait, unless nothing of it can still push: a row whose PR
+has merged, or a running one whose session is not in the session registry or whose pid has exited, is
+named as not waited on. While the head's check is pending, cancelled (read
 again on later passes, never re-run) or failed, it installs instead the newest commit on main's
 first-parent line between the installed one and the head whose check passed, and says why the head
-was not; with none, the installed version stays. It fast-forwards the checkout to exactly that commit
-and runs `install.sh`. Local commits on `main`, changed tracked files, or untracked files where the
-incoming commits write block it, and the reason is reported once per commit. A failed `tests` check
+was not; with none, the installed version stays. It fast-forwards the clean clone `install.sh` keeps
+in `~/.claude/desk/src` to exactly that commit and runs its `install.sh`, so nothing uncommitted in
+your own checkout is installed (a desk installed before the clone existed uses the checkout once,
+and that install makes the clone). Local commits on `main`, changed tracked files, or untracked files
+where the incoming commits write block it, and the reason is reported once per commit. A failed `tests` check
 on the head pushes `release-failed-<sha>` once, from the repo whose pass saw it first, until main
 moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a `release:` line.
 
