@@ -194,6 +194,9 @@ t('DS-1133 AC4 a ready PR\'s green owed head goes to a review try, marked owed, 
 t('DS-1133 AC4 its brief says the fix try pushed it with no review', fixBrief({ key: 'T-1', fix: rv.fix }).includes('pushed its head'), true);
 t('DS-1133 AC4 that review try keeps the head owed, for its second try there', owes(done(rv.fix), H2, [rec(readyTry)]), true);
 t('DS-1133 AC4 once a review try has run at that head, a later head is not owed one', ciReviewOwed({ fix: done(checksAfter), fix_tries: [rec(readyTry), rec(rv.fix), rec(checksAfter)] }, 'e'.repeat(40)), false);
+// A review try dropped unrun because the head moved (unrunFields: no_worker, out of fix_tries) leaves
+// the new head owed the review that never ran.
+t('DS-1133 AC4 a review try dropped unrun leaves the moved head still owed', ciReviewOwed({ fix: { ...rv.fix, no_worker: true }, fix_tries: [rec(readyTry)] }, 'e'.repeat(40)), true);
 const redReady = { ...greenReady, checks: [{ name: 'tests', status: 'completed', conclusion: 'failure' }] };
 t('DS-1133 AC4 a red one gets no review try', verdictTry({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, redReady, { required: ['tests'], atHead: () => owedAt }), null);
 t('DS-1133 AC4 the person\'s own try still self-reviews', fixTask({ key: 'T-1', fix: { ...try1.fix, person: true } }).includes('self-review it (Stage 4b)'), true);

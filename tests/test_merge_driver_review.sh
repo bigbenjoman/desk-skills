@@ -72,7 +72,7 @@ rv_prs owed "201|fix/T-201|$SHA201|fix: T-201 a bug|"
 q set T-201 "fix={\"try\":1,\"of\":2,\"pr\":201,\"head\":\"$SHA200\",\"kind\":\"checks\",\"what\":\"w\",\"at\":\"2026-12-01T00:00:00Z\",\"finished\":\"2026-12-01T01:00:00Z\"}" \
   "fix_tries=[{\"try\":1,\"head\":\"d1ffffffffffffffffffffffffffffffffffffff\",\"kind\":\"review\",\"ready\":true,\"what\":\"w\",\"at\":\"2026-11-30T00:00:00Z\"},{\"try\":1,\"head\":\"$SHA200\",\"kind\":\"checks\",\"what\":\"w\",\"at\":\"2026-12-01T00:00:00Z\"}]"
 out=$(DESK_CONFIG="$T/config-rv-no.md" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" --json 2>/dev/null); rc=$?
-check "DS-1133 AC4: with no merge grant, the green head a CI-first try left gets a review try, marked owed" '[ "$(qf T-201 .fix.kind)" = rereview ] && [ "$(qf T-201 .fix.owed)" = true ] && [ "$(qf T-201 .fix.head)" = "$SHA201" ]'
+check "DS-1133 AC4: with no merge grant, the green head a CI-first try left gets a review try, marked owed" '[ "$(qf T-201 .fix.kind)" = rereview ] && [ "$(qf T-201 .fix.owed)" = true ] && [ "$(qf T-201 .fix.head)" = "$SHA201" ] && [ "$(qf T-201 ".fix_tries[-1].ready")" = true ]'
 check "DS-1133 AC4: and it is held from the person, not put to them to merge" 'echo "$out" | jq -r ".waiting[]" | grep -qF "T-201: MERGE HELD — PR #201 is out of draft and green, but this pass sent it a review try" && ! echo "$out" | jq -r ".waiting[]" | grep -q "T-201: READY TO MERGE"'
 
 vp 201 "$SHA201" "$CLEAN"; vp 202 "$SHA202" "$CLEAN"

@@ -8677,9 +8677,9 @@ function fixReads(t, s, dirty, dirtyFiles) {
 }
 // An outside gate reviewer's reads and the PRs waiting on it, this pass (gate-reviewer.mjs).
 const externalSeen = [], externalWaits = [];
-// The ready PRs' tickets the fix tries step sent back to a worker this pass, each with its try's kind: a
-// green one is not put to the person to merge while that try (a review try of a head a fix pushed CI-first,
-// say) is still to run.
+// The ready PRs' tickets the fix tries step sent back to a worker this pass ('review' or 'fix'), or found
+// stuck on a head a fix try pushed CI-first and no review try could review ('stuck', ciReviewOwed): a
+// green one is not put to the person to merge while that try is still to run, or with that head unreviewed.
 const sentNow = new Map();
 {
   const fixTicket = (k) => undrafted.find((e) => e.t.key === k);
@@ -8708,7 +8708,14 @@ const sentNow = new Map();
         const { t } = fixTicket(a.key);
         return a.call.call === 'build' ? startCheckBuild(t, a.pr, a.head, a.call, null, true) : rerunBuilt(t, a.pr, a.head, a.call, null, true);
       },
-      apply: (a) => { const r = applyFix(fixTicket(a.key).t, a.pr, a.head, a.call); if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind); return r; },
+      apply: (a) => {
+        const { t } = fixTicket(a.key);
+        const owed = a.call.call === 'stuck' && ciReviewOwed(t, a.head);
+        const r = applyFix(t, a.pr, a.head, a.call);
+        if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind === 'rereview' ? 'review' : 'fix');
+        else if (owed) sentNow.set(a.key, 'stuck');
+        return r;
+      },
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
     },
@@ -9181,7 +9188,9 @@ if (!merger.driver && undrafted.length) {
       continue;
     }
     if (sentNow.has(t.key)) {
-      report.waiting.push(`${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key) === 'rereview' ? 'review' : 'fix'} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
+      report.waiting.push(sentNow.get(t.key) === 'stuck'
+        ? `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no review try could post one: do not merge it until a clean desk-review is posted at its head`
+        : `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key)} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
       continue;
     }
     if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED') {
