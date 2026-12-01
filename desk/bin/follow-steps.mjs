@@ -93,13 +93,14 @@ const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screen
 // What changes something, which a session leaves to the person however it is run (references/follow.md:
 // a step with no row is run only where it only reads): a revert, a push, a write to a database or a
 // record, a deploy, a migration, or a script run with a flag that applies its change.
-// Every form of `merge` (merge, merges, merged, merging) is a write ("then merge", `gh pr merge 81`,
-// "complete the merge", "make a merge commit", "finish merging"), but for the two phrases that name when
-// a step runs or what it reads: a timing word before it ("after the merge", "after this merge", "once
-// merged", "after merging", "post-merge", "pre-merge"), and the names of things read: "merge commit's",
+// `merge` and `merging` are writes ("then merge", `gh pr merge 81`, "complete the merge", "make a merge
+// commit", "finish merging"), as is getting or having something merged; `merged` and `merges` alone state
+// a fact a session reads ("PR #81 merged", "once it is merged"). Two phrases are no write: a timing word
+// before it ("after the merge", "after this merge", "after merging", "post-merge", "pre-merge"), and the
+// names of things read: "merge commit's",
 // `git merge-base`, "merge queue run" or "merge queue's", and "merge conflicts" ending its clause or
 // before a preposition ("no merge conflicts on PR #81"; resolving them, or merging "conflict fixes", is a write).
-const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)merg(?:e[sd]?|ing)(?!-base\b|[\s-]+(?:commit(?:['’]s|s['’])|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?(?=\s*(?:[.,;:!?)]|$)|\s+(?:on|in|with|for|from|between|and|or)\b)))|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)merg(?:e|ing)(?!-base\b|[\s-]+(?:commit(?:['’]s|s['’])|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?(?=\s*(?:[.,;:!?)]|$)|\s+(?:on|in|with|for|from|between|and|or)\b)))|(?:get|have)\s+(?:[\w#'’-]+\s+){0,3}merged|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
 // A command a session can run (a backtick span, a desk script, gh) or a record it can read.
 const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
