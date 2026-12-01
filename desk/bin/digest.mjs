@@ -16,6 +16,7 @@
 //
 // The page and its state live in ~/.desk-autopilot/digest/ (DESK_DIGEST_DIR overrides). Exits 0 once
 // recorded, 11 (show the person) on anything it refuses: EXIT in batch-state.mjs.
+import { ANSWER_VIA_ENV } from './accept-gaps.mjs';
 import {
   ASK_LEDGER_ENV,
   askId,
@@ -36,7 +37,10 @@ import {
   sessionClaim,
   settlesByScript,
 } from './batch-state.mjs';
-import { namedBatches } from './batches.mjs';
+import {
+  archivedBatches,
+  namedBatches,
+} from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
 import {
   clearsWhenMaxMs,
@@ -115,6 +119,12 @@ import {
   attachArchive,
   everyTicket,
 } from './queue-store.mjs';
+import {
+  compare as compareStops,
+  readStopRows,
+  reviewLines,
+  weekOf,
+} from './stop-review.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -127,7 +137,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_TIMES = ['08:00', '17:00'];
@@ -485,11 +498,12 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nses = groups.reduce((n, g) => n + (g.sessions?.length ?? 0), 0);
   const nf = groups.reduce((n, g) => n + (g.follows?.length ?? 0), 0);
   const nb = groups.filter((g) => g.base).length;
-  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb) {
+  const nst = groups.filter((g) => g.stops).length;
+  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst) {
     lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '');
     return footer();
   }
-  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}.`, '');
+  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}.`, '');
   if (nm) {
     lines.push('## Maintenance', '');
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
@@ -500,7 +514,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
     lines.push('', `open: ${leversPage}`, '');
   }
-  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base)) {
+  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops)) {
     lines.push(batchHeading(g), '');
     const jl = jiraLine(g.slug, g.jira);
     if (jl) lines.push(jl, '');
@@ -586,6 +600,8 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       }
       lines.push('');
     }
+    // The first page of each week: why worker sessions stopped, this week against the week before.
+    if (g.stops) lines.push('### Why work stopped: this week against the week before', '', ...reviewLines(g.stops), '');
   }
   return footer();
 }
@@ -631,6 +647,12 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const inWindow = (d) => (!since || d.at > since) && d.at <= now.toISOString();
     const name = slot.id.replace(':', '');
     const prev = previousSlot(times, slot);
+    // The first page of each week (Monday's first slot, or the first a pass saw after it) carries each
+    // batch's stop review: its seven days to this slot against the seven before. A repo's standing batch
+    // also counts its archived batches' stops, so a batch archived in the fortnight is not lost.
+    const stopWeek = weekOf(slot.id);
+    const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
+    const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
     // Promotion is the repo's, so only its standing batch asks it.
     const promotionOf = (r) => {
@@ -668,6 +690,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         waiting: waitingBehind(r, prev?.at).filter((w) => !done.has(w.ticket)),
         warnings: [...readWarnings(r.state), ...followOnWarnings(r)].filter(inWindow),
         moves: readQueueMoves(r.state).filter(inWindow),
+        stops: stopsOf(r),
       };
     });
     const maintenance = digestNotes().filter(inWindow);
@@ -698,7 +721,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const push = nd || nm || nw || nl || nwait || nmv || fresh.some((k) => !pushed.has(k))
       ? { key: `digest:${slot.id}`, text: `Check-in ${slot.id.slice(11)}: ${nq} question(s)${asks.length ? `, ${asks.length} promotion question(s)` : ''}, ${nd} decision(s)${nc ? `, ${nc} check(s)` : ''}${nl ? `, ${nl} lever change(s)` : ''}${nm ? `, ${nm} maintenance note(s)` : ''}${nw ? `, ${nw} warning(s)` : ''}${nwait ? `, ${nwait} wait(s) holding tickets` : ''}${nmv ? `, ${nmv} placed ticket(s) moved` : ''} across ${repoCount} repo(s). ${page}` }
       : null;
-    writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, by: self, push }, null, 2)}\n`);
+    writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, stop_week: stopWeek, by: self, push }, null, 2)}\n`);
     const ledger = presentAsks({ list, groups, fresh, pushed, page, push, now });
     return { status: 'sent', slot: slot.id, page, questions: nq, promotions: asks.length, decisions: nd, push, ledger };
   } finally { lock.release(); }
@@ -765,7 +788,8 @@ const who = () => {
 // Records an answer through the named repo's answer.mjs, as an answer given there would be. The page
 // lists a ticket once, its triage unknowns joined into one item, so the answer settles all of them.
 // `decision` marks it as the person's ruling (answer.mjs --decision) where it answers no open question.
-export function answer({ slug, ticket, text, decision = false, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
+// `via` names the script it comes through (needs-you), which answer.mjs reads (accept-gaps.mjs ANSWER_VIA_ENV).
+export function answer({ slug, ticket, text, decision = false, via = null, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const question = openQuestions(r).find((q) => q.ticket === ticket);
@@ -775,7 +799,7 @@ export function answer({ slug, ticket, text, decision = false, dir = digestDir()
   let out;
   try {
     out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', ...(decision ? ['--decision'] : []), text], {
-      encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(via ? { [ANSWER_VIA_ENV]: via } : {}), ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (e) { return { ok: false, why: `answer.mjs refused: ${`${e.stdout ?? ''}${e.stderr ?? ''}`.trim()}` }; }
   // A "not now" is not settled: the register hides it, and ask-again must be able to bring it back.

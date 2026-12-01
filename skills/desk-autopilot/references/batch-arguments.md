@@ -19,6 +19,10 @@ directory. There are three kinds, the same ones `desk-ticket` accepts:
 | with Tracker `none`: a GitHub issue URL or `#<n>` on §0 GitHub repo | `issue-<n>` | the ticket file you write, from the issue |
 | with Tracker `none`: a short description the user typed | a lowercase kebab slug of it, stated back at Stage 2 | the ticket file you write, from the user's words |
 
+With Tracker `jira`, `issue-<n>` and a slug still pass where they come from before the row changed: one
+this repo's batches already hold, or an `issue-<n>` whose GitHub issue is still open (`desk-env
+ticket-kind <key>` says `issue` or `slug`). Each finishes as it started; new work is a Jira key.
+
 An argument that is none of these is refused: say so and ask; never reshape it to look like a key.
 
 **For every key that is not a tracker key, write its ticket file before Stage 1 triage**, because

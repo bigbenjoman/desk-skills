@@ -51,7 +51,8 @@
 // restates it once (decider.mjs; in a batch a session runs, that session), and it waits for a person
 // only once the decider has seen it, or once RESTATE_MS has passed with no restate.
 // The pass records one more itself, live-read {reads, head}, for a park waiting on §4 Live reads it
-// runs (live-read.mjs), and settles it in its own section. And links-made {links, pr}, for a ticket that
+// runs (live-read.mjs), and settles it in its own section; host-action {handler, params, head} likewise
+// for a §4 Host actions request (host-actions.mjs). And links-made {links, pr}, for a ticket that
 // ended on DONE parked on issue links the pass did not make (pass.mjs parkLinks): it holds once each
 // {key, type, other} is on Jira, and the ticket goes back to done on PR `pr`. Only the person's step
 // makes that one hold, so its park is still put to them (personClears), not left to wait unseen.
@@ -241,10 +242,13 @@ export function parseClearsWhen(raw, { here = null } = {}) {
 }
 
 // The check a worker runs on its line before it ends: {ok, text}, the text naming what it reads as, or
-// that it reads as no form, one form a line. `node clears-when.mjs --check "<condition>"` (a worker's,
-// below) and `queue.mjs clears-when --check` print it, exiting 0 or 1.
-export function checkLine(raw, { here = null } = {}) {
+// that it reads as no form, one form a line, or that it names a check no pass can see pass (checksWhy,
+// given the PR's `checks` and §4 Pre-merge steps as `preMerge`). `node clears-when.mjs --check
+// "<condition>"` (a worker's, below) and `queue.mjs clears-when --check` print it, exiting 0 or 1.
+export function checkLine(raw, { here = null, checks = null, preMerge = [] } = {}) {
   const p = parseClearsWhen(raw, { here });
+  const bad = p.ok ? checksWhy(p.cond, { checks, preMerge }) : null;
+  if (bad) return { ok: false, text: bad.why };
   if (p.ok) return { ok: true, text: `reads as: ${describeCond(p.cond)}` };
   const hint = / \(for a file, write "[^"]*"\)$/.exec(p.why)?.[0] ?? '';
   return { ok: false, text: `${p.why.replace(/ is not one of: [\s\S]*$/, ' is not a form a pass reads')}${hint}. The forms:\n${CLEARS_WHEN_FORM_LINES.map((f) => `  ${f}`).join('\n')}` };
@@ -414,11 +418,60 @@ export function withQuestion(cond, question, { state = null, home = homedir() } 
 // Why condition `c` can never hold while parked ticket `t` stays parked, or null. That is the ticket's
 // own PR leaving draft or merging while the last recorded pr_status says it is a draft: no pass undrafts
 // a parked ticket's PR, so the condition waits on the person the park would no longer ask.
-export function ownDraftWhy(c, t) {
+// A commit-on naming the ticket's own branch, or a checks-pass on its own PR, is one too while the commit
+// it waits for is not on origin yet (ownCommitWhy): no pass pushes a parked ticket's branch. `read` gives
+// the facts for those two, each throwing when it cannot tell, which leaves the condition as written:
+//   commitOn(sha, branch) → {holds}, origin's branch as fetched now (commitOnBranch)
+//   unpushed(pr) → the number of commits the ticket's worktree holds past the PR's head
+export function ownDraftWhy(c, t, read = {}) {
+  if (c?.kind === 'commit-on' || c?.kind === 'checks-pass') return ownCommitWhy(c, t, read);
   if ((c?.kind !== 'pr-ready' && c?.kind !== 'pr-merged') || c.repo) return null;
   const s = t?.pr_status;
   if (s?.pr == null || Number(s.pr) !== Number(c.pr) || s.isDraft !== true || s.state !== 'OPEN') return null;
   return `PR #${c.pr} is ${t.key ?? 'this ticket'}'s own draft, and the park itself keeps it in draft: no pass undrafts a parked ticket's PR, so "${describeCond(c)}" holds only once a person acts, and the park waiting on it would ask nobody`;
+}
+
+// The PRs that are ticket `t`'s own.
+const ownPrs = (t) => [t?.result?.pr, t?.draft_pr, t?.pr_status?.pr].filter((n) => n != null).map(Number);
+function ownCommitWhy(c, t, read) {
+  const who = t?.key ?? 'this ticket';
+  const tail = `no pass pushes a parked ticket's branch, so "${describeCond(c)}" holds only once a person acts, and the park waiting on it would ask nobody`;
+  try {
+    if (c.kind === 'commit-on') {
+      if (!t?.branch || c.branch !== t.branch || !read.commitOn) return null;
+      if (read.commitOn(c.sha, c.branch)?.holds) return null;
+      return `it waits on ${who}'s own future commit (an own-draft wait): ${c.sha} is not on origin/${c.branch}, ${who}'s own branch, and only ${who}'s own push puts it there: ${tail}`;
+    }
+    if (!ownPrs(t).includes(Number(c.pr)) || !read.unpushed) return null;
+    const n = Number(read.unpushed(c.pr));
+    if (!(n > 0)) return null;
+    return `it waits on ${who}'s own future commit (an own-draft wait): PR #${c.pr} is ${who}'s own, and its worktree holds ${n} commit(s) not pushed to the PR's head, so the checks waited on are of a commit not on origin yet: ${tail}`;
+  } catch { return null; }
+}
+
+// Why a checks-pass condition names a check no pass can see pass, or null: {why, person}. A check a §4
+// Pre-merge step names (`preMerge`, [{name, command}]) goes green only once a person does that host
+// action, so the park is theirs (person). Any other name must be one of the PR's checks (`checks`, as
+// checkCond's reader gives them: [{name, workflow}]), by its name or "<workflow> / <name>"; with no
+// checks read, or none on the PR yet, nothing is refused.
+export function checksWhy(c, { checks = null, preMerge = [] } = {}) {
+  if (c?.kind !== 'checks-pass') return null;
+  const names = c.checks ?? [];
+  const lc = (s) => String(s).toLowerCase();
+  // A name the PR's checks resolve is judged by those checks; only one they do not is read by its suffix.
+  const isStep = (n, step) => {
+    const hits = (checks ?? []).filter((r) => sameCheck(r, n));
+    return lc(n) === lc(step) || (hits.length ? hits.some((r) => sameCheck(r, step)) : lc(n).endsWith(` / ${lc(step)}`));
+  };
+  const steps = (preMerge ?? []).filter((s) => names.some((n) => isStep(n, s?.name)));
+  if (steps.length) {
+    return { person: true, why: `${steps.map((s) => `"${s.name}" is a §4 Pre-merge step: it goes green only once a person does its host action, ${s.command}`).join('; ')}. So "${describeCond(c)}" waits on that step, and the park waiting on the check would ask nobody: park naming the host action, with clears-when none` };
+  }
+  if (!checks?.length) return null;
+  const missing = names.filter((n) => !checks.some((r) => sameCheck(r, n)));
+  if (!missing.length) return null;
+  const real = [...new Set(checks.map((r) => r?.name).filter(Boolean))].map((n) => `"${n}"`).join(', ');
+  return { person: false, why: `${missing.map((n) => `"${n}"`).join(', ')} ${missing.length === 1 ? 'is not a check' : 'are not checks'} on PR #${c.pr}: its checks are ${real}. Name one of those` };
 }
 
 // The condition as it is written, for the report.
@@ -439,6 +492,7 @@ export function describeCond(c) {
     case 'after': return `${c.at} passed`;
     case UNREADABLE: return `"${c.text}", for the decider to restate as a form a pass reads`;
     case 'live-read': return `live read ${(c.reads ?? []).join(', ')} finished`;
+    case 'host-action': return `host action ${c.handler} finished`;
     case 'links-made': return `issue links ${(c.links ?? []).map((l) => `${l.key} ${l.type} ${l.other}`).join(', ')} made`;
     default: return 'none';
   }
@@ -538,11 +592,26 @@ const isMain = (() => {
 })();
 
 // The --check command, for this file and queue.mjs clears-when --check: checkLine on `args` against
-// this repo, printed, exiting 0 or 1.
+// this repo, printed, exiting 0 or 1. A checks-pass line is checked against the PR's checks as gh reads
+// them and §4 Pre-merge steps; either that cannot be read is left out, so it refuses nothing.
 export async function runCheck(args) {
   let here = null;
-  try { here = (await import('./desk-env.mjs')).ghRepo(); } catch { /* outside a desk repo: no repo is this one */ }
-  const r = checkLine(args.join(' '), { here });
+  let env = null;
+  try { env = await import('./desk-env.mjs'); here = env.ghRepo(); } catch { /* outside a desk repo: no repo is this one */ }
+  const line = args.join(' ');
+  const p = parseClearsWhen(line, { here });
+  let checks = null;
+  let preMerge = [];
+  if (p.ok && p.cond.kind === 'checks-pass') {
+    try { preMerge = (await import('./config-schema.mjs')).parseOperatorChecks(env?.configValues('pre-merge-steps') ?? []).checks; } catch { /* no row read */ }
+    try {
+      const { execFileSync } = await import('node:child_process');
+      const { normaliseRollup } = await import('./gate.mjs');
+      const out = execFileSync('gh', ['pr', 'view', String(p.cond.pr), ...(here ? ['--repo', here] : []), '--json', 'headRefOid,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 });
+      checks = normaliseRollup(JSON.parse(out)?.statusCheckRollup);
+    } catch { /* the PR's checks could not be read */ }
+  }
+  const r = checkLine(line, { here, checks, preMerge });
   (r.ok ? console.log : console.error)(r.text);
   process.exit(r.ok ? 0 : 1);
 }

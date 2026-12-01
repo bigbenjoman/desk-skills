@@ -2,13 +2,13 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { ROUTES, SCREENS } from './routes.js';
+import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { NO_LOG_YET, NO_STOP, Workers, idleLine } from './workers.jsx';
 
 const NOW = new Date(2026, 10, 28, 10, 2, 0).getTime();
 const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
 const at = (h, m) => new Date(2026, 10, 28, h, m).toISOString();
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const SLUG = 'bigbenjoman__desk-skills';
 const SNAP = { at: iso(0), rev: 1, machine: { running: 7, cap: 30, room: 7, avail_gib: 27.5 }, needs_you: { count: 0 },
   repos: [{ id: SLUG, slug: SLUG, name: 'desk-skills', error: null, running: 7, needs_you: 0, batches: [], production_broken: [], jira_browse: null }], no_batch: [], tickets: {} };

@@ -312,7 +312,11 @@ export function postMergeIn(body) {
 // needs-you followItems): no §3 row runs them, since nothing of desk's checks a live system. What a
 // criterion needs is its gate (harvest.mjs FOLLOW_GATES): production waits on the production ref,
 // staging and a deploy on the default branch, anything else on the merge. Each keeps the criterion's
-// own step as written, marked `from: 'review'` so the pass tells it from a step the worker declared.
+// own step as written, marked `from: 'review'` so the pass tells it from a step the worker declared,
+// and its `gap` (the criterion's label, `AC7`), so the person's list names the criterion it checks.
+// A criterion the ticket typed ops or person keeps that `type`: only an operator or a person takes
+// the step, so no checker runs it (follow-steps.mjs followKind) and a worker's own steps never
+// stand in for it (pass/pr-status.mjs readPostMerge).
 // POST_MERGE_STEP opens a step an older pass recorded with the criterion's name and needs before it,
 // which reviewStep drops.
 const POST_MERGE_STEP = 'Check after the merge: ';
@@ -320,7 +324,9 @@ const OLD_PREFIX = new RegExp(`^${POST_MERGE_STEP}.*? \\(needs [^)]*\\): `);
 export const fromReview = (s) => s?.from === 'review' || String(s?.step ?? '').startsWith(POST_MERGE_STEP);
 export const reviewStep = (step) => String(step ?? '').replace(OLD_PREFIX, '');
 const NEEDS_GATE = { production: 'production', staging: 'main', deployed: 'main' };
-export const postMergeSteps = (body) => postMergeIn(body).map((p) => ({ step: p.step, row: null, from: 'review',
+export const STEP_TYPES = ['ops', 'person'];
+export const postMergeSteps = (body) => postMergeIn(body).map((p) => ({ step: p.step, row: null, from: 'review', gap: p.gap,
+  ...(STEP_TYPES.includes(p.needs) ? { type: p.needs } : {}),
   ...(NEEDS_GATE[p.needs] ? { after: NEEDS_GATE[p.needs] } : {}) }));
 
 // lever-part: review reuse start
@@ -696,6 +702,17 @@ function evidenceCall(pr, cfg) {
 // What a person does about cells nothing of desk's can fill. They are never asked to upload.
 const noCellsLeft = (n) => `edit the body of #${n} so no \`_drag <file>_\` cell is left`;
 
+// What a draft leaving with its screenshots still in the upload queue is said with, and the note its
+// body gets naming them (withQueuedNote adds it once, after QUEUED_MARK).
+const QUEUED = 'screenshots queued: upload broken';
+export const QUEUED_MARK = '<!-- desk:screenshots-queued -->';
+const queuedNote = ({ why, files }) => [
+  QUEUED_MARK,
+  `**Screenshots queued: upload broken** (${why}). desk's upload queue holds these files and puts each in its cell once its uploader works again:`,
+  ...files.map((f) => `- \`${f}\``),
+].join('\n');
+export const withQueuedNote = (body, queued) => (String(body).includes(QUEUED_MARK) ? body : `${String(body).replace(/\s+$/, '')}\n\n${queuedNote(queued)}\n`);
+
 // The uploads a PR's screenshots get that exit with no result line and fill no cell before they are
 // the person's: the pass's own and one retry. The ticket's upload_crash is { pr, dir, tries, log, busy,
 // throttled, filled }, log its whole output, busy when the last try found the shared browser profile in
@@ -722,6 +739,14 @@ export function cellCall(t, pr, cfg) {
     return { ...person(`${missing.length} screenshot(s) in its body were never taken: ${missing.join(', ')}`, noCellsLeft(n)), call: 'capture', files: missing };
   }
   const left = `${cells} screenshot cell(s) left: ${dragFiles(pr.body).join(', ')}`;
+  // Files whose job waits in the machine's upload queue while the release this pass runs finds GitHub's
+  // PR page taking no file (cfg.uploadBroken(names), upload-queue.mjs uploadBroken): the PR leaves draft
+  // without them, its body naming each file queued, and the job puts them in once a release with a fix
+  // runs it.
+  const broken = cfg.uploadBroken?.(dragFiles(pr.body)) ?? null;
+  if (broken) {
+    return { call: 'past', why: `${QUEUED} (${broken.why})`, action: `nothing: the upload queue puts them in once desk is installed with a fix for its uploader, or ${noCellsLeft(n)}`, queued: { why: broken.why, files: broken.files } };
+  }
   const crash = crashOf(t, n);
   if (crash?.busy) {
     return { call: 'wait', why: `${left}: desk's upload of them found the shared browser profile in use, and the next pass tries it again`, crashed: crash };
@@ -771,6 +796,7 @@ export function cellPlan(t, pr, cfg) {
   const spent = c.call === 'capture' && captureTry(t, { pr: pr.number, head: pr.head, files: c.files })?.call === 'stuck';
   const doing = (file) => {
     if (c.crashed?.throttled && c.call === 'wait') return `GitHub's rate limit throttled desk's upload of it, and a pass${typeof c.crashed.throttled === 'string' ? ` after ${c.crashed.throttled}` : ''} tries it again`;
+    if (c.queued) return `it waits in desk's upload queue, as its uploader is broken (${c.queued.why}), so the PR leaves draft without it and the queue puts it in once desk is installed with a fix`;
     if (c.call === 'past') return `desk's upload of it crashed on every try (its output is in ${c.crashed.log}), so the PR leaves draft without it and putting it in is a step for after the merge`;
     if (c.crashed) return c.call === 'wait' ? `desk's upload of it ${c.crashed.busy ? 'found the shared browser profile in use' : 'crashed'}, and the next pass tries it again` : `desk's upload of it crashed on every try (its output is in ${c.crashed.log})`;
     if (c.call === 'evidence') return `${wf} takes it at the next pass`;
@@ -983,10 +1009,14 @@ export function undraftCall(t, pr, cfg) {
   if (shots && shots.call !== 'past') return shots;
   // Cells a crashed upload left on a PR that changes no UI go with it out of draft (cellCall `past`):
   // `past` carries them, on the ready call and the person's alike, for the pass to keep as a follow-on step.
-  const past = shots ? { past: { why: shots.why, action: shots.action, log: shots.crashed.log } } : {};
+  // Cells whose files wait in a paused upload queue (cellCall `past` with `queued`) go with it too, the
+  // body naming the files queued.
+  const past = !shots ? {} : shots.queued ? { past: { why: shots.why, action: shots.action, queued: shots.queued } }
+    : { past: { why: shots.why, action: shots.action, log: shots.crashed.log } };
   // Worded apart from cellCall's crash text (UPLOAD_CRASHED) and with no "screenshot": needs-you reads
   // those as a draft waiting on its cells, and this one waits only on the person's undraft.
-  const cells = shots ? `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges` : '';
+  const cells = !shots ? '' : shots.queued ? `; the images in its cells wait in desk's upload queue while its uploader is broken (${shots.queued.why}), named in its body`
+    : `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges`;
   if (skipped) return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });

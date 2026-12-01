@@ -4,7 +4,7 @@ The standing conventions for ticket work. Every rule here came from a real revie
 correction. Where a rule depends on a fact about this repo, it names the config row (this repo's
 config, resolved with `desk-env where`) or the §5 Repo instructions files that carry it; those files
 win on anything they cover. `<TICKET>` is the ticket key: a tracker key, an §4 Other work id patterns id (`desk-env list work-id-patterns`), or with §4 Tracker
-(`desk-env get tracker`) `none` the `issue-<n>` or slug `desk-ticket` settled at Stage 0. `<default>` is §0 Default branch.
+(`desk-env get tracker`) `none` (or from before it changed) the `issue-<n>` or slug `desk-ticket` settled at Stage 0. `<default>` is §0 Default branch.
 
 ## Working style
 
@@ -52,7 +52,7 @@ win on anything they cover. `<TICKET>` is the ticket key: a tracker key, an §4 
   key only in its canonical case (`ABC-123`, never `abc-123`), and a commit-message hook or GitHub's
   PR-title prefill may read it from there. A branch with no key at all (`worktree-*`, `agent-*`)
   gives the hook and the title nothing to work with. A work id (§4 Other work id patterns) goes in
-  exactly as given, case kept; with Tracker `none`, `issue-<n>` or the slug goes where the key would.
+  exactly as given, case kept; with Tracker `none` (or from before it changed), `issue-<n>` or the slug goes where the key would.
   Once the branch exists, it stays: the PR is found by its exact head branch.
 - The issue type decides the prefix. Sibling branches (`git branch -r`) are advisory: check
   them, but don't let one odd sibling override the type rule.
@@ -152,6 +152,14 @@ People run several sessions at once and need to know where each one is without a
   you're waiting on.
 - Keep each update to a line or two. This is a running commentary, not a report: brevity is what
   makes it readable while they are doing something else.
+- **A step you hand the person is recorded with `needs-you.mjs ask`.** It states what is blocked,
+  why only they can do it, your recommendation and what desk does meanwhile, or it is refused;
+  `--reversible`, for a step the work can go on without, says desk builds without it and wires it
+  in once they answer:
+
+  ```
+  node ~/.claude/desk/bin/needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only they can>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>"
+  ```
 
 ## Jira comments
 
