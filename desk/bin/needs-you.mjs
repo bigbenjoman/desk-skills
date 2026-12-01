@@ -218,8 +218,7 @@ import { describeCond } from './clears-when.mjs';
 import {
   GAP,
   ROW_KEYS,
-  gapKey,
-  gapSignature,
+  gapRow,
   namesRow,
   proposedRow,
   queueRow,
@@ -1153,10 +1152,10 @@ function unsetItem(g) {
     need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) parked because ${g.r.repo}'s desk config does not say whether workers may ${GRANT_WORDS[g.key] ?? 'take the step they need'}, so they can't. Answer it once with /desk-update in ${rootOf(g.r)}, then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
     actions: [['done', `once you have answered it, done sends ${n === 1 ? 'the ticket' : `all ${n} tickets`} parked on it back to a worker`], ['not-now']] };
 }
-// Parks naming a §3 row the config has but not at `yes`, on the same refused-command signature
-// (config-gaps.mjs), are one item, `gap:<signature>`, once two or more share it: one alone stays its own
-// park, whose answer can approve its one write. Approve queues the proposed row for the next interactive
-// /desk-setup; done arms each park to clear once the row reads `yes`, so the next pass requeues them.
+// Parks refused on the same §3 row, one the config has but not at `yes` (config-gaps.mjs), are one item,
+// `gap:<row>`, once two or more share it: one alone stays its own park, whose answer can approve its one
+// write. Approve queues the proposed row for the next interactive /desk-setup permissions; done arms each
+// park to clear once the row reads `yes`, so the next pass requeues them.
 const GAP_MIN = 2;
 function gapItem(g) {
   const keys = g.parked.map((p) => p.t.key);
@@ -1164,19 +1163,19 @@ function gapItem(g) {
   const proposed = proposedRow(g.row);
   let queued = false;
   try { queued = queuedRows(g.r.slug).some((x) => x.row === g.row); } catch { /* unreadable: approve queues it again */ }
-  return { kind: 'config', gap: true, repoLevel: true, parked: g.parked, row: g.row, step: g.step, proposed,
-    need: `${n} tickets (${andList(keys)}) parked on the same refused step: ${g.r.repo}'s desk config has §3 ${g.row} at "${g.setting}", so workers may not ${GRANT_WORDS[g.row] ?? 'take the step they need'}. Proposed row: ${proposed}. ${queued ? `It is queued for your next /desk-setup in ${rootOf(g.r)}` : `Approve queues it for your next /desk-setup in ${rootOf(g.r)}, which writes it`}; once the row says yes, say done and the next pass sends all ${n} back to a worker`,
-    actions: [...(queued ? [] : [['approve', 'queues the proposed row for your next interactive /desk-setup; desk does not write your config itself']]),
+  return { kind: 'config', gap: true, repoLevel: true, parked: g.parked, row: g.row, proposed,
+    need: `${n} tickets (${andList(keys)}) parked on the same refused step: ${g.r.repo}'s desk config has §3 ${g.row} at "${g.setting}", so workers may not ${GRANT_WORDS[g.row] ?? 'take the step they need'}. Proposed row: ${proposed}. ${queued ? `It is queued for your next /desk-setup permissions in ${rootOf(g.r)}` : `Approve queues it for your next /desk-setup permissions in ${rootOf(g.r)}, which asks it first`}; once the row says yes, say done and the next pass sends all ${n} back to a worker`,
+    actions: [...(queued ? [] : [['approve', 'queues the proposed row for your next interactive /desk-setup permissions; desk does not write your config itself']]),
       ['done', `once §3 ${g.row} says yes, the next pass reads your config again and sends all ${n} tickets back to a worker`], ['not-now']] };
 }
 function gapAnswer(i, verb, now, say) {
   const keys = i.parked.map((p) => p.t.key);
   if (verb === 'approve') {
     try { queueRow(i.r.slug, { row: i.row, line: i.proposed, tickets: keys, at: new Date(now).toISOString() }); } catch (e) { return say(false, `queueing it was refused (${one(e.message)}), so nothing was recorded.`); }
-    return say(true, `queued ${i.proposed} for your next interactive /desk-setup in ${rootOf(i.r)} (${queuedPath(i.r.slug)}); your config is unchanged until you run it. Once it is set, say done and the next pass sends ${andList(keys)} back to a worker.`);
+    return say(true, `queued ${i.proposed} for your next interactive /desk-setup permissions in ${rootOf(i.r)} (${queuedPath(i.r.slug)}); your config is unchanged until you run it. Once it is set, say done and the next pass sends ${andList(keys)} back to a worker.`);
   }
   const v = repoPermission(i.r.slug, i.row);
-  if (v !== 'yes') return say(false, `§3 ${i.row} is still "${v}" in ${i.r.repo}'s config, so nothing was armed. Set it with /desk-setup in ${rootOf(i.r)} first${i.actions.some(([a]) => a === 'approve') ? ' (approve queues the proposed row for it)' : ''}.`);
+  if (v !== 'yes') return say(false, `§3 ${i.row} is still "${v}" in ${i.r.repo}'s config, so nothing was armed. Set it with /desk-setup permissions in ${rootOf(i.r)} first${i.actions.some(([a]) => a === 'approve') ? ' (approve queues the proposed row for it)' : ''}.`);
   const armed = [], refused = [];
   for (const p of i.parked) {
     const q = queueCmd(p.r, ['clears-when', p.t.key, `row ${i.row} yes`]);
@@ -2681,6 +2680,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const settings = new Map();
   const settingIn = (slug, k) => { const id = `${slug}\t${k}`; if (!settings.has(id)) settings.set(id, repoPermission(slug, k)); return settings.get(id); };
   const gaps = new Map();
+  const ticketItem = (r, t, item, l, since) => {
+    if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
+    items.push({ r, t, ...item, since, broken: PRODUCTION_BROKEN.test(t.park?.question ?? '') });
+  };
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
@@ -2715,21 +2718,20 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
         groups.get(id).parked.push({ r, t: x.t, since });
         continue;
       }
-      const sig = item.kind === 'parked' && !PRODUCTION_BROKEN.test(x.t.park?.question ?? '') ? gapSignature(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
-      if (sig) {
-        const id = `${r.slug}\t${gapKey(sig)}`;
-        if (!gaps.has(id)) gaps.set(id, { r: standingOf(repos, r), ...sig, setting: settingIn(r.slug, sig.row), parked: [] });
-        gaps.get(id).parked.push({ r, t: x.t, since, item, l });
-        continue;
-      }
       const urls = item.kind === 'parked' && !item.personOnly ? designParkUrls(x.t.park?.question) : null;
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
         unread.get(r.slug).parked.push({ r, t: x.t, since, urls });
         continue;
       }
-      if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
-      items.push({ r, t: x.t, ...item, since, broken: PRODUCTION_BROKEN.test(x.t.park?.question ?? '') });
+      const gap = item.kind === 'parked' && !PRODUCTION_BROKEN.test(x.t.park?.question ?? '') ? gapRow(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
+      if (gap) {
+        const id = `${r.slug}\t${gap}`;
+        if (!gaps.has(id)) gaps.set(id, { r: standingOf(repos, r), row: gap, setting: settingIn(r.slug, gap), parked: [] });
+        gaps.get(id).parked.push({ r, t: x.t, since, item, l });
+        continue;
+      }
+      ticketItem(r, x.t, item, l, since);
     }
   }
   // A step once for its repo, over every readable batch of it, listed where a batch in scope waits on it.
@@ -2772,11 +2774,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const g of groups.values()) repoItem(g.r, { key: `${UNSET}${g.key}` }, unsetItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
   for (const g of gaps.values()) {
-    if (g.parked.length >= GAP_MIN) { repoItem(g.r, { key: gapKey(g) }, gapItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key]))); continue; }
-    for (const { r, t, since, item, l } of g.parked) {
-      if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
-      items.push({ r, t, ...item, since, broken: PRODUCTION_BROKEN.test(t.park?.question ?? '') });
-    }
+    if (g.parked.length >= GAP_MIN) repoItem(g.r, { key: `${GAP}${g.row}` }, gapItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
+    else for (const { r, t, item, l, since } of g.parked) ticketItem(r, t, item, l, since);
   }
   for (const g of unread.values()) repoItem(g.r, { key: ARTIFACTS }, artifactsItem(g), finite(Math.min(...g.parked.map((p) => p.since ?? Infinity))), g.r.stateDir, heldBehindAll(g.parked.map((p) => [p.r, p.t.key])));
   const slugs = new Set((word ? scope : repos).map((x) => x.slug));
@@ -3344,14 +3343,17 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
       i.putOffKey = putOffKey(i.r, i.t, i);
     }
   }
-  // So does a gap item's: once its row reads yes its parks no longer group, and done arms them then.
+  // So does a gap item's: once its row reads yes its parks no longer group, and done arms them then. A
+  // park is read as it was grouped, its own row not yet yes, and only one waiting on the person
+  // (clears-when none) is taken: one already armed keeps its condition.
   if (!i && ticket.startsWith(GAP) && c.named && action.split(/\s+/)[0] === 'done') {
+    const row = ticket.slice(GAP.length);
+    const r = standingOf(repos, c.named);
+    const asGrouped = (k) => (k === row ? 'no' : repoPermission(r.slug, k));
     const parked = repos.filter((b) => b.slug === c.named.slug && !b.error && b.q)
-      .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && !x.t.park?.clears_when && gapKey(gapSignature(x.t.park?.question, () => 'no') ?? { step: '', row: '' }) === ticket).map((x) => ({ r: b, t: x.t })));
+      .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && (x.t.park?.clears_when?.kind ?? 'none') === 'none' && gapRow(x.t.park?.question, asGrouped) === row).map((x) => ({ r: b, t: x.t })));
     if (parked.length >= GAP_MIN) {
-      const sig = gapSignature(parked[0].t.park?.question, () => 'no');
-      const r = standingOf(repos, c.named);
-      i = { r, t: { key: ticket }, ...gapItem({ r, ...sig, setting: repoPermission(r.slug, sig.row), parked }) };
+      i = { r, t: { key: ticket }, ...gapItem({ r, row, setting: repoPermission(r.slug, row), parked }) };
       i.putOffKey = putOffKey(i.r, i.t, i);
     }
   }
