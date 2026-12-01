@@ -786,8 +786,10 @@ runners online; ha
 check "DS-1129 AC2 the runner back online clears the item"                   '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out"'
 rm -f "$T/state/health.json"; runners offline; ha; mode actions out
 node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.runner.checked = new Date(Date.now() - 31 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
+rec_before=$(cat "$T/state/runner.json")
 ha
-check "DS-1129 a missing runner last read 31 minutes ago lapses while reads still fail" '[ "$(runner_ok)" = null ] && [ "$(runner_rec)" = null ] && ! [[ "$keys" =~ :runner ]]'
+check "DS-1129 a missing runner last read 31 minutes ago lapses while reads still fail" '[ "$(runner_ok)" = null ] && ! [[ "$keys" =~ :runner ]]'
+check "DS-1129 a failed read leaves the repo-wide record as the last good read wrote it" '[ "$(cat "$T/state/runner.json")" = "$rec_before" ]'
 mode actions ok
 rm -f "$T/state/health.json"; mv "$T/actions.queued.json" "$T/actions.inprogress.json"; ha
 check "DS-1129 a job still queued in a run already in progress counts" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'

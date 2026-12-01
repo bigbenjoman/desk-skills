@@ -661,7 +661,12 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const backingOff = serverIds.length ? { backoff } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
     writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...kept, ...rev, ...answered, ...backingOff, ...actions });
-    if (runner) writeJsonAtomic(runnerFile(state), { at, ...runner });
+    // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
+    // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
+    if (runner?.ok != null && runner.checked === at) {
+      const was = (() => { try { return JSON.parse(readFileSync(runnerFile(state), 'utf8')); } catch { return null; } })();
+      if (!(Date.parse(was?.checked ?? '') > now)) writeJsonAtomic(runnerFile(state), { at, ...runner });
+    }
   }
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';
