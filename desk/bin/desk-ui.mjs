@@ -126,8 +126,8 @@ import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, show
 import { tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
-import { execOut, makePrReader } from './desk-ui-ticket.mjs';
-import { makeJiraReader } from './desk-ui-jira.mjs';
+import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
+import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
@@ -439,7 +439,7 @@ const openFile = (file) => new Promise((resolve) => {
 // `check(src, sha)` for main's tests check (releaseCheck), `updates()` for the skill and plugin count
 // (readUpdates), `open(file)` for the install log (openFile), `appEveryMs` for the app build's watch and
 // `running()` for the desk commit this server runs (runningVersion).
-// `chat` passes the conversations' options: `seed(about)` -> the quotes (parkSeed), `now`, `checkMs`.
+// `chat` passes the conversations' options: `seed(about)` -> the quotes (ticketSeed), `now`, `checkMs`.
 // `pr` passes options to the ticket page's PR reader (makePrReader): the tests' gh stub and clock; `jira`
 // the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
 // `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
@@ -457,7 +457,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const prs = makePrReader(pr);
   const streams = makeWorkerStreams({ tilde, ...workers });
   const jiras = makeJiraReader(jira);
-  const seed = chat.seed ?? parkSeed;
+  const seed = chat.seed ?? ticketSeed;
   // A conversation's child runs in its repo's checkout on its subscription's login folder, with no
   // API key, so it is billed to that subscription.
   // One that ran in its ticket's worktree starts again there only while nobody else works in it.
@@ -688,27 +688,50 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).
+  // What the ticket page's tabs read ticket `key` of `slug` with: { t, recorded, verdict, repo }, or
+  // { refuse }. The conversation seed (ticketSeed) reads through the same.
+  async function ticketContext(Q, all, slug, key) {
+    const h = await holding(all, slug, key);
+    if (h.refuse) return h;
+    const r = h.r;
+    const t = Q.ticketPageJson(r, key, { now: Date.now() });
+    if (!t) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
+    const { prStatusOf } = await import('./batch-state.mjs');
+    const q = r.q.tickets[key];
+    // A ticket on a fix try keeps the copy the pass recorded while it was done.
+    const recorded = t.pr && q.pr_status?.pr === t.pr.number ? (prStatusOf(q) ?? q.pr_status) : null;
+    const verdict = (ps) => Q.prVerdictJson(r, key, ps, { now: Date.now() });
+    const tracker = String(E.repoConfigValue(slug, 'tracker') ?? '').trim().split(/\s/)[0].toLowerCase();
+    const repo = { name: t.repo, tracker, gh: Q.ghRepoOf(r), priority: priorityOf(E.repoConfigValues(slug, 'jira-priority')).field, at: () => Q.checkoutOf(r, `read ${key} from Jira`) };
+    return { t, recorded, verdict, repo };
+  }
+
+  // The quotes a conversation on a ticket is seeded with: its park question as written, where desk
+  // parked it, then the ticket as the Jira tab and its PR as the PR & CI tab read them now, through
+  // the same readers and caches. A tab that cannot read gives no quote. -> [{ source, text }]
+  async function ticketSeed({ slug, ticket, batches, Q, all }) {
+    const quotes = parkSeed({ ticket, batches });
+    if (!ticket) return quotes;
+    const c = await ticketContext(Q, all, slug, ticket);
+    if (c.refuse) return quotes;
+    const [jira, pr] = await Promise.all([jiras.read(c.t, c.repo), c.t.pr ? prs.pr(c.t, await checkKinds(slug), c.recorded, c.verdict) : null]);
+    if (jira.body?.state === 'ok') quotes.push({ source: `jira ${jira.body.issue.key}`, text: jiraQuote(jira.body.issue) });
+    if (pr?.body?.pr) quotes.push({ source: `github PR #${pr.body.pr.number}`, text: prQuote(pr.body) });
+    return quotes;
+  }
+
   async function ticketRead(res, slugPart, keyPart, sub, job) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     // Any id a queue admits (desk-env.mjs SAFE_ID), a lowercase base-red- one included.
     if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
-    let t, recorded, verdict, repo;
+    let c;
     try {
       const { Q, all } = await loadAll();
-      const h = await holding(all, slug, key);
-      if (h.refuse) return refuse(res, ...h.refuse);
-      const r = h.r;
-      t = Q.ticketPageJson(r, key, { now: Date.now() });
-      if (!t) return refuse(res, 404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`);
-      const { prStatusOf } = await import('./batch-state.mjs');
-      const q = r.q.tickets[key];
-      // A ticket on a fix try keeps the copy the pass recorded while it was done.
-      recorded = t.pr && q.pr_status?.pr === t.pr.number ? (prStatusOf(q) ?? q.pr_status) : null;
-      verdict = (ps) => Q.prVerdictJson(r, key, ps, { now: Date.now() });
-      const tracker = String(E.repoConfigValue(slug, 'tracker') ?? '').trim().split(/\s/)[0].toLowerCase();
-      repo = { name: t.repo, tracker, gh: Q.ghRepoOf(r), priority: priorityOf(E.repoConfigValues(slug, 'jira-priority')).field, at: () => Q.checkoutOf(r, `read ${key} from Jira`) };
+      c = await ticketContext(Q, all, slug, key);
+      if (c.refuse) return refuse(res, ...c.refuse);
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    const { t, recorded, verdict, repo } = c;
     if (!sub) return send(res, 200, t);
     const out = sub === 'jira' ? await jiras.read(t, repo)
       : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
@@ -876,7 +899,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { login, email } = chosen;
 
     let quotes;
-    try { quotes = await seed({ slug, repo: name, ticket, purpose, batches }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
+    try { quotes = await seed({ slug, repo: name, ticket, purpose, batches, Q, all }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
     const no = broker.room();
     if (no) return refuse(res, ...no);
     const folder = await conversationFolder({ slug, ticket, checkout: at.cwd, inFolder: broker.inFolder,
