@@ -143,19 +143,26 @@ export function stopOutcome(key, res) {
     return { ...base, tone: 'ok', title: `Stopped at ${after.at ? clock(after.at) : clock(Date.now())}. ${key} is held.`, state: null, note: "It's in Needs you. Answer it with start to resume." };
   }
   if (res.exit === 2) return { ...base, tone: 'warn', title: `${key} is no longer in the queue`, state: null, note: 'It may have finished. The Workers list is current.' };
-  if (!after || after.state !== before?.state || res.exit === 0) {
+  // Held, or exit 0: the command ended the worker, whatever went wrong after.
+  if (held || res.exit === 0) {
     return { ...base, tone: 'warn', title: `${key}'s worker has ended, but not cleanly`,
       state: held ? '◆ held' : `now ${after?.state ?? 'not readable'}`, note: 'Any uncommitted work is still in its worktree.' };
+  }
+  // Changed but not held: a pass may have finished it first, or the stop ended it as the queue moved.
+  if (!after || after.state !== before?.state) {
+    return { ...base, tone: 'warn', title: `${key} changed while the stop ran`, state: `now ${after?.state ?? 'not readable'}`,
+      note: 'Its worker may have ended already. If it did, any uncommitted work is still in its worktree.' };
   }
   return { ...base, tone: 'warn', title: `queue.mjs stop ${res.exit === 11 ? 'refused' : 'failed'} (exit ${res.exit})`, state: null,
     note: 'Nothing was changed. The Workers list is current.' };
 }
 
-// One worker's stop: { phase: 'idle' | 'confirm' | 'busy', result, ask, cancel, stop }. `done(result)`
+// One worker's stop: { phase: 'idle' | 'confirm' | 'busy', result, ask, cancel, stop, clear }. `done(result)`
 // hears each result.
 function useStop(w, get, done) {
   const [phase, setPhase] = useState('idle');
   const [result, setResult] = useState(null);
+  const clear = useCallback(() => { setResult(null); setPhase('idle'); }, []);
   const ask = () => { setResult(null); setPhase('confirm'); };
   const cancel = () => setPhase('idle');
   const stop = async () => {
@@ -173,7 +180,7 @@ function useStop(w, get, done) {
     setPhase('idle');
     done?.(o);
   };
-  return { phase, result, ask, cancel, stop };
+  return { phase, result, ask, cancel, stop, clear };
 }
 
 // The inline two-step confirm, the busy line and the result, under the button that opened it.
@@ -331,16 +338,38 @@ function headerLine(m, n) {
 const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
 const idOf = (w) => `${w.slug}/${w.key}`;
 
-// The stop `o` this window saw for worker `w`, while it is still the run the stop ended: { ...o } or null.
-const heldOf = (o, w) => (o?.held && (!w || o.w.spawned_at === w.spawned_at) ? o : null);
+// The stop `o` that held a worker, while it is still the run the stop ended: { ...o } or null. `listedW` is
+// the worker as the list has it now. Once the list has dropped it (`o.gone`), a listed worker is a new run:
+// spawned_at is kept across restarts, so it cannot tell them apart.
+const heldOf = (o, listedW) => (o?.held && !(listedW && o.gone) ? o : null);
+// Marks each stop whose worker the list `read` no longer has as gone, and returns the ids of those listed
+// again after being gone, each a new run: (stops, read) -> { gone: [ids], back: [ids] }.
+function stopsMoved(stops, read) {
+  if (!Array.isArray(read?.workers)) return { gone: [], back: [] };
+  const ids = new Set(read.workers.map(idOf));
+  const all = Object.entries(stops).filter(([, o]) => o);
+  return { gone: all.filter(([id, o]) => !ids.has(id) && !o.gone).map(([id]) => id), back: all.filter(([id, o]) => ids.has(id) && o.gone).map(([id]) => id) };
+}
 
 function Grid({ read, snapshot, go, get, reload, Events }) {
   const now = useNow();
-  // Each stop this window ran, by worker id: { w, ...its result }. A worker it stopped keeps its tile,
-  // shown held, once the list no longer has it.
+  // Each stop this window ran, by worker id: { w, gone, ...its result }. A worker its stop held keeps its
+  // tile, shown held, once the list no longer has it; one listed again is a new run, with a fresh tile (`runs`).
   const [stops, setStops] = useState({});
+  const [runs, setRuns] = useState({});
   const listed = read?.workers ?? [];
-  const workers = [...listed, ...Object.values(stops).map((o) => o.w).filter((w) => !listed.some((x) => idOf(x) === idOf(w)))];
+  useEffect(() => {
+    const { gone, back } = stopsMoved(stops, read);
+    if (!gone.length && !back.length) return;
+    setStops((was) => {
+      const next = { ...was };
+      for (const id of gone) if (next[id]) next[id] = { ...next[id], gone: true };
+      for (const id of back) delete next[id];
+      return next;
+    });
+    if (back.length) setRuns((was) => Object.fromEntries([...Object.entries(was), ...back.map((id) => [id, (was[id] ?? 0) + 1])]));
+  }, [read, stops]);
+  const workers = [...listed, ...Object.values(stops).filter((o) => o.held).map((o) => o.w).filter((w) => !listed.some((x) => idOf(x) === idOf(w)))];
   const logs = useWorkerStream(listed.map(idOf), Events);
   const stopped = (w) => (o) => { setStops((was) => ({ ...was, [idOf(w)]: { ...o, w } })); reload?.(); };
   return (
@@ -355,7 +384,7 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
         {read && !read.error && !workers.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idleLine(read)}</p>}
         {workers.length > 0 && (
           <div className="grid content-start gap-4 grid-cols-2 min-[1400px]:grid-cols-3">
-            {workers.map((w) => <Tile key={idOf(w)} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} get={get}
+            {workers.map((w) => <Tile key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} get={get}
               held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
           </div>
         )}
@@ -517,11 +546,19 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
   const own = useWorkers(get, 0, workers);
   const read = own.read;
   const listedW = (read?.workers ?? []).find((x) => x.slug === slug && x.key === ticket) ?? null;
-  // The stop this view ran: { w, ...its result }. The worker it ended keeps its facts, shown held.
+  // The stop this view ran: { w, gone, ...its result }. The worker it held keeps its facts, shown held,
+  // until the list has it again as a new run, which clears the stop and its result.
   const [stop, setStop] = useState(null);
   const held = heldOf(stop, listedW);
   const w = listedW ?? (held ? stop.w : null);
   const s = useStop(w ?? { slug, key: ticket }, get, (o) => { setStop({ ...o, w }); (reload ?? own.reload)(); });
+  const { clear } = s;
+  useEffect(() => {
+    if (!stop) return;
+    const { gone, back } = stopsMoved({ [`${slug}/${ticket}`]: stop }, read);
+    if (gone.length) setStop((was) => (was ? { ...was, gone: true } : was));
+    if (back.length) { setStop(null); clear(); }
+  }, [read, stop, clear]);
   const trigger = useRef(null);
   const id = `${slug}/${ticket}`;
   const logs = useWorkerStream(slug ? [id] : [], Events);

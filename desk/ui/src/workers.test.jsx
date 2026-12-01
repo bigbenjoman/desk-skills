@@ -149,6 +149,47 @@ describe('the Workers grid', () => {
     expect(within(tile).getByText('Stopped at 10:14. DS-676 is held.')).toBeTruthy();
     expect(s.get.mock.calls.filter(([u]) => u === '/api/workers').length).toBeGreaterThan(1);
   });
+
+  // The grid with a list the test changes, and a way to make it read the list again (a new running count).
+  const live = (res) => {
+    const s = { list: SEVEN };
+    s.get = vi.fn(async (url, o) => (url.endsWith('/stop') && o?.method === 'POST' ? json(res, res.exit === 0 ? 200 : 409)
+      : url === '/api/workers' ? json({ workers: s.list, ready: [], next_pass_at: null }) : json({}, 404)));
+    const draw = (running) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running } }} get={s.get} Events={server().Events} />;
+    const { rerender } = render(draw(7));
+    s.readAgain = (running) => act(async () => { rerender(draw(running)); });
+    s.stop = async (key) => {
+      const tile = document.querySelector(`[data-worker="${key}"]`);
+      fireEvent.click(within(tile).getByRole('button', { name: 'Stop…' }));
+      await act(async () => { fireEvent.click(within(tile).getByRole('button', { name: 'Stop and hold' })); });
+    };
+    return s;
+  };
+  const RUNNING = { state: 'running', held: false, stage: '4/9 verify', at: null };
+
+  it('a stop that held nothing keeps no tile once the worker leaves the list', async () => {
+    const s = live({ exit: 11, stdout: '', stderr: 'queue: DS-676 has no running worker (it is done): nothing was changed\n', before: RUNNING, after: RUNNING });
+    await screen.findByText('DS-682');
+    s.list = SEVEN.slice(1);
+    await s.stop('DS-676');
+    await vi.waitFor(() => expect(document.querySelector('[data-worker="DS-676"]')).toBeNull());
+    expect(screen.queryByText(/held/)).toBeNull();
+  });
+
+  it('a held worker started again (its spawned_at kept) is shown running, with Stop… and no old result', async () => {
+    const s = live({ exit: 0, stdout: 'DS-676 stopped\n', stderr: '', before: RUNNING, after: { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) } });
+    await screen.findByText('DS-682');
+    s.list = SEVEN.slice(1);
+    await s.stop('DS-676');
+    await screen.findByText('held by you at 10:14 · 4/9 Verify');
+    s.list = SEVEN;
+    await s.readAgain(8);
+    await vi.waitFor(() => expect(document.querySelector('[data-worker="DS-676"]').hasAttribute('data-held')).toBe(false));
+    const tile = document.querySelector('[data-worker="DS-676"]');
+    expect(within(tile).getByRole('button', { name: 'Stop…' })).toBeTruthy();
+    expect(within(tile).queryByText(/Stopped at/)).toBeNull();
+    expect(within(tile).getByLabelText('running')).toBeTruthy();
+  });
 });
 
 describe('stopping a worker', () => {
@@ -221,6 +262,9 @@ describe('stopping a worker', () => {
     const heldAt = { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) };
     expect(stopOutcome('DS-676', { exit: 11, stdout: 'DS-676 stopped: … not committed: boom', stderr: '', before: running, after: heldAt })).toMatchObject({ title: "DS-676's worker has ended, but not cleanly", state: '◆ held', note: 'Any uncommitted work is still in its worktree.', held: true });
     expect(stopOutcome('DS-676', { exit: 11, stdout: 'DS-676 stopped', stderr: '', before: running, after: running })).toMatchObject({ title: 'queue.mjs stop refused (exit 11)', held: false });
+    // A pass that finished it while the stop waited: refused, nothing ended, so nothing says it ended.
+    expect(stopOutcome('DS-676', { exit: 11, stdout: '', stderr: 'queue: DS-676 has no running worker (it is done): nothing was changed\n', before: running, after: { state: 'done', held: false, stage: '7/9 pr', at: null } }))
+      .toMatchObject({ title: 'DS-676 changed while the stop ran', state: 'now done', note: 'Its worker may have ended already. If it did, any uncommitted work is still in its worktree.', held: false });
     expect(stopOutcome('DS-676', { exit: 2, stdout: '', stderr: 'queue: no such ticket in the queue: DS-676. Nothing was changed\n', before: running, after: { state: null, held: false } }))
       .toMatchObject({ title: 'DS-676 is no longer in the queue', out: 'queue: no such ticket in the queue: DS-676. Nothing was changed', note: 'It may have finished. The Workers list is current.' });
     expect(stopOutcome('DS-676', { error: { code: 'running', message: 'DS-676 is not running in desk-skills, so nothing was stopped.' } })).toMatchObject({ title: 'DS-676 is not running in desk-skills, so nothing was stopped.', held: false });
