@@ -394,6 +394,21 @@ export function firstRunPrompt(out) {
   return best;
 }
 
+// The permission mode every cloud session starts in (DS-1220): nobody watches one, so it starts in Auto,
+// whose own checks still block risky actions, rather than Accept edits, where the first tool that asks
+// stops the ticket until someone clicks Allow in claude.ai. The login's local `permissions.defaultMode`
+// does not reach a session `claude --cloud` starts, so the mode is passed on every start.
+export const CLOUD_MODE = 'auto';
+export const CLOUD_MODE_ARGS = ['--permission-mode', CLOUD_MODE];
+
+// The line a start's output names the permission mode in as refused, as a Claude Code that does not
+// take it with --cloud would print it (`error: unknown option '--permission-mode'`, or an argument it
+// rejects), or null.
+export function modeRefusal(out) {
+  return clean(out).split('\n').map((l) => l.trim())
+    .find((l) => /\berror\b/i.test(l) && /--permission-mode|permission[ -]mode/i.test(l)) ?? null;
+}
+
 // Starts one cloud session. `claude --cloud` will not run in print mode, so `script` gives it a
 // terminal: BSD script takes the command as arguments, util-linux script a shell string, which
 // reads the prompt from the environment rather than quoting it in. `name` is the session's display
@@ -401,12 +416,14 @@ export function firstRunPrompt(out) {
 // `env` is the login's (logins.mjs loginEnv): its CLAUDE_CONFIG_DIR picks the account the session
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
-// captured output ends at (firstRunPrompt), when it shows one.
+// captured output ends at (firstRunPrompt), when it shows one. Every start passes CLOUD_MODE_ARGS; one
+// the CLI refuses them on is an error naming the flag, with `modeRefused: true`, never a session started
+// without them, which would open in Accept edits.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
   const args = platform === 'darwin' || platform.endsWith('bsd')
-    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : [])]
-    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}`, '/dev/null'];
+    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...CLOUD_MODE_ARGS]
+    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''} ${CLOUD_MODE_ARGS.join(' ')}`, '/dev/null'];
   const r = spawnSync('script', args, {
     encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}),
     env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '' },
@@ -416,7 +433,10 @@ export function startCloud(prompt, { claude = 'claude', name = null, platform = 
     return { error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) };
   }
   if (r.error) return { error: r.error.message };
-  const got = parseCloudStart(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
+  const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
+  const got = parseCloudStart(out);
+  const refused = got.error ? modeRefusal(out) : null;
+  if (refused) return { error: `claude --cloud refused ${CLOUD_MODE_ARGS.join(' ')}: ${refused}${r.status ? ` (exit ${r.status})` : ''}`, modeRefused: true };
   return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;
 }
 

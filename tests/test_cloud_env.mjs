@@ -243,6 +243,37 @@ for (const k of Object.keys(env)) if (k.startsWith('DESK_')) delete env[k];
 r = spawnSync(process.execPath, [join(dirname(new URL(import.meta.url).pathname), '../desk/bin/cloud-smoke.mjs')], { cwd: noOrigin, encoding: 'utf8', env });
 t('AC5 cloud-smoke.mjs runs the smoke (no origin: it says so and exits 1)', [r.status, r.stderr.trim()], [1, 'cloud-env: run this inside the repo (no GitHub origin here)']);
 
+// ---- DS-1220: the smoke and desk-setup's first start open their session in Auto mode ---------------
+// A stub claude first on PATH records its arguments and prints the recorded start (or, refusing, the
+// mode refusal); the checkout's origin is a local bare repo, so the smoke finds no results branch and,
+// at --timeout 0, stops at once.
+{
+  const FIXC = join(dirname(new URL(import.meta.url).pathname), 'fixtures/cloud');
+  const bin = join(S, 'mode-bin');
+  mkdirSync(bin, { recursive: true });
+  const argsFile = join(S, 'mode-args.txt');
+  const stub = (out) => { writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\n${out}\n`); chmodSync(join(bin, 'claude'), 0o755); };
+  const bare = join(S, 'mode-origin.git');
+  spawnSync('git', ['init', '-q', '--bare', bare]);
+  const modeRepo = repo({ 'README.md': '' });
+  spawnSync('git', ['init', '-q'], { cwd: modeRepo });
+  spawnSync('git', ['remote', 'add', 'origin', bare], { cwd: modeRepo });
+  const modeEnv = { ...process.env, HOME: modeRepo, PATH: `${bin}:${process.env.PATH}`, DESK_REPO_OVERRIDE: 'acme/mode', DESK_SUBSCRIPTION: 'default' };
+  for (const k of Object.keys(modeEnv)) if (k.startsWith('DESK_') && !['DESK_REPO_OVERRIDE', 'DESK_SUBSCRIPTION'].includes(k)) delete modeEnv[k];
+  const binDir = join(dirname(new URL(import.meta.url).pathname), '../desk/bin');
+  const run = (file, args) => { rmSync(argsFile, { force: true }); const res = spawnSync(process.execPath, [join(binDir, file), ...args], { cwd: modeRepo, encoding: 'utf8', env: modeEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); let a = []; try { a = readFileSync(argsFile, 'utf8').split('\n').slice(0, -1); } catch { /* not run */ } return { ...res, args: a }; };
+  stub(`cat "${join(FIXC, 'created.txt')}"`);
+  const smoke = run('cloud-smoke.mjs', ['--timeout', '0']);
+  t('DS-1220 AC2 the smoke session starts with --permission-mode auto', [smoke.args.slice(-2), smoke.stdout.includes('smoke session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj')], [['--permission-mode', 'auto'], true]);
+  const first = run('cloud-env.mjs', ['first-start']);
+  t('DS-1220 AC3 desk-setup\'s first start passes it too', [first.status, first.args.slice(-2), first.stdout.includes('started: https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj')], [0, ['--permission-mode', 'auto'], true]);
+  stub(`cat "${join(FIXC, 'mode-refused.txt')}" >&2\nexit 1`);
+  const smokeNo = run('cloud-smoke.mjs', ['--timeout', '0']);
+  t('DS-1220 AC4 a smoke the CLI refuses the mode on fails naming the flag', [smokeNo.status, smokeNo.stdout.trim()], [1, "FAIL the smoke session did not start: claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode' (exit 1)"]);
+  const firstNo = run('cloud-env.mjs', ['first-start']);
+  t('DS-1220 AC4 so does the first start, saying to update Claude Code rather than run it without the mode', [firstNo.status, firstNo.stdout.includes("refused --permission-mode auto: error: unknown option '--permission-mode'"), firstNo.stdout.includes('claude update'), firstNo.stdout.includes('run it in your own terminal')], [1, true, true, false]);
+}
+
 // ---- config §3b "Cloud environment" in `hosts`: its setup script and variable names ---------------
 const fileNames = envHosts({ '.env': '# c\nDATABASE_URL=postgres://secret@db.example.com/x\nexport CLERK_SECRET_KEY="sk_live_x"\nNOT A VAR\n' }).names;
 const proposed = cloudEnvVars({ names: fileNames, env: parseCloudEnv('widgets: db browser'), dbVars: ['DATABASE_URL', 'DIRECT_URL'] });

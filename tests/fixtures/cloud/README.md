@@ -25,6 +25,10 @@ Verification section. `tests/test_cloud_worker.mjs` reads them.
   that timed out ends. Not raw recordings: rebuilt by hand with terminal noise around the prompts'
   wording from the 27 Nov reports, for `firstRunPrompt` to read.
 
+- `mode-refused.txt` (DS-1220): what a Claude Code that does not take `--permission-mode` with
+  `--cloud` would print to stderr, for the refused-flag path (`modeRefusal`). Not a recording: written by hand in
+  the form the CLI's option parser prints for an unknown option. The success path of a start passing `--permission-mode auto` reads `created.txt`.
+
 No route found gives a cloud session's tokens or cost: `claude --teleport <session-id>` replays the
 conversation, but `/cost` then shows only local turns, and no local transcript is written.
 - `prompt-no-review.txt`: `cloudPrompt`'s brief for a fixture ticket (K-1, no repo rules) as `main`

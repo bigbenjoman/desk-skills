@@ -175,7 +175,10 @@ and Seed after it), the services and the dev server. A session that renders push
 screenshot directory, where the undraft step uploads them as a local worker's, and deletes that ref
 where §3 branch-delete allows. A ticket started in the cloud (`location: cloud` on the queue)
 gets no worktree, preflight or local worker: the pass starts `claude --cloud` under `script` with a
-prompt carrying the ticket's text, and the session pushes a branch and opens a draft PR. The pass
+prompt carrying the ticket's text, and the session pushes a branch and opens a draft PR. Every cloud
+session (a ticket's, the smoke's and `/desk-setup`'s first start) starts with `--permission-mode
+auto`, so nobody has to click Allow for it in claude.ai: the login's own default mode does not reach
+a cloud session. The pass
 records the ticket done once that PR shows (on its branch, or with the key in its title, opened since
 the session started), on that PR's branch; the session cannot reach the tracker, so its Jira steps are
 left for you. A PR the session marked unfinished (WIP in its title or body, "what is left", or "could
@@ -197,6 +200,9 @@ Subscription row or, while new work runs there, its fallback, and the spawn line
 name its account (the spawn line says `fallback login`). Where the fallback has not trusted the
 checkout, or its cloud start fails, the ticket runs on this computer on the fallback instead, never in
 the cloud on the default, and the pass says why in one line.
+A start the CLI refuses `--permission-mode auto` on (an older Claude Code) is never retried without
+it: the ticket runs on this computer, as do the pass's other cloud-eligible tickets, and the pass's
+line names the refused flag.
 Any other start that fails parks with the CLI's error and is never run locally without asking; one that does
 not answer within its timeout parks naming the login and the one-time `claude --cloud` to run on it
 in a terminal, since a first start on a login asks a question nothing answers in the background.

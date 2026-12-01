@@ -4925,12 +4925,16 @@ function worktreeUnpushed(t) {
 // (fallbackCloudFailed) reads the same: the rest run here, on the fallback, never in the cloud on the
 // default. Nor does one start on a default past its switch share whose fallback could take no new work
 // (fallbackCall's `held`), since a cloud session cannot pause at the limit and resume as a local worker
-// does: those run here as well. -> { why, fix } (fix null with nothing to run), or null.
+// does: those run here as well. A start the CLI refused the Auto permission mode on this pass
+// (cloudModeRefused, modeRefusedLocal) reads the same on any login. -> { why, fix } (fix null with
+// nothing to run), or null.
 const CLOUD_GAPS = new Map();
 let fallbackCloudFailed = null;
+let cloudModeRefused = null;
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
 function cloudGap() {
+  if (cloudModeRefused) return cloudModeRefused;
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -6037,6 +6041,17 @@ function fallbackCloudLocal(t, login, why) {
     `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
   report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
 }
+// A first cloud session whose start the CLI refused the Auto permission mode on (cloud-worker.mjs
+// startCloud's `modeRefused`, DS-1220): no session starts without it, since one would open in Accept
+// edits and wait on its first prompt. As fallbackCloudLocal does, the ticket goes back to waiting,
+// placed on this computer, and every cloud-eligible ticket after it this pass runs here too (cloudGap).
+function modeRefusedLocal(t, why) {
+  const at = new Date().toISOString();
+  cloudModeRefused = { why, fix: null };
+  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
+    `start_place=${JSON.stringify({ where: 'local', why: 'claude --cloud refused the Auto permission mode', at })}`);
+  report.advanced.push(`${t.key}: cloud worker did not start: ${why}. It runs on this computer instead, not in a cloud session that would open in Accept edits`);
+}
 function spawnCloud(t, pick) {
   // Its first words are what the cloud cap reads as a failed start (cloud-cap.mjs START_FAILED).
   const park = (why) => {
@@ -6107,6 +6122,7 @@ function spawnCloud(t, pick) {
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
+    if (s.modeRefused && !f) { modeRefusedLocal(t, why); return; }
     if (pick.fallback && !f) { fallbackCloudLocal(t, login, why); return; }
     park(why);
     return;

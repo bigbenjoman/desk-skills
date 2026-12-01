@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR, CLOUD_MODE, CLOUD_MODE_ARGS, modeRefusal } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -290,6 +290,25 @@ let gave = '';
 try { gave = readFileSync(join(S, 'name.txt'), 'utf8'); } catch { /* not run */ }
 t('a session started with a name gets --name <name> after its prompt', gave, '--name|widgets-ticket-K-1');
 t('the name is <repo>-ticket-<KEY>, from the repo part of owner/name', cloudName('acme/widgets', 'K-1'), 'widgets-ticket-K-1');
+// DS-1220: every start passes the Auto permission mode, on both script forms, and reads the recording.
+const argsOf = fake('claude-args', `printf '%s\\n' "$@" > "${join(S, 'args.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const argsSent = (opts) => { rmSync(join(S, 'args.txt'), { force: true }); const got = startCloud('P', { claude: argsOf, timeout: 30_000, ...opts }); try { return { got, args: readFileSync(join(S, 'args.txt'), 'utf8').split('\n').slice(0, -1) }; } catch { return { got, args: [] }; } };
+const js = JSON.stringify;
+const bsdStart = argsSent({ name: 'widgets-ticket-K-1', platform: 'darwin' });
+t('DS-1220 AC1 a start passes --permission-mode auto after its prompt and name (BSD script)', js(bsdStart.args), js(['--cloud', 'P', '--name', 'widgets-ticket-K-1', '--permission-mode', 'auto']));
+t('DS-1220 AC1 and the recorded start still gives its session', bsdStart.got.session, 'session_01Vy49H7Z4T3CSgAhSxsuhqj');
+t('DS-1220 AC1 a start with no name passes it too', js(argsSent({ platform: 'darwin' }).args), js(['--cloud', 'P', '--permission-mode', 'auto']));
+t('DS-1220 the mode is Auto, as its flag', js([CLOUD_MODE, CLOUD_MODE_ARGS]), js(['auto', ['--permission-mode', 'auto']]));
+if (process.platform === 'linux') t('DS-1220 AC1 util-linux script\'s shell string passes it too', js(argsSent({ name: 'n', platform: 'linux' }).args), js(['--cloud', 'P', '--name', 'n', '--permission-mode', 'auto']));
+// AC4: a Claude Code that refuses the flag (tests/fixtures/cloud/mode-refused.txt) is an error naming
+// it, marked modeRefused, never a session.
+const modeNo = fake('claude-mode-no', `cat "${join(FIX, 'mode-refused.txt')}" >&2\nexit 1`);
+const refusedStart = startCloud(prompt, { claude: modeNo, timeout: 30_000 });
+t('DS-1220 AC4 a start the CLI refuses the mode on is an error naming the refused flag', refusedStart.error, "claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode' (exit 1)");
+t('DS-1220 AC4 marked modeRefused, with no session', js([refusedStart.modeRefused, refusedStart.session ?? null]), js([true, null]));
+t('DS-1220 AC4 an argument it rejects is a refusal too', modeRefusal("error: option '--permission-mode <mode>' argument 'auto' is invalid. Allowed choices are default, plan."), "error: option '--permission-mode <mode>' argument 'auto' is invalid. Allowed choices are default, plan.");
+t('DS-1220 AC4 a refusal of something else is not', js([modeRefusal(fixture('print-refused.txt')), modeRefusal(fixture('created.txt'))]), js([null, null]));
+t('DS-1220 AC4 any other refused start is not marked modeRefused', startCloud(prompt, { claude: fake('claude-no-2', `cat "${join(FIX, 'print-refused.txt')}" >&2\nexit 1`), timeout: 30_000 }).modeRefused, undefined);
 const refuses = fake('claude-no', `cat "${join(FIX, 'print-refused.txt')}" >&2\nexit 1`);
 t('AC4 a start the CLI refuses returns its error', startCloud(prompt, { claude: refuses, timeout: 30_000 }).error?.startsWith('Error: --cloud cannot be combined with --print.'), true);
 t('AC4 a claude that is not there is an error, not a session', !!startCloud(prompt, { claude: join(S, 'missing'), timeout: 30_000 }).error, true);
