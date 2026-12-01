@@ -33,7 +33,13 @@
 //                                                 (§3 db-per-ticket yes, §4 Database URL variable names one),
 //                                                 with `docker ps` beside it: one that times out names
 //                                                 the engine as the cause ("Docker not responding:
-//                                                 restart OrbStack", from `docker context show`)
+//                                                 restart OrbStack", from `docker context show`).
+//                                                 Failing a second run in a row with the engine
+//                                                 answering, the container is started (`docker start`)
+//                                                 and pg_isready asked again until it answers, at most
+//                                                 twice a local calendar day (shared by the repo's
+//                                                 batches), never on a dry run; past that it stays held,
+//                                                 and its one item (`health:<slug>:database`) says so
 //   reviewer `gh api user` as the account desk    where §4 Gate reviewers names logins: the login read
 //            posts verdicts from (§4 Review       must be one of them. It never holds a spawn: failing,
 //            account's gh config directory, else  it holds review and fix tries on PRs red only on a
@@ -67,7 +73,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as E from './desk-env.mjs';
-import { parseDfAvailableGB } from './machine.mjs';
+import { localDay, parseDfAvailableGB } from './machine.mjs';
 import { isDir, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
 import { inUse, loginKey, loginOf, workLoginDirs } from './claude-logins.mjs';
 import { probeNow } from './usage-probe.mjs';
@@ -298,17 +304,28 @@ function diskCheck(env) {
   return { ok: true, gb, floor: floor.gb, path };
 }
 
-async function runCheck(id, env, timeoutMs, retryMs) {
+// `mayRestart`: this run failing would be the database's DB_RESTART_AFTER-th in a row, with a restart
+// left today.
+async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
   if (id === 'browser') return browserCheck();
   if (id === 'disk') return diskCheck(env);
   // Local: no host to be unreachable, so never retried and never part of the network verdict.
   // `docker ps` runs beside it, so an engine that has stopped answering is named as the cause; both end
   // at the timeout, so a hung engine costs the pass one timeout, not two.
   if (id === 'database') {
-    const [r, engine] = await Promise.all([runCommand(dbCmd(env), timeoutMs), runCommand(DOCKER_PROBE, timeoutMs)]);
+    const [first, engine] = await Promise.all([runCommand(dbCmd(env), timeoutMs), runCommand(DOCKER_PROBE, timeoutMs)]);
+    let r = first;
     delete r.kind;
     if (!r.ok && !engine.ok && engine.why === 'timed out') r.engine = await engineName(timeoutMs);
-    return r;
+    // Only an engine that answers can start the container.
+    if (r.ok || !engine.ok || !mayRestart) return r;
+    const started = await runCommand(['docker', 'start', perTicketDb(env).container], timeoutMs);
+    for (let i = 0; started.ok && !r.ok && i < DB_RESTART_POLLS; i++) {
+      await new Promise((res) => setTimeout(res, retryMs));
+      r = await runCommand(dbCmd(env), timeoutMs);
+      delete r.kind;
+    }
+    return { ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` };
   }
   // Both tries go through this, so a limit the retry meets is still a limit, not a sign-out.
   const attempt = async () => {
@@ -375,6 +392,21 @@ function realCall(key, login, env, prev, now) {
 const REFUSED_ELSE = "if the call is still refused once signed in, the API is turning away this machine's connection (a Cloudflare page says so), which no sign-in fixes";
 const dbCmd = (env = process.env) => ['docker', 'exec', perTicketDb(env).container, 'pg_isready'];
 const DOCKER_PROBE = ['docker', 'ps', '-q'];
+// A stopped container is started on the database check's second failing run in a row, the streak a
+// remote check is told at, at most twice a local calendar day; pg_isready is then asked again up to
+// four times, the retry delay apart. A dry-run pass starts nothing.
+const DB_RESTART_AFTER = 2;
+const DB_RESTARTS_PER_DAY = 2;
+const DB_RESTART_POLLS = 4;
+// The day's restarts, { day, at }, in the repo's own state folder: every batch's pass checks the one
+// container, so they share its allowance.
+const restartsFile = (state) => join(E.repoStateOf(state), 'db-restarts.json');
+function restartsOn(state, day) {
+  try {
+    const r = JSON.parse(readFileSync(restartsFile(state), 'utf8'));
+    return r?.day === day && Array.isArray(r.at) ? r.at : [];
+  } catch { return []; }
+}
 // The engine behind a hung `docker ps`, named from the current context, which docker reads locally
 // without asking the engine: OrbStack for its own context, else the context's name.
 async function engineName(timeoutMs) {
@@ -387,6 +419,7 @@ const notResponding = (r) => `Docker not responding: restart ${r.engine}`;
 const fixOf = (id, r) => {
   if (id === 'disk') return `free space on ${r.path ?? 'the worktrees disk'}`;
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
+  if (id === 'database' && r.capped) return `start Docker and the container ${perTicketDb().container}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
   if (id === 'database') return `start Docker and the container ${perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
   if (r.kind === 'network') return `check this machine's connection to ${byId[id].name}; it is not reaching it, which is not a sign-in`;
   if (r.refused) return `${byId[id].fix}; ${REFUSED_ELSE}`;
@@ -455,6 +488,13 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const calls = {};
   // A server error whose retry is not yet due is not run again: its last result stands.
   let waiting = new Set();
+  // The database container's restarts on today's local date, and which failing run in a row this
+  // would be for the database check.
+  const today = localDay(new Date(now));
+  const restarts = restartsOn(state, today);
+  const dbRun = (prev?.streak?.database?.n ?? (prev?.failing?.includes('database') ? 1 : 0)) + 1;
+  const restartDue = dbRun >= DB_RESTART_AFTER && !env.AUTOPILOT_DRY_RUN;
+  let restartedNow = false;
   if (reused) {
     ({ results, at, logins: loginResults = {} } = prev);
     reviewer = reviewerWanted ? prev.reviewer : null;
@@ -464,11 +504,20 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
     const due = wanted.filter((id) => !waiting.has(id));
     const [ran, ranLogins, ranReviewer] = await Promise.all([
-      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs))),
+      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs) : null,
     ]);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
+    // Past the day's allowance, any failing run is capped, the first of a new outage too, so its one
+    // item says so.
+    const db = results.database;
+    if (db?.restart) {
+      restarts.push(new Date(now).toISOString());
+      restartedNow = true;
+      mkdirSync(dirname(restartsFile(state)), { recursive: true });
+      writeFileSync(restartsFile(state), `${JSON.stringify({ day: today, at: restarts })}\n`);
+    } else if (db && !db.ok && !db.engine && restarts.length >= DB_RESTARTS_PER_DAY) db.capped = true;
     loginResults = Object.fromEntries(others.map((l, i) => [loginKey(l), ranLogins[i]]));
     // Once the rest have answered, as a real call waits on its session and would hold their timers.
     const real = (key, login, r) => {
@@ -542,6 +591,13 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';
   const notes = [when];
   if (failing.includes('database') && results.database.engine) notes.push(notResponding(results.database));
+  const container = perTicketDb(env).container;
+  if (restartedNow) {
+    const how = results.database.restart === 'started' ? `started the container ${container}` : `could not start the container ${container} (${results.database.restart})`;
+    notes.push(`${how}, restart ${restarts.length} of ${DB_RESTARTS_PER_DAY} today${results.database.ok ? '' : '; it is not answering yet'}`);
+  }
+  const capped = failing.includes('database') && results.database.capped;
+  if (capped) notes.push(`the container ${container} was restarted ${DB_RESTARTS_PER_DAY} times today, its limit, so it is not restarted again until tomorrow`);
   if (recovered.length) notes.push(`recovered: ${recovered.join(', ')}`);
   const rechecking = [...unconfirmed, ...(reviewerOut && !reviewerTold && reviewerOut.kind !== 'limit' ? ['reviewer'] : [])];
   if (rechecking.length) notes.push(`rechecking before telling you: ${rechecking.join(', ')}`);
