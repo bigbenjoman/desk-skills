@@ -925,7 +925,7 @@ hg checkout -q feat/x; hg merge -q --no-ff --no-edit h6 h7
 hg push -q origin h2 epic/H4 feat/x h6 h7
 hpr(){ printf '{"number":%s,"state":"%s","title":"fix: %s x","headRefName":"fix/%s-x","baseRefName":"%s","mergeCommit":%s,"mergedAt":%s}' "$1" "$2" "$3" "$3" "$4" "$5" "$6"; }
 printf '[%s,%s,%s,%s]\n' "$(hpr 101 MERGED H-1 feat/x null '"2026-11-20T10:00:00Z"')" "$(hpr 102 MERGED H-2 main "{\"oid\":\"$H2SHA\"}" '"2026-11-20T10:00:00Z"')" \
-  "$(hpr 104 MERGED H-4 epic/H4 "{\"oid\":\"$H4SHA\"}" '"2026-11-20T10:00:00Z"')" "$(hpr 105 OPEN H-5 feat/x null null)" > "$T/prs.json"
+  "$(hpr 104 MERGED H-4 epic/H4 "{\"oid\":\"$H4SHA\"}" '"2026-11-20T10:00:00Z"')" "$(hpr 105 OPEN H-5 feat/x null null | sed "s/}\$/,\"headRefOid\":\"$H2SHA\"}/")" > "$T/prs.json"
 hpr6(){ printf '{"number":106,"state":"OPEN","title":"fix: H-6 x","headRefName":"fix/H-6-x","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"mergedAt":null}' "$H6SHA"; }
 hpr7(){ printf '{"number":107,"state":"MERGED","title":"fix: H-7 x","headRefName":"fix/H-7-x","baseRefName":"main","headRefOid":"%s","mergeCommit":{"oid":"7777777777777777777777777777777777777777"},"mergedAt":"2026-11-20T10:00:00Z"}' "$H7SHA"; }
 node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, JSON.stringify([...JSON.parse(fs.readFileSync(f, "utf8")), JSON.parse(process.argv[2]), JSON.parse(process.argv[3])]))' "$T/prs.json" "$(hpr6)" "$(hpr7)"

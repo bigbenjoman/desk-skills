@@ -398,7 +398,7 @@ export function* decideOutsideBlockers(s) {
 // One not Done in Jira is lifted too once a PR naming it is on this batch's base by git (blockerTruth's
 // `onBase`) and none is still open: git is the test, Jira only a hint. A PR whose head the base holds
 // counts as on it, and not as still open, so a ticket moved into a feature batch whose base merged its
-// blockers' branches is released here, though their PRs into main have not merged (#1942).
+// blockers' branches is released here, though their PRs into main have not merged.
 // One Done for UNPROMOTED_AFTER_MS or more, by its record's `resolved`, whose code merged only into
 // another branch is recorded on the ticket with that branch and its promotion PR (raiseUnpromoted), for
 // the person to promote it or start without it; the hold stays. One Done whose PR is still open is

@@ -241,12 +241,15 @@ export function blockerTruth(key, base, via = base) {
   try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
   const mine = prsNamingKey(repo, 'all', key, 'state,baseRefName,headRefOid,mergeCommit,mergedAt');
   if (!mine) return unread;
-  const headOn = (p) => !!p.headRefOid && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', p.headRefOid, `origin/${base}`], { stdio: 'ignore' }).status === 0;
+  const headOn = (p) => reaches(root, base, p.headRefOid);
   const open = mine.filter((p) => p.state === 'OPEN' && !headOn(p)).map((p) => p.number);
   const onBase = mine.some(headOn) || mergedOn(repo, root, mine.filter((p) => p.state === 'MERGED'), base, via);
   const landed = onBase === false ? !mine.some((p) => p.state === 'OPEN' || p.state === 'MERGED') : onBase;
   return { landed, onBase, open };
 }
+
+// Whether commit `sha` is on origin/<base> in the checkout at `root`, by ancestry.
+const reaches = (root, base, sha) => !!sha && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, `origin/${base}`], { stdio: 'ignore' }).status === 0;
 
 // Whether any of `merged` (merged PRs) has its code on origin/<base>: true, false, or null when a
 // promotion list GitHub cannot read leaves it unknown.
@@ -255,9 +258,8 @@ function mergedOn(repo, root, merged, base, via) {
     const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
   };
-  const reaches = (sha) => !!sha && git('merge-base', '--is-ancestor', sha, `origin/${base}`).ok;
   const held = (sha) => !!sha && git('cat-file', '-e', `${sha}^{commit}`).ok && E.baseHolds(git, `origin/${base}`, sha);
-  if (merged.some((p) => p.baseRefName === base || reaches(p.mergeCommit?.oid))) return true;
+  if (merged.some((p) => p.baseRefName === base || reaches(root, base, p.mergeCommit?.oid))) return true;
   if (merged.some((p) => held(p.mergeCommit?.oid))) return true;
   let unread = false;
   for (const p of merged) {
@@ -268,7 +270,7 @@ function mergedOn(repo, root, merged, base, via) {
     if (via === base || p.baseRefName === via) continue;
     const viaPromotions = promotionsAfter(repo, p.baseRefName, via, p.mergedAt, 'number,mergedAt,mergeCommit');
     if (!viaPromotions) { unread = true; continue; }
-    if (viaPromotions.some((q) => reaches(q.mergeCommit?.oid))) return true;
+    if (viaPromotions.some((q) => reaches(root, base, q.mergeCommit?.oid))) return true;
   }
   return unread ? null : false;
 }
