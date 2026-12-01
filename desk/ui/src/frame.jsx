@@ -301,7 +301,7 @@ function UsageFigure({ u, rail = false }) {
 // loaded is inert: it has nothing kept to show until the server is back.
 const INERT = 'Opens once the server is back';
 const DIM = 'opacity-70';
-const inert = (reach, id) => reach != null && !reach(id);
+const inert = (reach, to) => reach != null && !reach(to);
 
 function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, badge, usage } }) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
@@ -312,7 +312,7 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
   const item = (s) => (
     <li key={s.id}>
       <button type="button" onClick={() => go(s.path)} aria-current={path.startsWith(s.path) ? 'page' : undefined}
-        disabled={inert(reach, s.id)} title={inert(reach, s.id) ? INERT : `${s.label} ⌘${s.key}`}
+        disabled={inert(reach, s.path)} title={inert(reach, s.path) ? INERT : `${s.label} ⌘${s.key}`}
         className={`${ITEM} h-8 px-2 hover:bg-sidebar-accent disabled:opacity-50 disabled:hover:bg-transparent ${path.startsWith(s.path) ? ON : ''}`}>
         {s.icon && <span className="text-muted-fg"><Icon name={s.icon} /></span>}
         {s.label}
@@ -326,7 +326,7 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
       </button>
     </li>
   );
-  const openRepo = (id) => (routes.repos && !inert(reach, 'repos') ? () => go(`/repos/${id}`) : null);
+  const openRepo = (id) => (routes.repos && !inert(reach, `/repos/${id}`) ? () => go(`/repos/${id}`) : null);
   return (
     <nav aria-label="Desk" data-dimmed={reach ? '' : undefined}
       className={`flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm ${reach ? DIM : ''}`}>
@@ -351,8 +351,8 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
 function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
   const item = (s) => (
     <li key={s.id}>
-      <button type="button" onClick={() => go(s.path)} aria-label={s.label} title={inert(reach, s.id) ? INERT : `${s.label} ⌘${s.key}`} aria-current={path.startsWith(s.path) ? 'page' : undefined}
-        disabled={inert(reach, s.id)}
+      <button type="button" onClick={() => go(s.path)} aria-label={s.label} title={inert(reach, s.path) ? INERT : `${s.label} ⌘${s.key}`} aria-current={path.startsWith(s.path) ? 'page' : undefined}
+        disabled={inert(reach, s.path)}
         className={`relative flex h-9 w-10 items-center justify-center rounded-md hover:bg-sidebar-accent disabled:opacity-50 disabled:hover:bg-transparent ${path.startsWith(s.path) ? `${ON} before:-left-1.5` : ''}`}>
         {s.icon ? <Icon name={s.icon} /> : <span className="text-xs font-semibold">{s.label[0]}</span>}
         {badge[s.id] > 0 && (
@@ -387,7 +387,7 @@ function StatusBar({ snapshot, live }) {
 
 // `path` is the screen showing, `go` opens another, `routes` holds the screens that exist, `banners`
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
-// While the server is down, `reach(id)` says whether the window loaded screen `id` before it stopped
+// While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
 // (null while it answers), and `server` is the server-down banner a page shows then.
 export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, children }) {
   const width = useWidth();

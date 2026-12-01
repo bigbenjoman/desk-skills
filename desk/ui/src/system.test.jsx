@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
@@ -236,10 +237,19 @@ describe('desk is not set up', () => {
   });
 });
 
-// DS-1009: the frame stays around the server-down card. Two stand-in screens, each drawing the copy it was given.
+// The frame stays around the server-down card. Two stand-in screens, each drawing the copy it was given.
 const PAGE = (name) => ({ snapshot }) => <p>{name} page as of {snapshot?.at ? 'the copy' : 'nothing'}</p>;
 const PAGES = { inbox: PAGE('Inbox'), workers: PAGE('Workers') };
 const CARD = "Desk can't reach its local server";
+
+// A stand-in screen that reads the server when it opens, as Inbox and Workers do.
+function Reads({ get }) {
+  const [text, setText] = useState('reading');
+  useEffect(() => {
+    get('/api/health').then((r) => r.json()).then((b) => setText(`Health says ${b.says}`), () => setText('Health read failed'));
+  }, [get]);
+  return <p>{text}</p>;
+}
 
 describe('DS-1009 the frame around the server-down card', () => {
   beforeEach(() => { window.innerWidth = 1440; });
@@ -295,5 +305,27 @@ describe('DS-1009 the frame around the server-down card', () => {
     expect(['Inbox', 'Workers'].map((n) => screen.getByRole('button', { name: n }).disabled)).toEqual([true, true]);
     fireEvent.keyDown(window, { key: '1', metaKey: true });
     expect(screen.getByRole('heading', { name: CARD })).toBeTruthy();
+  });
+
+  it('AC1 a page that reads the server opens again with what it last read, and a link to a page never loaded stays shut', async () => {
+    const s = stubServer();
+    const get = async (url, opts) => (url === '/api/health' && s.mode !== 'down' ? json({ says: 'all well' }) : s.get(url, opts));
+    let link = null;
+    const desk = { onDeepLink: (fn) => { link = fn; } };
+    render(<App deps={{ ...s.deps, get, desk, routes: { ...PAGES, health: Reads } }} />);
+    await screen.findByText('As of 10:06');
+    fireEvent.click(item('Health'));
+    expect(await screen.findByText('Health says all well')).toBeTruthy();
+
+    s.stop();
+    await screen.findByText(CARD);
+    fireEvent.click(item('Health'));
+    expect(await screen.findByText('Health says all well')).toBeTruthy();
+    expect(screen.queryByText('Health read failed')).toBeNull();
+
+    // A desk:// link to Workers, never loaded, leaves the window where it is.
+    act(() => link('/workers'));
+    expect(screen.queryByText(/^Workers page/)).toBeNull();
+    expect(screen.getByText('Health says all well')).toBeTruthy();
   });
 });

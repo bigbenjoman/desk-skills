@@ -88,13 +88,16 @@ function Card({ width = 'w-[520px]', children, ...props }) {
 // The server-down card's status line, which the banner over a page kept from before says too.
 export const retryText = (left, attempt) => (left > 0 ? `Trying again in ${left} s… (attempt ${attempt})` : `Trying again… (attempt ${attempt})`);
 
+// What the window says while it shows the copy it kept: the server-down card and banner, and restarting.
+export const copyFrom = (snapshot) => (snapshot?.at ? `You're looking at the copy from ${clock(snapshot.at)}.` : '');
+
 export function Unreachable({ snapshot, attempt, left, onRetry }) {
   return (
     <Card aria-labelledby="unreachable-title">
       <h2 id="unreachable-title" className="text-lg font-semibold tracking-tight">Desk can't reach its local server</h2>
       <p>
         The desk-ui server on 127.0.0.1:4823 isn't answering. Your queues are safe: workers and the supervisor keep running without it.
-        {snapshot?.at && <> You're looking at the copy from {clock(snapshot.at)}.</>}
+        {snapshot?.at && <> {copyFrom(snapshot)}</>}
       </p>
       <Command text={KICKSTART} />
       <div className="flex items-center gap-2.5 border-t border-border pt-3.5" role="status">
