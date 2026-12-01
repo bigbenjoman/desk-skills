@@ -52,13 +52,35 @@ t('a repair waiting for a slot, or done with its PR open, is live',
 t('Stage 5 has the longer progress deadline', repairStall(repair({ stage: '5', idle_passes: 6, progress_at: ago(60) }), NOW), null);
 t('a repair quiet for fewer passes than the pass stops a worker at is live, past its deadline or not',
   repairStall(repair({ idle_passes: 5, progress_at: ago(120) }), NOW), null);
-t('one the pass closed as superseded, or done by another PR, is not dead until the base is read red after it closed, nor one handed to its next session',
-  `${repairStall(repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10) }), NOW, undefined, ago(20))} ${repairStall(repair({ state: 'done', done_by: { pr: 3 } }), NOW, undefined, ago(1))} ${repairStall(repair({ state: 'done', handoff: { stage: '7' } }), NOW)}`, 'null null null');
-t('a superseded repair whose fix is on the base, with the base read red since it closed, is dead: the red outlived it',
-  repairStall(repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10) }), NOW, undefined, ago(2)), 'closed as superseded, and the base read red since');
 {
-  const { d } = decide(repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10) }), [], { red: { ...red, at: ago(2) } });
-  t('so a second repair is admitted for it', d.admit, 'closed as superseded, and the base read red since');
+  const TIP = 'f'.repeat(40);
+  const closed = (over = {}) => repair({ state: 'done', closed_superseded: 'yes', closed_at: ago(10), closed_tip: TIP, ...over });
+  // The PR that landed its fix named: doneByFields records its merge as merged_at, with done_by.
+  const named = () => closed({ merged_at: ago(12), done_by: { pr: 41, why: 'it fixed the red main this repair was for' } });
+  const seenFix = [];
+  const onFix = (yes) => (x) => { seenFix.push(x.closed_tip); return yes; };
+  t('one the pass closed as superseded, or done by another PR, is not dead while no red check has failed on a commit holding its fix, nor one handed to its next session',
+    `${repairStall(closed(), NOW, undefined, onFix(false))} ${repairStall(named(), NOW, undefined, onFix(false))} ${repairStall(repair({ state: 'done', done_by: { pr: 3 } }), NOW, undefined, onFix(true))} ${repairStall(repair({ state: 'done', handoff: { stage: '7' } }), NOW)}`, 'null null null null');
+  t('the fix is asked of by the tip it was closed on', seenFix.join(' '), `${TIP} ${TIP}`);
+  t('read with no redOnFix (an unread history) it holds the red, as before', repairStall(closed(), NOW), null);
+  const DEAD = 'closed as superseded, and a red check has failed since on a commit holding its fix';
+  t('a superseded repair whose fix a red check has failed on is dead: the red outlived it', repairStall(closed(), NOW, undefined, onFix(true)), DEAD);
+  t('so is one closed naming the PR that landed its fix, though that PR\'s merge is recorded as merged_at', repairStall(named(), NOW, undefined, onFix(true)), DEAD);
+  {
+    const { d } = decide(named(), [], { redOnFix: onFix(true) });
+    t('so a second repair is admitted for it', d.admit, DEAD);
+  }
+  {
+    // The red carried down from the fix's parent while the fix's own checks still run: not on the fix.
+    const { d, seen } = decide(closed(), [], { redOnFix: onFix(false) });
+    t('a red only read below the fix (its checks still running) admits nothing, and reads no PR', `${d.live?.key} ${seen.prs}`, `${key} 0`);
+  }
+  {
+    const second = (over) => ({ ...named(), key: `${key}-2`, ...over });
+    const a = stalledRepair({ repair: repair({ state: 'failed' }), second: second(), red, now: NOW, openPrs: () => [], contains: () => true, redOnFix: onFix(false) });
+    const b = stalledRepair({ repair: repair({ state: 'failed' }), second: second(), red, now: NOW, openPrs: () => [], contains: () => true, redOnFix: onFix(true) });
+    t('a second closed as superseded is live until a red check fails on its fix, then exhausted, not taken as merged', `${a.live?.key} ${b.exhausted}`, `${key}-2 ${DEAD}`);
+  }
 }
 
 // ---- paused or dead ------------------------------------------------------------------------------------

@@ -23,18 +23,20 @@ const MIN = 60 * 1000;
 // pass stops a worker at, so a long model turn is not taken for a dead one) and no stage change, commit or
 // push since (progress_at), outside a usage-limit or suite wait. A failed or PR-less repair whose fix the
 // pass pushes for it (`unpushed(t)`, repair-superseded.mjs push-fix) is not dead, nor one handed to its
-// next session (handoff). Nor is one the pass closed as superseded (closed_superseded, done_by) until the
-// base is read red again after it closed (`redAt`, the red record's last read, past its closed_at): its fix
-// is on the base by then, and the base still red.
-export function repairStall(t, now, unpushed = () => false, redAt = null) {
+// next session (handoff), nor one done by another PR (done_by). Nor is one the pass closed as superseded
+// (closed_superseded, with or without the PR that landed its fix named, which records merged_at too) until
+// a red check has failed on a commit holding its fix (`redOnFix(t)` is true: its closed_tip is in the
+// history of the commit that red check failed on). A red carried down from a commit below the fix, while
+// the fix's own checks are still running, proves nothing; a failure on the fix proves it did not fix it.
+export function repairStall(t, now, unpushed = () => false, redOnFix = () => false) {
   if (!t) return null;
   if (t.state === 'parked') return `parked${t.park?.question ? ` (${String(t.park.question).slice(0, 100)})` : ''}`;
   const noPr = t.result?.pr == null && t.draft_pr == null;
   if (t.state === 'failed') return noPr && unpushed(t) ? null : 'failed';
   if (t.state === 'done') {
-    if (t.merged_at || !noPr || t.handoff || unpushed(t)) return null;
-    if (!t.closed_superseded && !t.done_by) return 'done with no PR';
-    return Date.parse(redAt ?? '') > Date.parse(t.closed_at ?? '') ? 'closed as superseded, and the base read red since' : null;
+    if (t.closed_superseded) return redOnFix(t) === true ? 'closed as superseded, and a red check has failed since on a commit holding its fix' : null;
+    if (t.merged_at || !noPr || t.handoff || t.done_by || unpushed(t)) return null;
+    return 'done with no PR';
   }
   if (t.state !== 'running' || t.usage_paused || t.suite_wait_since != null) return null;
   const at = Date.parse(t.progress_at ?? '');
@@ -60,15 +62,17 @@ export function passesRed(p, names) {
 //   { unread, why }           stalled, but the open PRs could not be read: tried again next pass
 //   { follow: pr, why }       stalled, and open PR `pr` fixes the red: followed, no second repair
 //   { admit: why }            stalled, and no open PR fixes it: a second repair is admitted
-// `red` is the live red record (base-red.mjs), `why` the stalled repair's state. The stalled repair's own
-// PR is never the one followed: it is that repair's, stalled with it.
-export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed }) {
+// `red` is the live red record (base-red.mjs), `why` the stalled repair's state, `redOnFix` as repairStall
+// takes it. The stalled repair's own PR is never the one followed: it is that repair's, stalled with it. A
+// second closed as superseded is judged as repairStall judges one, not as merged, though the merge of the
+// PR that landed its fix is recorded on it.
+export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed, redOnFix }) {
   if (second) {
-    if (second.merged_at) return { exhausted: `merged at ${second.merged_at} with ${red.branch} still red` };
-    const again = repairStall(second, now, unpushed, red.at);
+    if (second.merged_at && !second.closed_superseded) return { exhausted: `merged at ${second.merged_at} with ${red.branch} still red` };
+    const again = repairStall(second, now, unpushed, redOnFix);
     return again ? { exhausted: again } : { live: second };
   }
-  const why = repairStall(repair, now, unpushed, red.at);
+  const why = repairStall(repair, now, unpushed, redOnFix);
   if (!why) return { live: repair };
   const names = [...new Set((red.checks ?? []).map((c) => c.name).filter(Boolean))];
   const own = [repair.result?.pr, repair.draft_pr].filter((n) => n != null).map(String);

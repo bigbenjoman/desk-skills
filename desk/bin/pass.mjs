@@ -3762,7 +3762,9 @@ if (BASE_RED) {
   // left from an earlier PR owes the current one nothing.
   const closed = was?.state === 'done' && !was.merged_at && !owesReopen(was) && prClosed(was);
   const had = was && !closed ? was : null;
-  if (had && !had.merged_at) {
+  // A repair closed as superseded records the merge of the PR that landed its fix, not one of its own: it
+  // is weighed as stalled or not, not handed on as a repair that merged.
+  if (had && (!had.merged_at || had.closed_superseded)) {
     baseRedRepair = { key, state: had.state };
     // A spell's repair that stalled is followed by an open PR that fixes the red, else a second repair.
     if (BASE_PUSH.ok) {
@@ -3803,7 +3805,7 @@ if (BASE_RED) {
 function openRepair(key, qB) {
   const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
     && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x))));
-  return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix, BASE_RED.at)) : null) ?? open[0] ?? null;
+  return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix, redOnFix)) : null) ?? open[0] ?? null;
 }
 // A dry run says so and writes nothing.
 function noteOnOpen(open, key) {
@@ -3848,7 +3850,7 @@ function admitRepairAs(key, note) {
 // with none `{ admit: why }` is returned for the caller to admit another repair. Every other answer sets
 // this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
 function replaceStalled(repair, second) {
-  const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix });
+  const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix });
   if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
@@ -3885,10 +3887,20 @@ function willPushFix(t) {
   const wt = ownFixTree(t);
   return !!wt && !pushRowsDenied().length && !dirtyTree(wt);
 }
-// Whether the red SHA is in `head`'s history: GitHub's compare of the two reads `head` ahead of it, or the same.
-function redIn(head) {
-  const r = shOut('gh', ['api', `repos/${GH_REPO}/compare/${BASE_RED.sha}...${head}`, '--jq', '.status']);
+// Whether `sha` is in `head`'s history: GitHub's compare of the two reads `head` ahead of it, or the same.
+// Null where it could not be read. Kept for the pass, a commit's history being fixed once read.
+const historyRead = memo();
+const inHistory = (sha, head) => historyRead(`${sha}...${head}`, () => {
+  const r = shOut('gh', ['api', `repos/${GH_REPO}/compare/${sha}...${head}`, '--jq', '.status']);
   return r.ok ? ['ahead', 'identical'].includes(r.out.trim()) : null;
+});
+const redIn = (head) => inHistory(BASE_RED.sha, head);
+// Whether a red check of the live red failed on a commit holding repair `t`'s fix: the base tip it was
+// closed as superseded on (closed_tip) in the history of the commit that check's failing run is on. With
+// no closed_tip, or a history that could not be read, it has not: the repair holds the red as before.
+function redOnFix(t) {
+  const tip = t?.closed_tip;
+  return !!tip && (BASE_RED?.checks ?? []).some((c) => c?.sha && inHistory(tip, c.sha) === true);
 }
 // The PRs held on it, which its one line names in place of a BASE RED line each.
 const baseRedHeld = [];
@@ -3952,8 +3964,11 @@ const REPAIR_HANDLERS = {
       }
     } finally { if (head === ref) mainGit(['update-ref', '-d', ref]); }
     if (!green && !onBase) return null;
+    // The base tip just fetched, which holds whatever fixed it, kept on the closed repair (closed_tip).
+    const tip = mainGit(['rev-parse', `origin/${DEFAULT_BRANCH}`]);
     // Its own files, where it has any, name the commit that fixed it in either case.
-    return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }) };
+    return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }),
+      ...(tip.ok && /^[0-9a-f]{40}$/.test(tip.out.trim()) ? { tip: tip.out.trim() } : {}) };
   },
   'pr-close': (a) => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment]),
   'push-fix': (a, s) => pushRepairFix(s.tickets[a.key]),
