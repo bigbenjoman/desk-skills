@@ -38,7 +38,7 @@ const ASK = /^(?:so|but|please|confirm|choose|pick|decide|approve|answer|tell|sa
 // then steps, every one of them a step.
 const tailItems = (steps) => steps.split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean);
 const isStep = (item) => STEP.test(item) && !ASK.test(item);
-function listTail(clause) {
+export function listTail(clause) {
   const steps = tailSteps(clause);
   if (steps === null || !/^\s*(?:[:—–]|-\s)/.test(steps)) return false;
   return tailItems(steps.replace(/^\s*[:—–-]\s*/, '')).every(isStep);

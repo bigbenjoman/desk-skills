@@ -9,7 +9,7 @@ import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
 import { isRealDay, localDay } from './machine.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
-import { parkClauses, tailSteps } from './park-words.mjs';
+import { listTail, parkClauses } from './park-words.mjs';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -414,11 +414,19 @@ export function designParkUrls(question) {
 // what it says, or a design snapshot, a designPark) waits for the next interactive session, which has a
 // browser, and is never pushed; a write (submit, click, post, change a setting) is asked per action, as
 // any park is. It fails closed: once a browser is named, a write word anywhere in the question (its
-// not-reached tail aside) makes it a write, and with no read word it is neither, so a miss asks the
-// person, where a false read would leave a write unasked.
+// not-reached tail aside, when that is only a list of steps) makes it a write, and it is a read only
+// when every request in it opens with a read word or a word that is no verb (READ_HEAD), so an
+// unlisted verb ("refund it", "close it") makes it neither: a miss asks the person, where a false
+// read would leave a write unasked.
 const BROWSER = /\b(?:browser|chrome|chromium|claude[- ]in[- ]chrome|signed-in profile)\b/i;
 const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick\w*|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied))\b/i;
 const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|captur\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
+// How a request may open and still be a read: a read verb, or a word that is no verb (an article, a
+// pronoun, a question word, an auxiliary, a preposition, desk's own nouns), a ticket key or a non-word.
+const READ_HEAD = /^(?:(?:read|view|look|see|seen|check|inspect|open|captur|screenshot|snapshot|cop(?:y|ies|ied)|find|found|verif|show|render|compar|not(?:e|es|ed|ing)\b|list|count|measur|describ|summari[sz]|quot|brows|visit|go|navigat|scroll|search|load|watch|preview|examin|review|say|tell (?:me|us|desk)|report)\w*|(?:the|a|an|this|that|these|those|it|its|they|them|their|there|here|what|which|who|whom|whose|where|when|why|how|whether|if|i|me|my|you|your|we|our|us|he|she|his|her|no|not|none|nothing|nobody|any|every|each|all|both|some|one|only|is|are|was|were|be|been|has|have|had|needs?|can|cannot|can't|could|would|should|will|may|might|must|do|does|did|in|on|at|from|with|via|for|of|as|by|into|inside|under|after|before|once|while|until|workers?|desk|claude|chrome|chromium|browser|signed-in|use|using)\b|[A-Z][A-Z0-9]+-\d+\b|[^A-Za-z])/i;
+const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so|to)\s+/i;
+const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
+const allReads = (asked) => asked.split(REQUESTS).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every((s) => READ_HEAD.test(s));
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
@@ -426,9 +434,9 @@ export function browserStep(question) {
   const q = String(question ?? '');
   if (designParkUrls(q)?.length || canvasGapPark(q)) return 'read';
   if (!BROWSER.test(q)) return null;
-  const asked = parkClauses(q).filter((c) => tailSteps(c) === null).join(' ');
+  const asked = parkClauses(q).filter((c) => !listTail(c)).join(' ');
   if (BROWSER_WRITE.test(asked)) return 'write';
-  return BROWSER_READ.test(asked) ? 'read' : null;
+  return BROWSER_READ.test(asked) && allReads(asked) ? 'read' : null;
 }
 export const browserRead = (question) => browserStep(question) === 'read';
 

@@ -2090,6 +2090,13 @@ t('DS-1170 AC3 it fails closed: a write in a sentence naming no browser, a setti
   'Use the browser to confirm the plan upgrade on the billing page.',
   'No worker has a browser, so it needs you.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write,write,none');
+t('DS-1170 AC3 a request opening with a verb that is no read is never a read, and a tail that asks is still read for writes', [
+  'Open the Stripe dashboard in Chrome and refund the duplicate charge.',
+  'Open the PR in Chrome and close it.',
+  'Use the signed-in profile in Chrome to look at the Jira board and mark DS-12 as done.',
+  'Open the Stripe dashboard in Chrome. Not reached: the Jira transition, so click Confirm in Chrome.',
+  'No worker has a browser: open https://example.com/a.b/c in Chrome and say what it shows.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,write,read');
 t('DS-1170 the not-reached tail is not read for write words', BS.browserStep('No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked. Not reached: the PR, post the review comment, the Jira transition.'), 'read');
 const laneDGap = { lane: 'D', lane_reason: 'a new screen', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: null, snapshot: null }] } };
 t('DS-1170 AC1 a lane D park waiting only on its canvas being saved or snapshotted is a design snapshot; one asking to confirm its lane is not',
@@ -2115,9 +2122,9 @@ t('DS-1170 AC1 the check-in digest asks only the browser write, so neither read 
   brQuestions({ slug: 'acme__br', state: brState, queue: join(env.DESK_HOME, 'repos', 'acme__br', 'queue.json') }).map((q) => q.ticket).join(), 'BR-2');
 const brLeft = N.queuedText({ word: 'br', repos: loadRepos(Date.now(), 'br') });
 t('DS-1170 AC2 the queued items no session took are listed, the write not among them',
-  [brLeft.split('\n')[0], brLeft.includes('- br BR-1: queued for your next interactive session'), brLeft.includes('- br artifacts: A ticket (BR-3)'), brLeft.includes('BR-2')].join('|'),
-  'desk: 2 items queued for an interactive session were not taken in this one, so they wait for the next; /desk-needs-you lists them:|true|true|false');
-t('DS-1170 AC2 the queued command lists them end to end', cli('queued', 'br').out.split('\n')[0].startsWith('desk: 2 items queued'), true);
+  [brLeft.split('\n')[0], brLeft.includes('- br BR-1: queued for your next interactive session'), brLeft.includes('- br artifacts: A ticket (BR-3)'), brLeft.includes('- br BR-4: queued for your next interactive session'), brLeft.includes('BR-2')].join('|'),
+  'desk: 3 items queued for an interactive session were not taken in this one, so they wait for the next; /desk-needs-you lists them:|true|true|true|false');
+t('DS-1170 AC2 the queued command lists them end to end', cli('queued', 'br').out.split('\n')[0].startsWith('desk: 3 items queued'), true);
 t('DS-1170 AC2 with nothing queued it prints nothing', cli('queued', 'beta').out, '');
 
 // ---- DS-577 AC8: the repo's failing reviewer check is one item, naming every PR the pass holds on it
