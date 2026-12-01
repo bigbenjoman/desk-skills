@@ -13,10 +13,11 @@ export const PARK_CAUSES = Object.freeze([HUMAN_CAPABILITY, 'product decision', 
 // command quoted as refused or denied is named as quoted. Each has a level (parkCauseOf):
 // - `strong`: a refusal, or a command or §3 worker row only a refusal parks on, enough alone to make
 //   the park a human capability, even ahead of a call the person is asked for;
-// - `lack`: a secret, a sign-in or a session phrased as missing or needed, which no product question
-//   about the thing itself says, so it makes one once the question asks for no call;
+// - `lack`: a secret, a sign-in or a session phrased as missing or expired, which counts as refusal
+//   words do: once the question asks for no call, in a statement, or in a question where the worker
+//   speaks of itself or asks the person to act for it (parkCauseOf);
 // - `word`: the bare thing (a login, an API key), which a product question may hold too, so it makes
-//   one only where the park is not the person's call or the worker speaks of itself.
+//   one only where the park is not the person's call, or the worker speaks or asks as above.
 const SECRET = String.raw`\b(?:secrets?|credentials?|api[- ]keys?|tokens?)\b`;
 const LACKED = [
   [/\bgh workflow run\b/i, () => 'workflow dispatch (gh workflow run)', 'strong'],
@@ -61,20 +62,31 @@ const CI = /\bCI\b|\bchecks? (?:pending|running|queued|still running)\b|\bwait(?
 // my or here, which a product question holds too ("Keep remember-me on the login page?").
 const WORKER = /\bI(?:'m|'ve| am| was| have| need| lack| cannot| can't| could not| couldn't| do not| don't)\b|\b(?:to|for) me\b|\bmy (?:env(?:ironment)?|worktree|permission mode|settings|session|shell|sandbox|host)\b|\bthis (?:host|machine|worktree|worker|session)\b/i;
 
+// The worker asks the person to act for it, after saying what is wrong: "gh is not logged in: can you
+// sign in?". Never a question that opens as a request, which a product question may ("Could you hide
+// the export for users with no API key?").
+const ACT = /[:;.!]\s*(?:(?:can|could|would|will) you|please)\b/i;
+// A park's own words end at its tail of steps not reached.
+const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
+
 // A park's cause and, for a human-capability one, what it lacked: { cause, lacks } (lacks null for any
 // other cause, or where nothing names it). `park` is its record or what it is written from:
 // { question, kind, class, lacks } (`lacks` the worker's own, which wins over the question's text).
 // From the text alone, only a strong match (a refused command quoted, gh workflow run, a §3 key or
 // worker row) makes a human capability ahead of a call the person is asked for. Once the question asks
-// for no call, refusal words or a lack phrased as one make it a human capability on their own, whatever
-// its class (parkClass classes any refusal and any question ending in ? a missing decision). A bare
-// word (a login, an API key) makes one only in a park not classed a missing decision, or where the
-// worker speaks of itself.
+// for no call, refusal words or a lack phrased as one make it a human capability in a statement, or in
+// a question (ending in ?, its Not reached tail aside) where the worker speaks of itself or asks the
+// person to act: never by the class, as parkClass classes any refusal and any question a missing
+// decision. So "Could guests who are not allowed to edit see the Edit button?" stays a product
+// decision. A bare word (a login, an API key) makes one only in a statement not classed a missing
+// decision, or where the worker speaks or asks.
 export function parkCauseOf(park) {
   const q = String(park?.question ?? '');
   const own = typeof park?.lacks === 'string' && park.lacks.trim() ? park.lacks.trim() : null;
-  const weak = REFUSAL.test(q) || firstLacked(q, 'lack') != null
-    || (firstLacked(q, 'word') != null && (WORKER.test(q) || park?.class !== 'missing decision'));
+  const asked = /\?\s*$/.test(q.replace(NOT_REACHED, ''));
+  const speaks = WORKER.test(q) || ACT.test(q);
+  const weak = ((REFUSAL.test(q) || firstLacked(q, 'lack') != null) && (!asked || speaks))
+    || (firstLacked(q, 'word') != null && (speaks || (!asked && park?.class !== 'missing decision')));
   const cause = own ? HUMAN_CAPABILITY
     : asksApproval(q) ? 'approval'
       : DUPLICATE.test(q) ? 'duplicate or superseded'

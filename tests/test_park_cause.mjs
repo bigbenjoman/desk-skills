@@ -59,6 +59,15 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a secret missing, asked with ?, is a human capability', j(made('the STRIPE api key is missing: can you add it?')), j(['missing decision', HUMAN_CAPABILITY, 'secrets']));
   t('remember-me on the login page is a product decision', j(made('Keep remember-me on the login page?')), j(['missing decision', 'product decision', null]));
   t('a login page question naming here is a product decision', j(made('Keep the login link here on the header?')), j(['missing decision', 'product decision', null]));
+  // Product questions opening with no call word, holding refusal or lack words: the class cannot tell them apart, so the asking does.
+  for (const q of ['Could guests who are not allowed to edit see the Edit button?', 'Can denied users see the appeal button?',
+    'Show the pricing page to visitors not logged in?', 'Force users to reauthenticate before deleting an account?',
+    'Hide the API key field when there is no API key?', 'Show a banner when the session has expired?',
+    'Could you hide the export for users with no API key?']) {
+    t(`a product question holding refusal or lack words is a product decision: ${q}`, j(made(q)), j(['missing decision', 'product decision', null]));
+  }
+  t('a product question with a Not reached tail is no human capability', made('Show the pricing page to visitors not logged in? Not reached: the PR, the Jira comment.')[1] === HUMAN_CAPABILITY, false);
+  t('a capability question with a Not reached tail is still a human capability', made('gh is not logged in: can you run gh auth login? Not reached: the PR.')[1], HUMAN_CAPABILITY);
   t('a bare I in a product question is no worker speaking', cause({ question: 'Can I see the API key on the login page?', class: 'missing decision' }), 'product decision');
   t('a word the worker uses of itself is a human capability', cause({ question: 'I need a sign-in to the staging admin: can you add one?', class: 'missing decision' }), HUMAN_CAPABILITY);
   t('the bare word permission is no refusal', cause('the page shows a permission badge'), 'other');
