@@ -57,6 +57,14 @@ t('DS-1151 AC3 past half the cap: sync', [lagging.act, lagging.record.next], ['s
 t('DS-1151 AC3 within half the cap: no sync', decideOwner(snap({ lag: { behind: 4, hours: 11 } })).act, null);
 t('DS-1151 AC3 a running base gate syncs it itself', decideOwner(snap({ lag: { behind: 4, hours: 13 }, gateBusy: true })).act, null);
 t('DS-1151 AC3 a lag unread takes no step', decideOwner(snap({ lag: null })).act, null);
+// A fetch that failed leaves the lag unread: the step recorded stands, its since too, and nothing is taken.
+const syncDue = { ...a1.record, next: 'sync feat/x with main', since: iso(NOW - 5 * H) };
+const unreadSync = decideOwner(snap({ lag: null, green: true, gatePassed: true, promotion: { pr: 40, owner: syncDue } }));
+t('DS-1151 AC3 a lag unread keeps a recorded sync step and its since', [unreadSync.act, unreadSync.record.next, unreadSync.record.since, unreadSync.changed], [null, syncDue.next, syncDue.since, false]);
+const unreadFix = { ...a1.record, next: conflictStep('feat/x', 'main').next, since: iso(NOW - 5 * H) };
+const unreadConflict = decideOwner(snap({ lag: null, green: true, gatePassed: true, promotion: { pr: 40, owner: unreadFix } }));
+t('DS-1151 AC4 a lag unread keeps a recorded conflict step and its since', [unreadConflict.act, unreadConflict.record.next, unreadConflict.record.since, unreadConflict.changed], [null, unreadFix.next, unreadFix.since, false]);
+t('DS-1151 AC5 a lag unread never undrafts, even green with the gate passed', decideOwner(snap({ lag: null, green: true, gatePassed: true })).act, null);
 
 // AC4: a sync that conflicts is the conflict-fix worker's, and the driver takes no step over it.
 const fixing = decideOwner(snap({ lag: { behind: 4, hours: 30 }, baseFix: true }));

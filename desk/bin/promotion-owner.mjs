@@ -78,7 +78,11 @@ export function decideOwner(s) {
   if (p.pr == null || promotionFinished(p) || s.pr?.state !== 'OPEN') return null;
   const prev = p.owner?.pr === p.pr ? p.owner : null;
   const owner = prev?.owner ?? (s.feature ? 'driver' : 'pass');
-  const step = s.feature ? featureStep(s, prev) : epicStep(s);
+  // A feature promotion whose lag could not be read (a fetch that failed or ran out) takes no step this
+  // loop and keeps the one recorded, its since included: a sync that is due must not read as no lag.
+  const unread = s.feature && !s.lag;
+  const fresh = s.feature ? featureStep(s, prev) : epicStep(s);
+  const step = unread ? (prev ? { next: prev.next, owned: prev.owned } : { ...fresh, act: null }) : fresh;
   const head = s.pr.head ?? null;
   const same = prev && prev.owner === owner && prev.next === step.next && (prev.head ?? null) === head;
   const since = same ? prev.since : new Date(s.now).toISOString();
