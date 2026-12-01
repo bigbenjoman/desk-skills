@@ -1042,8 +1042,9 @@ else process.exit(1);
     const acts = decideBaseRed({ recorded, red: redNow(kept, red), known: true, line: 'l', repairWait: null, at, dry: false });
     assert.ok(acts.some((a) => a.type === 'report' && /main: RED BASE — it has been red for \d+ minutes/.test(a.line)));
   });
-  test('DS-1214 AC1 every other state the read gives (unknown, none, no_ci) is no red, as the driver removes its record on each', () => {
-    for (const state of ['green', 'unknown', 'none', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+  test('DS-1214 AC1 green, unknown and no_ci are no red, as the driver removes its record on each; none (no check to read by) keeps it', () => {
+    for (const state of ['green', 'unknown', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+    assert.equal(redNow(kept, { state: 'none' }), kept);
     assert.equal(redNow(null, { state: 'red' }), null);
     assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', home: 'main', required: [], read: reader({}) }).state, 'none');
     const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });

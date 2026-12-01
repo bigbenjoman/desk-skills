@@ -99,10 +99,11 @@ export const liveBaseRed = (state, o) => live(readBaseRed(state), o);
 
 // The driver's record checked against the base as it reads now: a pass that trusts the record alone
 // reports a base red that a gate has turned green since the driver's last loop. `now` is baseState's
-// answer for the record's branch, read by the pass itself (readBaseNow). -> the record while that read is
-// red, or could not be read (unread, or no read: the record stands as before); null where it reads green,
-// unknown, no_ci or none, every state the driver removes its record on.
-export const redNow = (rec, now) => (rec && (now == null || now.state === 'red' || now.state === 'unread') ? rec : null);
+// answer for the record's branch, read by the pass itself (readBaseNow). -> null where it reads green,
+// unknown or no_ci, states the driver removes its record on; else the record: red, unread, no read, or
+// none (no check the pass can read the base by, so nothing it read contradicts the driver's).
+const CLEARS = new Set(['green', 'unknown', 'no_ci']);
+export const redNow = (rec, now) => (rec && !CLEARS.has(now?.state) ? rec : null);
 // baseState for `branch` as the pass reads it before it reports a red base: by the checks the driver reads
 // it by (checksFor), through conditional reads kept in `cache` (condGet's ETags: an unchanged answer is a
 // 304, a changed one is read in full, so no answer is older than GitHub's), and no list kept by cachedRead,
