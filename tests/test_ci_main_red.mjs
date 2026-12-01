@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { testsLane, macosLane, withTrigger, ranSuite, decide, nightlyDue, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
+import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -46,6 +46,19 @@ t('a skipped schedule run over a green lane is green', mac(run('success', 1, { e
 t('only the plan job ran: skipped', ranSuite([{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard ${{ matrix.shard }}/${{ matrix.of }}', conclusion: 'skipped' }]), false);
 t('a shard ran: not skipped', ranSuite([{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/4', conclusion: 'success' }]), true);
 t('the one-job nightly before the lane ran the suite', ranSuite([{ name: 'nightly macOS full suite', conclusion: 'success' }]), true);
+
+// DS-1224: push runs share one concurrency group, so a newer push replaces the waiting run, cancelled with no jobs.
+const step = [{ name: 'Set up job', conclusion: 'success' }];
+t('DS-1224 AC2 a replaced run, no jobs: no shard started', shardStarted([]), false);
+t('DS-1224 AC2 a shard cancelled before a runner took it: not started', shardStarted([{ name: PLAN_JOB, conclusion: 'success', steps: step }, { name: 'macOS shard 1/4', conclusion: 'cancelled', steps: [] }]), false);
+t('DS-1224 AC3 a shard cancelled at its time limit: started', shardStarted([{ name: PLAN_JOB, conclusion: 'success', steps: step }, { name: 'macOS shard 1/4', conclusion: 'cancelled', steps: step }]), true);
+t('DS-1224 AC2 a replaced latest run is passed over for the run that ran the suite', mac(run('cancelled', 1, { skipped: true }), run('success', 3)).red, false);
+t('DS-1224 AC2 and the lane is judged on that run', mac(run('cancelled', 1, { skipped: true }), run('failure', 3)).red, true);
+t('DS-1224 AC3 a run cancelled after its shards started is still red', mac(run('cancelled', 1, { skipped: false }), run('success', 3)).red, true);
+const WORKFLOW = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8');
+const group = (WORKFLOW.match(/^concurrency:\n {2}group: (.*)\n {2}cancel-in-progress: (.*)$/m) ?? []).slice(1).join(' | ');
+t('DS-1224 AC1 push runs share one group, never cancelling the run in progress; AC4 schedules keep theirs', group, "macos-${{ github.event_name == 'push' && 'main' || 'nightly' }} | false");
+t('DS-1224 AC1 the group no longer holds the run id', /run_id/.test(group), false);
 
 // The tests lane: a cancelled run says nothing.
 t('tests: latest failed is red', testsLane([run('failure', 1), run('success', 2)]).red, true);
@@ -123,10 +136,11 @@ exit 0
     { databaseId: 3, conclusion: 'success', event: 'push', url: 'u3', headSha: 'ddddddd', createdAt: live(49) },
   ]);
   put('jobs-5.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard', conclusion: 'skipped' }] });
+  put('jobs-4.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'macOS shard 1/4', conclusion: 'cancelled', steps: [{ name: 'Set up job' }] }] });
   put('jobs-3.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/4', conclusion: 'success' }] });
   put('issues.json', []);
   const a = cli(['alarm']);
-  t('alarm: reads jobs only of passed runs, newest first, until one ran the suite', a.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 5 --json jobs | run view 3 --json jobs');
+  t('alarm: reads jobs only of passed and cancelled runs, newest first, until one ran the suite', a.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 5 --json jobs | run view 4 --json jobs | run view 3 --json jobs');
   t('alarm: a cancelled latest run opens the issue', a.gh.some((l) => l.startsWith('issue create --label ci-main-red')), true);
   t('alarm: and assigns it to the owner', a.gh.includes('issue edit 42 --add-assignee owner1'), true);
   t('alarm: and says what it did', /^macOS: latest schedule run cancelled at ccccccc u4; stale: the latest run that finished started 49 h ago/m.test(a.out), true);
@@ -137,6 +151,21 @@ exit 0
   const c = cli(['alarm'], { RUN_ID: '6', RUN_NAME: 'macOS', RUN_EVENT: 'push', RUN_URL: 'u6', RUN_SHA: 'eeeeeee', RUN_CONCLUSION: 'success', RUN_CREATED: live(0) });
   t('alarm: the unlisted trigger is read first, and settles it', c.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 6 --json jobs');
   t('alarm: every lane green and fresh closes the issue', c.gh.filter((l) => /^issue (comment|close) 9/.test(l)).length, 2);
+
+  // DS-1224 AC2: the trigger is a waiting push run a newer push replaced, cancelled with no jobs, over a
+  // push run that ran the suite and passed.
+  put('runs-nightly-macos.yml.json', [
+    { databaseId: 11, conclusion: 'cancelled', event: 'push', url: 'u11', headSha: '1111111', createdAt: live(1) },
+    { databaseId: 10, conclusion: 'success', event: 'push', url: 'u10', headSha: '0000000', createdAt: live(3) },
+  ]);
+  put('jobs-11.json', { jobs: [] });
+  put('jobs-10.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/4', conclusion: 'success' }] });
+  const replaced = { RUN_ID: '11', RUN_NAME: 'macOS', RUN_EVENT: 'push', RUN_URL: 'u11', RUN_SHA: '1111111', RUN_CONCLUSION: 'cancelled', RUN_CREATED: live(1) };
+  const r = cli(['alarm'], replaced);
+  t('DS-1224 AC2 alarm: a replaced run is passed over, and the lane reads the run that ran the suite', /^macOS: success at 0000000 u10$/m.test(r.out), true);
+  t('DS-1224 AC2 alarm: the open issue closes, without naming the replaced run as passing', [r.gh.includes('issue close 9'), r.gh.some((l) => /^issue comment 9 --body Green again: the latest/.test(l))].join(), 'true,true');
+  put('issues.json', []);
+  t('DS-1224 AC2 alarm: no issue opens for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue create')), false);
 
   // A tests push run finishes while that push's macOS run, after a 40 h gap, is still running.
   put('issues.json', []);

@@ -1,7 +1,7 @@
 name: macOS
 
 # The full suite on macOS under the system /bin/bash (3.2.57), the bash every Mac running desk has, on
-# every push to main. Pull requests run every suite they reach on Linux (tests.yml) and, once ready,
+# pushes to main (coalesced: see concurrency below). Pull requests run every suite they reach on Linux (tests.yml) and, once ready,
 # only the related ones on macOS (macos-pr.yml), so this catches what only macOS or bash 3.2 shows in
 # the rest: a BSD tool's flags, a bash 4 feature at run time. Every job here, like tests.yml, runs
 # Node 24, the version desk runs on. It is not a required check: no job is
@@ -18,9 +18,13 @@ on:
 permissions:
   contents: read
 
-# Every push to main gets its own run and finishes; scheduled and dispatched runs queue behind each other.
+# Push runs share one group: the run in progress finishes, and a newer push replaces the one waiting,
+# which then tests every commit before it. Each push getting its own run asked for about 200 macOS
+# runner-hours a day against the 120 the repo's 5 runners give, and PR macOS checks queued behind
+# them for hours. A replaced run never started a shard, so tests/ci_main_red.mjs passes over it.
+# Scheduled and dispatched runs queue behind each other in their own group.
 concurrency:
-  group: macos-${{ github.event_name == 'push' && github.run_id || 'nightly' }}
+  group: macos-${{ github.event_name == 'push' && 'main' || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
