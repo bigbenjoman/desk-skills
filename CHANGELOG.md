@@ -3,4 +3,5 @@
 One line for each pull request that adds or changes a behaviour setting in `desk/bin/behaviours.mjs`
 (README, "Shipping changes"), newest first: the day, the setting and what it does.
 
+- 2026-12-01 `handoff-requeue`, `paused-login-move`, `home-pinned-login-lines`: each reads as off when unset, the behaviour before it shipped (#1929): an unstarted handoff is put to you rather than requeued, a worker paused at a usage limit waits on its own login, and desk-q's home has no line per pinned login.
 - 2026-11-30 `release-channel`: a machine on the `early` channel reads every new behaviour setting as on; the registry starts with the existing on/off settings, none of them new, so `desk-env diff` lists any that differ from their default.
