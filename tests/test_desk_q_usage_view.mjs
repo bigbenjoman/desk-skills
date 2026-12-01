@@ -117,7 +117,7 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
 
-// desk-q open at `columns` (108, the tables' 107 since DS-1227's label column) under NO_COLOR (in colour with `color`), its account check and keys
+// desk-q open at `columns` (108: the tables are 107 wide) under NO_COLOR (in colour with `color`), its account check and keys
 // running desk-env for real. `raw` is the frame with its colours.
 function open(start = { kind: 'overview', all: false }, columns = 108, color = false) {
   if (color) delete process.env.NO_COLOR; else process.env.NO_COLOR = '1';
