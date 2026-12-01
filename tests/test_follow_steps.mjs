@@ -92,9 +92,10 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ['check the CI checks of the merge queue run on main are green', 'check the CI run on main is green, then add PR #81 to the merge queue'],
     ["check PR #81's checks show no merge conflicts", "check PR #81's checks, then resolve the merge conflicts"],
     ["check PR #81's checks show no merge conflicts on main", "check PR #81's checks, then merge conflict fixes into main"],
-    // "merged" states a fact a session reads; getting something merged is a write.
-    ['check `gh pr view 81 --json state` shows PR #81 merged', 'run `gh pr checks 81`, then get PR #81 merged'],
-    ['once it is merged, read audit.jsonl for the cost', 'read audit.jsonl for the cost, then have the fix merged'],
+    // Asking for a merge in the passive is a write too, so "merged" is one wherever no timing word leads it.
+    ["check PR #81's checks all passed", 'run `gh pr checks 81`, then make sure PR #81 is merged'],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed; PR #81 must be merged"],
+    ["once merged, check PR #81's checks all passed", 'run `gh pr checks 81`, then ensure PR #81 gets merged into main'],
   ];
   // A step saying when it runs ("after the merge", "post-merge") is no write.
   t('issue-1936 agent: the merge and post-merge name when, not a write',
