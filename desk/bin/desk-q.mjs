@@ -1070,7 +1070,8 @@ export function interactive({
     if (s.phase === 'pick') {
       const a = /^[1-9]$/.test(str ?? '') ? s.item.actions[Number(str) - 1]?.action : null;
       if (!a) return;
-      if (takesText(a)) resolving = { ...s, phase: 'text', action: a, text: '' };
+      // An option's own text line is named for it; only the question's free-text option is its answer line.
+      if (takesText(a)) resolving = { ...s, phase: 'text', action: a, text: '', question: s.question && a === freeTextAction(s.item) };
       else recordAnswer(recordArgs(s.item.batch, s.item.key, a));
       return;
     }

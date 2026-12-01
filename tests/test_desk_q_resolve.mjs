@@ -4,7 +4,7 @@
 // DESK_CONFIG_ROOT. needs-you.mjs is a stub that returns a fixed `list --json` and records each call, so
 // each option kind is checked against the exact needs-you.mjs record arguments /desk-needs-you runs;
 // one case runs the real needs-you.mjs list and record end to end.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ const t = (name, got, want) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);
   if (!ok) fails++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`);
+  return ok;
 };
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
@@ -26,7 +27,9 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR
   'DESK_AUTOPILOT_STATE', 'DESK_CONFIG', 'DESK_SUBSCRIPTION', 'COLORFGBG', 'COLORTERM', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER', 'AUTOPILOT_MIN_AVAIL_GB',
   'DESK_ASK_BY', 'CLAUDE_CODE_SESSION_ID']) delete process.env[k];
 Object.assign(process.env, env);
-for (const d of [env.DESK_LOCK_DIR, env.DESK_USAGE_DIR, join(H, '.claude')]) mkdirSync(d, { recursive: true });
+for (const d of [env.DESK_LOCK_DIR, env.DESK_USAGE_DIR, join(H, '.claude'), join(env.DESK_HOME, 'bin')]) mkdirSync(d, { recursive: true });
+// needs-you.mjs runs answer.mjs and its other scripts from DESK_HOME/bin, as an install has them.
+for (const f of readdirSync(BIN)) symlinkSync(join(BIN, f), join(env.DESK_HOME, 'bin', f));
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `2 / 7` | x |\n');
 
 const NOW = Date.now();
@@ -79,7 +82,8 @@ function screen(start, { reply = () => ({ code: 0, out: 'res R-1: recorded.\n', 
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000,
     probeWith: async () => ({ ran: false }), loginsWith: (args, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })), needsYouWith });
   const frame = () => plain(output.buf.split('\x1b[H').at(-1)).split('\r\n');
-  const type = async (...keys) => { for (const k of keys) { input.write(k); await sleep(40); } };
+  // A lone esc is read as a key only once readline's escape timeout passes.
+  const type = async (...keys) => { for (const k of keys) { input.write(k); await sleep(k === ESC ? 600 : 40); } };
   return { ui, calls, frame, type, last: () => frame().filter((l) => l.trim()).at(-1) ?? '', text: () => frame().join('\n') };
 }
 const ESC = '\x1b', TAB = '\t', ENTER = '\r', DOWN = '\x1b[B';
@@ -132,7 +136,7 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 {
   const s = screen(ticket('R-1'));
   await s.type('r', TAB, ESC);
-  t('esc closes the strip', s.last().includes('r resolve'), true);
+  t('esc closes the strip', !s.text().includes('tab answer') && s.text().includes('r resolve'), true);
   t('and records nothing', records(s.calls), []);
   s.ui.finish(0);
 }
@@ -269,10 +273,38 @@ t('needs-you.mjs runs without DESK_ASK_BY', 'DESK_ASK_BY' in Q.needsYouEnv({ DES
   for (const c of 'resolve res R-1 not-now') input.write(c);
   input.write(ENTER);
   for (let i = 0; i < 150 && !/put off/.test(text()) && !/refused|Could not/.test(text()); i++) await sleep(100);
-  t('the real record puts R-1 off', /res R-1: put off/.test(text()), true);
+  const ok = t('the real record puts R-1 off', /res R-1: put off/.test(text()), true);
+  if (!ok) console.log(text());
   const register = join(state, 'not-now.jsonl');
   t('in the repo\'s not-now register', existsSync(register) && readFileSync(register, 'utf8').includes('R-1'), true);
   ui.finish(0);
+}
+
+// AC4: an answer desk-q records is the person's in the ask ledger, even where desk-q itself runs under a
+// default's DESK_ASK_BY. R-4 is answered with the real needs-you.mjs, the ledger lever on.
+{
+  const { queueDifference } = await import(join(BIN, 'queue-ledger.mjs'));
+  const { ledgerPaths } = await import(join(BIN, 'ticket-ledger.mjs'));
+  writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+    `${readFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), 'utf8')}| Phase 0 levers | \`none\` | \`ledger\` |\n`);
+  const q = JSON.parse(readFileSync(qp, 'utf8'));
+  const since = iso(NOW - 2 * HOUR);
+  q.tickets['R-4'] = { key: 'R-4', state: 'parked', park: { kind: 'question', question: 'which tier?', since } };
+  writeFileSync(qp, JSON.stringify(q));
+  writeFileSync(join(state, 'triage', 'R-4.json'), JSON.stringify({ ticket: 'R-4', summary: 'R-4 title', size: 'M', epic: null }));
+  queueDifference(qp, { seed: true });
+  process.env.DESK_ASK_BY = 'default';
+  let said = '';
+  try { said = Q.run(['resolve', 'res', 'R-4', 'resume', 'the top tier']); } catch (e) { said = e.message; }
+  delete process.env.DESK_ASK_BY;
+  // The fixture's config names no §2 Primary repo root, so the requeue after the answer is refused, and
+  // desk-q shows record's refusal whole; the answer itself is recorded.
+  if (!t('desk-q resolve answers R-4 through the real record', /^res R-4: answer recorded/.test(said), true)) console.log(said);
+  const f = ledgerPaths(dirname(qp)).events;
+  const answered = (existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+    .filter((e) => e.type === 'ask_answered' && e.key === 'R-4');
+  t('AC4 the ledger logs the answer as the person\'s', answered.map((e) => [e.data.ask, e.data.by]), [[`R-4:${since}`, 'person']]);
+  if (!answered.length) console.log(said);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
