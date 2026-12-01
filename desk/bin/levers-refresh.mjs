@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Keeps the Levers page current: builds the view model, its Changes slices (view/changes-<n>.json) and
-// renders the page under one machine-wide
-// lock, and skips both while no input has changed and the last attempt is under REBUILD_MS old. A
-// build that throws, or whose desk-q line reads broken, leaves the last good view.json and index.html
-// in place, records the error in build.json under `failed`, and marks the page with it.
+// Keeps the Levers pages current: builds the view model, its Changes slices (view/changes-<n>.json) and
+// renders the pages (levers-page.mjs renderPages: index.html, levers.html, lever-<name>.html,
+// trends.html, changes.html, changes-<n>.html) under one machine-wide lock, and skips both while no
+// input has changed and the last attempt is under REBUILD_MS old. A build that throws, or whose desk-q
+// line reads broken, leaves the last good view.json and pages in place, records the error in build.json
+// under `failed`, and marks every page with it.
 //
 //   node levers-refresh.mjs                         one refresh; prints its result as one JSON line, and exits 0
 //   node levers-refresh.mjs --stopped timeout <ms> [<started>]  records a build the supervisor stopped at
@@ -12,12 +13,12 @@
 //
 //   import { refresh, recordStopped, pageState, whereOf } from './levers-refresh.mjs'
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deskConfigRoot } from './desk-env.mjs';
-import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir, writeChangesSlices } from './levers-view.mjs';
-import { ageWords, failureNote, pageView, renderPage, withFailure } from './levers-page.mjs';
+import { autopilotRoot, buildLock, buildRecord, buildView, inputFiles, leversDir, writeChangesSlices, writePages } from './levers-view.mjs';
+import { ageWords, failureNote, isPageFile, pageView, renderPages, withFailure } from './levers-page.mjs';
 import { writeSlices } from './levers-slices.mjs';
 import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 
@@ -30,7 +31,7 @@ const STALE_MS = 30 * 60 * 1000;
 // How long a refresh waits for another one's build before leaving the page to it.
 const LOCK_WAIT_MS = 10_000;
 
-const filesIn = (dir) => ({ page: join(dir, 'index.html'), view: join(dir, 'view.json'), build: join(dir, 'build.json'), lock: buildLock(dir) });
+const filesIn = (dir) => ({ dir, page: join(dir, 'index.html'), view: join(dir, 'view.json'), build: join(dir, 'build.json'), lock: buildLock(dir) });
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 
 // The inputs' names, sizes and modification times, hashed.
@@ -75,14 +76,20 @@ function recordFailed(f, { attempted, fp, reason, limitMs = null, error, where }
   let shown = null;
   try {
     if (existsSync(f.page)) {
-      const html = readFileSync(f.page, 'utf8');
-      const { mtime } = statSync(f.page);
-      const drawn = pageView(html);
+      const drawn = pageView(readFileSync(f.page, 'utf8'));
       shown = drawn && drawn.line?.state !== 'broken' ? drawn.generated_at ?? null : null;
-      writeTextAtomic(f.page, withFailure(html, failureNote(failed, readJson(f.view)?.tz ?? 'UTC')));
-      utimesSync(f.page, mtime, mtime);
     }
   } catch { /* build.json still names it */ }
+  const note = failureNote(failed, readJson(f.view)?.tz ?? 'UTC');
+  for (const name of readdirSync(f.dir).filter(isPageFile)) {
+    const file = join(f.dir, name);
+    try {
+      const html = readFileSync(file, 'utf8');
+      const { mtime } = statSync(file);
+      writeTextAtomic(file, withFailure(html, note));
+      utimesSync(file, mtime, mtime);
+    } catch { /* build.json still names it */ }
+  }
   writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: shown, failed });
   return where;
 }
@@ -132,12 +139,13 @@ export function refresh({ root = autopilotRoot(), configRoot = deskConfigRoot(),
     try {
       view = buildView({ root, configRoot });
       if (view.line.state === 'broken') return fail(view.line.error);
-      // The page last, so a write that fails before it leaves the last good page in place.
-      const html = renderPage(view);
+      // The pages are rendered first and written last, so a render or write that fails before them
+      // leaves the last good pages in place.
+      const pages = renderPages(view);
       writeJsonAtomic(f.view, view);
       writeSlices(dir, view);
       writeChangesSlices(view, dir, Date.now());
-      writeTextAtomic(f.page, html);
+      writePages(dir, pages);
       writeJsonAtomic(f.build, { ...buildRecord(view, Date.now() - t0), attempted_at: attempted, fingerprint: fp });
       return { ran: true, ok: true, line: view.line.state };
     } catch (e) { return fail({ file: null, line: null, message: e.message }); }
