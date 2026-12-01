@@ -196,6 +196,10 @@ t('DS-1133 AC5 progress budget spent on a review: a diagnosis try, not the perso
 const six = [1, 2, 3, 4, 5, 6].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: item }));
 const bRed = draftChecksFix({ key: 'T-1', ...ON, fix_tries: six }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
 t('DS-1133 AC5 progress budget spent on a red draft: a diagnosis try, kept in draft', `${bRed?.call} ${bRed?.fix?.kind} ${bRed?.fix?.ready}`, 'requeue diagnosis undefined');
+const bAfter = reviewFix({ key: 'T-1', ...ON, fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis' }] }, { pr: 9, head: 'd'.repeat(40), verdict: p1, body: p1Body });
+t('DS-1133 AC5 under the budget too, once the diagnosis try ran the ticket goes to the person', `${bAfter?.call} ${String(bAfter?.why).includes('(after the diagnosis try at')}`, 'stuck true');
+const bProgress = draftChecksFix({ key: 'T-1', ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'review', findings: item }, { try: 2, head: H1, kind: 'checks', checks: ['tests', 'lint'], failing: ['tests', 'lint'] }, { try: 1, head: H2, kind: 'diagnosis' }] }, { pr: 9, head: 'd'.repeat(40), failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' });
+t('DS-1133 AC5 progress the diagnosis try made opens no more budget tries', `${bProgress?.call} ${String(bProgress?.why).includes('the diagnosis try already ran')}`, 'stuck true');
 t('DS-1133 AC5 the diagnosis try spends none of the progress budget', budgetTries([...spent, { try: 1, head: H2, kind: 'diagnosis' }]).length, 2);
 t('DS-1133 a withdrawn try at the head still goes straight to the person', reviewFix({ key: 'T-1', fix_tries: [{ try: 1, head: H2, kind: 'review', withdrawn: true }] }, { pr: 9, head: H2, verdict: p1, body: p1Body }).call, 'stuck');
 

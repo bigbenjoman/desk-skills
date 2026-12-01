@@ -36,7 +36,7 @@
 // check a worker can fix it is named in the brief as not theirs. Out of draft, where the pass builds a
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
@@ -48,7 +48,7 @@ import { askCategoryIn } from './decisions.mjs';
 import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs, levers, configValues, isNone, credsDir, repoRoot } from './desk-env.mjs';
+import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 
@@ -399,6 +399,8 @@ export function budgetSpent(done, head, now) {
   const counted = budgetTries(done);
   const out = (lead) => ({ lead: `progress budget: ${lead}`, report: counted.length ? budgetReport(done, now) : '' });
   if (head && fixedAt(done, head)) return out('a fix try was already made at this head');
+  // The diagnosis try is the last step, as on the fixed cap: no fix try follows it, whatever it changed.
+  if (diagnosedIn(done ?? [])) return out('the diagnosis try already ran, and no fix try follows it');
   if (counted.length >= PROGRESS_CEILING) return out(`its ceiling of ${tries(PROGRESS_CEILING)} is reached`);
   const last = counted.at(-1);
   if (last && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) return out(`fix try ${counted.length} made no progress, and no escalation step is left`);
@@ -785,7 +787,11 @@ export function fixCall(t, s, ctx) {
   // head is final, so its build runs beside the stuck answer (besideStuck).
   const withBuilds = (c) => (built && c.call === 'requeue' ? { ...c, fix: { ...c.fix, builds: built.names } } : besideStuck(c, built));
   // Under the budget no extra try is given: the budget is the only bound, and its reason says what each try changed.
-  if (budget && budgetWhy) return withBuilds(budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy, { pr: s.pr, head: s.head }));
+  if (budget && budgetWhy) {
+    // Its diagnosis try, like the fixed cap's below, waits for the checks and reruns to settle.
+    const c = budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy, { pr: s.pr, head: s.head });
+    return waiting && c.call !== 'stuck' ? null : withBuilds(c);
+  }
   if (!budget && spent(done, fixedAt(done, s.head))) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? null : withBuilds(c);
@@ -1467,6 +1473,9 @@ export function worktreeFile(root, p, reads) {
 // outside a worker. Throws where the config cannot be read, so nothing is read unchecked.
 function verifyReads(root) {
   try { return workerReads(); } catch { /* no sidecar: read the rows it would hold */ }
+  // A config that is gone reads every row as unset, which would refuse no configured env file.
+  const cfg = configPathOrNull();
+  if (!cfg || !existsSync(cfg)) throw new Error('no repo config to read the env files from');
   const v = configValues('env-files');
   const rels = v && !isNone(v) ? envFileRels(v) : [];
   return { creds: credsDir(), envFiles: [...new Set([root, repoRoot()])].flatMap((d) => rels.map((rel) => join(d, rel))) };
