@@ -1587,6 +1587,64 @@ export function settleable(t, head, left) {
   return resolvable(t, head).filter((q) => open.has(q.id) && !later(q, open.get(q.id)));
 }
 const REPLY_LEAD = "Worked by desk's fix try";
+
+// ---- threads a fix try's commit addressed -----------------------------------------
+// A finished fix try of any other kind (a review, checks or conflict fix) can land a commit that fixes the
+// finding an open review thread names, though the try never quoted that thread. Once its worker pushed
+// past the try's head, the pass reads the commits since (each { commit, subject, files: { path: hunks } },
+// hunks as diffHunks reads them) and answers each open thread on a line one of them changed: a reply
+// naming the commit and what it changed, resolved only where §3 pr-reply is yes. A thread so answered,
+// with nothing newer on it than that reply, waits on its reviewer's re-review at the head, not on a try.
+export const ANSWER_LEAD = "Addressed by desk's fix try";
+// Whether t's last try is one whose commits the pass reads for threads they addressed now.
+export function answerable(t, head) {
+  const f = t.fix;
+  return !!(f && f.kind !== 'feedback' && workerFinished(f) && t.state === 'done' && head && f.head && head !== f.head && !f.answer_done);
+}
+// The hunks `git show -U0` (or `git diff -U0`) prints, by the file they change (its new path):
+// { path: [{ old: [from, to], now: [from, to] }] }, a side that adds or drops lines only marking the line
+// it is at.
+export function diffHunks(text) {
+  const files = {};
+  let path = null;
+  for (const l of String(text ?? '').split('\n')) {
+    const p = /^\+\+\+ (?:b\/(.+)|\/dev\/null)$/.exec(l);
+    if (p) { path = p[1] ?? null; if (path) files[path] ??= []; continue; }
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
+    if (!h || !path) continue;
+    const span = (from, n) => { const a = Number(from), c = n == null ? 1 : Number(n); return [a, a + Math.max(c, 1) - 1]; };
+    files[path].push({ old: span(h[1], h[2]), now: span(h[3], h[4]) });
+  }
+  return files;
+}
+// Of the open threads `left`, those on a line a commit in `commits` changed (old or new side of a hunk in
+// the thread's file), each with the newest such commit and its subject: [{ ...thread, commit, subject }].
+// A thread a review opened at one of those commits, or at `head`, was raised on the fix itself, so no
+// commit of it answers that thread.
+export function addressedThreads(left, commits, head = null) {
+  const hits = [];
+  const fix = new Set([...(commits ?? []).map((k) => k.commit), head].filter(Boolean));
+  for (const x of left ?? []) {
+    if (!x.id || !x.path || !x.line || fix.has(x.on)) continue;
+    const on = ([a, b]) => x.line >= a && x.line <= b;
+    const c = [...(commits ?? [])].reverse().find((k) => (k.files?.[x.path] ?? []).some((h) => on(h.old) || on(h.now)));
+    if (c) hits.push({ ...x, commit: c.commit, subject: c.subject ?? '' });
+  }
+  return hits;
+}
+// The reply the pass posts on a thread a fix try's commit addressed.
+export const addressedReply = (f, x, resolve) => `${ANSWER_LEAD} ${f.try} of ${f.of}: commit ${String(x.commit).slice(0, 12)}${x.subject ? ` ("${x.subject}")` : ''} changes ${x.path}:${x.line}, the line this thread is on. ${resolve ? 'Resolved; reopen this thread if it still stands.' : `Left open for ${x.by ?? 'the reviewer'} to re-review at the PR's head and resolve.`}`;
+// Of the open threads `left`, those t's last try answered (fix.answered, [{ id, at }]) with nothing newer on
+// them than that reply, but the pass's own.
+export function answeredOpen(t, left) {
+  const done = new Map((t.fix?.answered ?? []).map((a) => [a.id, a]));
+  return (left ?? []).filter((x) => {
+    const a = done.get(x.id);
+    if (!a) return false;
+    const since = Date.parse(a.at ?? ''), last = Date.parse(x.last?.at ?? '');
+    return !(Number.isFinite(since) && last > since && !String(x.last?.first ?? '').startsWith(ANSWER_LEAD));
+  });
+}
 // The reply the pass posts on a thread a feedback try worked, before resolving it.
 export const feedbackReply = (f, head) => `${REPLY_LEAD} ${f.try} of ${f.of} at ${String(head).slice(0, 12)}: the worker's reply, naming this thread, is on the PR's conversation, and ${f.external ? `${f.external.login} reviews that head next` : 'a fresh desk-review is posted on that head'}. Reopen this thread if it still stands.`;
 
