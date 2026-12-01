@@ -605,6 +605,7 @@ import {
   followGateHeld,
   heldPutOff,
   outAt,
+  pushClaim,
 } from './needs-you.mjs';
 import {
   newHolds,
@@ -9681,14 +9682,17 @@ runPhase({
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
 });
-// A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push.
+// A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
+// a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
+// only raised.
 {
   const lead = `urgent:${SLUG}:`;
+  const held = pushClaim({ slug: SLUG, stateDir: STATE }, qEnd);
   const steps = push.filter((p) => String(p.key ?? '').startsWith(lead)).flatMap((p) => {
     const t = qEnd.tickets[p.key.slice(lead.length)];
     if (!t?.park?.since) return [];
-    return [raisedOf(t, qEnd),
-      { step: 'presented', key: t.key, since: t.park.since, via: 'push', ref: p.key, notification: p.key }];
+    return [raisedOf(t, qEnd), ...(held(t.key) ? []
+      : [{ step: 'presented', key: t.key, since: t.park.since, via: 'push', ref: p.key, notification: p.key }])];
   });
   askLines.push(...recordAsks(QUEUE_FILE, steps, { on: !DRY && ledgerOn(), by: 'pass' }));
 }
