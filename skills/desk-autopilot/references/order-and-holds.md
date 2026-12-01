@@ -93,6 +93,18 @@ wait limit (hours)" (unset 6, `0` never) the sweep stops waiting for the tickets
 starts at its next free slot, and the pass says so once, naming them and the hours waited. The stall
 sentinel's release does not cut that wait short. A ticket it blocks still lends it its priority.
 
+**An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
+when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
+first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited
+before it, so two keep the order they were admitted in. The pass's re-sort never moves it, and the
+pass starts it ahead of every other candidate. With every slot of the batch's own number in use, the
+pass may start it in one slot above that number, never above the §3b cap, and only where the memory
+gate, the usage pace and every other hold on spawning leave room (`pass/eligibility.mjs shareOf`).
+Nothing running is stopped for it. The report says it started in the extra slot, or names the gate
+that held it. desk-q and the status table mark it `expedited`. `queue.mjs move` on it is the user's
+own call: it becomes an ordinary placed ticket. A `front` or `move` of any other ticket lands
+behind the expedited ones. Unset or `none`, nothing is expedited.
+
 ### Dependencies from Jira links
 
 `triage.sh` records each ticket's "is blocked by" (Blocks) links and size from Jira, and

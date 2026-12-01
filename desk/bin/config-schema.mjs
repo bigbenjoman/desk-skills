@@ -747,6 +747,7 @@ export const ROWS = Object.freeze([
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
+  v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
   v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),

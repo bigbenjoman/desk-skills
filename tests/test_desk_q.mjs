@@ -284,6 +284,17 @@ t('#1625 AC4 a moved placed row is marked ~ with from, to and the gain', `${/^\s
 t('#1625 AC4 a row placed again shows * and no move note', `${/^\s+\*3\s+VPL-3\s/.test(pmRow('VPL-3'))} ${pmRow('VPL-3').includes('moved 1→')}`, 'true false');
 t('#1625 AC4 the foot explains ~', pmOut.some((l) => l.startsWith('~ placed by you, then moved by the pass')), true);
 
+// DS-208 AC7: an unfinished expedited row says so; a finished one, and an ordinary one, do not.
+const EX = world({ voicepa: { port: 3100, conc: '3 / 5', beat: 4, queue: { batch: 'vp', concurrency: 3, tickets: {
+  'VPL-1': { state: 'triaged', open_questions: 0, expedited: true },
+  'VPL-2': { state: 'triaged', open_questions: 0 },
+  'VPL-3': { state: 'done', expedited: true, result: { pr: 12 }, merged_at: '2026-11-27T09:00:00Z' } } } } });
+const exOut = lines(EX.run('--plain', 'voicepa').out);
+const exRow = (k) => exOut.find((l) => new RegExp(`\\s${k}\\s`).test(l)) ?? '';
+t('DS-208 AC7 an expedited row is marked expedited', exRow('VPL-1').includes('expedited ·'), true);
+t('DS-208 AC7 an ordinary row and a finished expedited one are not', `${exRow('VPL-2').includes('expedited')} ${exRow('VPL-3').includes('expedited')}`, 'false false');
+t('DS-208 AC7 the foot explains expedited', exOut.some((l) => l.startsWith('expedited: carries the expedite label')), true);
+
 // AC5 from the shell, where the new block meets another repo's: pranicuk's cap of 2 is 3502–3504,
 // and a cap of 3 would reach desk-skills' 3500–3503. Live batches: desk-skills 2 and voicepa 3.
 const pq = qPath(W, 'pranicuk');

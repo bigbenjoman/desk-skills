@@ -34,8 +34,10 @@ export const PACE_HELD = '7-day usage ahead of pace holds every spawn';
 export { toResume, toHandoff };
 const goesFirst = (r) => toResume(r) || toHandoff(r);
 // But a start fronted in the spawn order and held for a free local slot at FRONT_WAITS_FIRST passes in a
-// row goes ahead of those, so resumes taking every freed slot in turn never starve it.
-const rankOf = (r) => (frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
+// row goes ahead of those, so resumes taking every freed slot in turn never starve it. An expedited
+// ticket (config §3b Expedite label, queue-writer.mjs toExpedited) goes ahead of all of them, a ticket the
+// user placed included; expedited tickets keep their queue order, the order they were admitted in.
+const rankOf = (r) => (r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;
@@ -147,12 +149,48 @@ export function* decideEligibility(s) {
   yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld };
 }
 
+// Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,
+// { key, paced }) and the batch's own number (`s.concurrency`) all in use, the batch's number for this
+// pass is one higher, never above the §3b cap (`s.cap`). The memory gate, the usage pace and every other
+// hold on spawning still apply (borrowPlan, machineBudget, repoBudget), and nothing running is stopped.
+// A worker count of 0 is a pause, which expediting does not undo. -> the number the borrow plan reads.
+export const shareOf = (s) => (wantsExtra(s) ? Math.max(s.concurrency, Math.min(s.concurrency + 1, s.cap)) : s.concurrency);
+const wantsExtra = (s) => !!s.expedite?.key && !s.expedite.paced && s.concurrency > 0 && s.running >= s.concurrency;
+
+// What became of the expedited ticket's extra slot, for the report: null where there is no expedited
+// ticket, or the batch's own number has room for it; else { key, extra: whether the slots include the
+// extra one, why: the gate holding it where they do not }.
+function expediteOf(s, slots, machine, repo, unlocked) {
+  const e = s.expedite;
+  if (!e?.key || s.concurrency <= 0 || s.running < s.concurrency) return null;
+  const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
+  const why = e.paced ? PACE_HELD
+    : s.maintHold ? 'the maintenance window holds every spawn'
+    : s.spawnHeld ? s.spawnHeld
+    : lowMemory ? `the memory gate: available memory ${s.memory.avail.toFixed(1)}G is under the ${s.memory.start}G spawn gate`
+    : Math.max(s.running, s.concurrency) >= s.cap ? `the batch is at its §3b cap of ${s.cap}`
+    : machine.room <= 0 ? machine.line
+    : repo.room <= 0 ? repo.line
+    : unlocked ?? (slots <= 0 ? 'no slot is free this pass' : null);
+  return { key: e.key, extra: why == null, why };
+}
+
+// The report's line on an expedited ticket's extra slot (expediteOf), once the spawn loop has run:
+// `started` whether its worker started this pass, `share` the batch's own number. -> { cause, line }, or
+// null with nothing to say.
+export function expediteLine(e, { started, share, cap }) {
+  if (!e) return null;
+  if (e.extra && started) return { cause: null, line: `${e.key}: expedited, started in one extra slot above the batch's own number of ${share} (${share + 1} of the §3b cap of ${cap}); nothing running was stopped` };
+  if (e.extra) return { cause: 'rerun', line: `${e.key}: expedited, its extra slot was free but it did not start this pass; the next pass tries again` };
+  return { cause: 'slot', line: `${e.key}: expedited, but no extra slot above the batch's own number of ${share}: ${e.why}` };
+}
+
 // The borrow plan (borrow.mjs borrowPlan) for `workers` running, under decideSlots's snapshot `s`.
 // `baseFix` is how many of `workers` are the batch's base conflict fix; the rest of the repo's workers
 // on the machine (that fix where `workers` leaves it out, its audits and shadow reviews) are `elsewhere`,
 // so a higher Batch priority's claim is taken from the machine's room as machineBudget counts it.
 const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
-  on, share: s.concurrency, cap: s.cap, running: workers, wanted: s.spawnable,
+  on, share: shareOf(s), cap: s.cap, running: workers, wanted: s.spawnable,
   others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null,
   elsewhere: Math.max(0, (s.ownBaseFix ?? 0) - baseFix) + (s.auditWorkers ?? 0),
 });
@@ -206,8 +244,9 @@ export function decideSlots(s) {
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room);
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
+  const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
   return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
-    priorityRoom, priorityLine: plan.priorityLine ?? null }];
+    priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
