@@ -833,15 +833,17 @@ rm -f "$T/state/health.json"; mv "$T/actions.queued.json" "$T/actions.inprogress
 check "DS-1129 a job still queued in a run already in progress counts" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'
 mv "$T/actions.inprogress.json" "$T/actions.queued.json"; runners online
 
-# More runs waiting 15 minutes or more than the check reads jobs for: eleven older in-progress runs whose
+# More runs waiting 15 minutes or more than the check reads jobs for: 31 older in-progress runs whose
 # jobs all started, and run 77, queued, holding the stuck job.
-node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 11 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
+node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 31 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
 printf '{"jobs":[{"name":"build","status":"in_progress","labels":["self-hosted","linux","arm64"],"created_at":"%s"}]}\n' "$(ago 60)" > "$T/actions.jobs.other.json"
 rm -f "$T/state/health.json"; runners offline; ha
 check "DS-1129 a queued run is read before older in-progress runs past the cut" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ]'
 rec_before=$(cat "$T/state/runner.json")
 rm -f "$T/actions.queued.json"; ha
-check "DS-1129 a read cut short that finds no stuck job is unread, never ok, so the pause holds" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ] && grep -qF "read the jobs of only the oldest 10 of 11 runs waiting 15 minutes or more; keeping its last result" <<< "$out"'
+check "DS-1129 a read cut short that finds no stuck job is unread, never ok, so the pause holds" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ] && grep -qF "runner check could not read the repo'\''s Actions (read the jobs of only the oldest 30 of 31 runs waiting 15 minutes or more); keeping its last result" <<< "$out"'
+runners online; ha
+check "DS-1129 AC2 a read cut short clears the pause once the missing runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"; queued 40 '["self-hosted","linux","arm64"]'; runners online
 
 rm -f "$T/state/health.json"; runners none; ha

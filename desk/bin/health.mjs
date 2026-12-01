@@ -395,8 +395,10 @@ const RUNNER_WAIT_MS = 15 * 60 * 1000;
 // (the checks off, or the Actions API refusing): past it the pause lapses rather than holding for good.
 export const RUNNER_HOLD_MS = 2 * HEALTH_TTL_MS;
 const PAGE = 100;
-// The oldest unfinished runs whose jobs are read, so a long queue costs a bounded number of calls.
-const QUEUED_RUNS_READ = 10;
+// The oldest unfinished runs whose jobs are read, queued before in-progress and JOB_READS_AT_ONCE at a
+// time, so a long queue costs a bounded number of calls.
+const QUEUED_RUNS_READ = 30;
+const JOB_READS_AT_ONCE = 5;
 const DEPLOY_WORKFLOW = /deploy/i;
 // The repo-wide record of the runner check, beside every batch's state, which each batch's merge
 // driver reads (merge-driver.sh), so one batch's finding pauses them all.
@@ -408,6 +410,7 @@ async function ghRead(path, timeoutMs) {
   try { return { v: JSON.parse(r.out || '{}') }; } catch { return { why: `gh api ${name} did not answer JSON` }; }
 }
 const lowered = (labels) => [].concat(labels ?? []).map((l) => String(l?.name ?? l).toLowerCase());
+const unreadCut = (old, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${old.length} of ${eligible.length} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
 const selfHosted = (labels) => labels.length > 0 && !labels.every((l) => HOSTED_LABEL.test(l));
 const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
 
@@ -415,7 +418,8 @@ const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
 // label it asks for. -> { ok: true }, { ok: null, why } where a read failed, or { ok: false, runner,
 // labels, job, workflow, url, since, waiting, why }: `runner` names the runners that would take it, or
 // says none is registered.
-async function runnerCheck(repo, now, timeoutMs) {
+// `held` is the labels of the missing runner the last good read found, while it still pauses merges.
+async function runnerCheck(repo, now, timeoutMs, held = null) {
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
   // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
   const eligible = [];
@@ -427,25 +431,28 @@ async function runnerCheck(repo, now, timeoutMs) {
   }
   const old = eligible.slice(0, QUEUED_RUNS_READ);
   const jobs = [];
-  for (const run of old) {
-    const j = await ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs);
-    if (j.why) return { ok: null, why: j.why };
-    for (const job of [].concat(j.v.jobs ?? [])) {
-      const labels = lowered(job.labels);
-      if (job.status === 'queued' && now - queuedAt(job) >= RUNNER_WAIT_MS && selfHosted(labels)) jobs.push({ ...job, labels, workflow: run.name ?? job.workflow_name ?? null });
-    }
+  for (let i = 0; i < old.length; i += JOB_READS_AT_ONCE) {
+    const batch = old.slice(i, i + JOB_READS_AT_ONCE);
+    const read = await Promise.all(batch.map((run) => ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs)));
+    const failed = read.find((j) => j.why);
+    if (failed) return { ok: null, why: failed.why };
+    read.forEach((j, n) => {
+      for (const job of [].concat(j.v.jobs ?? [])) {
+        const labels = lowered(job.labels);
+        if (job.status === 'queued' && now - queuedAt(job) >= RUNNER_WAIT_MS && selfHosted(labels)) jobs.push({ ...job, labels, workflow: batch[n].name ?? job.workflow_name ?? null });
+      }
+    });
   }
-  // Runs left unread may hold the stuck job, so a cut read that found none is unread, never ok: an ok
-  // would lift a merge pause the jobs past the cut still need.
-  const cut = eligible.length > old.length
-    ? { ok: null, why: `read the jobs of only the oldest ${old.length} of ${eligible.length} runs waiting 15 minutes or more` } : null;
-  if (!jobs.length) return cut ?? { ok: true };
+  const cut = eligible.length > old.length;
+  if (!jobs.length && !(cut && held)) return cut ? unreadCut(old, eligible) : { ok: true };
   const rr = await ghRead(`repos/${repo}/actions/runners?per_page=${PAGE}`, timeoutMs);
   if (rr.why) return { ok: null, why: rr.why };
   const runners = [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) }));
   const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
   const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
-  if (!stuck.length) return cut ?? { ok: true };
+  // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
+  // would lift a merge pause those jobs still need), unless the held outage's runner is back online.
+  if (!stuck.length) return !cut || (held && runners.some((r) => r.status === 'online' && fits(r, { labels: held }))) ? { ok: true } : unreadCut(old, eligible);
   const job = stuck[0];
   const named = runners.filter((r) => fits(r, job));
   const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
@@ -622,18 +629,18 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const retryMs = env.DESK_HEALTH_RETRY_MS != null && Number(env.DESK_HEALTH_RETRY_MS) >= 0 ? Number(env.DESK_HEALTH_RETRY_MS) : RETRY_DELAY_MS;
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
     const due = wanted.filter((id) => !waiting.has(id));
+    // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
+    const heldRunner = prev?.runner?.ok === false && now - Date.parse(prev.runner.checked ?? '') < RUNNER_HOLD_MS ? prev.runner : null;
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs) : null,
-      repo ? runnerCheck(repo, now, timeoutMs) : null,
+      repo ? runnerCheck(repo, now, timeoutMs, heldRunner?.labels ?? null) : null,
       repo && branch ? deployCheck(repo, branch, timeoutMs) : null,
     ]);
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
     const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
     const checked = new Date(now).toISOString();
-    // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
-    const heldRunner = prev?.runner?.ok === false && now - Date.parse(prev.runner.checked ?? '') < RUNNER_HOLD_MS ? prev.runner : null;
     runner = ranRunner && ranRunner.ok !== null ? { ...ranRunner, checked } : keepLast(ranRunner, heldRunner);
     deploy = keepLast(ranDeploy, prev?.deploy);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
