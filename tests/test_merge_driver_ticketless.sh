@@ -66,7 +66,10 @@ check "DS-1121 AC4: an unresolved review thread keeps it from merging, with noth
 tl_prs flaky "301|$SHA301|yes|false|SUCCESS"
 jq --arg s "$SHA301" '.["301"].checks += [["e2e", "FAILURE", 9301]] | .["301"].files = ["src/x.ts"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 for f in reruns reruns-ok; do printf 'e2e\ne2e\n' > "$SD/$f-301-$SHA301"; done
-cp "$T/config-prod-no.md" "$T/config-flaky.md"; echo '| Known flaky checks | `e2e: e2e/**` |' >> "$T/config-flaky.md"
+# Reruns allowed, so without the ticketless guard the two spent reruns would let the waiver through.
+sed 's/| `ci-rerun` | Rerun CI | `yes` | `no` |/| `ci-rerun` | Rerun CI | `yes` | `yes` |/' "$T/config-prod-no.md" > "$T/config-flaky.md"
+grep -q '| `ci-rerun` | Rerun CI | `yes` | `yes` |' "$T/config-flaky.md" || echo "setup: ci-rerun was not turned on in config-flaky.md" >&2
+echo '| Known flaky checks | `e2e: e2e/**` |' >> "$T/config-flaky.md"
 RV_CONFIG="$T/config-flaky.md"; rvloop; rvloop
 check "DS-1121 AC4: a check red only on a known flake, its reruns spent, is not waived for it" '[ -z "$(merged)" ] && ! echo "$out" | grep -q "#301.*WAIVED" && echo "$out" | grep -q "#301 red at e30111111"'
 rm -f "$SD"/reruns-301-* "$SD"/reruns-ok-301-*

@@ -238,6 +238,7 @@ import {
   fullMatch,
   isNone,
   machineValue,
+  mergeGrant,
   parseLevers,
   personInputLabels,
   personStepLabels,
@@ -2145,7 +2146,8 @@ function ticketlessNeed(r, p) {
   const base = r.q.base ?? defaultOf(r);
   if (p.fence === false) return 'has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself';
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
-  const granted = ['autopilot-merge', 'pr-merge-green'].every((k) => { try { return repoPermission(r.slug, k) === 'yes'; } catch { return false; } });
+  let granted = false;
+  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
   if (!granted) return 'was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself';
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
