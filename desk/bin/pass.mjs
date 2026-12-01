@@ -788,8 +788,8 @@ import {
   whyOf,
 } from './pass/spawn-loop.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
-import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
+import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import {
   decideRelease,
   decideRenames,
