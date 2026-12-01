@@ -73,10 +73,6 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
-  currentRelease,
-  readInstalled,
-} from './installed.mjs';
-import {
   BAND,
   BOLD,
   DIM,
@@ -163,6 +159,10 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
+import {
+  currentRelease,
+  readInstalled,
+} from './installed.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
   defaultLogin,
