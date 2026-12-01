@@ -55,6 +55,8 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
+//                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
 //                                             exit 3 if no repo config is found
 //   node desk-env.mjs key <permission id>     print the §3 key it maps to
@@ -236,7 +238,7 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { unbounded as unboundedRun } from './run-bounds.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
-import { ticketIssue } from './closing-keywords.mjs';
+import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
@@ -1686,6 +1688,9 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 //   work-id   matches one §4 Other work id patterns item      -> text from $DESK_STATE/tickets/<id>.md
 //   issue     `issue-<n>` with §4 Tracker none                 -> GitHub issue n
 //   slug      lower-case kebab with §4 Tracker none           -> text from $DESK_STATE/tickets/<id>.md
+// With a tracker, an `issue-<n>` or a slug that one of this repo's batches holds (live or archived)
+// keeps its kind, and so does an `issue-<n>` whose GitHub issue is open: work started before §4
+// Tracker changed finishes as it started (trackerChangeLines says so when it changes).
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
@@ -1717,6 +1722,91 @@ export function takeBatchArg(argv = process.argv, env = process.env) {
 let batchArg = null;
 try { batchArg = takeBatchArg(); batchName(); } catch (e) { console.error(e.message); process.exit(4); }
 export const fullMatch = (pattern, s) => { try { return new RegExp(`^(?:${pattern})$`).test(s); } catch { return false; } };
+
+// A slug ticket key: lower-case kebab words.
+const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
+// create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
+export function jiraSized(body, size = 'S') {
+  let field = '';
+  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
+}
+// The key `desk-jira create` printed (`created <KEY>`), or null.
+export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
+
+// This repo's batch queue files: an explicit DESK_QUEUE, the standing queue and each named batch's,
+// and with `archived` each queue's archive and the archived batches' (`batches/.done/<name>/`) too.
+export function repoQueueFiles({ archived = true } = {}) {
+  const queues = [process.env.DESK_QUEUE ? expandHome(process.env.DESK_QUEUE) : null];
+  let root = null;
+  try { root = dirname(batchPaths(repoSlug()).queue); } catch { /* outside a repo: only DESK_QUEUE */ }
+  const named = (dir) => { try { return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== '.done').map((d) => join(dir, d.name, 'queue.json')); } catch { return []; } };
+  if (root) queues.push(join(root, 'queue.json'), ...named(join(root, BATCHES_DIR)), ...(archived ? named(join(root, BATCHES_DIR, '.done')) : []));
+  const files = [...new Set(queues.filter(Boolean))];
+  return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
+}
+// The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+function queueTickets(file) {
+  const queueSeen = (queueTickets.seen ??= new Map());
+  let st;
+  try { st = statSync(file); } catch { return {}; }
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  if (queueSeen.get(file)?.stamp !== stamp) {
+    let tickets = {};
+    try { const q = JSON.parse(readFileSync(file, 'utf8')); if (q?.tickets && typeof q.tickets === 'object') tickets = q.tickets; } catch { /* unreadable: holds none */ }
+    queueSeen.set(file, { stamp, tickets });
+  }
+  return queueSeen.get(file).tickets;
+}
+// Whether one of this repo's batches holds `key`, live or archived.
+export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
+// Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+function issueOpen(n) {
+  const issueStates = (issueOpen.states ??= new Map());
+  if (!issueStates.has(n)) {
+    let repo = null;
+    try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
+    const r = repo ? spawnSync('gh', ['issue', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state'], { encoding: 'utf8', timeout: 15_000 }) : null;
+    issueStates.set(n, r?.status === 0 && r.stdout.trim() === 'OPEN');
+  }
+  return issueStates.get(n);
+}
+// The tickets in flight in this repo's live batches (not done, or done with a PR that has not merged),
+// by the shape of their key: {issue: [..], slug: [..], tracker: [..], other: [..]}.
+export function inflightByShape() {
+  const pattern = configValue('ticket-pattern');
+  const out = { issue: [], slug: [], tracker: [], other: [] };
+  const seen = new Set();
+  for (const f of repoQueueFiles({ archived: false })) {
+    for (const [key, t] of Object.entries(queueTickets(f))) {
+      if (seen.has(key) || 'carried_from' in (t ?? {})) continue;
+      if (t?.state === 'done' && (t.result?.pr == null || t.merged_at)) continue;
+      seen.add(key);
+      const shape = ticketIssue(key) != null ? 'issue' : pattern && !isNone(pattern) && fullMatch(pattern, key) ? 'tracker' : SLUG_KEY.test(key) ? 'slug' : 'other';
+      out[shape].push(key);
+    }
+  }
+  return out;
+}
+// What /desk-setup says when §4 Tracker changes from `from` to `to`: the tickets in flight that were
+// admitted under the old row, and whether they keep working. [] when none are.
+export function trackerChangeLines(from, to, inflight = inflightByShape()) {
+  const was = String(from ?? '').trim().toLowerCase(), now = String(to ?? '').trim().toLowerCase();
+  if (!now || was === now) return [];
+  const n = (xs) => `${xs.length} ticket${xs.length === 1 ? '' : 's'}`;
+  const lines = [];
+  const old = [...inflight.issue, ...inflight.slug];
+  if (!/^none\b/.test(now) && old.length) {
+    lines.push(`${n(old)} in flight came in while §4 Tracker was ${was || 'unset'} (${old.join(', ')}): they keep working as they are, an issue ticket's PR still says Closes #<n> and its issue closes on merge. Tickets admitted from now on come from ${now}.`);
+  }
+  if (/^none\b/.test(now) && inflight.tracker.length) {
+    lines.push(`${n(inflight.tracker)} in flight ${inflight.tracker.length === 1 ? 'is a' : 'are'} ${was || 'tracker'} key${inflight.tracker.length === 1 ? '' : 's'} (${inflight.tracker.join(', ')}): they keep working only while §4 Ticket key pattern still matches them, so leave it set until they finish.`);
+  }
+  return lines;
+}
+
 export function ticketKind(key) {
   const k = String(key ?? '');
   if (!SAFE_ID.test(k) || k.includes('..')) return { ok: false, error: `'${k}' is not usable as a ticket id (letters, digits, . _ - only; no ..)` };
@@ -1743,14 +1833,21 @@ export function ticketKind(key) {
     const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
+  const isSlug = SLUG_KEY.test(k);
   if (/^none\b/.test(tracker)) {
     if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
-    if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k)) return { ok: true, kind: 'slug' };
+    if (isSlug) return { ok: true, kind: 'slug' };
+  } else if (tracker && (ticketIssue(k) != null || isSlug)) {
+    // A ticket admitted while §4 Tracker was none keeps its kind once the row changes, so it finishes
+    // where it started; so does an issue still open in this repo.
+    if (inRepoBatch(k)) return { ok: true, kind: ticketIssue(k) != null ? 'issue' : 'slug' };
+    if (ticketIssue(k) != null && issueOpen(ticketIssue(k))) return { ok: true, kind: 'issue' };
   }
   const want = [
     pattern && !isNone(pattern) ? `§4 Ticket key pattern (${pattern})` : null,
     others && !isNone(others) ? `a §4 Other work id patterns item (${others.join(' | ')})` : null,
     /^none\b/.test(tracker) ? 'issue-<n> or a lower-case kebab slug (§4 Tracker none)' : null,
+    tracker && !/^none\b/.test(tracker) ? `issue-<n> or a slug already in one of this repo's batches, or issue-<n> whose GitHub issue is open (from before §4 Tracker was ${tracker})` : null,
   ].filter(Boolean);
   if (!tracker) want.push('(§4 Tracker is unset — run /desk-setup)');
   return { ok: false, error: `'${k}' is not ${want.join(', or ') || 'a ticket id this config accepts'}` };
@@ -1764,6 +1861,10 @@ export function adoptedTicketless(t) {
   if (!t?.adopted || t.adopted_ticket) return false;
   return !ticketedKind(ticketKind(t.key));
 }
+
+// A ticket's PR body as desk opens it: an issue ticket's (whatever §4 Tracker says now) ends
+// `Closes #<n>` so GitHub closes its issue at merge; any other ticket's is left as written.
+export const ticketPrBody = (body, key) => (ticketKind(key).kind === 'issue' ? withCloses(body, key) : body);
 
 // ---- branch names ----------------------------------------------------------------------------
 // A ticket's branch is pushed by name, so a convention placeholder left in it (`<slug>`), a space,
@@ -2895,7 +2996,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
@@ -3060,6 +3161,11 @@ if (isMain) {
         const r = ticketKind(args[0]);
         if (!r.ok) { console.error(`desk: ${r.error}`); process.exit(2); }
         console.log(r.kind);
+        break;
+      }
+      case 'tracker-change': {
+        if (!args[1]) { console.error('usage: desk-env tracker-change <from> <to>'); process.exit(2); }
+        for (const line of trackerChangeLines(args[0], args[1])) console.log(line);
         break;
       }
       case 'branch-check': {

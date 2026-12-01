@@ -1112,6 +1112,87 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   rmSync(busy, { recursive: true, force: true });
 }
 
+// ---- a recount or evaluation that would empty a live trial's counts asks first --------------------------
+// The trial's tickets ran on 'whole', which the last map read as today's 'part'; the history read now
+// maps nothing to it, so a recount would leave only the tickets run on 'part'.
+{
+  const { recount, changedText } = await import('../desk/bin/levers-evaluate.mjs');
+  const { writeFpMap, readFpMap } = await import('../desk/bin/lever-fp-history.mjs');
+  const { spendsNeedsYou } = await import('../desk/bin/lever-log.mjs');
+  const { changeLine } = await import('../desk/bin/lever-changes.mjs');
+  const NOWFP = { ...FP, wrappers: 'part' };
+  const OLD = { wrappers: { fp: 'part', from: ['whole'] } };
+  const history = () => ({ levers: { wrappers: { fp: 'part', from: [] } }, notes: [] });
+  const changed = ({ lever, fps }) => Object.fromEntries(fps.map((f) => [f, lever === 'wrappers' && f === 'whole' ? ['desk/bin/wrap.mjs'] : null]));
+  // Both arms alike, so no evaluation ends the trial.
+  const alike = () => ({ denials: 1 });
+  const fixture = (slug, whole, part) => repo(slug, [
+    ...arms(slug, initial(slug), whole, () => withFp('whole')(alike()), () => withFp('whole')(alike())),
+    ...arms(slug, initial(slug), part, () => withFp('part')(alike()), () => withFp('part')(alike())),
+  ]);
+  const setUp = (slug, root, whole, part) => {
+    writeFpMap(OLD, { root, at: at(-1) });
+    const r = fixture(slug, whole, part);
+    evaluate({ repos: [r], now: NOW, tz: 'UTC', root, frozen: false, fingerprints: NOWFP });
+    return r;
+  };
+  const args = (r, root) => ({ repos: [{ slug: r.slug, name: r.name, state: r.state }], checkout: null, root, fingerprints: NOWFP, now: NOW + 60_000, history, changed });
+
+  const TL = 'acme__trialloss';
+  const tlRoot = join(T, 'trial-loss-root');
+  const tl = setUp(TL, tlRoot, 30, 5);
+  t('DS-1195 the fixture: the trial counts every ticket through the last map', [wrappersRow(TL).state, wrappersRow(TL).n.on, wrappersRow(TL).n.off], ['trial', 35, 35]);
+  const tlDry = recount({ ...args(tl, tlRoot), dryRun: true });
+  t('DS-1195 AC1 the dry run says the trial would lose over half its tickets, and what changed',
+    tlDry.lines.filter((l) => l.startsWith('trialloss wrappers')), ['trialloss wrappers: on 35 → 5, off 35 → 5 (trial: under half its tickets still count, as desk/bin/wrap.mjs changed since they ran; the map would keep its entries until Ben decides)']);
+  const tlRun = recount({ ...args(tl, tlRoot), dryRun: false });
+  const ask = eventsOf(TL, 'needs_you');
+  t('DS-1195 AC1 one recount_review ask naming the lever and its counts before and after', [ask.length, ask[0]?.lever, ask[0]?.reason_code, ask[0]?.before, ask[0]?.after],
+    [1, 'wrappers', 'recount_review', { on: 35, off: 35 }, { on: 5, off: 5 }]);
+  t('DS-1195 AC1 its question words the counts and both choices', ask[0]?.reason,
+    'wrappers is on trial in trialloss on 35 on and 35 off tickets; counted again on the code each ran on, it has 5 on and 5 off, as desk/bin/wrap.mjs changed since they ran. '
+    + 'The fingerprint map keeps wrappers\'s entries as they were until you decide. Count it on today\'s code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide trialloss wrappers off)');
+  t('DS-1195 AC2 the ask names the code files that changed', ask[0]?.changed_files, ['desk/bin/wrap.mjs']);
+  t('DS-1195 AC3 the map keeps the trial\'s entries as they were', [readFpMap(tlRoot).wrappers, tlRun.held], [OLD.wrappers, ['wrappers']]);
+  t('DS-1195 AC3 and says so', tlRun.lines.some((l) => /fingerprint map written: .*\(wrappers left as it was until Ben decides\)$/.test(l)), true);
+  evaluate({ repos: [tl], now: NOW + DAY, tz: 'UTC', root: tlRoot, frozen: false, fingerprints: NOWFP });
+  t('DS-1195 AC3 so the next evaluation still counts the trial\'s tickets', [wrappersRow(TL).n.on, wrappersRow(TL).n.off], [35, 35]);
+  recount({ ...args(tl, tlRoot), now: NOW + DAY + 60_000, dryRun: false });
+  t('DS-1195 a recount run again while the ask waits asks no second time, and still keeps the map', [eventsOf(TL, 'needs_you').length, readFpMap(tlRoot).wrappers], [1, OLD.wrappers]);
+  const accepted = recount({ ...args(tl, tlRoot), now: NOW + DAY + 120_000, dryRun: false, acceptReset: true });
+  const acceptEv = eventsOf(TL, 'recount').at(-1);
+  t('DS-1195 --accept-reset writes the map as counted, asks nothing, and records the acceptance',
+    [readFpMap(tlRoot).wrappers, accepted.held, eventsOf(TL, 'needs_you').length, acceptEv?.accept_reset], [{ fp: 'part', from: [] }, [], 1, true]);
+  t('DS-1195 --accept-reset answers the waiting ask', spendsNeedsYou(ask[0], acceptEv), true);
+  t('DS-1195 a recount without --accept-reset answers nothing', spendsNeedsYou(ask[0], eventsOf(TL, 'recount')[0]), false);
+
+  // AC4: a trial that keeps at least half its tickets has its map written as today.
+  const TK = 'acme__trialkeep';
+  const tkRoot = join(T, 'trial-keep-root');
+  const tk = setUp(TK, tkRoot, 5, 5);
+  const tkRun = recount({ ...args(tk, tkRoot), dryRun: false });
+  t('DS-1195 AC4 a trial left with half its tickets is not asked about', [tkRun.lines.filter((l) => l.startsWith('trialkeep wrappers')), eventsOf(TK, 'needs_you').length],
+    [['trialkeep wrappers: on 10 → 5, off 10 → 5'], 0]);
+  t('DS-1195 AC4 and the map is written as today', [readFpMap(tkRoot).wrappers, tkRun.held], [{ fp: 'part', from: [] }, []]);
+
+  // What changed, worded: files git history names, and fingerprints it could not place.
+  t('DS-1195 AC2 a fingerprint no version of the code hashes to is named with today\'s',
+    changedText({ files: ['a.mjs'], unfound: ['f1'], to: 'f9' }), 'a.mjs changed since they ran, and fingerprint f1 is not any version of its code in the git history (today\'s is f9)');
+
+  // AC5: the daily evaluation that drops over half a trial's tickets as fp_reset puts one line in the digest.
+  const TD = 'acme__trialdigest';
+  const tdRoot = join(T, 'trial-digest-root');
+  const td = fixture(TD, 30, 5);
+  evaluate({ repos: [td], now: NOW, tz: 'UTC', root: tdRoot, frozen: false, fingerprints: { ...FP, wrappers: 'whole' } });
+  evaluate({ repos: [td], now: NOW + DAY, tz: 'UTC', root: tdRoot, frozen: false, fingerprints: NOWFP });
+  const reset = eventsOf(TD, 'fp_reset');
+  t('DS-1195 AC5 the evaluation records how many trial tickets counted and how many it dropped', [reset.length, reset[0]?.dropped, reset[0]?.counted, reset[0]?.lever_state], [1, 60, 70, 'trial']);
+  t('DS-1195 AC5 the digest has one line naming the lever and the tickets lost', changeLine(reset[0]),
+    'wrappers in trialdigest lost 60 of its 70 trial ticket(s) when its code fingerprint changed (whole to part): those run on the old code are left out and its count restarts');
+  t('DS-1195 AC5 a reset that keeps at least half a trial\'s tickets has no digest line', changeLine({ ...reset[0], dropped: 35 }), null);
+  t('DS-1195 AC5 nor does one recorded before the counts were', changeLine({ ...reset[0], counted: undefined, lever_state: undefined }), null);
+}
+
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');
