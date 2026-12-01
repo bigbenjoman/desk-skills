@@ -49,8 +49,10 @@ import {
   baseRerun,
   batchLine,
   liveBaseRed,
+  readBaseNow,
   readBaseRed,
   readGreenRec,
+  redNow,
   repairTicket,
   repairTriage,
 } from './base-red.mjs';
@@ -3779,7 +3781,20 @@ const linkLines = [];
 // step, or a timeout) or only on §4 Known flaky checks (base-red.mjs baseRerun) has its failed runs re-run once, under §3 ci-rerun; the ids re-run are
 // kept in BASE_RERAN_FILE, so a rerun that fails again admits the repair on a later pass. So are the jobs
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
-const BASE_RED = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
+// The driver's record is checked against the base's latest completed runs of its checks, read now
+// (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
+// pass. BASE_GREEN_NOW says the read found it not red, so the batch's record is cleared too.
+const BASE_RED_KEPT = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
+const BASE_NOW = BASE_RED_KEPT ? (() => {
+  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
+  const cache = openCache(join(STATE, 'merge-driver', 'base-runs.json'));
+  const s = readBaseNow({ repo: GH_REPO, branch: DEFAULT_BRANCH, home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks'), was: BASE_RED_KEPT, cache });
+  if (!DRY) try { cache.save(); } catch {}
+  return s;
+})() : null;
+const BASE_RED = redNow(BASE_RED_KEPT, BASE_NOW);
+const BASE_GREEN_NOW = !!BASE_RED_KEPT && !BASE_RED;
+if (BASE_GREEN_NOW) report.recovered.push(`${DEFAULT_BRANCH}: RED BASE cleared — it reads ${BASE_NOW.state} on the latest completed runs of its required checks, past the merge driver's red read at ${BASE_RED_KEPT.at}`);
 const BASE_RERAN_FILE = join(STATE, 'base-red-reran.json');
 const baseReranFile = () => { try { return JSON.parse(readFileSync(BASE_RERAN_FILE, 'utf8')) ?? {}; } catch { return {}; } };
 const baseReran = () => { const v = baseReranFile(); return Array.isArray(v.runs) ? v.runs.map(String) : []; };
@@ -3923,6 +3938,11 @@ const REPAIR_HANDLERS = {
     return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }) };
   },
   'pr-close': (a) => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment]),
+  'pr-state': (a) => {
+    const r = shOut('gh', ['pr', 'view', a.pr, '--repo', GH_REPO, '--json', 'state,mergedAt'], { fresh: true });
+    try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; }
+  },
+  merged: (a) => { const before = report.failed.length; q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', a.pr); return report.failed.length === before; },
   'push-fix': (a, s) => pushRepairFix(s.tickets[a.key]),
   write: CLEARS_HANDLERS.write,
   'drop-worktree': CLEARS_HANDLERS['drop-worktree'],
@@ -3930,7 +3950,7 @@ const REPAIR_HANDLERS = {
 runSteps({
   name: 'red-base repairs done elsewhere',
   snapshot: () => ({ tickets: queue().tickets, isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), base: DEFAULT_BRANCH, dry: DRY,
-    repairKey: liveBaseRed(STATE, { branch: DEFAULT_BRANCH })?.repair_key ?? null }),
+    repairKey: BASE_RED?.repair_key ?? null }),
   decide: decideSupersededRepairs,
   handlers: REPAIR_HANDLERS,
   report,
@@ -8306,7 +8326,7 @@ runSteps({
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'),
+    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -9551,7 +9571,7 @@ let baseRedNotice = null;
   runPhase({
     name: 'red base',
     snapshot: () => ({
-      recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
+      recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,

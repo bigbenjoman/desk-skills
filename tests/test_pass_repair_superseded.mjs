@@ -12,7 +12,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const snap = (tickets, more = {}) => ({ tickets: byKey(...tickets), isRepair, base: 'main', dry: false, ...more });
 // The runner with stub handlers: each action answers from `answers` (a value, or a function of it).
 function drive(s, answers = {}) {
-  const READS = { superseded: null, 'push-fix': null, 'pr-close': { ok: true, out: '' }, write: true, 'drop-worktree': 'its worktree was removed', report: undefined };
+  const READS = { superseded: null, 'push-fix': null, 'pr-close': { ok: true, out: '' }, 'pr-state': null, merged: true, write: true, 'drop-worktree': 'its worktree was removed', report: undefined };
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
     return typeof v === 'function' ? v(a) : v;
@@ -21,6 +21,7 @@ function drive(s, answers = {}) {
 }
 const of = (as, type) => as.filter((a) => a.type === type);
 const lines = (as) => of(as, 'report').map((a) => a.line);
+const c0 = (x) => repairCandidate(x, isRepair);
 const FIXED = { why: 'on-base', by: { pr: 3561, at: '2026-11-23T09:00:00Z' } };
 
 // The live case: a repair in draft on PR #3560 while main stayed red, whose fix another author merged in #3561.
@@ -54,6 +55,23 @@ t('still needed (the read says so): nothing is done', j(drive(snap([draft])).map
   const as = drive(snap([draft]), { superseded: FIXED, 'pr-close': { ok: false, out: 'HTTP 403' } });
   t('a close that fails records nothing and says the next pass tries again',
     `${of(as, 'write').length} ${/PR #3560 could not be closed \(HTTP 403\): left as it is; the next pass tries again/.test(lines(as)[0])}`, '0 true');
+}
+{
+  // DS-1214: a person merged the repair's PR before the pass closed it; its status still read OPEN.
+  const as = drive(snap([draft]), { superseded: { why: 'green', by: { pr: 3560, at: '2026-12-01T02:23:40Z' }, mark: 'abc' },
+    'pr-close': { ok: false, out: '! Pull request #3560 can\'t be closed because it was already merged' }, 'pr-state': { state: 'MERGED', mergedAt: '2026-12-01T02:20:00Z' } });
+  const fields = of(as, 'write')[0]?.fields ?? [];
+  t('DS-1214 AC3 a hand-merged repair PR closes its item as done, its merge recorded, and asks nothing',
+    j([fields.includes('state=done'), fields.includes('result.pr=3560'), fields.includes('pr_status.state=MERGED'), fields.some((f) => f.startsWith('closed_superseded')), of(as, 'merged')[0], lines(as).length, of(as, 'report')[0]?.list]),
+    j([true, true, true, false, { type: 'merged', key: draft.key, pr: '3560', at: '2026-12-01T02:20:00Z' }, 1, 'done']));
+  t('DS-1214 AC2 nothing closes or merges it again: done and merged, it is no candidate', c0({ ...draft, state: 'done', merged_at: '2026-12-01T02:20:00Z', pr_status: { pr: 3560, state: 'MERGED' } }), false);
+}
+{
+  const as = drive(snap([draft]), { superseded: FIXED, 'pr-close': { ok: false, out: 'already closed' }, 'pr-state': { state: 'CLOSED', mergedAt: null } });
+  t('DS-1214 a close refused on a PR someone closed meanwhile is recorded as the close it was for',
+    `${of(as, 'write').length} ${of(as, 'merged').length} ${of(as, 'report')[0]?.list}`, '1 0 done');
+  const open = drive(snap([draft]), { superseded: FIXED, 'pr-close': { ok: false, out: 'HTTP 403' }, 'pr-state': { state: 'OPEN', mergedAt: null } });
+  t('DS-1214 a close refused on a PR still open waits as before', `${of(open, 'write').length} ${of(open, 'report')[0]?.list}`, '0 waiting');
 }
 t('a read that fails leaves it as it is and says why',
   /could not tell whether the red base it repairs is fixed elsewhere \(no history\): left as it is/.test(lines(drive(snap([draft]), { superseded: { error: 'no history' } }))[0]), true);
