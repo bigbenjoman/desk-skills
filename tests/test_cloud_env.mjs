@@ -8,7 +8,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -201,6 +201,13 @@ t('AC5 a fail fails, and is named', (() => { const o = JSON.parse(all('pass')); 
 t('AC5 any status but pass fails (skip, missing)', [smokeVerdict(all('skip'), asked).ok, smokeVerdict(JSON.stringify({ checks: [{ name: 'environment' }] }), asked).ok], [false, false]);
 t('AC5 a check the file lacks fails', smokeVerdict(JSON.stringify({ checks: [] }), ['environment']).lines, ['FAIL environment: the session did not report it']);
 t('AC5 a file that is not JSON fails', smokeVerdict('nope', asked).ok, false);
+// #1976 AC2: the session reports the permission mode it ran in, read rather than assumed; it gates nothing.
+const moded = (mode) => { const o = JSON.parse(all('pass')); if (mode !== undefined) o.mode = mode; return smokeVerdict(JSON.stringify(o), asked); };
+t('#1976 AC2 the prompt asks the session for its permission mode', prompt.includes('"mode": "<permission mode>"') && prompt.includes('`auto`, `acceptEdits`'), true);
+t('#1976 AC2 a session in Auto reads as auto, and passes', [moded('auto').mode, moded('auto').ok, moded('auto').modeLine.startsWith('ok   permission-mode — auto')], ['auto', true, true]);
+t('#1976 AC3 one in another mode is named, the flag called ignored and the dropdown named, and still passes', [moded('acceptEdits').ok, moded('acceptEdits').modeLine], [true, `NOTE permission-mode: the session ran in acceptEdits, not auto, so claude --cloud ignores --permission-mode auto: ${MODE_DROPDOWN}`]);
+t('#1976 AC2 one that did not say, or said unknown, is not called ignored', [moded(undefined).mode, moded(undefined).modeLine, moded('unknown').modeLine.includes('ignores')], [null, 'NOTE permission-mode: the session did not say which mode it ran in; its claude.ai/code page shows it', false]);
+t('#1976 AC3 the dropdown line names claude.ai/code', MODE_DROPDOWN.includes('mode dropdown') && MODE_DROPDOWN.includes('claude.ai/code'), true);
 // issue-1905 AC3: a session that saw no "desk setup:" line ran without the setup script (the Default
 // environment), so its environment check fails even where the session called it a pass.
 const noSetup = (setup, detail = 'checkout in /home/user/mono') => smokeVerdict(JSON.stringify({ checks: [{ name: 'environment', status: 'pass', detail, ...(setup ? { setup } : {}) }] }), ['environment']);
