@@ -1170,7 +1170,7 @@ dependabot_prs(){
     [ -f "$f" ] || continue
     n="${f##*-}"
     case "$open" in *" $n "*) continue ;; esac
-    node "$DEPENDABOT" drop "$DESK_STATE" "$(cat "$f")" >/dev/null 2>&1 && rm -f "$f"
+    node "$DEPENDABOT" drop "$DESK_STATE" "$(cut -f1 "$f")" >/dev/null 2>&1 && rm -f "$f"
   done
   while IFS="$TAB" read -r n level ok draft; do
     [ -n "$n" ] || continue
@@ -1186,14 +1186,21 @@ EOF_DEPENDABOT
 
 # dependabot_tap <n> <sha> <title> <level> -> 0 once the person chose merge on the PR's one ask. Raises the
 # ask the first time; logs why it holds otherwise. Called only where merging deploys production.
+# `dependabot-ask-<n>` holds `<ask id>\t<title it named>`: an answer covers that update only, so a PR
+# Dependabot has moved to another version drops its ask and asks again.
 dependabot_tap(){
-  local n="$1" f="$SD/dependabot-ask-$1" id="" out st prod
-  [ -f "$f" ] && id=$(cat "$f")
+  local n="$1" f="$SD/dependabot-ask-$1" id="" was="" out st prod
+  [ -f "$f" ] && IFS="$TAB" read -r id was < "$f"
+  if [ -n "$id" ] && [ "$was" != "$3" ]; then
+    node "$DEPENDABOT" drop "$DESK_STATE" "$id" >/dev/null 2>&1
+    log "#$n retitled since ask:$id named \"$was\" — that answer does not cover this update, asking again"
+    id=""
+  fi
   prod=$(prod_row)
   out=$(node "$DEPENDABOT" tap "$DESK_STATE" "$n" "$3" "$4" "$BASE_BRANCH" "${prod:-unset}" ${id:+"$id"} 2>&1) \
     || { log "#$n could not raise or read its needs-you ask ($(printf '%s' "$out" | tail -1)) — not merging it this loop"; return 1; }
   id="${out%%"$TAB"*}"; st="${out#*"$TAB"}"
-  printf '%s\n' "$id" > "$f"
+  printf '%s\t%s\n' "$id" "$3" > "$f"
   case "$st" in
     merge) log "#$n the person chose merge on ask:$id"; return 0 ;;
     leave) log "#$n green and clean-reviewed at ${2:0:9}, HELD: the person chose leave on ask:$id — a person merges or closes it" ;;
