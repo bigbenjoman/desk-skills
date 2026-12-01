@@ -170,10 +170,8 @@ You are a reader. Each pass re-derives state from disk and forgets it.
 Idle = every ticket merged, parked or failed, none held waiting on a merge, and in feature mode no
 base gate waiting on a merge or running (`pass.mjs` exits 11 with `status` `idle` only then). Say so and stop; for an epic, run the close-out first. Do not invent work. **Never
 transition a ticket to §4 Done state yourself** (and with no tracker, never close an issue): the
-merge driver moves a ticket whose last open PR it merged, under §3 `jira-close-own-merged`, and
-nothing else in the batch does, except the pass, which makes the moves the driver held: a batch child
-once its promotion PR merges, and every ticket, where §4 Done when (`desk-env get done-when`) is
-`production`, once a deployment record shows it live on production. Never treat a triage "already fixed" as grounds to close one: a per-criterion
+merge driver moves a ticket whose last open PR it merged, under §3 `jira-close-own-merged`, or
+the pass one §4 Done when held. Never treat a triage "already fixed" as grounds to close one: a per-criterion
 check once overturned four of six such verdicts.
 
 ### What a script's exit tells you
