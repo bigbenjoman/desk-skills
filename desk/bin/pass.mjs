@@ -5740,7 +5740,7 @@ function writeBrief(t, wt, handoff = '', { notes = !handoff, migrateFailed = nul
 // said in the report.
 function fixturesBrief(key, wt, { heading = true } = {}) {
   let got;
-  try { got = copyFixtures({ state: STATE, key, worktree: wt }); } catch (e) { sayWait('rerun', `${key}: its fixtures could not be copied into ${wt}: ${e.message}`); return ''; }
+  try { got = copyFixtures({ state: STATE, key, worktree: wt }); } catch (e) { sayWait('step', `${key}: its fixtures could not be copied into ${wt}: ${e.message}`); return ''; }
   if (!got) return '';
   for (const { name, why } of got.refused) sayWait('step', `${key}: fixture ${name} was not copied into its worktree, since ${why}`);
   if (!got.copied.length) return '';
@@ -5829,7 +5829,7 @@ function decisionsRestart(t, { resumable = true } = {}) {
   let view = null;
   try { view = got.ok ? JSON.parse(got.out) : null; } catch { view = null; }
   if (!view) {
-    sayWait('rerun', `${t.key}: PR #${pr} could not be read (${got.ok ? 'not JSON' : got.out.split('\n').pop()}), so its ticket file's Decisions were not compared with its last review`);
+    sayWait('step', `${t.key}: PR #${pr} could not be read (${got.ok ? 'not JSON' : got.out.split('\n').pop()}), so its ticket file's Decisions were not compared with its last review`);
     return null;
   }
   const reviewAt = lastReviewAt(view, { isVerdict: (b) => parseVerdict(b) != null, ownLogin: (l) => loginIn(l, conflictHandle) });
