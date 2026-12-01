@@ -8740,23 +8740,31 @@ function readFeedback(n, gate = false, t = null) {
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
   } catch { return null; }
 }
+// A reply on review thread `id`, and its resolve: each -> { ok, why } (why: the last line gh printed).
+// Function declarations, so the fix tries step's handlers can call them as the module loads.
+function replyThread(id, body) {
+  const r = shOut('gh', ['api', 'graphql', '-f', 'query=mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}', '-f', `id=${id}`, '-f', `body=${body}`]);
+  return { ok: r.ok, why: r.out.split('\n').pop() };
+}
+function resolveThread(id) {
+  const r = shOut('gh', ['api', 'graphql', '-f', 'query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}', '-f', `id=${id}`, '--jq', '.data.resolveReviewThread.thread.isResolved']);
+  return { ok: r.ok && r.out === 'true', why: r.out.split('\n').pop() };
+}
 // Replies on each thread a finished feedback try worked, then resolves it: -> the ids resolved. Each
 // step is recorded on the try (fix.replied, fix.resolved), so a pass that stops between them neither
 // replies twice nor leaves a thread replied on and open.
 function settleWorked(t, n, head, worked) {
   if (DRY) { out.push(`fix tries (dry run): would reply on and resolve ${worked.length} thread(s) fix try ${t.fix.try} worked on PR #${n} (${t.key})`); return []; }
-  const REPLY_MUTATION = 'mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}';
-  const RESOLVE_MUTATION = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}';
   const replied = [...(t.fix.replied ?? [])], resolved = [...(t.fix.resolved ?? [])];
   for (const x of worked) {
     if (!replied.includes(x.id)) {
-      const r = shOut('gh', ['api', 'graphql', '-f', `query=${REPLY_MUTATION}`, '-f', `id=${x.id}`, '-f', `body=${feedbackReply(t.fix, head)}`]);
-      if (!r.ok) { out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be replied on (${r.out.split('\n').pop()}); the next pass tries again`); continue; }
+      const r = replyThread(x.id, feedbackReply(t.fix, head));
+      if (!r.ok) { out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be replied on (${r.why}); the next pass tries again`); continue; }
       replied.push(x.id);
     }
-    const r = shOut('gh', ['api', 'graphql', '-f', `query=${RESOLVE_MUTATION}`, '-f', `id=${x.id}`, '--jq', '.data.resolveReviewThread.thread.isResolved']);
-    if (r.ok && r.out === 'true') resolved.push(x.id);
-    else out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be resolved (${r.out.split('\n').pop()}); the next pass tries again`);
+    const r = resolveThread(x.id);
+    if (r.ok) resolved.push(x.id);
+    else out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be resolved (${r.why}); the next pass tries again`);
   }
   q('set', t.key, `fix.replied=${JSON.stringify(replied)}`, `fix.resolved=${JSON.stringify(resolved)}`);
   t.fix = { ...t.fix, replied, resolved };
@@ -8785,17 +8793,15 @@ function fixCommits(branch, from, to) {
 // once every one is replied on, so a pass neither replies twice nor reads the commits again.
 function answerAddressed(t, n, head, threads, resolve) {
   if (DRY) { if (threads.length) out.push(`fix tries (dry run): would reply on ${threads.length} thread(s) fix try ${t.fix.try}'s commit addressed on PR #${n} (${t.key})${resolve ? ' and resolve them' : ''}`); return null; }
-  const REPLY_MUTATION = 'mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}';
-  const RESOLVE_MUTATION = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}';
   const now = [];
   let all = true;
   for (const x of threads) {
-    const r = shOut('gh', ['api', 'graphql', '-f', `query=${REPLY_MUTATION}`, '-f', `id=${x.id}`, '-f', `body=${x.body}`]);
-    if (!r.ok) { all = false; out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be replied on (${r.out.split('\n').pop()}); the next pass tries again`); continue; }
+    const r = replyThread(x.id, x.body);
+    if (!r.ok) { all = false; out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be replied on (${r.why}); the next pass tries again`); continue; }
     now.push({ id: x.id, commit: x.commit, at: new Date().toISOString() });
     if (!resolve) continue;
-    const v = shOut('gh', ['api', 'graphql', '-f', `query=${RESOLVE_MUTATION}`, '-f', `id=${x.id}`, '--jq', '.data.resolveReviewThread.thread.isResolved']);
-    if (!(v.ok && v.out === 'true')) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.out.split('\n').pop()}); it waits on its reviewer`);
+    const v = resolveThread(x.id);
+    if (!v.ok) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.why}); it waits on its reviewer`);
   }
   const answered = [...(t.fix.answered ?? []), ...now];
   q('set', t.key, `fix.answered=${JSON.stringify(answered)}`, ...(all ? ['fix.answer_done=true'] : []));

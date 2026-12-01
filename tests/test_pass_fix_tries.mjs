@@ -754,6 +754,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const thread = (o = {}) => ({ id: 'PRRT_9', path: 'src/PlanLine.tsx', line: 42, first: '**P0** "Free until" shows outside a trial', by: 'agent-pullbot', text: 'src/PlanLine.tsx:42 "**P0** \\"Free until\\" shows outside a trial"', last: { login: 'agent-pullbot', at: '2026-12-01T09:00:00Z', first: '**P0** "Free until" shows outside a trial' }, ...o });
   t('DS-1210 a thread on a line the commit changed is addressed, by that commit', j(addressedThreads([thread()], commits).map((x) => [x.id, x.commit === FIX])), j([['PRRT_9', true]]));
   t('DS-1210 one on another line of the file is not', addressedThreads([thread({ line: 80 })], commits).length, 0);
+  t('DS-1210 a thread a review opened on the fix commit, or at the head, is not answered by it', [addressedThreads([thread({ on: FIX })], commits, HEAD).length, addressedThreads([thread({ on: HEAD })], commits, HEAD).length, addressedThreads([thread({ on: OLD })], commits, HEAD).length].join(), '0,0,1');
   t('DS-1210 nor one on a file the commit left alone, nor a PR-level thread', addressedThreads([thread({ path: 'src/other.ts' }), thread({ path: '', line: null })], commits).length, 0);
   // Fix try 2 of 2 (a review fix) finished and pushed FIX past its head OLD: no tries left.
   const tries = [{ try: 1, of: 2, head: 'c'.repeat(40), kind: 'review', finished: true }, { try: 2, of: 2, head: OLD, kind: 'review', finished: true, what: 'review not clean' }];
@@ -784,6 +785,8 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-1210 a reviewer\'s reply after the answer puts the thread back on its usual route', applied(back)[0]?.call.call, 'stuck');
   t('DS-1210 answeredOpen keeps a thread with nothing newer than the reply', answeredOpen(later, [thread()]).length, 1);
   // Control: a commit that changed another line answers nothing, and the PR reads stuck as before.
+  const fresh = drive(snap([[spentTk(), pr([ok('tests')])]]), { feedback: fb([thread({ on: HEAD })]), 'fix-commits': commits, 'answer-addressed': replied });
+  t('DS-1210 a thread raised on the fix at its head gets no reply and goes its usual way', j([fresh.find((a) => a.type === 'answer-addressed')?.threads.length, applied(fresh)[0]?.call.call]), j([0, 'stuck']));
   const other = drive(snap([[spentTk(), pr([ok('tests')])]]), { feedback: fb([thread({ line: 80 })]), 'fix-commits': commits, 'answer-addressed': replied });
   t('DS-1210 a thread the commit did not touch gets no reply and stays the person\'s', j([other.find((a) => a.type === 'answer-addressed')?.threads.length, applied(other)[0]?.call.call]), j([0, 'stuck']));
 }

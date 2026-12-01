@@ -378,7 +378,7 @@ function* answerAddressed(t, p, s) {
   const commits = open.length ? yield { type: 'fix-commits', key: t.key, branch: p.branch ?? t.branch, from: f.head, to: p.head } : [];
   if (!commits) { yield out(`fix tries: PR #${p.pr} (${t.key}): the commits since fix try ${f.try} could not be read, so the threads they addressed are answered on a later pass`); return t; }
   const resolve = s.prReply === 'yes';
-  const threads = addressedThreads(open, commits).map((x) => ({ ...x, body: addressedReply(f, x, resolve) }));
+  const threads = addressedThreads(open, commits, p.head).map((x) => ({ ...x, body: addressedReply(f, x, resolve) }));
   const answered = yield { type: 'answer-addressed', key: t.key, pr: p.pr, head: p.head, threads, resolve };
   return answered ? { ...t, fix: { ...f, answered: [...(f.answered ?? []), ...answered] } } : t;
 }

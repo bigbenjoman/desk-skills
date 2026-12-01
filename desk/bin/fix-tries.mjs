@@ -1586,10 +1586,13 @@ export function diffHunks(text) {
 }
 // Of the open threads `left`, those on a line a commit in `commits` changed (old or new side of a hunk in
 // the thread's file), each with the newest such commit and its subject: [{ ...thread, commit, subject }].
-export function addressedThreads(left, commits) {
+// A thread a review opened at one of those commits, or at `head`, was raised on the fix itself, so no
+// commit of it answers that thread.
+export function addressedThreads(left, commits, head = null) {
   const hits = [];
+  const fix = new Set([...(commits ?? []).map((k) => k.commit), head].filter(Boolean));
   for (const x of left ?? []) {
-    if (!x.id || !x.path || !x.line) continue;
+    if (!x.id || !x.path || !x.line || fix.has(x.on)) continue;
     const on = ([a, b]) => x.line >= a && x.line <= b;
     const c = [...(commits ?? [])].reverse().find((k) => (k.files?.[x.path] ?? []).some((h) => on(h.old) || on(h.now)));
     if (c) hits.push({ ...x, commit: c.commit, subject: c.subject ?? '' });
