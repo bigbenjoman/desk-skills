@@ -197,6 +197,7 @@ import {
   UNREADABLE,
   capAfter,
   checkCond,
+  checksWhy,
   commitOnBranch,
   condPath,
   describeCond,
@@ -648,7 +649,10 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
-import { decideDeadlines } from './pass/deadlines.mjs';
+import {
+  decideDeadlines,
+  mergeRecheck,
+} from './pass/deadlines.mjs';
 import * as TEST_RUNS from './test-runs.mjs';
 import {
   PACE_HELD,
@@ -1677,13 +1681,46 @@ function againstRegister(t, question, log, cond) {
 // or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
 // the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
 // the last park already cleared on: its worker parked on it again, so it is theirs.
+// A checks-pass is read against the PR's checks and §4 Pre-merge steps (checksWhy): one naming a pre-merge
+// step is recorded none, for the person, naming its host action, and one naming a check the PR does not
+// have is kept as unreadable, naming the PR's checks. A commit-on on the ticket's own branch, or a
+// checks-pass on its own PR with commits its worktree has not pushed, waits on its own future commit
+// (ownDraftWhy), and is recorded none too.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
-  const parsed = parseClearsWhen(raw, { here: GH_REPO });
-  const circular = parsed.ok ? ownDraftWhy(parsed.cond, t) : null;
+  let parsed = parseClearsWhen(raw, { here: GH_REPO });
+  const prView = new Map();
+  const headOf = (n) => {
+    if (!prView.has(n)) prView.set(n, JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'])));
+    return prView.get(n);
+  };
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : MAIN;
+  const own = {
+    commitOn: (sha, branch) => {
+      if (!readOrThrow(`git ls-remote ${branch}`, 'git', ['-C', wt, 'ls-remote', 'origin', `refs/heads/${branch}`])) return { holds: false };
+      readOrThrow(`git fetch ${branch}`, 'git', ['-C', wt, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+      return commitOnBranch((args) => shOut('git', ['-C', wt, ...args]), sha, branch);
+    },
+    unpushed: (n) => {
+      const head = headOf(n)?.headRefOid;
+      if (!head || !t.worktree || !shOut('git', ['-C', t.worktree, 'cat-file', '-e', `${head}^{commit}`]).ok) return 0;
+      return Number(readOrThrow(`git rev-list ${head.slice(0, 9)}..HEAD`, 'git', ['-C', t.worktree, 'rev-list', '--count', `${head}..HEAD`]));
+    },
+  };
+  const circular = parsed.ok ? ownDraftWhy(parsed.cond, t, own) : null;
   if (circular) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${circular}`);
     return { kind: 'none' };
+  }
+  if (parsed.ok && parsed.cond.kind === 'checks-pass') {
+    let checks = null;
+    try { checks = latestPerCheck(normaliseRollup(headOf(parsed.cond.pr)?.statusCheckRollup)); } catch { /* unread: nothing is refused */ }
+    const bad = checksWhy(parsed.cond, { checks, preMerge: parseOperatorChecks(E.configValues('pre-merge-steps')).checks });
+    if (bad?.person) {
+      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${bad.why}`);
+      return { kind: 'none' };
+    }
+    if (bad) parsed = { ok: false, why: bad.why };
   }
   const p = parsed.ok ? withQuestion(parsed.cond, question, { state: STATE }) : parsed;
   if (p.ok && (p.cond.path !== parsed.cond.path || p.cond.root !== parsed.cond.root)) {
@@ -3318,7 +3355,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
   const bodyFile = join(STATE, 'pr-bodies', `${t.key}.md`);
   mkdirSync(join(STATE, 'pr-bodies'), { recursive: true });
   // A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none).
-  writeFileSync(bodyFile, `${E.ticketKind(t.key).kind === 'issue' ? withCloses(body, t.key) : body}\n`);
+  writeFileSync(bodyFile, `${E.ticketPrBody(body, t.key)}\n`);
   const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile]);
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
   if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})` };
@@ -8408,12 +8445,11 @@ function fileEvidenceFix(g) {
     // leave one file, not one a pass.
     const file = join(EVIDENCE_DIR, `fix-${createHash('sha1').update(g.key).digest('hex').slice(0, 8)}.md`);
     // A workflow fix is small: S, in the §4 Size field, or the body's first line where there is none.
-    const sizeField = String(E.configValue('jira-size-field') ?? '').trim();
-    const sized = sizeField && !E.isNone(sizeField);
-    writeFileSync(file, sized ? body : `Size: S\n\n${body}`);
+    const sized = E.jiraSized(body, 'S');
+    writeFileSync(file, sized.body);
     // desk-jira sends a body only from inside $DESK_STATE (or the repo or a temp dir).
-    const r = shOut('desk-jira', ['create', 'Bug', summary, file, ...(sized ? [`${sizeField}=S`] : [])], { env: { ...process.env, DESK_STATE: STATE } });
-    fix = /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(r.out)?.[1];
+    const r = shOut('desk-jira', ['create', 'Bug', summary, file, ...sized.args], { env: { ...process.env, DESK_STATE: STATE } });
+    fix = E.createdJiraKey(r.out);
     if (!r.ok || !fix) {
       // Every line it printed (a lint refusal's findings sit above its last line), and the body
       // file it was given wherever those lines do not name it (a Jira field error does not).
@@ -9427,17 +9463,32 @@ const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.ke
     : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
+// GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
+// read fails: a mergeability wait about to be said, or said already, is read again first, as this
+// pass's read of the PR can be an UNKNOWN GitHub has answered since (pass/deadlines.mjs mergeRecheck).
+// Fresh, as the PR status step's read of the same fields is kept for the pass (PR_READS).
+function readMergeAnswer(n) {
+  let v;
+  try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
+  return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null } : null;
+}
 runPhase({
   name: 'deadlines',
   snapshot: () => {
     const tickets = queue().tickets;
+    const mergeAnswers = {};
+    for (const t of Object.values(tickets)) {
+      const n = mergeRecheck(t, PASS_AT);
+      const answer = n == null ? null : readMergeAnswer(n);
+      if (answer) mergeAnswers[t.key] = answer;
+    }
     const pending = Object.values(tickets).filter((t) => t.state === 'triaged' && toHandoff(t));
     const collisionHeld = Object.fromEntries(pending.map((t) => [t.key, collisionHolds(t)]).filter(([, c]) => c));
     const handoffHolds = Object.fromEntries(pending.map((t) => [t.key, handoffHoldOf(t.key)]).filter(([, why]) => why));
     // Every open test run record on this computer, each with whether its process still runs.
     let testRuns = [];
     try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds, testRuns };
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds, mergeAnswers, testRuns };
   },
   decide: decideDeadlines,
   handlers: {

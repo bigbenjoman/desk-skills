@@ -1,7 +1,7 @@
 // suite: pass phase: deadlines (each wait a ticket is in, with its deadline, escalated once past it)
 // layer: L1
 import { runPhase } from '../desk/bin/pass/run-phase.mjs';
-import { decideDeadlines, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait } from '../desk/bin/pass/deadlines.mjs';
+import { decideDeadlines, mergeRecheck, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait } from '../desk/bin/pass/deadlines.mjs';
 import { SUITE_WAIT_CEILING_MS } from '../desk/bin/pass/shared.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { UNKNOWN_LIMIT_MS } from '../desk/bin/undraft.mjs';
@@ -33,14 +33,15 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 // succeeds. `refuse` stubs a refused requeue instead: nothing said under recovered, nothing written.
 // `testRuns` is pass.mjs's too, the open run records; a close-run is stubbed: recorded in `closed`, its
 // line said under waits, unless `noClose` (its record closed meanwhile).
+// `mergeAnswers` is pass.mjs's too: GitHub's mergeability read again for the tickets mergeRecheck names.
 // -> { actions, lines (the waiting lines), waits (the lines that are nobody's), stalled, recovered, requeued, failed, closed }
-function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, refuse = false, testRuns, noClose = false } = {}) {
+function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false, testRuns, noClose = false } = {}) {
   const report = { failed: [], waiting: [], waits: [], stalled: [], recovered: [] };
   const requeued = [], closed = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
   const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } };
   const actions = runPhase({
-    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, testRuns }), decide: decideDeadlines, report,
+    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers, testRuns }), decide: decideDeadlines, report,
     handlers: {
       set: write,
       report: (a) => report[a.list].push(a.line),
@@ -154,6 +155,36 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('a CONFLICTING answer is no wait', j(waitsOf(draft('E', 'CONFLICTING'))), '{}');
   t('an unread mergeability is no wait', j(waitsOf(draft('E', null))), '{}');
   t('a ticket not done is no mergeability wait', j(waitsOf({ ...draft('E', 'UNKNOWN'), state: 'running' })), '{}');
+}
+
+// Before NO MERGE ANSWER is said, GitHub is read again; an answer ends the wait unsaid.
+{
+  const answer = (mergeable, mergeState) => ({ mergeable, mergeState });
+  const r = ready('R', 'UNKNOWN');
+  pass([r], 0);
+  t('issue-1934 no re-read is asked for before the deadline', mergeRecheck(r, at(2 * LIMIT - 1)), null);
+  t('issue-1934 past the deadline the PR is read again', mergeRecheck(r, at(2 * LIMIT + 1)), 801);
+  const ok = pass([r], 2 * LIMIT + 1, { mergeAnswers: { R: answer('MERGEABLE', 'UNSTABLE') } });
+  t('AC1/AC3 a PR read MERGEABLE/UNSTABLE past the deadline raises no line', j(ok.lines), '[]');
+  t('AC1 and its wait ends, its since cleared', r.waits, null);
+  const u = ready('U', 'UNKNOWN');
+  pass([u], 0);
+  const still = pass([u], 2 * LIMIT + 1, { mergeAnswers: { U: answer('UNKNOWN', 'UNKNOWN') } });
+  t('AC3 a PR still read UNKNOWN past the deadline raises the line', j([still.lines.length, /^U: NO MERGE ANSWER — PR #801: /.test(still.lines[0])]), j([1, true]));
+  t('AC3 and the wait is escalated', u.waits.mergeability.escalated, at(2 * LIMIT + 1));
+  t('issue-1934 an unread re-read leaves the line as it was', pass([ready('V', 'UNKNOWN', { waits: { mergeability: { since: at(0), deadline: at(2 * LIMIT), escalate_to: 'person', pr: 801 } } })], 2 * LIMIT + 1).lines.length, 1);
+  t('AC2 an escalated wait is read again at the next pass', mergeRecheck(u, at(2 * LIMIT + 15)), 801);
+  const later = pass([u], 2 * LIMIT + 15, { mergeAnswers: { U: answer('MERGEABLE', 'BLOCKED') } });
+  t('AC2 once GitHub has answered, the escalated line closes on its own: the next pass lists it no more', j([later.lines, u.waits]), j([[], null]));
+  const c = ready('C', 'UNKNOWN');
+  pass([c], 0);
+  t('issue-1934 a PR read CONFLICTING past the deadline raises no NO MERGE ANSWER', j([pass([c], 2 * LIMIT + 1, { mergeAnswers: { C: answer('CONFLICTING', 'DIRTY') } }).lines, c.waits]), j([[], null]));
+  const note = ready('N', 'UNKNOWN');
+  pass([note], 0);
+  note.merge_blocked = 'merge ref: GitHub has not worked out whether #801 conflicts with its base';
+  t('issue-1934 a merge driver\'s merge-ref note is read again too', mergeRecheck(note, at(10)), 801);
+  t('issue-1934 and an answer since says no line', j([pass([note], 10, { mergeAnswers: { N: answer('MERGEABLE', 'CLEAN') } }).lines, note.waits]), j([[], null]));
+  t('issue-1934 a DIRTY merge state is no mergeability wait', j(waitsOf(ready('D', 'UNKNOWN', { pr_status: { pr: 801, state: 'OPEN', isDraft: false, mergeable: 'UNKNOWN', mergeState: 'DIRTY', head: HEAD } }))), '{}');
 }
 
 // AC5: a handoff whose next session has not started by its deadline is escalated once for a requeue.
