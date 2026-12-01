@@ -47,6 +47,7 @@ const cloudMarks = commentMarkers({
 t('issue-1923 AC1 a cloud try\'s disputes are its own PR comments since the send, oldest first, desk\'s own aside', cloudMarks.map(([, v]) => JSON.parse(v).finding), ['P2: src/b.ts:3 x', 'P1: src/a.ts:12 the loop never ends']);
 t('issue-1923 AC1 and they record as a local try\'s do', disputesOf(cloudMarks, { ...fix, at: undefined, sent_at: '2026-11-30T10:00:00Z' }, [], AT).added.map((d) => d.finding), ['P2: src/b.ts:3 x', 'P1: src/a.ts:12 the loop never ends']);
 t('issue-1923 AC1 with no send time none are read', commentMarkers({ comments: [cmt('bot', '2026-11-30T10:30:00Z', 'AUTOPILOT_DISPUTE: {}')], opener: 'bot' }), []);
+t('issue-1923 AC1 nor with no opener recorded, so nobody else\'s comment is taken for the session\'s', commentMarkers({ comments: [cmt('someone', '2026-11-30T10:30:00Z', 'AUTOPILOT_DISPUTE: {}')], since: '2026-11-30T10:00:00Z' }), []);
 
 // The finding a dispute names.
 t('a dispute names the finding with its words, severity aside', findingOf('P1:  SRC/a.ts:12 the loop never ends', [finding]), finding);

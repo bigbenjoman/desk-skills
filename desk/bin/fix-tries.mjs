@@ -2171,11 +2171,7 @@ export function fixBrief(t, review = null) {
       lines.push('');
       lines.push(DISPUTE_LINE, '');
     }
-    if (f.upheld?.length) {
-      lines.push(`Your last try disputed these findings, and a judge on another vendor's model read the code and upheld them, so each must be addressed in this try and may not be disputed again:`, '');
-      for (const u of f.upheld) lines.push(`- ${u.finding}`, ...String(u.reasoning ?? '').split('\n').map((l) => `  > ${l}`));
-      lines.push('');
-    }
+    if (f.upheld?.length) lines.push(...upheldLines(f.upheld), '');
     if (f.gaps?.length) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
         'Log each call with an AUTOPILOT_DECISION line, list it under Decisions taken in the PR body (desk-pr), and comment it on the ticket (worker contract Stage 8). ' +
@@ -2266,10 +2262,18 @@ function targetedBrief(x) {
 }
 
 const findingKinds = (findings) => (findings?.some((x) => x.sev === 'P2') ? 'P2' : 'P0 and P1');
-// How a review fix try disputes a finding it is sure is wrong (dispute-judge.mjs).
-export const DISPUTE_LINE = 'A finding quoted here that you are sure is wrong is not changed for: dispute it instead, by printing, at the start of a line and outside any code fence, ' +
+// How a review fix try disputes a finding it is sure is wrong (dispute-judge.mjs), `how` saying where it
+// puts the marker: a worker prints it, a cloud session posts it in a PR comment (cloud-worker.mjs fixAsks).
+export const disputeLine = (how) => `A finding quoted here that you are sure is wrong is not changed for: dispute it instead, ${how}, at the start of a line and outside any code fence, ` +
   '`AUTOPILOT_DISPUTE: {"finding": "<the finding exactly as quoted above>", "reasoning": "<why it is wrong, naming the file:line you read>"}`, one line per finding, and fix the rest. ' +
   "A judge on another vendor's model then reads the finding, your reasoning and the code at your head. It can only uphold the finding, which the next try must then fix, or send it to the person with both sides: it never dismisses one, so never dispute a finding to save work.";
+export const DISPUTE_LINE = disputeLine('by printing');
+// The findings an earlier try disputed and a judge upheld (`upheld`, dispute-judge.mjs withRulings), each
+// with the judge's reasoning, as lines: none where there are none.
+export const upheldLines = (upheld) => (upheld?.length ? [
+  'Your last try disputed these findings, and a judge on another vendor\'s model read the code and upheld them, so each must be addressed in this try and may not be disputed again:', '',
+  ...upheld.flatMap((u) => [`- ${u.finding}`, ...String(u.reasoning ?? '').split('\n').map((l) => `  > ${l}`)]),
+] : []);
 
 // The prompt a fix worker starts with (spawn-worker.sh's AUTOPILOT_TASK). `review` as reviewStep reads it.
 // The stage a fix try's worker starts at, so a requeued worker's row reads where it is from its spawn

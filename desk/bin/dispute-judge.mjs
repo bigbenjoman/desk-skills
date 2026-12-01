@@ -55,15 +55,16 @@ export function markersSince(logText, since) {
 
 // A cloud session has no log here, so it disputes in a PR comment (cloud-worker.mjs fixAsks): the markers
 // the comments and reviews (gh pr view --json comments,reviews) posted after `since` (its fix try's
-// `sent_at`) hold, oldest first. With `opener` (cloud.opener, the login the session writes as) only its
-// own count; with none recorded, any. A body opening with an HTML marker is desk's own and holds none.
+// `sent_at`) hold, oldest first. Only the posts of `opener` (cloud.opener, the login the session writes
+// as) count, as for cloud-worker.mjs cloudFixReply: none with no opener recorded. A body opening with an
+// HTML marker is desk's own and holds none.
 export function commentMarkers({ comments = [], reviews = [], opener = null, since }) {
   const from = Date.parse(since ?? '');
-  if (!Number.isFinite(from)) return [];
-  const own = opener ? String(opener).trim().toLowerCase() : null;
+  if (!opener || !Number.isFinite(from)) return [];
+  const own = String(opener).trim().toLowerCase();
   const bodies = [...(comments ?? []).map((c) => [c, c?.createdAt]), ...(reviews ?? []).map((r) => [r, r?.submittedAt])]
     .map(([c, when]) => [c, Date.parse(when ?? '')])
-    .filter(([c, ms]) => ms > from && (!own || String(c?.author?.login ?? '').toLowerCase() === own) && !/^\s*<!--/.test(String(c?.body ?? '')))
+    .filter(([c, ms]) => ms > from && String(c?.author?.login ?? '').toLowerCase() === own && !/^\s*<!--/.test(String(c?.body ?? '')))
     .sort((x, y) => x[1] - y[1]).map(([c]) => String(c?.body ?? ''));
   return markersIn(bodies);
 }
