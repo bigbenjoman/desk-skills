@@ -210,6 +210,27 @@ const p7 = promoteApproved({ inputs: s7In, state: S7.state, target: 'origin/prod
   shell: () => { inner = promoteApproved({ inputs: s7In, state: S7.state, target: 'origin/production', cmd: CMD, exec: standExec(), shell }); return 'ok'; } });
 t('a go being run is not run again by a second answer', `${p7.ok} ${inner?.ok}`, 'true false');
 
+// Two gos for one SHA and target: a second answer on the same item while the first runs records its go,
+// drops it, and runs nothing; so does one after the SHA was promoted. A claim older than the command's
+// timeout no longer holds the SHA.
+const S8 = repo('acme__s8');
+const s8In = inputs({ slug: 'acme__s8' });
+const before8 = ran.length;
+let second = null;
+const p8 = goPromote({ inputs: s8In, state: S8.state, sha: TO, cmd: CMD, by: 'Ben', exec: standExec(),
+  shell: (c, d) => { second = goPromote({ inputs: s8In, state: S8.state, sha: TO, cmd: CMD, by: 'Bea', exec: standExec(), shell }); return shell(c, d); } });
+t('a second go for a SHA being promoted runs nothing', `${p8.ok} ${second?.ok} ${ran.length - before8}`, 'true false 1');
+t('and says who is promoting it', /is already being promoted to origin\/production on Ben's go/.test(second?.line), true);
+t('and its go is kept, dropped', JSON.stringify(readPromotionState(S8.state).approvals.map((a) => [a.by, !!a.promoted_at, !!a.dropped_at])), JSON.stringify([['Ben', true, false], ['Bea', false, true]]));
+const p8b = goPromote({ inputs: s8In, state: S8.state, sha: TO, cmd: CMD, by: 'Bea', exec: standExec(), shell });
+t('a go for a SHA already promoted runs nothing', `${p8b.ok} ${/was already promoted/.test(p8b.line)} ${ran.length - before8}`, 'false true 1');
+const S9 = repo('acme__s9');
+const s9In = inputs({ slug: 'acme__s9' });
+let late9 = null;
+goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Ben', now: new Date('2026-12-01T10:00:00Z'), exec: standExec(),
+  shell: () => { late9 = goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Bea', now: new Date('2026-12-01T10:40:00Z'), exec: standExec(), shell }); return 'ok'; } });
+t('a claim left by a run that died holds the SHA only until the command times out', late9?.ok, true);
+
 // With the standing item on, the day's last check-in asks no promotion question for that repo.
 const late = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-23', '17:01'), dir, list, bin: BIN, self: 'acme__a', promote: promoteFake, standingFor: (r) => r.slug === 'acme__a' });
 t('DS-1164 with the standing item on, the window asks nothing', readFileSync(late.page, 'utf8').includes('- [ ] Promote '), false);
