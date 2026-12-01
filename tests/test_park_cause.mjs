@@ -44,6 +44,11 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a product question naming an API key is a product decision', cause('Should the settings page show the API key needed for the export?'), 'product decision');
   t('a sign-in the worker needs, asked as a question, is still a human capability', cause({ question: 'gh is not logged in on this host: can you sign in?', class: 'missing decision' }), HUMAN_CAPABILITY);
   t('a refusal asked as a should-question is still a human capability', cause({ question: 'Should I wait? `uv sync` is refused here', class: 'missing decision' }), HUMAN_CAPABILITY);
+  t('a product question about who is denied is a product decision', cause({ question: 'What should the error say when access is denied?', class: 'missing decision' }), 'product decision');
+  t('a product question about who is not allowed is a product decision', cause({ question: 'Should guests who are not allowed to edit see the Edit button?', class: 'missing decision' }), 'product decision');
+  t('a could-question naming the login page is a product decision', cause({ question: 'Could the login page show the API key?', class: 'missing decision' }), 'product decision');
+  t('a refusal of the worker\'s own, asked as a question, is a human capability', cause({ question: 'Pushing is denied to me here: can you push it?', class: 'missing decision' }), HUMAN_CAPABILITY);
+  t('a refusal in a park not classed a decision is a human capability', cause({ question: 'the push was refused by the branch rule', class: 'unclassified' }), HUMAN_CAPABILITY);
   t('the bare word permission is no refusal', cause('the page shows a permission badge'), 'other');
   t('anything else is other', cause('the worker ended without a marker'), 'other');
   t('an empty park is other', cause({}), 'other');

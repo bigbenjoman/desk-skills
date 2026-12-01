@@ -49,24 +49,31 @@ const APPROVAL = /\bapprov(?:e|al|ed|ing)\b|\bsign[- ]?off\b|\bsigned off\b/i;
 const CALL = /^\s*(?:should|which|what|do (?:we|you)|does|would|how should|is it (?:ok|okay|fine))\b|\b(?:product|design|copy|legal|pricing) (?:call|decision|question|ruling)\b/i;
 const CI = /\bCI\b|\bchecks? (?:pending|running|queued|still running)\b|\bwait(?:s|ing)? (?:on|for) (?:CI|the checks?|run \d+)\b|\bred on (?:the )?(?:base|default branch|main)\b/i;
 
+// The question speaks from the worker's side: of itself, its host or its worktree.
+const WORKER = /\b(?:I|I'm|I've|me|my|here|this (?:host|machine|worktree|worker|session))\b/i;
+
 // A park's cause and, for a human-capability one, what it lacked: { cause, lacks } (lacks null for any
 // other cause, or where nothing names it). `park` is its record or what it is written from:
 // { question, kind, class, lacks } (`lacks` the worker's own, which wins over the question's text).
-// From the text alone, only a refusal makes a human capability ahead of a call the person is asked
-// for: a secret, a sign-in or a CI run a product question merely mentions leaves it a product decision.
+// From the text alone, only a strong match (a refused command quoted, gh workflow run, a §3 key)
+// makes a human capability ahead of a call the person is asked for. Refusal words and a secret, a
+// sign-in or a session make one only after that, and in a question classed a missing decision only
+// where it speaks from the worker's side: a product question about who is denied what, or one naming
+// the login page, stays a product decision.
 export function parkCauseOf(park) {
   const q = String(park?.question ?? '');
   const own = typeof park?.lacks === 'string' && park.lacks.trim() ? park.lacks.trim() : null;
+  const weak = (REFUSAL.test(q) || lackedOf(q) != null) && (WORKER.test(q) || park?.class !== 'missing decision');
   const cause = own ? HUMAN_CAPABILITY
     : asksApproval(q) ? 'approval'
       : DUPLICATE.test(q) ? 'duplicate or superseded'
         : DISK.test(q) ? 'disk or tmp'
           : FIX_CAP.test(q) ? 'fix-try cap'
-            : firstLacked(q, true) || REFUSAL.test(q) ? HUMAN_CAPABILITY
+            : firstLacked(q, true) ? HUMAN_CAPABILITY
               : APPROVAL.test(q) ? 'approval'
                 : park?.class === 'base red' ? 'CI'
                   : CALL.test(q) ? 'product decision'
-                    : lackedOf(q) ? HUMAN_CAPABILITY
+                    : weak ? HUMAN_CAPABILITY
                       : CI.test(q) ? 'CI'
                         : ['hold', 'date'].includes(park?.kind) || park?.class === 'dependency wait' ? 'dependency wait'
                           : park?.class === 'missing decision' ? 'product decision'
