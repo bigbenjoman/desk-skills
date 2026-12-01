@@ -244,6 +244,7 @@ check "issue-1553 AC2 a push to its branch inside the margin keeps it from possi
 rm -f "$T/cloud-push"; : > "$T/cloud-send-fail"; q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); delete c.retried_at; console.log(JSON.stringify(c))' "$(field CW-1 cloud)")"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1553 a retry follow-up that cannot be sent flags it at once, with why" 'echo "$out" | grep "CW-1: .*possibly stuck" | grep -qF "its retry follow-up could not be sent (Error: --cloud <session_id> does not support" && [ "$(field CW-1 cloud.retried_at)" = null ]'
+check "issue-1965 AC3 a retry follow-up that cannot be sent names the login it was tried on" 'echo "$out" | grep "CW-1: .*possibly stuck" | grep -q "its retry follow-up could not be sent (.*); tried on login [a-z]"'
 rm -f "$T/cloud-send-fail" "$T/cloud-sent" "$T/state-cl/eta.jsonl"; q set CW-1 "cloud=$cl_was"
 # The session opens its PR 40 minutes after it started, on a branch of its own.
 node -e 'const s = Date.parse(JSON.parse(process.argv[1])); console.log(JSON.stringify([{ number: 31, title: "feat(w): CW-1 save", url: "u", headRefName: "claude/cw-1-abc", createdAt: new Date(s + 2400e3).toISOString() }]))' "$(field CW-1 cloud.started)" > "$T/cloud-prs.json"
@@ -299,6 +300,7 @@ rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-fixpr.json"; : > "$T/cloud-s
 q set CW-3 state=triaged stage=null result.pr=40 "$cw3_fix" "$cw3_cloud"
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1743 AC2 a send that fails without saying the session ended keeps the session live and the try queued to send again" '[ "$(field CW-3 state)" = "\"triaged\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ "$(field CW-3 cloud.fix)" = null ] && [ "$(field CW-3 cloud.send_failed_at)" != null ] && field CW-3 cloud.send_error | grep -q "does not support" && echo "$out" | grep -F "CW-3: its fix try 1 of 2 on PR #40 could not be sent to its cloud session" | grep -qF "which does not say the session has ended. It stays queued and is sent again next pass" && [ ! -e "$T/state-cl/cloud-archived.json" ]'
+check "issue-1965 AC3 a fix try that cannot be sent names the login it was tried on" 'echo "$out" | grep -F "CW-3: its fix try 1 of 2 on PR #40 could not be sent to its cloud session" | grep -q "could not be sent to its cloud session [^ ]* on login [a-z]"'
 cw3_failed_at=$(field CW-3 cloud.send_failed_at)
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1743 AC2 the next pass sends it again, timing the failures from the first" '[ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ "$(field CW-3 cloud.send_failed_at)" = "$cw3_failed_at" ]'

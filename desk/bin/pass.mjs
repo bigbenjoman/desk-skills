@@ -2125,7 +2125,7 @@ function advanceCloud(t) {
     else {
       // One follow-up first, which restarts a session that stopped on an error (cloud-worker.mjs cloudStall).
       const sent = sendCloud(c.session, CLOUD_RETRY_MSG, { env: cloudEnv(c) });
-      if (sent.error) flag(`${stuck.why}; its retry follow-up could not be sent (${sent.error})`);
+      if (sent.error) flag(`${stuck.why}; its retry follow-up could not be sent (${sent.error}); tried${cloudOn(c)}`);
       else {
         q('set', t.key, `cloud=${JSON.stringify({ ...c, retried_at: new Date().toISOString() })}`);
         report.advanced.push(`${t.key}: cloud session ${where} — no PR, and ${stuck.why}: sent it one retry follow-up, in case it stopped on an error. It is flagged if nothing is pushed within ${wallTime(stuck.margin)}; sent${cloudOn(c)}`);
@@ -2231,10 +2231,11 @@ const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.lo
 // starts on (REPO_LOGIN), and is past the switch share (config §3b "Switch to the fallback login at %";
 // with no fallback login, its limit): the default while new work runs on the fallback, which this pass
 // moved there for that, or any other login whose newest reading puts it there. A message there would run
-// on a login new work has moved off, at its limit. Another login with no reading is not held.
+// on a login new work has moved off, at its limit. Another login with no reading is not held, and with no
+// login for new work (REPO_LOGIN null) nothing is: no new writer could take the try.
 function cloudLoginPast(c) {
   const login = cloudLoginOf(c);
-  if (!login || sameLogin(REPO_LOGIN, login)) return null;
+  if (!login || !REPO_LOGIN || sameLogin(REPO_LOGIN, login)) return null;
   if (ON_FALLBACK && sameLogin(DEFAULT_LOGIN, login)) return `login ${login.name} is ${FALLBACK.full?.full ? FALLBACK.full.why : 'past the switch to the fallback'}`;
   const full = defaultFull({ reading: loginReading(login), at: SWITCH_AT.pct });
   return full.full ? `login ${login.name} is ${full.why}` : null;
@@ -2402,7 +2403,7 @@ function cloudUnfinished(t, c, pr, view, mark, where) {
     const sent = sendCloud(c.session, cloudFollowUpMsg({ pr: pr.number, head, mark, checks }), { env: cloudEnv(c) });
     if (sent.error) {
       keep(d.record);
-      report.stalled.push(`${t.key}: cloud PR #${pr.number} unfinished (${mark}), session ${where} ${idle}: ${d.why}, but its follow-up could not be sent (${sent.error}); tried again next pass`);
+      report.stalled.push(`${t.key}: cloud PR #${pr.number} unfinished (${mark}), session ${where} ${idle}: ${d.why}, but its follow-up could not be sent (${sent.error}); tried${cloudOn(c)}, and again next pass`);
       return;
     }
     const record = { ...d.record, sent: d.record.sent + 1, sent_at: new Date().toISOString() };
@@ -6298,13 +6299,13 @@ function sendCloudFix(t) {
     if (!cloudSendEnded(sent.error) && !(failing > given)) {
       q('set', t.key, ...back, `cloud=${JSON.stringify({ ...c, send_failed_at: first, send_error: sent.error })}`);
       t.cloud = { ...c, send_failed_at: first, send_error: sent.error };
-      report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session ${where} (${sent.error}), which does not say the session has ended. It stays queued and is sent again next pass; ` +
+      report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session ${where}${cloudOn(c)} (${sent.error}), which does not say the session has ended. It stays queued and is sent again next pass; ` +
         `sends failing for ${wallTime(given)} from the first (${first}) count the session gone`);
       return;
     }
     const why = cloudSendEnded(sent.error) ? sent.error : `${sent.error}; sends have failed for ${wallTime(failing)}, past the ${wallTime(given)} a sent fix is given`;
     const done = abandonCloud(t, why, back, head.head);
-    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session (${why}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
+    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session${cloudOn(c)} (${why}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
     return;
   }
   if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
