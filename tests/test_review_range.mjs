@@ -6,7 +6,7 @@
 // base merge, and the whole branch from the merge base whenever it cannot prove the rest was read.
 // Each case builds its own throwaway repo, with `main` as the base. Scratch directory only.
 import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { chmodSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { reviewRange } from '../skills/desk-review/bin/review-range.mjs'
@@ -124,6 +124,43 @@ function repo() {
   r.commit('fix.txt', 'fix\n')
   const got = r.range(A)
   t('rebase dropped a reviewed commit, then a fix: whole', [got.kind, /a line a reviewed commit changed in guard\.txt is in no commit this round reads/.test(got.why)], ['whole', true])
+}
+
+// A rebase that dropped a reviewed chmod-only commit and added a fix: a mode change has no `@@` hunk,
+// yet it is a reviewed change the rebase dropped, so the whole branch is read.
+{
+  const r = repo()
+  const f1 = r.commit('run.sh', 'echo hi\n')
+  chmodSync(join(r.dir, 'run.sh'), 0o755); r.git('add', 'run.sh'); r.git('commit', '-q', '-m', 'make run.sh executable'); const A = r.head()
+  r.onMain('upstream.txt', 'u\n')
+  r.git('checkout', '-q', '-B', 'feat', 'main')
+  r.git('cherry-pick', f1)
+  r.commit('fix.txt', 'fix\n')
+  const got = r.range(A)
+  t('rebase dropped a reviewed chmod-only commit, then a fix: whole', [got.kind, /in run\.sh is in no commit/.test(got.why)], ['whole', true])
+}
+
+// A rebase that dropped a reviewed commit adding an empty file: no `@@` hunk either, so whole.
+{
+  const r = repo()
+  const f1 = r.commit('a.txt', 'a\n'); const A = r.commit('empty.txt', '')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('checkout', '-q', '-B', 'feat', 'main')
+  r.git('cherry-pick', f1)
+  r.commit('fix.txt', 'fix\n')
+  const got = r.range(A)
+  t('rebase dropped a reviewed empty-file commit, then a fix: whole', [got.kind, /in empty\.txt is in no commit/.test(got.why)], ['whole', true])
+}
+
+// A rebase that changed the content of a binary file in the first reviewed commit: the patch id must
+// see the bytes, so the changed commit is not matched as the one read, and the whole branch is read.
+{
+  const r = repo()
+  r.commit('blob.bin', 'one\0\x01\x02\n'); const A = r.commit('b.txt', 'b\n')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('checkout', '-q', '-B', 'feat', 'main')
+  r.commit('blob.bin', 'two\0\x03\x04\n'); r.commit('b.txt', 'b\n')
+  t('rebase changed a binary file in a reviewed patch: whole', r.range(A).kind, 'whole')
 }
 
 // A rebase that dropped a reviewed fix to a file and added a commit editing another line of the same

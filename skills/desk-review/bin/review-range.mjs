@@ -104,8 +104,10 @@ export function reviewRange({ previous, base, partial = false, cwd = process.cwd
   return { since, kind: 'rebase', why: `rebased onto ${base}: the first ${plural(same, 'commit')} are the patches read at ${short(previous)}, so this round reads the ${plural(now.length - same, 'changed or new commit')} after ${short(since)}` }
 }
 
-// Every added and removed line of `from..to`, counted per file and sign. Binary files read as text, so
-// none slips past as "Binary files differ".
+// Every added and removed line of `from..to`, counted per file and sign, and every mode change, file
+// added or deleted, or binary change, which has no `@@` hunk (a chmod, an empty file), as its header
+// line. Binary files read as text, so none slips past as "Binary files differ".
+const HEADER_CHANGE = /^(old mode|new mode|new file mode|deleted file mode|Binary files) /
 function changedLines(from, to, out) {
   const text = out(['diff', '--no-color', '--no-ext-diff', '--no-renames', '--text', '-U0', from, to], 'cannot read a diff')
   const lines = new Map()
@@ -114,7 +116,7 @@ function changedLines(from, to, out) {
   for (const l of text.split('\n')) {
     if (l.startsWith('diff --git ')) { file = l; header = true; continue }
     if (l.startsWith('@@')) { header = false; continue }
-    if (header || !(l.startsWith('+') || l.startsWith('-'))) continue
+    if (header ? !HEADER_CHANGE.test(l) : !(l.startsWith('+') || l.startsWith('-'))) continue
     const key = `${file}\n${l}`
     lines.set(key, (lines.get(key) ?? 0) + 1)
   }
@@ -127,12 +129,12 @@ function missingLines(want, have) {
   return null
 }
 
-// Each commit's patch id, whitespace included (--verbatim), or none for a commit with no diff. Throws
-// when git fails.
+// Each commit's patch id, whitespace and binary bytes included (--verbatim, --binary), or none for a
+// commit with no hunk (a mode-only change). Throws when git fails.
 function patchIds(shas, git) {
   const ids = new Map()
   if (!shas.length) return ids
-  const log = git(['log', '-p', '--no-walk=unsorted', '--format=commit %H', ...shas])
+  const log = git(['log', '-p', '--binary', '--no-walk=unsorted', '--format=commit %H', ...shas])
   if (log.status !== 0) no(`cannot read the branch's patches: ${(log.stderr || '').trim()}`)
   const r = git(['patch-id', '--verbatim'], log.stdout)
   if (r.status !== 0) no(`git patch-id failed: ${(r.stderr || '').trim()}`)
