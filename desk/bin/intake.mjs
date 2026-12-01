@@ -825,7 +825,7 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
   // One a session runs is the session's until it is handed over (closed's 'session'): it waits for that.
   if (to) {
     const why = `${r.elsewhere.why}, once a session hands batch ${to} to the supervisor (queue.mjs set-batch supervised=true): /desk-admit ${key} adds it now`;
-    reg.tickets[key] = { at: now.toISOString(), outcome: 'elsewhere', batch: to, handover: true, text: why };
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'elsewhere', batch: to, text: why };
     writeIntake(state, reg);
     lines.push(`intake: ${key} not admitted yet: ${why}`);
     return out('elsewhere');

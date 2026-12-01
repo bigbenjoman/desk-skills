@@ -837,12 +837,12 @@ vq(){ printf '{"version":1,"batch":"V-1","epic":"V-1","supervised":%s,"tickets":
 vget(){ jget "$VB/queue.json" "$1"; }
 vq false; rec V-2 A '"epic":{"key":"V-1","summary":"a feature"}'
 search V-2; out=$(intake)
-check "DS-1222 AC2: a child of a feature batch not handed over is recorded as waiting for the handover" '[ "$(vget tickets.V-2)" = undefined ] && [ "$(qget tickets.V-2)" = undefined ] && [ "$(jget "$T/state/intake.json" tickets.V-2.handover)" = true ] && grep -q "^intake: V-2 not admitted yet: .*once a session hands batch V-1 to the supervisor" <<< "$out"'
+check "DS-1222 AC2: a child of a feature batch not handed over is recorded as waiting for the handover" '[ "$(vget tickets.V-2)" = undefined ] && [ "$(qget tickets.V-2)" = undefined ] && [ "$(jget "$T/state/intake.json" tickets.V-2.outcome)" = elsewhere ] && [ "$(jget "$T/state/intake.json" tickets.V-2.batch)" = V-1 ] && grep -q "^intake: V-2 not admitted yet: .*once a session hands batch V-1 to the supervisor" <<< "$out"'
 n=$(count "$T/triage.calls"); out=$(intake)
 check "DS-1222 AC2: it is not triaged again before the handover" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$(vget tickets.V-2)" = undefined ]'
 vq true; out=$(intake)
 check "DS-1222 AC2: once the batch is handed over, the next intake admits it there" '[ "$(vget tickets.V-2.state)" = triaged ] && [ "$(jget "$T/state/intake.json" tickets.V-2.outcome)" = admitted ] && [ "$(jget "$T/state/intake.json" tickets.V-2.batch)" = V-1 ]'
-# An entry an earlier intake wrote for the epic's child, with no handover, as DS-1007 had.
+# An entry an earlier intake wrote for the epic's child, pointing at /desk-admit.
 rec V-3 A '"epic":{"key":"V-1","summary":"a feature"}'
 node -e 'const f=require("fs"),p=process.argv[1],r=JSON.parse(f.readFileSync(p,"utf8")); r.tickets["V-3"]={at:"2026-11-25T16:37:00Z",outcome:"elsewhere",batch:"V-1",text:"V-3 is a child of epic V-1, whose feature batch V-1 is running: it joins that batch, never another: /desk-admit V-3 adds it to that batch"}; f.writeFileSync(p,JSON.stringify(r))' "$T/state/intake.json"
 search V-3; out=$(intake)
