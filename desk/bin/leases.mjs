@@ -373,9 +373,10 @@ const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatM
 // behind it for lock-handoff-min minutes; a resume that has not started by then misses, and the want is
 // `passed`: it keeps its place while the next request takes that slot, and is offered the next slot a
 // grant in its pool and a later release free. One that has missed twice goes to the back then
-// (`requeued`, the time its place now counts from). The pass drops the away wants of tickets that ended
-// (dropRequests) and moves their handoffs on each run (advanceRequests), so its cadence plus a resume's
-// start-up must stay well under lock-handoff-min.
+// (`requeued`, the time its place now counts from), and one that misses again after that is dropped, so
+// a request whose pass has stopped cannot hold slots for ever. The pass drops the away wants of tickets
+// that ended (dropRequests) and moves their handoffs on each run (advanceRequests), so its cadence plus a
+// resume's start-up must stay well under lock-handoff-min.
 const REJOIN_S = 120;
 const MISSES_BEFORE_BACK = 2;
 const iso = (t) => new Date(t).toISOString();
@@ -385,8 +386,8 @@ const byArrival = (a, b) => placeOf(a) - placeOf(b);
 const wantBrief = (w) => ({ want: w.want, kind: w.kind, key: w.key, pool: w.pool, owner: w.owner, label: w.label, worktree: w.worktree, arrived: w.arrived,
   ...(w.resumable ? { resumable: w.resumable } : {}) });
 // The lock-durable-requests lever, and lock-handoff-min in ms, from the machine profile through `env`.
-export const durableOn = (env) => { try { return lockDurableOn(env?.machineValue?.(LOCK_DURABLE_KEY)); } catch { return false; } };
-export function handoffMs(env) {
+const durableOn = (env) => { try { return lockDurableOn(env?.machineValue?.(LOCK_DURABLE_KEY)); } catch { return false; } };
+function handoffMs(env) {
   let v = null;
   try { v = env?.machineValue?.(LOCK_HANDOFF_KEY); } catch { /* unread: the default */ }
   const n = num(v);
@@ -432,7 +433,7 @@ function poolOrder(store, p) {
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
 // a passed one is offered again once a slot frees after a grant (`refilled`), or after its second miss
-// goes to the back.
+// goes to the back; a miss after that drops it.
 function advanceWants(store, log, p, held, t, limit) {
   const walk = () => {
     const counted = [];
@@ -446,15 +447,19 @@ function advanceWants(store, log, p, held, t, limit) {
         w.misses = (w.misses ?? 0) + 1;
         log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
         delete w.offered;
+        if (w.misses > MISSES_BEFORE_BACK) {
+          leaveQueue(store, w);
+          log({ event: 'drop', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all` });
+          continue;
+        }
         w.passed = iso(t);
         continue;
       }
       if (w.passed != null) {
         if (!(room && w.refilled)) continue;
         delete w.passed; delete w.refilled;
-        if (w.misses >= MISSES_BEFORE_BACK) {
+        if (w.misses === MISSES_BEFORE_BACK) {
           w.requeued = iso(t);
-          delete w.misses;
           log({ event: 'requeue', ...wantBrief(w), why: `its resume missed the handoff ${MISSES_BEFORE_BACK} times, so it goes to the back of the queue` });
           moved = true;
           continue;
@@ -496,7 +501,7 @@ function joinQueue(store, log, req, p, owner, t, durable) {
     log({ event: 'rejoin', ...wantBrief(back), was: back.owner, left: back.left, owner });
     delete back.left;
     delete back.priority; delete back.reorder; delete back.reorderLogged;
-    return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q) });
+    return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q), ...(resumable ? { resumable } : {}) });
   }
   const w = { want: `W-${randomBytes(5).toString('hex')}`, kind: req.kind, pool: p.pool, key: p.key, units: req.units, owner, label: req.label,
     worktree: q.worktree, cmd: q.cmd, arrived: new Date(t).toISOString(), express: !!q.express, ...repairOf(q), ...(resumable ? { resumable } : {}) };
@@ -508,8 +513,9 @@ const leaveQueue = (store, w) => {
   if (!store.wants.length) delete store.wants;
 };
 // Moves the away wants of every pool that has one on at `t` (advanceWants), counting each pool's held
-// units from its leases. A pool whose size cannot be read is left as it is.
-function advanceAway(store, log, env, t, caps = null) {
+// units from its leases and from `outside(p, leases)`, tryAcquire's lock-file holders, where given. A
+// pool whose size cannot be read is left as it is.
+function advanceAway(store, log, env, t, caps = null, outside = null) {
   const pools = new Map();
   for (const w of store.wants ?? []) if (w.away != null && !pools.has(w.pool)) pools.set(w.pool, w);
   if (!pools.size) return;
@@ -518,7 +524,7 @@ function advanceAway(store, log, env, t, caps = null) {
   for (const w of pools.values()) {
     let p;
     try { p = poolOf(w.kind, w.key, c); } catch { continue; }
-    advanceWants(store, log, p, heldIn(store, p).held, t, handoffMs(env));
+    advanceWants(store, log, p, heldIn(store, p, outside ? outside(p, store.leases) : []).held, t, handoffMs(env));
   }
 }
 // The resumable wants of `store` as the pass reads them.
@@ -530,14 +536,15 @@ const requestRows = (store) => (store.wants ?? []).filter((w) => w.resumable).ma
 export const resumableRequests = ({ dir = leaseDir() } = {}) => requestRows(readStore(storeFile(dir)));
 // Under the store lock: lapses what has lapsed, keeps or drops wants whose owner exited as
 // lock-durable-requests says, and moves every pool's handoffs on, so a slot that freed with nobody
-// polling is offered and a missed handoff passes on. -> resumableRequests' rows as they then stand.
-export function advanceRequests({ env, dir = leaseDir(), now = Date.now, caps = null }) {
+// polling is offered and a missed handoff passes on. `outside` is tryAcquire's: the lock-file holders
+// that hold a slot with no lease. -> resumableRequests' rows as they then stand.
+export function advanceRequests({ env, dir = leaseDir(), now = Date.now, caps = null, outside = null }) {
   return withStore(dir, (store, log) => {
     const t = now();
     const starts = ownerStarts(store, env);
     sweep(store, log, starts, t);
     sweepWants(store, log, starts, t, durableOn(env));
-    advanceAway(store, log, env, t, caps);
+    advanceAway(store, log, env, t, caps, outside);
     return requestRows(store);
   });
 }
@@ -663,7 +670,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const i = live.indexOf(w);
     const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
     const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity };
-    if (held + ahead + req.units > p.capacity && lane && w.express && live.find((x) => x.express) === w && lane()) {
+    if (held + ahead + req.units > p.capacity && lane && w.express && live.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);
       return { lane: true };
     }
@@ -757,7 +764,6 @@ export function release(id, pid, { env, dir = leaseDir(), now = Date.now, ifExpi
     if (ifExpires && l.expires !== ifExpires) return { code: EXIT_OK, why: `kept lease ${id}: it was renewed since, until ${l.expires}` };
     store.leases = store.leases.filter((x) => x !== l);
     log({ event: 'release', ...brief(l) });
-    if (store.wants?.some((w) => w.pool === l.pool && w.away != null)) advanceAway(store, log, env, now());
     return { code: EXIT_OK, why: `released ${l.kind} ${l.key} (lease ${id})` };
   });
 }

@@ -148,6 +148,16 @@ export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,eti
   });
 }
 
+// With the slot kind on, the runs holding pool `p`'s lock files in `dir` that hold none of its leases
+// (`leases`, the store's), each as a holder of one slot: a wrapper from a release before the broker, or
+// one that fell back to the lock files. `pid`, where given, is the asking run's, never its own holder.
+// The shape of leases.mjs tryAcquire's and advanceRequests' `outside`.
+export const lockFileRuns = (dir, pid = null) => (p, leases) => {
+  const owners = new Set(leases.flatMap((l) => (l.pool === p.pool && l.owner ? [l.owner.pid] : [])));
+  return lockFileHolders(dir, p.pool).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
+    .map((h) => ({ label: `the lock file ${tilde(h.file)}`, owner: h.pid == null ? null : { pid: h.pid } }));
+};
+
 // The process itself, by its first words: a worker's own command line quotes these commands in its
 // prompt, and must not read as one.
 // `names` is the lock names an alternation matches, e.g. 'test|tsc'.

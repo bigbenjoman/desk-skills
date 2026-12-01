@@ -149,15 +149,6 @@ function takeLane(d, pid) {
 // recordedCommit), or `unknown` where its record does not read.
 const runningRelease = async () => (await import('./installed.mjs')).recordedCommit() ?? 'unknown';
 
-// With the slot kind on, the runs holding pool `p`'s lock files that hold none of its leases
-// (`leases`, the store's), each as a holder of one slot: a wrapper from a release before the broker, or
-// one that fell back to the lock files. `pid` is the asking run's, never its own holder.
-const lockFileRuns = (lockFiles, pid) => (p, leases) => {
-  const owners = new Set(leases.flatMap((l) => (l.pool === p.pool && l.owner ? [l.owner.pid] : [])));
-  return lockFiles(E.lockDir(), p.pool).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
-    .map((h) => ({ label: `the lock file ${tilde(h.file)}`, owner: h.pid == null ? null : { pid: h.pid } }));
-};
-
 // A run's place in its pool's queue (leases.mjs tryAcquire's `at`), as the waiting and gave-up lines say it.
 const placeText = (at) => (at ? `position ${at.position} of ${at.waiting} in its queue, ${at.held} of ${at.capacity} slot${at.capacity === 1 ? '' : 's'} held` : null);
 // What makes a run the same run when it asks again: its directory and its command.
@@ -169,9 +160,9 @@ const commandHash =(words, cwd = process.cwd()) => createHash('sha256').update([
 // for its pool, oldest first, and says its place in it as it starts to wait and as it gives up. With
 // `express` (the lane's lock directory), a run the pool refuses takes the lane where it is free and it
 // is the oldest small run waiting, and the wrapper logs its grant. In `on` a slot whose lock file a run
-// holds with no lease is held (`lockFiles`, suite-wait.mjs lockFileHolders). Its grant line names the
+// holds with no lease is held (`outside`, suite-wait.mjs lockFileRuns). Its grant line names the
 // release it runs from (`release`). -> the exit code, EXIT_LANE for the lane.
-function take({ cls, pid, timeout, words, waited = 0, express = null, resumable = null, lockFiles, release }) {
+function take({ cls, pid, timeout, words, waited = 0, express = null, resumable = null, outside, release }) {
   const say = (s) => console.error(s);
   const key = cls === 'tsc' && isLint(words) ? 'lint' : cls;
   const s = `${key} ${tilde(process.cwd())}: ${words.join(' ')}`;
@@ -190,7 +181,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, resumable 
     // reads the pools afresh under the store lock, after its look at headroom.
     const r = acquire({ kind: 'slot', key, units: 1, ttl: ttl(), label, pid, wait: timeout ?? Infinity, queue }, {
       env: E, caps: () => capacities(E), poll: POLL_MS, beforeTry: look,
-      lane: express ? () => takeLane(express, pid) : null, outside: lockFileRuns(lockFiles, pid),
+      lane: express ? () => takeLane(express, pid) : null, outside,
       onWait: (why, at) => {
         enqueue(key, pid);
         logEvent({ event: 'queued', kind: 'slot', key, label, ...placeFields(at), ...waitNow(key, pid, sofar()) });
@@ -255,9 +246,9 @@ async function cli(argv) {
     || (express != null && (cls !== 'light' || !express)) || (resume != null && !resumable)) {
     console.error('usage: slot-lease.mjs take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] -- <command...>'); return 2;
   }
-  const { lockFileHolders } = await import('./suite-wait.mjs');
+  const { lockFileRuns } = await import('./suite-wait.mjs');
   return take({ cls, pid, timeout: timeout == null ? null : Number(timeout), words, waited: waited == null ? 0 : Number(waited), express,
-    resumable: resumable ? { repo: resumable[1], ticket: resumable[2] } : null, lockFiles: lockFileHolders, release: await runningRelease() });
+    resumable: resumable ? { repo: resumable[1], ticket: resumable[2] } : null, outside: lockFileRuns(E.lockDir(), pid), release: await runningRelease() });
 }
 
 const isMain = (() => {

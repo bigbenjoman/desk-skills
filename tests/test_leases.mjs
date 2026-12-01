@@ -958,22 +958,35 @@ try {
       // AC5, AC6: the resume never comes. Each slot that frees is offered, missed, then passed on; after two misses it goes to the back.
       {
         const d = fresh(); const T = Date.now(); const at = (m) => () => T + m * 60_000;
-        const x = holdD(d, at(0)); const r = owner(); const b = owner(); const c = owner(); const e = owner();
+        const x = holdD(d, at(0)); const r = owner(); const b = owner(); const c = owner(); const e = owner(); const z = owner();
         askD(d, r, { resume: 'DS-2', now: at(0) }); r.kill(); await exited(r);
-        askD(d, b, { wt: '/w/b', now: at(0) });
+        askD(d, b, { wt: '/w/b', now: at(0) }); askD(d, c, { wt: '/w/c', now: at(0) });
         freeD(d, x, at(1));
         t('DS-1178 AC5 the slot that frees is offered to the away request, and the next request waits', [askD(d, b, { wt: '/w/b', now: at(2) }).at?.position, events(d, 'offer').length], [2, 1]);
-        const gb = askD(d, b, { wt: '/w/b', now: at(12) });
+        const gb = askD(d, b, { wt: '/w/b', now: at(13) });
         t('DS-1178 AC5 its resume has not started within the handoff limit: the slot goes to the next request', [!!gb.lease, events(d, 'miss').map((m) => m.misses)], [true, [1]]);
-        t('DS-1178 AC5 and the first request keeps its place at the front', [askD(d, c, { wt: '/w/c', now: at(13) }).at.position, store(d).wants[0].owner.pid], [2, r.pid]);
-        freeD(d, { h: b, lease: gb.lease }, at(14));
-        t('DS-1178 AC5 the next slot that frees is offered to it again', [askD(d, c, { wt: '/w/c', now: at(15) }).lease, events(d, 'offer').length], [undefined, 2]);
-        const gc = askD(d, c, { wt: '/w/c', now: at(25) });
+        t('DS-1178 AC5 and the first request keeps its place at the front: C, which arrived after it, is behind it', askD(d, c, { wt: '/w/c', now: at(14) }).at, { position: 2, waiting: 2, held: 1, capacity: 1 });
+        freeD(d, { h: b, lease: gb.lease }, at(15));
+        t('DS-1178 AC5 the next slot that frees is offered to it again', [askD(d, c, { wt: '/w/c', now: at(16) }).lease, events(d, 'offer').length], [undefined, 2]);
+        const gc = askD(d, c, { wt: '/w/c', now: at(27) });
         t('DS-1178 AC6 it misses a second time, and the slot goes on', [!!gc.lease, events(d, 'miss').map((m) => m.misses)], [true, [1, 2]]);
-        askD(d, e, { wt: '/w/e', now: at(26) });
-        freeD(d, { h: c, lease: gc.lease }, at(27));
-        t('DS-1178 AC6 when the next slot frees it goes to the back of the queue, and one line is logged', events(d, 'requeue').map((q) => q.owner.pid), [r.pid]);
-        t('DS-1178 AC6 the request that was behind it is served', [!!askD(d, e, { wt: '/w/e', now: at(28) }).lease, store(d).wants.map((w) => w.owner.pid), events(d, 'requeue').length], [true, [r.pid], 1]);
+        askD(d, e, { wt: '/w/e', now: at(28) });
+        freeD(d, { h: c, lease: gc.lease }, at(29));
+        const ge = askD(d, e, { wt: '/w/e', now: at(30) });
+        t('DS-1178 AC6 when the next slot frees it goes to the back of the queue, one line is logged, and the request behind it is served',
+          [events(d, 'requeue').map((q) => q.owner.pid), !!ge.lease, store(d).wants.map((w) => w.owner.pid)], [[r.pid], true, [r.pid]]);
+        freeD(d, { h: e, lease: ge.lease }, at(31));
+        askD(d, z, { wt: '/w/z', now: at(32) });
+        t('DS-1178 a request that misses again after going to the back is dropped, so it cannot hold slots for ever',
+          [!!askD(d, z, { wt: '/w/z', now: at(43) }).lease, resumableRequests({ dir: d }), events(d, 'drop').filter((q) => q.owner.pid === r.pid).map((q) => q.why)],
+          [true, [], ['its resume missed the handoff again after going to the back of the queue, 3 misses in all']]);
+      }
+      // A resumable run that takes back a plain given-up place from its worktree and command is resumable.
+      {
+        const d = fresh(); holdD(d); const q = owner(); const q2 = owner();
+        askD(d, q, { wt: '/w/q', final: true });
+        askD(d, q2, { wt: '/w/q', resume: 'DS-8' });
+        t('DS-1178 a resumable run rejoining a given-up place marks it resumable', [events(d, 'rejoin').length, resumableRequests({ dir: d }).map((w) => w.ticket)], [1, ['DS-8']]);
       }
       // With nobody polling, the pass's move-on offers a slot that freed when its holder exited.
       {
