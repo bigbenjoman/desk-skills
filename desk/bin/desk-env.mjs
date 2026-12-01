@@ -3894,9 +3894,9 @@ if (isMain) {
           break;
         }
         if (sub === 'check') {
-          const at = rest.indexOf('--folder');
-          const folder = at >= 0 ? rest[at + 1] : null;
-          if (at >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
+          const flag = rest.indexOf('--folder');
+          const folder = flag >= 0 ? rest[flag + 1] : null;
+          if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
             console.error('desk-env logins check: --folder takes the name of a folder under a logins folder, e.g. login-3');
             process.exit(2);
           }
