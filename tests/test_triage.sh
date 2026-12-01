@@ -655,6 +655,11 @@ check "DS-1137 AC3: a ticket changed since its triage is read again and triaged 
   '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  changed since its triage: triaging it again before asking"* ]] && [ "$(lc -c .unknowns)" = "[]" ]'
 check "DS-1137 AC3: the plan is made from the new record, so the settled question is not asked" \
   '[[ "$out" == *"BATCH PLAN"* ]] && [ "$(printf "%s\n" "$out" | grep -c "BATCH PLAN")" = 1 ] && [[ "$out" != *"$ASKQ"* ]] && [[ "$out" == *"fix-thing  lane A"* ]]'
+# A record triaged before inputs were hashed, with a question open, is read as changed: triaged again first.
+jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-thing.json" > "$T/hashless.json" && mv "$T/hashless.json" "$T/state/triage/fix-thing.json"
+rm -f "$STUB_LOG".*; plan
+check "DS-1137 AC3: a record with no inputs hash and a question open is triaged again before plan-batch asks" \
+  '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  changed since its triage: triaging it again before asking"* ]] && [[ "$(lc -r .inputs_hash)" =~ ^[0-9a-f]{16}$ ]] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" != *"$ASKQ"* ]]'
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$TFILE"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$DESK_QUEUE" "$T/config-plan.md"
 
