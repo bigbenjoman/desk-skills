@@ -504,8 +504,10 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
   return out;
 }
 
-// Text as one Markdown code span on one line: a backtick in it becomes ', a line break a space.
-const codeSpan = (s) => `\`${String(s).replace(/`/g, "'").replace(/\s*\n\s*/g, ' ').trim()}\``;
+// Text as one Markdown code span on one line: a backtick in it becomes ', a brace a parenthesis, a line
+// break a space. Jira wiki markup escapes a brace inside {{…}}, and ticket-lint.mjs then reads a quoted
+// {code:…} or {noformat} tag as a block that nothing closes, blanking every later line of the body.
+const codeSpan = (s) => `\`${String(s).replace(/`/g, "'").replace(/\{/g, '(').replace(/\}/g, ')').replace(/\s*\n\s*/g, ' ').trim()}\``;
 
 // The follow-up issue for a missed hold: PR `item.pr` merged at `head` with `findings` (its P0s and P1s
 // the shadow review found) not fixed. -> { title, body }. The body carries an Acceptance criteria

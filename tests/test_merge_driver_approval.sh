@@ -56,13 +56,14 @@ mkdir -p "$(dirname "$SHADOW_F")"
 printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"running","round":1,"session":"sid-shadow","started_at":"%s","tries":0,"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}\n' "$SHA21" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SHADOW_F"
 mpj "$T/config-ask.md"
 check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".waiting[]" | grep -q "gh pr merge 121"'
+# Its finding quotes a {code:bash} tag, which Jira wiki markup would read as a block nothing closes.
 # issue-1981: a cloud PR merged with a P0 its shadow review found has a follow-up filed only where §3
 # gh-issue-create is yes; otherwise it is put to the person once with the issue's text, and nothing is filed.
-SHADOW_DUE=$(printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"logged","round":1,"tries":0,"first":{"head":"%s"},"missed":[{"sev":"P0","at":"src/a.ts:3","text":"src/a.ts:3 drops the write"}],"hold":{"active":false,"missed":true,"head":"%s","findings":[{"sev":"P0","at":"src/a.ts:3"}],"follow_up_due":{"head":"%s"}},"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}' "$SHA21" "$SHA21" "$SHA21" "$SHA21")
+SHADOW_DUE=$(printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"logged","round":1,"tries":0,"first":{"head":"%s"},"missed":[{"sev":"P0","at":"src/a.ts:3","text":"src/a.ts:3 drops the write under {code:bash}"}],"hold":{"active":false,"missed":true,"head":"%s","findings":[{"sev":"P0","at":"src/a.ts:3"}],"follow_up_due":{"head":"%s"}},"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}' "$SHA21" "$SHA21" "$SHA21" "$SHA21")
 printf '%s\n' "$SHADOW_DUE" > "$SHADOW_F"
 : > "$T/gh.log"
 mpj "$T/config-ask.md"
-check "issue-1981: with §3 gh-issue-create not yes, the follow-up is put to the person and no issue is filed" 'js ".waiting[]" | grep -qF "T-21: FOLLOW-UP TO FILE — PR #121 merged with 1 P0/P1 its shadow review found" && js ".waiting[]" | grep -qF "P0 src/a.ts:3: \`src/a.ts:3 drops the write\`" && ! grep -q "^issue create" "$T/gh.log"'
+check "issue-1981: with §3 gh-issue-create not yes, the follow-up is put to the person and no issue is filed" 'js ".waiting[]" | grep -qF "T-21: FOLLOW-UP TO FILE — PR #121 merged with 1 P0/P1 its shadow review found" && js ".waiting[]" | grep -qF "P0 src/a.ts:3: \`src/a.ts:3 drops the write under (code:bash)\`" && ! grep -q "^issue create" "$T/gh.log"'
 mpj "$T/config-ask.md"
 check "issue-1981: and put to the person once, not on every pass" '! js ".waiting[]" | grep -q "FOLLOW-UP TO FILE" && ! grep -q "^issue create" "$T/gh.log"'
 sed 's/^| `pr-ready` | Undraft | `yes` | `yes` |$/&\n| `gh-issue-create` | Open a GitHub issue | `ask` | `yes` |/' "$T/config-ask.md" > "$T/config-issue.md"
