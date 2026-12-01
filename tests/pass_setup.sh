@@ -49,7 +49,15 @@ EOF
 # that would touch GitHub, a browser, a worktree or a worker.
 cat > "$T/desk/bin/upload-images.mjs" <<EOF
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-appendFileSync('$T/uploads', \`\${process.argv[2]} \${process.argv[3]}\\n\`);
+// --selftest <pr>: the pass's post-install self-test uploads nothing, so it is no line in \$T/uploads.
+// \$T/upload-page-<pr> makes it find the page changed (exit 7), as an upload does below.
+if (process.argv[2] === '--selftest') {
+  appendFileSync('$T/upload-args', \`\${process.argv.slice(2).join(' ')}\\n\`);
+  if (existsSync('$T/upload-page-' + process.argv[3])) { console.error("[upload] GitHub's PR page changed: no comment composer found by role, placeholder or legacy id"); process.exit(7); }
+  console.log(\`[upload] selftest: acme/widgets #\${process.argv[3]}: files go in by the composer's file input; nothing was uploaded\`);
+  process.exit(0);
+}
+appendFileSync('$T/uploads',\`\${process.argv[2]} \${process.argv[3]}\\n\`);
 appendFileSync('$T/upload-args', \`\${process.argv.slice(2).join(' ')}\\n\`);
 // \$T/upload-left, when it exists, is an upload that left cells: what upload-images says, and its exit 4.
 if (existsSync('$T/upload-left')) { process.stdout.write(readFileSync('$T/upload-left', 'utf8')); process.exit(4); }
