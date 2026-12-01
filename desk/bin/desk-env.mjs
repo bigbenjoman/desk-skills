@@ -764,6 +764,8 @@ export function admitInRepo(p, key, { by }) {
   try { out = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop()); } catch { /* no report: the exit and stderr say why */ }
   const mine = (out?.lines ?? []).filter((l) => l.includes(key));
   if (x.status === 0 && out?.admitted?.includes(key)) return { ok: true, line: mine.find((l) => /^admitted /.test(l)) ?? `admitted ${key}` };
+  // An epic is admitted there as its own feature batch, listed under `epics`, not `admitted`.
+  if (x.status === 0 && out?.epics?.includes(key)) return { ok: true, line: `started epic ${key}'s feature batch` };
   // Already in one of that repo's batches (its own intake, or a person, admitted it there first).
   const there = mine.find((l) => l.startsWith(`${key} is already in batch `));
   if (x.status === 0 && there) return { ok: true, line: there };

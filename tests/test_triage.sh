@@ -371,7 +371,17 @@ rm -f "$STUB_LOG".* "$LX" "$LXR"
 out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-off.md" STUB_TICKET=lint-thing STUB_LANE=A STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
 check "DS-1136: at off no rules record is written, and the model calls are still counted" \
   '[ $rc -eq 0 ] && [ ! -f "$LXR" ] && [ "$(jq -r .rules "$LX")" = null ] && [ "$(jq -r .model_calls "$LX")" = 1 ]'
-rm -f "$STUB_LOG".* "$LX" "$T/state/tickets/lint-thing.md"
+# A kept record (inputs unchanged, DS-1137) runs the rules too: its run made no model call, and at on an
+# admission they settle is settled though the record would have been kept.
+rm -f "$STUB_LOG".*
+out=$(DESK_CONFIG="$T/config-shadow.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136 AC7: a kept record's run records no model call, and the rules' verdict beside it" \
+  '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged since its triage"* ]] && [ "$(jq -r .model_calls "$LX")" = 0 ] && [ "$(jq -r .rules.verdict "$LX")" = refuse ]'
+rm -f "$STUB_LOG".*
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136 AC4: at on, an admission a rule settles is settled before a kept record is reused" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" != *"inputs unchanged"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]] && [ -f "$LX" ]'
+rm -f "$STUB_LOG".* "$LX" "$LXR" "$T/state/tickets/lint-thing.md"
 
 # The challenge (AC5) on a lane C fixture: its prompt carries AC1 to AC3, a DOWNGRADE moves the ticket
 # to A or B and keeps its ben_steps, and a CONFIRM on an L-sized ticket keeps C (AC3).

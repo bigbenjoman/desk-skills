@@ -16,7 +16,7 @@
 # each pass's output is kept at $DESK_STATE/triage/<TICKET>.log.
 # Exits 4 when a rule settled the ticket with no model call (triage-rules.mjs, at config §3b "Triage
 # rules first" `on`), its verdict in $DESK_STATE/triage/<TICKET>.rules.json and a SETTLED BY RULE line.
-# The record's model_calls says how many model calls the triage made, and $DESK_STATE/triage/<TICKET>.calls
+# The record's model_calls says how many model calls its last run made (0 when it kept the record), and $DESK_STATE/triage/<TICKET>.calls
 # says it however the triage exits, a failed one included.
 #
 # Which ids are accepted, and where each one's text comes from (desk-env ticket-kind):
@@ -168,6 +168,64 @@ if (canvases.length && canvases.every((c) => c.snapshot || c.saved)) {
 SNAPPED_END
 }
 
+# The checks that need no model run first (triage-rules.mjs, config §3b "Triage rules first"), before a
+# kept record too, whose inputs do not include the Repository field or the rules' mode: at `on`, a ticket
+# they route, refuse or hold is settled with no model call, exit 4, leaving any earlier record as it was;
+# at `shadow` they are recorded beside the model's call. A rules run that fails settles nothing.
+RULES="$STATE/triage/$TICKET.rules.json"
+rm -f "$RULES"
+RULES_RC=0
+(cd "$MAIN" && node "$DESK_RUN_BIN/triage-rules.mjs" "$TICKET") || RULES_RC=$?
+case "$RULES_RC" in
+  0) ;;
+  4) SETTLED="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`${d.verdict}): ${d.why}`)' "$RULES")"
+     echo "[triage] $TICKET settled by rule ($SETTLED  model calls: 0"
+     echo "SETTLED BY RULE: $TICKET ($SETTLED" >&2
+     exit 4 ;;
+  *) echo "[triage] $TICKET  the rules did not run (exit $RULES_RC): the model triages it" >&2; rm -f "$RULES" ;;
+esac
+RULES_MODE=off
+[ ! -f "$RULES" ] || RULES_MODE="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mode ?? "off")' "$RULES" 2>/dev/null || echo off)"
+
+# A hard lane rule (triage-rules.mjs hardLane: size L or XL, a pending priority proposal) sets the lane in
+# code at `on`, on a fresh record or a kept one; exit 1 when there is none.
+apply_hard_lane() {
+node - "$OUT" "$RULES" <<'HARD_END'
+const fs = require('fs');
+const [out, rules] = process.argv.slice(2);
+const h = JSON.parse(fs.readFileSync(rules, 'utf8')).hard_lane;
+if (!h || !h.lane) process.exit(1);
+const d = JSON.parse(fs.readFileSync(out, 'utf8'));
+if (d.lane !== h.lane) d.lane_before_rule = d.lane;
+d.lane = h.lane;
+d.lane_reason = `rule: ${h.why}`;
+d.lane_challenge = { verdict: 'CONFIRM', reason: 'set by rule, not by the challenge' };
+fs.writeFileSync(out, JSON.stringify(d, null, 2));
+console.log(`[triage] ${d.ticket}  lane ${h.lane} by rule: ${h.why}  (no lane challenge)`);
+HARD_END
+}
+
+# How many model calls this run made (intake logs it; a kept record's run made none), and at `shadow`
+# what the rules would have done, beside the model's lane, so the two can be compared before the rules act.
+record_calls() {
+node - "$OUT" "$RULES" "$RULES_MODE" "$CALLS" <<'CALLS_COUNT_END'
+const fs = require('fs');
+const [out, rules, mode, calls] = process.argv.slice(2);
+const d = JSON.parse(fs.readFileSync(out, 'utf8'));
+d.model_calls = Number(calls);
+delete d.rules;
+// At `on`, a verdict outside an admission is recorded the same way: it did not act.
+if (mode !== 'off' && fs.existsSync(rules)) {
+  const r = JSON.parse(fs.readFileSync(rules, 'utf8'));
+  d.rules = { mode, verdict: r.verdict ?? null, why: r.why ?? null, hard_lane: r.hard_lane ?? null };
+  const said = [r.verdict ? `rule ${r.verdict} (${r.why})` : null, mode === 'shadow' && r.hard_lane ? `rule lane ${r.hard_lane.lane} (${r.hard_lane.why})` : null].filter(Boolean);
+  if (said.length) console.log(`[rules] ${d.ticket} ${mode}: ${said.join(', ')} beside model lane ${d.lane}`);
+}
+fs.writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
+console.log(`[triage] ${d.ticket}  model calls: ${d.model_calls}`);
+CALLS_COUNT_END
+}
+
 # The same inputs as the last triage that finished: no model pass. Only its Jira facts are read again,
 # and an open blocker they now list with no call in blocker_needs sends it to a full triage after all.
 # An earlier record set aside means the last triage failed, so there is nothing finished to keep.
@@ -189,6 +247,8 @@ console.log(`[triage] ${d.ticket}  inputs unchanged since its triage at ${d.tria
 KEPT_END
   ); then
     printf '%s\n' "$UNCALLED"
+    if [ "$RULES_MODE" = on ]; then apply_hard_lane || true; fi
+    record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
     exit 0
   fi
   echo "[triage] $TICKET  inputs unchanged, but open blocker(s) $UNCALLED have no call: triaging again"
@@ -404,23 +464,6 @@ esac
 export FORCE_PROMPT_CACHING_5M=1
 
 cd "$MAIN"
-# The checks that need no model run first (triage-rules.mjs, config §3b "Triage rules first"): at `on`, a
-# ticket they route, refuse or hold is settled with no model call, exit 4, leaving any earlier record as
-# it was; at `shadow` they are recorded beside the model's call. A rules run that fails settles nothing.
-RULES="$STATE/triage/$TICKET.rules.json"
-rm -f "$RULES"
-RULES_RC=0
-node "$DESK_RUN_BIN/triage-rules.mjs" "$TICKET" || RULES_RC=$?
-case "$RULES_RC" in
-  0) ;;
-  4) SETTLED="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`${d.verdict}): ${d.why}`)' "$RULES")"
-     echo "[triage] $TICKET settled by rule ($SETTLED  model calls: 0"
-     echo "SETTLED BY RULE: $TICKET ($SETTLED" >&2
-     exit 4 ;;
-  *) echo "[triage] $TICKET  the rules did not run (exit $RULES_RC): the model triages it" >&2; rm -f "$RULES" ;;
-esac
-RULES_MODE=off
-[ ! -f "$RULES" ] || RULES_MODE="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mode ?? "off")' "$RULES" 2>/dev/null || echo off)"
 # An earlier triage's record would read as this pass's, and hide a pass that wrote nothing. The last
 # finished one goes aside until this pass succeeds; one already aside means $OUT is a failed pass's.
 # With none to set aside, a `null` goes there, so a record this pass leaves refused at $OUT is never
@@ -600,25 +643,10 @@ fi
 # ---------------------------------------------------------------------------
 CHAL="$STATE/triage/$TICKET.challenge.json"
 rm -f "$CHAL"
-# A hard lane rule (triage-rules.mjs hardLane: size L or XL, a pending priority proposal) sets the lane in
-# code at `on`, and the challenge, which could only argue it down, does not run.
+# A hard lane rule sets the lane in code at `on` (apply_hard_lane), and the challenge, which could only
+# argue it down, does not run.
 HARD_LANE=0
-if [ "$RULES_MODE" = on ]; then
-  if node - "$OUT" "$RULES" <<'HARD_END'
-const fs = require('fs');
-const [out, rules] = process.argv.slice(2);
-const h = JSON.parse(fs.readFileSync(rules, 'utf8')).hard_lane;
-if (!h || !h.lane) process.exit(1);
-const d = JSON.parse(fs.readFileSync(out, 'utf8'));
-if (d.lane !== h.lane) d.lane_before_rule = d.lane;
-d.lane = h.lane;
-d.lane_reason = `rule: ${h.why}`;
-d.lane_challenge = { verdict: 'CONFIRM', reason: 'set by rule, not by the challenge' };
-fs.writeFileSync(out, JSON.stringify(d, null, 2));
-console.log(`[triage] ${d.ticket}  lane ${h.lane} by rule: ${h.why}  (no lane challenge)`);
-HARD_END
-  then HARD_LANE=1; fi
-fi
+if [ "$RULES_MODE" = on ] && apply_hard_lane; then HARD_LANE=1; fi
 LANE=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).lane)' "$OUT")
 
 if [ "$HARD_LANE" = 0 ] && [ -z "${AUTOPILOT_SKIP_CHALLENGE:-}" ] && { [ "$LANE" = "C" ] || [ "$LANE" = "D" ]; }; then
@@ -837,23 +865,6 @@ writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
 if (held.length) console.log(`[triage] ${d.ticket}  needs your merge: ${held.flatMap((h) => h.files).join(', ')}`);
 HOLDS_END
 
-# How many model calls this triage made (intake logs it), and at `shadow` what the rules would have done,
-# beside the model's lane, so the two can be compared before the rules act.
-node - "$OUT" "$RULES" "$RULES_MODE" "$CALLS" <<'CALLS_COUNT_END' || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
-const fs = require('fs');
-const [out, rules, mode, calls] = process.argv.slice(2);
-const d = JSON.parse(fs.readFileSync(out, 'utf8'));
-d.model_calls = Number(calls);
-delete d.rules;
-// At `on`, a verdict outside an admission is recorded the same way: it did not act.
-if (mode !== 'off' && fs.existsSync(rules)) {
-  const r = JSON.parse(fs.readFileSync(rules, 'utf8'));
-  d.rules = { mode, verdict: r.verdict ?? null, why: r.why ?? null, hard_lane: r.hard_lane ?? null };
-  const said = [r.verdict ? `rule ${r.verdict} (${r.why})` : null, mode === 'shadow' && r.hard_lane ? `rule lane ${r.hard_lane.lane} (${r.hard_lane.why})` : null].filter(Boolean);
-  if (said.length) console.log(`[rules] ${d.ticket} ${mode}: ${said.join(', ')} beside model lane ${d.lane}`);
-}
-fs.writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
-console.log(`[triage] ${d.ticket}  model calls: ${d.model_calls}`);
-CALLS_COUNT_END
+record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
 node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`[triage] ${d.ticket}  lane ${d.lane}  ${(d.files_in_scope??[]).length} files  ${(d.unknowns??[]).length} unknowns`)' "$OUT"
 rm -f "$EARLIER"
