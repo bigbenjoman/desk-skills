@@ -48,6 +48,7 @@
 //   settle-links {key}             -> the issue links the worker asked for that were not made
 //   park-links {key, needs, pr}    park a done ticket on the links not made
 //   live-read {key, question}      -> {reads, head} where the park asks only for §4 Live reads, or null
+//   host-action {key, question}    -> {handler, params, head} where the park asks only for a §4 Host actions request that checks out, or null
 //   clears-when {key}              -> the park's clears-when
 //   register {key, question, cond} -> the park against the "not now" register: {inputs, status, entry, line}
 //   recommends {key, question}     -> the call the park recommends, or null
@@ -62,7 +63,7 @@
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
-import { LIVE_READ, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
+import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
@@ -376,8 +377,11 @@ export function* decideAdvance(s) {
     yield set(t.key, `park.since=${parkedAt}`, `last_round=${JSON.stringify({ stage: stage ?? t.stage ?? null, question, at: parkedAt })}`);
     // A park asking only for §4 Live reads waits on the pass, which starts them in its "live reads"
     // section and settles it there.
+    // So does one asking only for a §4 Host actions handler, with parameters its schema accepts.
     const read = wedged ? null : yield { type: 'live-read', key: t.key, question };
-    const cleared = read ? { kind: LIVE_READ, ...read } : yield { type: 'clears-when', key: t.key, question };
+    const host = wedged || read ? null : yield { type: 'host-action', key: t.key, question };
+    const cleared = read ? { kind: LIVE_READ, ...read } : host ? { kind: HOST_ACTION, ...host }
+      : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
     // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs).
@@ -404,9 +408,10 @@ export function* decideAdvance(s) {
     yield { type: 'keep-links', key: t.key, needs: linkNeeds.map((n) => n.why), pr: t.result?.pr };
     // Before the requeue, which moves this round's log aside.
     yield { type: 'decisions', key: t.key, pr: null };
-    if (!wedged && !read && !needsSession({ ...t, park: { question } }) && unnamedForcePush({ question, inputs: reg.inputs }, t.branch)
+    if (!wedged && !read && !host && !needsSession({ ...t, park: { question } }) && unnamedForcePush({ question, inputs: reg.inputs }, t.branch)
       && (yield { type: 'refuse-lease', key: t.key, question })) return;
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
+    else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };

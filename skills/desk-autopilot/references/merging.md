@@ -62,7 +62,11 @@ it refuses (exit 11), do not merge or arm it, and report the line it printed. Wh
 path already merged, armed or claimed the PR, that line names who did it and at which head; any
 other refusal (a usage error, an unreadable repo) is not another merger, so do not say it is. After: `merge-log.mjs record <n> <head> --by
 "session <your session name>" --event merged` (`armed` for auto-merge, `disarmed` when you turn it off, `failed` when gh refuses).
-`merge-log.mjs show --pr <n>` says who did.
+`merge-log.mjs show --pr <n>` says who did. A PR merged with no line, such as one merged in GitHub's
+own UI, gets one from `stop-review.mjs backfill [--dry-run]`: a `merged` line dated when GitHub merged
+it, `--by hand` where GitHub's merged_by is §1 GitHub handle, `other` for anyone else, `why`
+`backfill`. A PR with any line in the log already (a claim, an arming or a failure included) gets
+none, so a PR is never given a second line.
 
 **Merge holds.** A PR into §0 Default branch whose diff touches any glob in §4 Merge holds (for a
 `<glob>#<key>` hold, changes that key of the file) is merged by a person, never by
@@ -173,6 +177,12 @@ back, redeploy there or push to the PRs. A check red on the base too stays base 
 another kind of check keeps that check's route. desk-q shows each ticket's try and
 what it is fixing. Usage pacing never holds a fix try: while 7-day usage is ahead of pace, new
 tickets wait and fix tries still start, within the batch's worker count.
+
+A PR held as base red is read against the base again on every pass, at the head its hold read. Once a
+held check passes on the base, the pass releases it and it goes to a fix try at that head: it waits for
+no rerun, and its branch is not updated from the base, which stays for a check red at the merge base
+that was never held. desk-needs-you lists the base red item only for checks that do not pass on the
+base now, and `done` on it reads the base again and says why the item stays.
 
 Before any of these, on every pass, each open child is compared with its base: a migration the base
 has renumbered since the child left it, that the child's own changed files still name by the old
