@@ -1756,9 +1756,10 @@ while true; do
   IDLE_RUN=0; outcome 11
 
   if [ -n "$unread" ]; then pause 120; continue; fi
-  # A missing self-hosted runner the pass's health check recorded (health.mjs runner) pauses every merge
-  # here until a later check finds one online.
-  runner_out=$(jq -r 'select(.runner.ok == false) | .runner.why // "a self-hosted runner is missing"' "$DESK_STATE/health.json" 2>/dev/null)
+  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
+  # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
+  # 30 minutes old (RUNNER_HOLD_MS).
+  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "${DESK_STATE%/batches/*}/runner.json" 2>/dev/null)
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')

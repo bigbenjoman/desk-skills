@@ -277,13 +277,23 @@ jq --arg s "$SHA81" '. + { "181": { "head": "fix/T-81", "base": "main", "sha": $
 q init merge-runner-missing
 q add T-81 Bug A; q set T-81 branch=fix/T-81 state=done result.pr=181
 : > "$T/merges.log"
-printf '%s\n' '{"at":"2026-11-30T10:00:00.000Z","results":{},"failing":[],"runner":{"ok":false,"runner":"ci-1 (offline)","why":"job \"test\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"}}' > "$T/state/health.json"
+# runner_rec <ok> <minutes since its last good read>: the repo's runner.json as health.mjs writes it.
+runner_rec(){ printf '{"at":"%s","ok":%s,"checked":"%s","why":"job \\"test\\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$1" "$(node -e 'console.log(new Date(Date.now() - process.argv[1] * 60000).toISOString())' "$2")" > "$T/state/runner.json"; }
+runner_rec false 2
 rloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-81 2>&1); }
 rloop; rloop
 check "DS-1129 AC1: a green PR does not merge while the health check records a missing runner" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "merges paused: job \"test\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"'
-printf '%s\n' '{"at":"2026-11-30T10:15:00.000Z","results":{},"failing":[],"runner":{"ok":true}}' > "$T/state/health.json"
+runner_rec true 0
 rloop; rloop
 check "DS-1129 AC2: once a check finds the runner online, merges resume" '[ "$(merged)" = 181 ] && ! echo "$out" | grep -q "merges paused"'
-rm -f "$T/state/health.json"
+SHA82=e822222222222222222222222222222222222222
+jq --arg s "$SHA82" '. + { "182": { "head": "fix/T-82", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/b.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-82 Bug B; q set T-82 branch=fix/T-82 state=done result.pr=182
+: > "$T/merges.log"; runner_rec false 31
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
+check "DS-1129 a missing runner whose last good read is 31 minutes old no longer pauses merges" '[ "$(merged)" = 182 ] && ! echo "$out" | grep -q "merges paused"'
+rm -f "$T/state/runner.json"
 
 finish holds

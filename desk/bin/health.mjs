@@ -43,9 +43,10 @@
 //            its self-hosted runners (`gh api     runner (labels other than GitHub-hosted images) while no
 //            repos/{r}/actions/runners`)          online runner carries every label it asks for: one item
 //                                                 for the repo naming the runner (`health:<slug>:runner`).
-//                                                 It holds no spawn: the merge driver merges nothing while
-//                                                 health.json records it, and the first run finding no such
-//                                                 job clears it. A read that fails keeps the last result
+//                                                 It holds no spawn: every batch's merge driver merges
+//                                                 nothing while the repo's runner.json records it, and the
+//                                                 first run finding no such job clears it. A read that fails
+//                                                 keeps it for up to RUNNER_HOLD_MS from its last good read
 //   deploy   the default branch's latest run of   one that failed is one item per workflow and head commit
 //            each workflow whose name or file     (`health:<slug>:deploy:<workflow id>:<sha>`) carrying the
 //            says deploy                          follow-up ticket's draft, queued for filing: its summary,
@@ -86,6 +87,9 @@ import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import { HOSTED_LABEL } from './desk-ci.mjs';
+import { FAILED } from './post-merge.mjs';
+import { priorityOf } from './candidates.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -369,12 +373,17 @@ async function reviewerCheck(env, timeoutMs, retryMs) {
 }
 
 // ---- the repo's self-hosted runners and deploy workflows, read through the Actions API ------------
-export const RUNNER_WAIT_MS = 15 * 60 * 1000;
+const RUNNER_WAIT_MS = 15 * 60 * 1000;
+// How long a missing runner, last read at `checked`, still pauses merges while no later read succeeds
+// (the checks off, or the Actions API refusing): past it the pause lapses rather than holding for good.
+export const RUNNER_HOLD_MS = 2 * HEALTH_TTL_MS;
 const PAGE = 100;
-// The oldest queued runs whose jobs are read, so a long queue costs a bounded number of calls.
+// The oldest unfinished runs whose jobs are read, so a long queue costs a bounded number of calls.
 const QUEUED_RUNS_READ = 10;
 const DEPLOY_WORKFLOW = /deploy/i;
-const DEPLOY_FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
+// The repo-wide record of the runner check, beside every batch's state, which each batch's merge
+// driver reads (merge-driver.sh), so one batch's finding pauses them all.
+export const runnerFile = (state) => join(E.repoStateOf(state), 'runner.json');
 async function ghRead(path, timeoutMs) {
   const r = await runCommand(['gh', 'api', path], timeoutMs, undefined, true);
   const name = path.split('?')[0];
@@ -390,9 +399,14 @@ const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
 // labels, job, workflow, url, since, waiting, why }: `runner` names the runners that would take it, or
 // says none is registered.
 async function runnerCheck(repo, now, timeoutMs) {
-  const runs = await ghRead(`repos/${repo}/actions/runs?status=queued&per_page=${PAGE}`, timeoutMs);
-  if (runs.why) return { ok: null, why: runs.why };
-  const old = [].concat(runs.v.workflow_runs ?? []).filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
+  // A run is in progress once any of its jobs started, while a later job still waits for its runner.
+  const live = [];
+  for (const status of ['queued', 'in_progress']) {
+    const runs = await ghRead(`repos/${repo}/actions/runs?status=${status}&per_page=${PAGE}`, timeoutMs);
+    if (runs.why) return { ok: null, why: runs.why };
+    live.push(...[].concat(runs.v.workflow_runs ?? []));
+  }
+  const old = live.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
     .sort((a, b) => queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ);
   const jobs = [];
   for (const run of old) {
@@ -422,12 +436,10 @@ async function runnerCheck(repo, now, timeoutMs) {
 
 // The priority a ticket desk files for the person sits at: the first §4 Priority below the top one that
 // is not among §4 Priorities only you set, or null where the row lists none.
-export function filingPriority() {
+function filingPriority() {
   try {
     const top = new Set([].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()));
-    const names = [].concat(E.configValues('jira-priority') ?? []).map((v) => String(v ?? '').trim())
-      .filter((v) => v && !E.isNone(v) && !/^todo\b/i.test(v) && !/customfield_\d+/.test(v)).map((v) => v.replace(/\s*=\s*\d+$/, ''));
-    return names.slice(1).find((n) => !top.has(n.toLowerCase())) ?? null;
+    return priorityOf(E.configValues('jira-priority')).names.slice(1).find((n) => !top.has(n.toLowerCase())) ?? null;
   } catch { return null; }
 }
 
@@ -441,14 +453,14 @@ async function deployCheck(repo, branch, timeoutMs) {
     const was = latest.get(run.workflow_id);
     if (!was || Date.parse(run.created_at) > Date.parse(was.created_at)) latest.set(run.workflow_id, run);
   }
-  const failed = [...latest.values()].filter((x) => DEPLOY_WORKFLOW.test(`${x.name ?? ''} ${x.path ?? ''}`) && DEPLOY_FAILED.has(x.conclusion))
+  const failed = [...latest.values()].filter((x) => DEPLOY_WORKFLOW.test(`${x.name ?? ''} ${x.path ?? ''}`) && FAILED.has(x.conclusion))
     .map((x) => ({ workflow: x.name ?? x.path, id: x.workflow_id, sha: x.head_sha, url: x.html_url, conclusion: x.conclusion }));
   return { ok: !failed.length, failed };
 }
 
 // The follow-up ticket a failed deploy run is queued to be filed as.
-export function deployDraft(branch, d, priority = filingPriority()) {
-  return { summary: `Deploy failing on ${branch}: ${d.workflow} at ${String(d.sha).slice(0, 9)}`, priority, workflow: d.workflow, run: d.url, sha: d.sha };
+function deployDraft(branch, d) {
+  return { summary: `Deploy failing on ${branch}: ${d.workflow} at ${String(d.sha).slice(0, 9)}`, priority: filingPriority(), workflow: d.workflow, run: d.url, sha: d.sha };
 }
 
 function readRecord(state) {
@@ -544,7 +556,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // A missing runner pauses merges, so it is read again on every pass until it clears.
     && prev.runner?.ok !== false;
   const repo = (() => { try { return E.ghRepo(); } catch { return null; } })();
-  const branch = (() => { try { return E.defaultBranch(); } catch { return null; } })();
+  // §0 Default branch, never defaultBranch(), which a named batch sets to its base.
+  const branch = (() => { try { return E.configValue('default-branch') || 'main'; } catch { return null; } })();
   let results;
   let loginResults;
   let reviewer = null;
@@ -573,7 +586,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     ]);
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
     const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
-    runner = keepLast(ranRunner, prev?.runner);
+    const checked = new Date(now).toISOString();
+    // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
+    const heldRunner = prev?.runner?.ok === false && now - Date.parse(prev.runner.checked ?? '') < RUNNER_HOLD_MS ? prev.runner : null;
+    runner = ranRunner && ranRunner.ok !== null ? { ...ranRunner, checked } : keepLast(ranRunner, heldRunner);
     deploy = keepLast(ranDeploy, prev?.deploy);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
     loginResults = Object.fromEntries(others.map((l, i) => [loginKey(l), ranLogins[i]]));
@@ -644,7 +660,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
-    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, ...kept, ...rev, ...answered, ...backingOff, ...actions }, null, 2)}\n`);
+    writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    if (runner) writeJsonAtomic(runnerFile(state), { at, ...runner });
   }
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';

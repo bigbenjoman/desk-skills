@@ -743,6 +743,7 @@ case "\$2" in
   */actions/runners*) f=runners ;;
   */actions/runs/*/jobs*) f=jobs ;;
   *actions/runs?status=queued*) f=queued ;;
+  *actions/runs?status=in_progress*) f=inprogress ;;
   *actions/runs?branch=*) f=deploys ;;
   *) exit 0 ;;
 esac
@@ -766,6 +767,8 @@ runners(){
 # One health run: $out its line, stalls and push texts, $keys its push keys, $hj the health.json record.
 ha(){ json=$(node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); keys=$(pushes); }
 runner_ok(){ jq -r '.runner.ok' "$T/state/health.json"; }
+# The repo-wide record every batch's merge driver reads.
+runner_rec(){ jq -r '.ok' "$T/state/runner.json"; }
 EXTRA='| Priority | `customfield_10207` `P0=10089` `P1=10090` `P2=10091` `P3=10092` |
 | Priorities only you set | `P0` `P1` |' config yes yes
 rm -f "$T/state/health.json"
@@ -773,14 +776,22 @@ rm -f "$T/state/health.json"
 queued 40 '["self-hosted","linux","arm64"]'; runners offline
 ha
 check "DS-1129 AC1 a job queued 40 min with its runner offline is one repo item naming the runner" '[ "$(tr " " "\n" <<< "$keys" | grep -c "^health:.*:runner$")" = 1 ] && grep -qF "job \"test\" of CI has waited 40 min for a self-hosted runner labelled self-hosted, linux, arm64, and none is online: ci-1 (offline)" <<< "$out" && grep -qF "bring ci-1 back online" <<< "$out"'
-check "DS-1129 AC1 it is recorded for the merge driver, and holds no spawn"  '[ "$(runner_ok)" = false ] && grep -q "^health: all checks pass" <<< "$out" && grep -qF "merges in this repo paused, not holding spawns" <<< "$out"'
+check "DS-1129 AC1 it is recorded for the merge driver, and holds no spawn"  '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && grep -q "^health: all checks pass" <<< "$out" && grep -qF "merges in this repo paused, not holding spawns" <<< "$out"'
 : > "$T/calls.actions"; ha
 check "DS-1129 a missing runner is read again on the next pass, not reused" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
 mode actions out; ha
 check "DS-1129 a read that fails keeps the last result, saying so" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "runner check could not read the repo'\''s Actions (gh api repos/acme/widgets/actions/runs failed: gh: Resource not accessible by integration (HTTP 403); exited 1); keeping its last result" <<< "$out"'
 mode actions ok
 runners online; ha
-check "DS-1129 AC2 the runner back online clears the item"                   '[ "$(runner_ok)" = true ] && ! [[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out"'
+check "DS-1129 AC2 the runner back online clears the item"                   '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]] && ! grep -q "paused" <<< "$out"'
+rm -f "$T/state/health.json"; runners offline; ha; mode actions out
+node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.runner.checked = new Date(Date.now() - 31 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
+ha
+check "DS-1129 a missing runner last read 31 minutes ago lapses while reads still fail" '[ "$(runner_ok)" = null ] && [ "$(runner_rec)" = null ] && ! [[ "$keys" =~ :runner ]]'
+mode actions ok
+rm -f "$T/state/health.json"; mv "$T/actions.queued.json" "$T/actions.inprogress.json"; ha
+check "DS-1129 a job still queued in a run already in progress counts" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'
+mv "$T/actions.inprogress.json" "$T/actions.queued.json"; runners online
 
 rm -f "$T/state/health.json"; runners none; ha
 check "DS-1129 no runner registered with the job'\''s labels is named as such" '[[ "$keys" =~ :runner ]] && grep -qF "none is online: no runner registered on acme/widgets with those labels" <<< "$out" && grep -qF "register a runner labelled self-hosted, linux, arm64 on acme/widgets" <<< "$out"'
