@@ -130,9 +130,11 @@ const n2 = ledger().length;
 r = lock(GATED, ['test', '--', 'sh', 'web.sh'], { TMPDIR: join(T, 'no-such-dir') });
 t('an unusable TMPDIR still runs the suite, keeps its exit and records nothing', [r.status, r.stdout.trim(), ledger().length], [0, 'web', n2]);
 // The lock's descriptor: told it holds fd 9 (with-lock.sh's DESK_GATE_FD9=1), run hands it to the suite.
+// The probe redirects a regular command in a subshell: dash (Linux sh) exits the whole shell on a failed
+// redirection of the special builtin `:`, printing neither answer.
 {
   const fd = openSync(join(T, 'fd9'), 'a');
-  const probe = (extra) => spawnSync('node', [join(root, 'desk', 'bin', 'local-gate.mjs'), 'run', '--key', '.: x', '--', 'sh', '-c', '{ : >&9; } 2>/dev/null && echo has9 || echo no9'],
+  const probe = (extra) => spawnSync('node', [join(root, 'desk', 'bin', 'local-gate.mjs'), 'run', '--key', '.: x', '--', 'sh', '-c', 'if (true >&9) 2>/dev/null; then echo has9; else echo no9; fi'],
     { cwd: R, env: { ...env(GATED), ...extra }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', null, null, null, null, null, null, fd] });
   t('a run told it holds the lock hands fd 9 to the suite; untold, it does not', [probe({ DESK_GATE_FD9: '1' }).stdout.trim(), probe({}).stdout.trim()], ['has9', 'no9']);
   closeSync(fd);
