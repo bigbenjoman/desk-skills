@@ -4,7 +4,7 @@
 // `AUTOPILOT_DECISION: <json>` and pass.mjs appends it when it harvests the run; an interactive
 // session appends through this file's CLI:
 //
-//   decisions.mjs log [--source decider] <TICKET> '<json>' [--pr <number or URL>]
+//   decisions.mjs log [--source decider | --source reconcile --rule <id>] <TICKET> '<json>' [--pr <number or URL>]
 //   decisions.mjs check <TICKET> '{"question", "checked", "showed"}' [--pr <number or URL>]
 //
 // A check is a question the session settled by checking instead of asking (`AUTOPILOT_CHECKED:` from a
@@ -37,9 +37,10 @@ export const ASK_TERMS = [
 // The first ask category the text names, or null.
 export const askCategoryIn = (text) => ASK_TERMS.find(([, re]) => re.test(String(text ?? '')))?.[0] ?? null;
 
-// Who logs through the CLI: an interactive session, or the supervisor's decider taking a call a
-// worker parked on (decider.mjs, which may run only `log --source decider`).
-export const CLI_SOURCES = ['session', 'decider'];
+// Who logs through the CLI: an interactive session, the supervisor's decider taking a call a worker
+// parked on (decider.mjs, which may run only `log --source decider`), or a reconcile settle
+// (pass/reconcile.mjs), which names its rule with --rule.
+export const CLI_SOURCES = ['session', 'decider', 'reconcile'];
 
 export const decisionsPath = (dir = stateDir()) => join(dir, 'decisions.jsonl');
 
@@ -184,7 +185,7 @@ if (isMain) {
   crashShowsPerson();
   const args = process.argv.slice(2);
   const flags = {};
-  for (const f of ['--pr', '--source']) {
+  for (const f of ['--pr', '--source', '--rule']) {
     const at = args.indexOf(f);
     if (at >= 0) { flags[f] = args[at + 1] ?? ''; args.splice(at, 2); }
   }
@@ -200,11 +201,13 @@ if (isMain) {
   if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`);
   const repo = ghRepo();
   if (pr != null && !prLink(pr, repo)) refuse(`--pr takes a PR number or URL, not '${pr}'`);
+  const rule = flags['--rule'] ?? null;
+  if ((source === 'reconcile') !== (rule != null) || (rule != null && !SAFE_ID.test(rule))) refuse('--source reconcile and --rule <rule id> go together');
   const parsed = cmd === 'check' ? parseCheck(raw) : parseDecision(raw);
   if (!parsed.ok) refuse(`not logged: ${parsed.why}`);
-  const entry = decisionEntry({
+  const entry = { ...decisionEntry({
     decision: parsed.check ?? parsed.decision, ticket, run: process.env.CLAUDE_CODE_SESSION_ID ?? source, repo, pr, source,
-  });
+  }), ...(rule ? { rule } : {}) };
   const added = appendDecisions([entry]);
   console.log(`${added.length ? 'logged' : 'already logged'}: ${entry.id} in ${decisionsPath()}`);
 }

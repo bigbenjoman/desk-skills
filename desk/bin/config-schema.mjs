@@ -760,6 +760,12 @@ export const ROWS = Object.freeze([
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
+  v('auto-reconcile', '3b', 'Reconcile typed waits', 'off-shadow-on', 'shadow', dflt('off')),
+  v('reconcile-done-merged', '3b', 'Reconcile: Done and merged', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-person-step', '3b', 'Reconcile: your finished steps', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-landed-hold', '3b', 'Reconcile: landed blockers', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-typed-clears', '3b', 'Reconcile: prose waits on one ticket', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-retry', '3b', 'Reconcile: retry failed tickets', 'off-shadow-on', 'on', dflt('on')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
