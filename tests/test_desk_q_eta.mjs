@@ -678,8 +678,8 @@ t('issue-1788 AC2: at 40 columns, too narrow for the bar, the whole row is cut t
   [whyRow(40).line.length, whyRow(40).line.endsWith('…'), whyRow(40).segs.map((s) => s[0]).join('') === whyRow(40).line], [40, true, true]);
 
 // ---- an Epics row whose title and bar together pass the width: the audit finds no width break on
-// Epics, and the title is cut with … at a whole character
-const LONG_TITLE = '[Exit survey] Families who leave are asked why before their account closes';
+// Epics, the bar stays whole, and the title is cut with … at a whole character (the emoji straddles the cut)
+const LONG_TITLE = `[Exit survey] Families who leave🚪 are asked why before their account closes, ${'and each answer reaches the team that owns retention. '.repeat(3)}`;
 const longKids = [['L-1'], ['L-2'], ['L-3', true]];
 repo('longtitle', 4736, { tickets: { 'L-1': { state: 'parked', park: { question: 'which copy?' } }, 'L-2': heldBy('L-1') }, sizes: { 'L-1': 'M', 'L-2': 'M' },
   epics: { 'L-1': ep('EP-1204', LONG_TITLE, longKids), 'L-2': ep('EP-1204', LONG_TITLE, longKids) }, history: hist12 });
@@ -690,9 +690,9 @@ for (const width of [120, 175, 200]) {
   const epicsLines = audit.lines.filter((l) => l.view === 'epics');
   const row = epicsLines.find((l) => l.text.includes('EP-1204'))?.text ?? '';
   const shown = row.match(/\[Exit survey\][^■□]*?…/)?.[0] ?? '';
-  t(`DS-1204 AC1-AC3: at ${width} columns the audit finds no width break on Epics, and the long title is cut with … at a whole character`,
-    [row !== '', auditViews(audit).filter((b) => b.invariant === 'width' && b.text.startsWith('epics ')), epicsLines.every((l) => l.text.length <= width), shown.length > 1, LONG_TITLE.startsWith(shown.slice(0, -1))],
-    [true, [], true, true, true]);
+  t(`DS-1204 AC1-AC3: at ${width} columns a title and bar wider than that fit, with no width break on Epics, the bar whole, and the title cut with … at a whole character`,
+    [LONG_TITLE.length + 16 > width, row !== '', auditViews(audit).filter((b) => b.invariant === 'width' && b.text.startsWith('epics ')), epicsLines.every((l) => l.text.length <= width), row.match(/[■□]+/)?.[0].length, shown],
+    [true, true, [], true, 16, '[Exit survey] Families who leave…']);
 }
 
 // AC7: at a width narrower than the note, it wraps at word boundaries; AC8: with no width it is one line.

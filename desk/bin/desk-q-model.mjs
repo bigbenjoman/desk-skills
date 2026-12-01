@@ -431,7 +431,9 @@ const STATE_W = 13;
 
 const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
+const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
+const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -4708,7 +4710,7 @@ function fitSegs(segs, max, w) {
   const len = segs.reduce((a, [s]) => a + s.length, 0);
   let room = len > max ? max - 1 : len;
   const out = [];
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([s.slice(0, room), k]); room -= s.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
   if (len > max) out.push(['…', null]);
   out.push([' '.repeat(Math.max(0, w - Math.min(len, max))), null]);
   return out;
