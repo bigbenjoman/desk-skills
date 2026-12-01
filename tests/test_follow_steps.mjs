@@ -73,7 +73,12 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ['run `node desk/bin/backfill.mjs` and read what it would change', 'run `node desk/bin/backfill.mjs --apply`'],
     ['run `gh pr checks 81`', 'run `psql` to update the orders table'],
     ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then get Ben to sign off"],
+    ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then update the record"],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge PR #81"],
   ];
+  // A step saying when it runs ("after the merge", "post-merge") is no write.
+  t('issue-1936 agent: the merge and post-merge name when, not a write',
+    who(["after the merge, check the merge commit's CI run on main is green", 'post-merge: read audit.jsonl for the cost']), 'agent');
   for (const [agent, person] of PAIRS) {
     t(`issue-1936 agent control: ${agent}`, who([agent]), 'agent');
     t(`issue-1936 person: ${person}`, who([person]), 'person');

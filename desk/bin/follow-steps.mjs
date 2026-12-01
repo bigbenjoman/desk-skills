@@ -93,7 +93,8 @@ const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screen
 // What changes something, which a session leaves to the person however it is run (references/follow.md:
 // a step with no row is run only where it only reads): a revert, a push, a write to a database or a
 // record, a deploy, a migration, or a script run with a flag that applies its change.
-const WRITE = /\b(?:revert|reset|push|force[ -]?push|merge|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+// "The merge" and "post-merge" name when a step runs, not a write: only merging something is one.
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|merge\s+(?:pr\b|#|it\b|them\b|the\s+(?:pr|branch)|branch)|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
 // A command a session can run (a backtick span, a desk script, gh) or a record it can read.
 const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
@@ -107,10 +108,9 @@ export function followWho(steps, labels = []) {
     const kind = followKind(s, labels);
     if (kind === 'person') return false;
     const rest = namesReport(text) ? withoutReports(text) : text;
-    if (HUMAN.test(rest)) return false;
-    // A step a checker runs only reads (followKind's ELSEWHERE keeps out every write).
-    if (kind === 'runnable') return true;
-    return !WRITE.test(rest) && (COMMAND.test(text) || CI.test(rest) || DESK.test(rest));
+    // A runnable step too: followKind's ELSEWHERE leaves out some writes (a merge, an update).
+    if (HUMAN.test(rest) || WRITE.test(rest)) return false;
+    return kind === 'runnable' || COMMAND.test(text) || CI.test(rest) || DESK.test(rest);
   };
   return steps.length && steps.every(agent) ? 'agent' : 'person';
 }
