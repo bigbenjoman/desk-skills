@@ -478,8 +478,10 @@ export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
 //   reviews(n) → {headRefOid, reviews: [{author: {login}, commit: {oid}}]}
 //   file(c) → bool, the file condPath names is there
 //   queued(ticket, repo) → {holds, note?}, queuedIn over this computer's other queues
-//   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion}]}, the latest run of each
-//              check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion, runId, jobId}]}, the latest
+//              run of each check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//   attempt?(jobId) → the run attempt that job belongs to, or null when it cannot be read: a passing
+//              checks-pass note names it beside the run id
 //   commitOn(sha, branch) → {holds, note?, never?}, having fetched origin's branch (commitOnBranch)
 //   now?() → ms, the clock an after condition reads (Date.now where none is given)
 // A result with `never` can never hold: the pass gives the park to the person, saying why.
@@ -519,9 +521,10 @@ export function checkCond(c, read) {
           return bad ? [`"${name}" is ${checkState(bad)}`] : [];
         });
         if (behind.length) return { holds: false, note: `${behind.join(', ')} at ${head}` };
-        // The run and attempt each named check was judged by (issue-1966), where it has a run id.
-        const by = (c.checks ?? []).flatMap((name) => (p.checks ?? []).filter((r) => sameCheck(r, name) && r.runId)
-          .map((r) => `"${name}" run ${r.runId}${r.attempt ? ` attempt ${r.attempt}` : ''}`));
+        const by = (c.checks ?? []).flatMap((name) => (p.checks ?? []).filter((r) => sameCheck(r, name) && r.runId).map((r) => {
+          const n = r.jobId ? read.attempt?.(r.jobId) : null;
+          return `"${name}" run ${r.runId}${n ? ` attempt ${n}` : ''}`;
+        }));
         return { holds: true, note: `at ${head}${by.length ? `, by ${by.join(', ')}` : ''}` };
       }
       case 'commit-on': return read.commitOn(c.sha, c.branch);
