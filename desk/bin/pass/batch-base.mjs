@@ -66,7 +66,7 @@ import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notSta
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor } from './shared.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -92,7 +92,8 @@ export function* decideBaseSync(s) {
   // plan-batch records the decision on the queue when it seeds; feature.json alone can name a spine
   // for a batch that runs as an ordinary one.
   const featureMode = q.feature === true;
-  if (featureMode && s.sliceBad) yield say('waiting', s.sliceBad);
+  // A config row only the person can correct: the pass reads it as its default until they do.
+  if (featureMode && s.sliceBad) yield waitOn('step', s.sliceBad);
   // An open child PR whose required check the default branch's workflow runs on the base, but the
   // base's does not (pr_status.behind, from the last pass), gets CI only once the base is synced, so the
   // base syncs even with nothing to spawn. So does an open epic PR, which merges into the default branch.
@@ -121,9 +122,9 @@ export function* decideBaseSync(s) {
   };
   // A base missing on origin holds spawns in any mode: there is nothing there for a worker to branch from.
   const goneNote = `${BASE} is not on origin for a worker to branch from, so nothing spawns this pass`;
-  function* blocked(why, gone = false) {
+  function* blocked(why, gone = false, cause = 'step') {
     baseNotSynced = why;
-    yield say('waiting', `base sync: ${why} — ${gone ? goneNote : holdNote}`);
+    yield waitOn(cause, `base sync: ${why} — ${gone ? goneNote : holdNote}`);
     if (gone) baseHold = true;
     else holdSpawns();
   }
@@ -272,7 +273,7 @@ export function* decideBaseSync(s) {
     if (wantSync) {
       yield* blocked(wt.why);
       stick(wt.why);
-    } else yield say('waiting', `base worktree: ${wt.why}`);
+    } else yield waitOn('step', `base worktree: ${wt.why}`);
   } else if (wantSync && gateBusy) {
     baseNotSynced = `skipped while the base gate runs in ${wt.path}`;
     yield baseLine(`base sync: ${baseNotSynced}; spawning carries on from ${BASE} as it stands`);
@@ -360,7 +361,7 @@ export function* decideBaseSync(s) {
         else holdSpawns();
       } else {
         const held = `${why}${s.push.perm === 'ask' ? ': ask once for the batch, then run passes with AUTOPILOT_BASE_PUSH_APPROVED=1' : ''}`;
-        yield* blocked(held, gone);
+        yield* blocked(held, gone, 'grant');
         stick(held);
       }
     } else {
@@ -434,7 +435,7 @@ export function* decideBaseline(s) {
   if (s.dry) { yield baseLine(`baseline (dry run): would record ${BASE} at ${head.slice(0, 12)}`); return; }
   function* drop(why) {
     yield { type: 'drop-baseline' };
-    yield say('waiting', `baseline: not recorded for ${BASE} at ${head.slice(0, 12) || '?'}: ${why} — workers run the full Typecheck and Lint`);
+    yield waitOn('rerun', `baseline: not recorded for ${BASE} at ${head.slice(0, 12) || '?'}: ${why} — workers run the full Typecheck and Lint`);
   }
   if (!head) { yield* drop(`could not read the base worktree's HEAD in ${path}`); return; }
   if (head !== origin) { yield* drop(`the base worktree ${path} is not at origin's ${BASE} (${origin.slice(0, 12) || 'unreadable'}), which workers start from`); return; }
@@ -451,5 +452,6 @@ export function* decideBaseline(s) {
 }
 
 const say = (list, line) => ({ type: 'report', list, line });
+const waitOn = (cause, line) => waitOnFor(null, cause, line);
 const baseLine = (line) => ({ type: 'base-line', line });
 const setBatch = (...fields) => ({ type: 'set-batch', fields });

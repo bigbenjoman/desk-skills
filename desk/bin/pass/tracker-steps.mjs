@@ -21,7 +21,7 @@
 //   { type: 'status', key }                  → { ok, status, out }: the ticket's status name
 //   { type: 'transitions', key }             → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }          → { ok, out }
-import { set, say } from './shared.mjs';
+import { set, say, waitOn } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 
 export const cloudMark = (key) => `(${key}/desk-autopilot cloud PR)`;
@@ -61,6 +61,6 @@ export function* decideTrackerSteps(s) {
     if (failed) { yield say(t.key, 'failed', `${t.key}: cloud PR #${pr}'s tracker steps not all made, ${failed}: tried again next pass`); continue; }
     yield set(t.key, `tracker_steps=${s.now}`);
     if (did.length) yield say(t.key, 'advanced', `${t.key} cloud PR #${pr} → tracker: ${did.join(', and ')}`);
-    for (const a of asks) yield say(t.key, 'waiting', `${t.key}: cloud PR #${pr}'s tracker step is yours: ${a}`);
+    for (const a of asks) yield waitOn(t.key, 'step',`${t.key}: cloud PR #${pr}'s tracker step is yours: ${a}`);
   }
 }
