@@ -169,11 +169,13 @@ EOF
 chmod +x "$T/stub/desk-jira"
 export JIRA_CALLS="$T/jira-calls"; : > "$JIRA_CALLS"
 }
-# Where a suite after the first picks up: Jira as the tracker, worker ports from 47701, and the
-# check-in digest already sent, so no pass builds one.
+# Where a suite after the first picks up: Jira as the tracker, worker ports from 27701, and the
+# check-in digest already sent, so no pass builds one. The pass's bind probe is the machine's, so the
+# suites' ports sit below Linux's ephemeral range (32768-60999): a port in it can be any process's
+# outgoing connection or listen(0) socket at the moment a pass probes it.
 pick_up(){
   tracker_on
-  export DESK_DIGEST_DIR="$T/digest" AUTOPILOT_PORT_FLOOR=47701; mkdir -p "$T/digest"
+  export DESK_DIGEST_DIR="$T/digest" AUTOPILOT_PORT_FLOOR=27701; mkdir -p "$T/digest"
   echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$T/digest/last.json"
 }
 

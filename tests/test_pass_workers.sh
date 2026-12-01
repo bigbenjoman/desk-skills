@@ -673,7 +673,7 @@ check "DS-140 AC3 and the same ticket spawns once the row reads" 'echo "$out" | 
 
 # DS-145: a worker killed mid-run (its log ends without a result event, no marker, no open PR) is
 # resumed in its own session. The stub spawn-worker records each call and whether it was a resume.
-export DESK_CONFIG="$T/config.md" DESK_QUEUE="$T/queue-k.json" DESK_AUTOPILOT_STATE="$T/state-k" AUTOPILOT_PORT_FLOOR=47701
+export DESK_CONFIG="$T/config.md" DESK_QUEUE="$T/queue-k.json" DESK_AUTOPILOT_STATE="$T/state-k" AUTOPILOT_PORT_FLOOR=27701
 mkdir -p "$T/state-k/logs"; : > "$T/spawns"
 # A ticket named in $T/limit-preflight has its preflight refused at the usage limit, and one in
 # $T/bad-preflight fails it for another reason. Every preflight is recorded in $T/preflights.
@@ -689,13 +689,13 @@ echo "\$1 \$3 port=\${AUTOPILOT_PORT:-} resume=\${AUTOPILOT_RESUME:+yes}\${AUTOP
 [ -z "\${DESK_HANDOFF_PCT:-}" ] || echo "\$1 \$DESK_HANDOFF_PCT" >> "$T/pcts"
 EOF
 stub_claude '[{"sessionId": "live-1"}]'
-killed(){ mkdir -p "$T/wt/$1"; q add "$1"; q set "$1" state=running lane=A "branch=fix/$1" "worktree=$T/wt/$1" "session_id=$2" port=47750 stage=4/9
+killed(){ mkdir -p "$T/wt/$1"; q add "$1"; q set "$1" state=running lane=A "branch=fix/$1" "worktree=$T/wt/$1" "session_id=$2" port=27750 stage=4/9
   say "AUTOPILOT_STAGE: 4/9 verify" > "$T/state-k/logs/$1.log"; touch -t 202601010000 "$T/state-k/logs/$1.log"; }
 spawned_for(){ grep "^$1 " "$T/spawns"; }
 q init k
 killed K-1 sess-k1
 out=$(DESK_BOOT_TIME=2026-06-01T00:00:00Z node "$B/pass.mjs" 2>&1)
-check "DS-145 AC1 a worker killed by a reboot is resumed in its own session, and the pass says so" 'echo "$out" | grep -q "K-1 resumed after it was killed (1 of 2) — the computer restarted after its last log write" && spawned_for K-1 | grep -q "^K-1 sess-k1 port=47750 resume=yes$"'
+check "DS-145 AC1 a worker killed by a reboot is resumed in its own session, and the pass says so" 'echo "$out" | grep -q "K-1 resumed after it was killed (1 of 2) — the computer restarted after its last log write" && spawned_for K-1 | grep -q "^K-1 sess-k1 port=27750 resume=yes$"'
 check "DS-145 AC1 it keeps its session, branch and worktree, and counts the resume" '[ "$(field K-1 state)" = "\"running\"" ] && [ "$(field K-1 session_id)" = "\"sess-k1\"" ] && [ "$(field K-1 branch)" = "\"fix/K-1\"" ] && [ "$(field K-1 worktree)" = "\"$T/wt/K-1\"" ] && [ "$(field K-1 resumes)" = 1 ] && [ "$(field K-1 resume)" = null ] && grep -q "4/9 verify" "$T/state-k/logs/K-1.log"'
 # K-1's resumed worker counts as live while K-2 is killed.
 q set K-1 session_id=live-1
@@ -1450,7 +1450,7 @@ check "#1483 an unfinished fix try does not read the issue, and the spawn line s
 q set issue-75 state=done
 # A killed worker with a PR open, resumed after a criterion changed: its prompt carries the change, and
 # the delivery is recorded so its next handoff does not restart it at Stage 3 for that entry again.
-handing issue-76; q set issue-76 session_id=sess-76 port=47760 draft_pr=66
+handing issue-76; q set issue-76 session_id=sess-76 port=27760 draft_pr=66
 say "AUTOPILOT_STAGE: 4/9 verify" > "$T/state-h/logs/issue-76.log"; touch -t 202601010000 "$T/state-h/logs/issue-76.log"
 admitted issue-76; gh_issue 76 2026-11-20T10:00:00Z $'## Acceptance criteria\n- AC1: the badge shows on the card and the list'
 out=$(DESK_BOOT_TIME=2026-06-01T00:00:00Z node "$B/pass.mjs" 2>&1)
