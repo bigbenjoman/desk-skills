@@ -660,8 +660,45 @@ jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-t
 rm -f "$STUB_LOG".*; plan
 check "DS-1137 AC3: a record with no inputs hash and a question open is triaged again before plan-batch asks" \
   '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  changed since its triage: triaging it again before asking"* ]] && [[ "$(lc -r .inputs_hash)" =~ ^[0-9a-f]{16}$ ]] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" != *"$ASKQ"* ]]'
+# A changed ticket whose triage fails again is planned on the record it had: one ticket never stops the plan.
+jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-thing.json" > "$T/hashless.json" && mv "$T/hashless.json" "$T/state/triage/fix-thing.json"
+rm -f "$STUB_LOG".*; STUB_NOREC=0 plan
+check "DS-1137 AC3: a ticket whose triage fails again is planned on the record it had, and the plan goes on" \
+  '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  triaging it again failed"* ]] && [ "$(printf "%s\n" "$out" | grep -c "BATCH PLAN")" = 1 ] && [[ "$out" == *"$ASKQ"* ]] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$ASKQ" "[\$q]")" ]'
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$TFILE"
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$DESK_QUEUE" "$T/config-plan.md"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/state/triage/fix-thing.earlier.json" "$DESK_QUEUE" "$T/config-plan.md"
+
+# DS-1137: a canvas snapshotted since the triage is not an input, so a kept record still drops its ask for one.
+SNAPURL=https://claude.ai/design/p/snap-9
+mkdir -p "$T/state/designs/fix-thing"; printf '{"url": "%s"}\n' "$SNAPURL" > "$T/state/designs/fix-thing/source.json"
+printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n\n## Design\nBuild it from %s\n' "$SNAPURL" > "$TFILE"
+out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1)
+jq '.unknowns = ["its boards are not snapshotted"]' "$T/state/triage/fix-thing.json" > "$T/asks.json" && mv "$T/asks.json" "$T/state/triage/fix-thing.json"
+rm -f "$STUB_LOG".*
+out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1137 AC1: a kept record drops an ask for a canvas snapshotted since, with no triage run" \
+  '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged"* ]] && [[ "$out" == *"dropped 1 unknown(s) asking for a snapshot"* ]] && [ "$(lc -c .unknowns)" = "[]" ]'
+printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$TFILE"
+rm -rf "$T/state/designs/fix-thing"; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+
+# DS-1137: a Jira ticket's web links are an input, as desk-jira get prints them for triage; ones that
+# cannot be read leave the inputs unread rather than reading as none.
+mkdir -p "$T/webstub"
+cat > "$T/webstub/desk-jira" <<'EOF'
+#!/bin/sh
+case "$1" in
+  get) printf '{"key":"FIX-1","fields":{"summary":"Fix it","labels":[]}}\n' ;;
+  api) cat "$WEBLINKS" ;;
+  *) echo '[]' ;;
+esac
+EOF
+chmod +x "$T/webstub/desk-jira"
+wh(){ DESK_CONFIG="$T/config-jira.md" PATH="$T/webstub:$PATH" WEBLINKS="$T/web.json" node "$B/triage-inputs.mjs" hash FIX-1 2>&1; }
+echo '[]' > "$T/web.json"; W1=$(wh)
+echo '[{"object":{"title":"Spec","url":"https://example.com/spec"}}]' > "$T/web.json"; W2=$(wh)
+rm -f "$T/web.json"; W3=$(wh); rc=$?
+check "DS-1137: a web link added to a Jira ticket changes its inputs hash" '[[ "$W1" =~ ^[0-9a-f]{16}$ ]] && [[ "$W2" =~ ^[0-9a-f]{16}$ ]] && [ "$W1" != "$W2" ]'
+check "DS-1137: web links that cannot be read leave the inputs unread" '[ $rc -ne 0 ] && [[ "$W3" == *"inputs not read"* ]]'
 
 # DS-621: both passes run on the repo's subscription, at its limit too; with no subscriptions file, as the
 # shell does. Login a is the default (~/.claude); b, signed in to b@example.com, has room.

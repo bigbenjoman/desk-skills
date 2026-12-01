@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// What a ticket's triage reads, hashed: its text, comments, labels, Size, links, parent and assignee,
+// What a ticket's triage reads, hashed: its text, comments, labels, Size, links, web links, parent and assignee,
 // plus the answers and calls already recorded for it. triage.sh keeps the hash on the record (`inputs_hash`) and
 // runs no model pass while it is unchanged; plan-batch reads it again from the live ticket before it
 // parks or asks about one, and triages that ticket again first when it differs.
@@ -21,7 +21,7 @@ import { ticketCalls } from './decisions.mjs';
 import { sizeFieldOf } from './desk-q-eta.mjs';
 
 // Bumped when the set of inputs changes, so every record hashed the old way is triaged once more.
-const VERSION = 1;
+const VERSION = 2;
 const lastLine = (e) => String(e?.stderr ?? e?.message ?? e ?? '').trim().split('\n').pop();
 
 // What is already settled for `key`: the person's answers in its briefing and the calls logged for it.
@@ -41,7 +41,10 @@ function recordedFor(key, state = stateDir(), { own = true } = {}) {
 }
 
 const text = (v) => String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
-const jiraGet = (key) => JSON.parse(execFileSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }));
+const jiraRead = (args) => JSON.parse(execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }));
+// The issue, and its web links: `desk-jira get` prints them for triage from their own endpoint, so an
+// unreadable list leaves the inputs unread rather than reading as none.
+const jiraGet = (key) => ({ ...jiraRead(['get', key, '--json']), remotelinks: jiraRead(['api', `api/2/issue/${key}/remotelink`]) });
 const ghIssue = (n, repo) => {
   const r = spawnSync('gh', ['issue', 'view', n, '--repo', repo, '--json', 'title,body,labels,comments,assignees'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
   if (r.status !== 0) throw new Error(lastLine(r) || 'gh issue view failed');
@@ -63,6 +66,8 @@ function jiraInputs(issue) {
     links: (Array.isArray(f.issuelinks) ? f.issuelinks : [])
       .map((l) => `${l?.type?.name ?? '?'} ${l?.inwardIssue ? 'inward' : 'outward'} ${(l?.inwardIssue ?? l?.outwardIssue)?.key ?? '?'}`).sort(),
     parent: f.parent?.key ?? '',
+    webLinks: (Array.isArray(issue?.remotelinks) ? issue.remotelinks : [])
+      .map((l) => `${text(l?.object?.title)} ${text(l?.object?.url)} ${text(l?.relationship)}`).sort(),
   };
 }
 

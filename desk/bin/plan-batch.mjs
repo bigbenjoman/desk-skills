@@ -12,7 +12,7 @@
 // batch-state.mjs. With --json, stdout is one object: status (go_on | show_person | error), code,
 // message (the plan), needs_person ({ticket, why, detail}; why is question, lint,
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
@@ -521,7 +521,8 @@ const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, loc
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
 // whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed
 // hash), and the plan is made afresh from the new records, once. A record with no inputs hash (triaged
-// before they were hashed) counts as changed; a ticket that cannot be read is planned as it is, said on stderr.
+// before they were hashed) counts as changed; a ticket that cannot be read, or whose triage fails, is
+// planned on the record it had, said on stderr, so one ticket never stops the plan for the rest.
 if (!process.env.DESK_PLAN_REREAD) {
   const asks = (r) => stepParked(r) || !!ownPark(r) || onCycle.has(r.ticket) || lintBlocking(r).length > 0 || !!r.lint_error
     || !!elsewhere(r)?.unknown || (r.unknowns ?? []).length > 0 || (added[r.ticket] ?? []).length > 0;
@@ -532,12 +533,18 @@ if (!process.env.DESK_PLAN_REREAD) {
     if (c.changed) changed.push(r.ticket);
     else if (c.why) console.error(`[plan-batch] ${r.ticket}  not read again before asking: ${c.why}`);
   }
-  if (changed.length) {
-    for (const t of changed) {
-      console.error(`[plan-batch] ${t}  changed since its triage: triaging it again before asking`);
-      const tr = spawnSync(join(runBin(), 'triage.sh'), [t], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
-      if (tr.status !== 0) refuse(`${t} changed since its triage, and triaging it again failed (${`${tr.stderr ?? ''}${tr.stdout ?? ''}`.trim().split('\n').pop() || `exit ${tr.status}`}): run triage.sh ${t}, then plan again`);
-    }
+  let retriaged = 0;
+  for (const t of changed) {
+    console.error(`[plan-batch] ${t}  changed since its triage: triaging it again before asking`);
+    const file = join(STATE, 'triage', `${t}.json`);
+    const before = readFileSync(file, 'utf8');
+    const tr = spawnSync(join(runBin(), 'triage.sh'), [t], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
+    if (tr.status === 0) { retriaged += 1; continue; }
+    // Its triage.sh run set the record aside, so the next one runs in full; the plan keeps the record it read.
+    writeFileSync(file, before);
+    console.error(`[plan-batch] ${t}  triaging it again failed (${`${tr.stderr ?? ''}${tr.stdout ?? ''}`.trim().split('\n').pop() || `exit ${tr.status}`}): planned on its earlier triage; run triage.sh ${t}, then plan again`);
+  }
+  if (retriaged) {
     const again = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit', env: { ...process.env, DESK_PLAN_REREAD: '1' } });
     process.exit(again.status ?? EXIT.SHOW_PERSON);
   }

@@ -8,7 +8,7 @@
 #   triage.sh [--force] <TICKET>
 #
 # A ticket triaged before whose inputs are unchanged (triage-inputs.mjs: its text, comments, labels,
-# Size, links, parent and assignee, and the answers and calls recorded for it, hashed as the record's
+# Size, links, web links, parent and assignee, and the answers and calls recorded for it, hashed as the record's
 # `inputs_hash`) runs no model pass: its record is kept, its Jira facts read again. --force triages it
 # anyway, for a change outside those inputs (a canvas saved on the base, say).
 #
@@ -122,6 +122,42 @@ INPUTS_HASH="$(node "$DESK_RUN_BIN/triage-inputs.mjs" hash "$TICKET" --state "$S
 RECORDED="$(node "$DESK_RUN_BIN/triage-inputs.mjs" recorded "$TICKET" --state "$STATE" 2>/dev/null || true)"
 EARLIER="$STATE/triage/$TICKET.earlier.json"
 
+# With every canvas snapshotted or saved on the base, an unknown or a lane (park) reason asking for
+# boards to be snapshotted or exported is false, and would only park the ticket for the user. The lane
+# stays: only the false clause goes from its reason. Run on a kept record too, since a snapshot taken
+# since its triage is not an input.
+drop_snapshot_asks() {
+node - "$OUT" <<'SNAPPED_END'
+const fs = require('fs');
+const out = process.argv[2];
+const d = JSON.parse(fs.readFileSync(out, 'utf8'));
+const canvases = d.design?.canvases ?? [];
+const UNTIL = /,?\s*\b(?:(?:held|parked|blocked|waiting)\s+)?until\b[^.;]*?\b(?:are|is|been)\s+snapshotted\b/gi;
+const SNAP_ASK = /\bnot\s+(?:yet\s+|been\s+)*snapshotted\b|\bunsnapshotted\b|\buntil\b[^.;]*?\b(?:are|is|been)\s+snapshotted\b|\b(?:export\s+(?:or|and)\s+)?snapshot(?:\s+(?:or|and)\s+export)?\s+(?:the\s+|its\s+)?boards?\b/i;
+if (canvases.length && canvases.every((c) => c.snapshot || c.saved)) {
+  const said = [];
+  if (Array.isArray(d.unknowns)) {
+    const dropped = d.unknowns.filter((u) => SNAP_ASK.test(String(u)));
+    if (dropped.length) {
+      d.unknowns = d.unknowns.filter((u) => !SNAP_ASK.test(String(u)));
+      said.push(`dropped ${dropped.length} unknown(s) asking for a snapshot`);
+    }
+  }
+  if (typeof d.lane_reason === 'string' && SNAP_ASK.test(d.lane_reason)) {
+    const kept = d.lane_reason.split(/\s*;\s*|(?<=\.)\s+/)
+      .map((c) => c.replace(UNTIL, '').trim())
+      .filter((c) => c && !SNAP_ASK.test(c));
+    d.lane_reason = [...kept, 'every linked canvas is snapshotted or saved on the base'].join('; ');
+    said.push(`dropped the lane ${d.lane} reason's ask for a snapshot`);
+  }
+  if (said.length) {
+    fs.writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
+    console.log(`[triage] ${d.ticket}  ${said.join(', ')}: every canvas is snapshotted or saved`);
+  }
+}
+SNAPPED_END
+}
+
 # The same inputs as the last triage that finished: no model pass. Only its Jira facts are read again,
 # and an open blocker they now list with no call in blocker_needs sends it to a full triage after all.
 # An earlier record set aside means the last triage failed, so there is nothing finished to keep.
@@ -129,6 +165,7 @@ if [ -z "$FORCE" ] && [ -n "$INPUTS_HASH" ] && [ -f "$OUT" ] && [ ! -f "$EARLIER
   && [ "$(node -e 'try { const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(String(d?.inputs_hash ?? "")); } catch {}' "$OUT")" = "$INPUTS_HASH" ]; then
   node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" \
     || { echo "FAIL: could not record $TICKET's Jira facts in $OUT" >&2; exit 1; }
+  drop_snapshot_asks
   if UNCALLED=$(node --input-type=module - "$OUT" "$DESK_RUN_BIN" 2>&1 <<'KEPT_END'
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -728,38 +765,7 @@ NEEDS_END
   exit 1
 fi
 
-# With every canvas snapshotted or saved on the base, an unknown or a lane (park) reason asking for
-# boards to be snapshotted or exported is false, and would only park the ticket for the user. The lane
-# stays: only the false clause goes from its reason.
-node - "$OUT" <<'SNAPPED_END'
-const fs = require('fs');
-const out = process.argv[2];
-const d = JSON.parse(fs.readFileSync(out, 'utf8'));
-const canvases = d.design?.canvases ?? [];
-const UNTIL = /,?\s*\b(?:(?:held|parked|blocked|waiting)\s+)?until\b[^.;]*?\b(?:are|is|been)\s+snapshotted\b/gi;
-const SNAP_ASK = /\bnot\s+(?:yet\s+|been\s+)*snapshotted\b|\bunsnapshotted\b|\buntil\b[^.;]*?\b(?:are|is|been)\s+snapshotted\b|\b(?:export\s+(?:or|and)\s+)?snapshot(?:\s+(?:or|and)\s+export)?\s+(?:the\s+|its\s+)?boards?\b/i;
-if (canvases.length && canvases.every((c) => c.snapshot || c.saved)) {
-  const said = [];
-  if (Array.isArray(d.unknowns)) {
-    const dropped = d.unknowns.filter((u) => SNAP_ASK.test(String(u)));
-    if (dropped.length) {
-      d.unknowns = d.unknowns.filter((u) => !SNAP_ASK.test(String(u)));
-      said.push(`dropped ${dropped.length} unknown(s) asking for a snapshot`);
-    }
-  }
-  if (typeof d.lane_reason === 'string' && SNAP_ASK.test(d.lane_reason)) {
-    const kept = d.lane_reason.split(/\s*;\s*|(?<=\.)\s+/)
-      .map((c) => c.replace(UNTIL, '').trim())
-      .filter((c) => c && !SNAP_ASK.test(c));
-    d.lane_reason = [...kept, 'every linked canvas is snapshotted or saved on the base'].join('; ');
-    said.push(`dropped the lane ${d.lane} reason's ask for a snapshot`);
-  }
-  if (said.length) {
-    fs.writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
-    console.log(`[triage] ${d.ticket}  ${said.join(', ')}: every canvas is snapshotted or saved`);
-  }
-}
-SNAPPED_END
+drop_snapshot_asks
 
 # The §4 Merge holds the planned files fall under, read from the config rather than judged by the model:
 # each one that leaves the merge to a person goes in merge_holds, so the plan says the PR will need the
