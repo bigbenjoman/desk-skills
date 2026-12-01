@@ -220,6 +220,10 @@ batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1 }, running: { pid: 1 } } 
 t('VPL-489 a base fix already running keeps nothing more', repoRoom(queuePath('acme__a'), { running: 1, wanted: 1 }).room, 1);
 batchOf('acme__a', 'X-1', { baseFix: { tries: [], running: null } });
 t('VPL-489 a base fix record with no start keeps nothing', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 5, failed: 3 }, running: null } });
+t('VPL-489 a base fix past its failed starts is the person\'s and keeps nothing', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 1);
+batchOf('acme__a', 'X-1', { baseFix: { start: { try: 1, passes: 3, failed: 2 }, running: null } });
+t('VPL-489 a base fix with a failed start left still keeps its slot', repoRoom(queuePath('acme__a'), { running: 2, wanted: 1 }).room, 0);
 fresh();
 repo('acme__a', { conc: '2 / 3', share: 2, running: 1, ready: 1 });
 x1q = batchOf('acme__a', 'X-1', { running: 1, ready: 1 });
