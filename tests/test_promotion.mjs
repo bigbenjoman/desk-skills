@@ -231,6 +231,17 @@ goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Ben', now: ne
   shell: () => { late9 = goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Bea', now: new Date('2026-12-01T10:40:00Z'), exec: standExec(), shell }); return 'ok'; } });
 t('a claim left by a run that died holds the SHA only until the command times out', late9?.ok, true);
 
+// The claim is taken after the checks, just before the command: a second go arriving while the first is
+// still fetching runs, and the first, finding it running at its claim, is dropped. One command runs.
+const S10 = repo('acme__s10');
+const s10In = inputs({ slug: 'acme__s10' });
+const before10 = ran.length;
+let during = null;
+const ex10 = standExec();
+const p10 = goPromote({ inputs: s10In, state: S10.state, sha: TO, cmd: CMD, by: 'Ben', shell,
+  exec: (c, a) => { if (a.includes('fetch') && !during) { during = goPromote({ inputs: s10In, state: S10.state, sha: TO, cmd: CMD, by: 'Bea', exec: ex10, shell }); } return ex10(c, a); } });
+t('a second go during the first one’s checks: exactly one command runs', `${during?.ok} ${p10.ok} ${/was already promoted to origin\/production on Bea's go/.test(p10.line)} ${ran.length - before10}`, 'true false true 1');
+
 // With the standing item on, the day's last check-in asks no promotion question for that repo.
 const late = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-23', '17:01'), dir, list, bin: BIN, self: 'acme__a', promote: promoteFake, standingFor: (r) => r.slug === 'acme__a' });
 t('DS-1164 with the standing item on, the window asks nothing', readFileSync(late.page, 'utf8').includes('- [ ] Promote '), false);

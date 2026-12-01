@@ -308,35 +308,50 @@ export function promotionCommand(raw, { sha, target }) {
 const RUN_MS = 30 * 60 * 1000;
 const runShell = (cmd, cwd) => execFileSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: RUN_MS });
 
-// Runs one unused go for `target`: `go` where the caller names the one it recorded, else the newest. The
-// go is claimed (`started_at`) under the state's lock before anything runs, so two answers never run one
-// go twice. Nor do two gos for one SHA and target: while another is running (claimed less than the
-// command's timeout ago, and not yet ended) or has promoted it, this go is dropped (`dropped_at`) and
-// nothing runs. Refused, with `refused` recorded and the go spent, where its SHA is no longer on the
-// default branch or no longer green, or the command fails. Another target's go is never used.
+// Runs one unused go for `target`: `go` where the caller names the one it recorded, else the newest.
+// Its SHA must still be on the default branch and green, and the command must fill; otherwise it is
+// refused, with `refused` recorded and the go spent. Only then, just before the command starts, is the
+// go claimed (`started_at`) under the state's lock, so two answers never run one go twice, and the claim
+// times the command itself. Nor do two gos for one SHA and target run: while another is running (claimed
+// less than the command's timeout ago, and not yet ended) or has promoted it, this go is dropped
+// (`dropped_at`) and nothing runs. Another target's go is never used. `now` fixes the clock (tests).
 // -> {ok, sha, out} or {ok: false, why}.
 const sameGo = (x) => (a) => a.sha === x.sha && a.at === x.at && a.target === x.target && a.by === x.by;
-export function promoteApproved({ inputs, state, target, go: want = null, cmd: raw, now = new Date(), exec = run, shell = runShell }) {
+export function promoteApproved({ inputs, state, target, go: want = null, cmd: raw, now = null, exec = run, shell = runShell }) {
+  const time = () => now ?? new Date();
   const unused = (a) => a.repo === inputs.slug && a.target === target && !a.promoted_at && !a.refused_at && !a.started_at && !a.dropped_at;
   const busy = (x) => (a) => a.repo === x.repo && a.sha === x.sha && a.target === x.target && !a.refused_at
-    && (a.promoted_at || (a.started_at && now - Date.parse(a.started_at) < RUN_MS + 60000));
-  let go = null, taken = null;
-  updatePromotionState(state, (s) => {
-    const list = s.approvals ?? [];
+    && (a.promoted_at || (a.started_at && time() - Date.parse(a.started_at) < RUN_MS + 60000));
+  const pick = (list) => {
     const i = want ? list.findIndex(sameGo(want)) : list.findLastIndex(unused);
-    if (i < 0 || !unused(list[i])) return {};
-    taken = list.find(busy(list[i]));
-    if (taken) return { approvals: list.map((a, j) => (j === i ? { ...a, dropped_at: now.toISOString() } : a)) };
-    go = list[i];
-    return { approvals: list.map((a, j) => (j === i ? { ...a, started_at: now.toISOString() } : a)) };
-  });
-  if (taken) return { ok: false, why: taken.promoted_at ? `${taken.sha.slice(0, 12)} was already promoted to ${target} on ${taken.by}'s go at ${taken.promoted_at}` : `${taken.sha.slice(0, 12)} is already being promoted to ${target} on ${taken.by}'s go, started ${taken.started_at}` };
-  if (!go) return { ok: false, why: `no unused go is recorded for ${inputs.slug} to ${target}` };
+    return i < 0 || !unused(list[i]) ? -1 : i;
+  };
+  // Under the lock: the go dropped where another holds its SHA and target, else claimed where `claim`.
+  // -> {go, taken} (both null where no unused go is left).
+  const take = (claim) => {
+    let go = null, taken = null;
+    updatePromotionState(state, (s) => {
+      const list = s.approvals ?? [];
+      const i = pick(list);
+      if (i < 0) return {};
+      taken = list.find(busy(list[i])) ?? null;
+      if (taken) return { approvals: list.map((a, j) => (j === i ? { ...a, dropped_at: time().toISOString() } : a)) };
+      go = list[i];
+      return claim ? { approvals: list.map((a, j) => (j === i ? { ...a, started_at: time().toISOString() } : a)) } : {};
+    });
+    return { go, taken };
+  };
+  const held = (taken) => ({ ok: false, why: taken.promoted_at ? `${taken.sha.slice(0, 12)} was already promoted to ${target} on ${taken.by}'s go at ${taken.promoted_at}` : `${taken.sha.slice(0, 12)} is already being promoted to ${target} on ${taken.by}'s go, started ${taken.started_at}` });
+  const none = { ok: false, why: `no unused go is recorded for ${inputs.slug} to ${target}` };
+  const first = take(false);
+  if (first.taken) return held(first.taken);
+  const go = first.go;
+  if (!go) return none;
   const spend = (mark) => updatePromotionState(state, (s) => ({
     approvals: (s.approvals ?? []).map((a) => (sameGo(go)(a) ? { ...a, ...mark } : a)),
     ...(mark.refused_at ? { refused: { sha: go.sha, target, why: mark.why, at: mark.refused_at } } : {}),
   }));
-  const refuse = (why) => { spend({ refused_at: now.toISOString(), why }); return { ok: false, why }; };
+  const refuse = (why) => { spend({ refused_at: time().toISOString(), why }); return { ok: false, why }; };
   const at = go.sha.slice(0, 12);
   const git = (...a) => exec('git', ['-C', inputs.root, ...a]);
   try { git('fetch', '-q', 'origin'); } catch { /* judged on the refs as they are */ }
@@ -347,22 +362,27 @@ export function promoteApproved({ inputs, state, target, go: want = null, cmd: r
   if (!g.green) return refuse(`${at} is no longer green: ${g.why}`);
   const c = promotionCommand(raw, { sha: go.sha, target });
   if (c.why) return refuse(c.why);
+  // The claim: another answer may have claimed this go, or another go for this SHA, since the read above.
+  want = go;
+  const claimed = take(true);
+  if (claimed.taken) return held(claimed.taken);
+  if (!claimed.go) return none;
   let out;
   try { out = shell(c.cmd, join(inputs.root, c.dir)); } catch (e) {
     return refuse(`§4 Promotion command \`${c.cmd}\` failed: ${firstLine(e)}`);
   }
-  spend({ promoted_at: now.toISOString() });
+  spend({ promoted_at: time().toISOString() });
   return { ok: true, sha: go.sha, target, out: String(out ?? '').trim() };
 }
 
 // A go on the standing item, as the session the person answered in runs it: the go recorded for the
 // SHA and target the item showed, then that go promoted. Nothing is recorded where the Promotion ref
 // is no longer the target the item showed. -> {ok, line}.
-export function goPromote({ inputs, state, sha, target, cmd, by, now = new Date(), exec = run, shell = runShell }) {
+export function goPromote({ inputs, state, sha, target, cmd, by, now = null, exec = run, shell = runShell }) {
   const r = promotionRef(inputs.ref);
   if (r.why) return { ok: false, line: `nothing recorded: ${r.why}` };
   if (target != null && target !== r.ref) return { ok: false, line: `nothing recorded: the item showed ${target} as the target, and config §4 "Promotion ref" is now ${r.ref}. The next pass lists the item again for ${r.ref}.` };
-  const g = recordGo({ slug: inputs.slug, state, sha, target: r.ref, by, now });
+  const g = recordGo({ slug: inputs.slug, state, sha, target: r.ref, by, now: now ?? new Date() });
   if (!g.ok) return { ok: false, line: `nothing recorded: ${g.why}` };
   const p = promoteApproved({ inputs, state, target: r.ref, go: g.go, cmd, now, exec, shell });
   if (!p.ok) return { ok: false, line: `go recorded for ${sha.slice(0, 12)} to ${r.ref} by ${by}, and the promotion was refused: ${p.why}` };
