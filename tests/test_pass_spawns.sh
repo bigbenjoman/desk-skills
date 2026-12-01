@@ -1946,8 +1946,8 @@ check "DS-1193 a handed-off sweep keeps its places: SN-6 waits on src/h.ts" \
   '[ "$(field SH-5 handoff)" = "\"pending\"" ] && [ "$(field SN-6 state)" = "\"triaged\"" ]'
 q set SW-3 "sweep_wait={\"since\":\"$(node -e 'console.log(new Date(Date.now() - 7 * 3600e3).toISOString())')\"}"
 out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
-check "DS-1193 AC5 past the wait limit it starts, and the pass says once what it waited for" \
-  '[ "$(field SW-3 state)" = "\"running\"" ] && [ "$(grep -c "SW-3: sweep stops waiting for SR-1 to finish with its files: waited 7.0 h" <<<"$out")" = 1 ]'
+check "DS-1193 AC5 past the wait limit it starts, and the pass says once what it waited for, the handed-off SH-5 too" \
+  '[ "$(field SW-3 state)" = "\"running\"" ] && [ "$(grep -c "SW-3: sweep stops waiting for SR-1, SH-5 to finish with its files: waited 7.0 h" <<<"$out")" = 1 ]'
 
 # ---- a cloud ticket's tracker steps: made by the pass, since the session has no tracker access ------
 # The fake desk-jira logs each call: C-1 and C-2 are In Progress with a transition to In Review, C-3 is
