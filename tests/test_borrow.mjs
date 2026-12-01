@@ -135,6 +135,22 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   t('issue-1938 AC3 desk-q: with the other batch normal, its own number as before', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
   t('issue-1938 AC3 desk-q: and its ready ticket is not held', Q.startHold(qr, qRow.t), null);
 }
+// A high batch's claim is capped by its repo's §3b cap, which its batches share: with the high repo at
+// its cap of 2 (its standing batch running 2), its named batch's 2 ready claim nothing, so the normal
+// batch starts its own number rather than leaving its slots idle.
+{
+  fresh();
+  const hi = (batch, running, ready) => ({ slug: 'acme__hi', batch, live: true, running, ready, share: 2, cap: 2, last: null, priority: 'high' });
+  const capped = (others, extra = {}) => B.borrowPlan({ on: false, share: 2, cap: 4, running: 0, wanted: 2, machine: 10, memory: { avail: 32, start: 8 }, priority: 'normal', others, ...extra });
+  t('issue-1938 a high repo at its §3b cap claims nothing for its other batch, so the normal batch starts its own 2',
+    capped([hi(null, 2, 0), hi('X-1', 0, 2)]).slots, 2);
+  t('issue-1938 borrowing on too', capped([hi(null, 2, 0), hi('X-1', 0, 2)], { on: true }).slots, 2);
+  t('issue-1938 a high repo with 1 under its cap claims only that 1', capped([hi(null, 1, 0), hi('X-1', 0, 2)], { machine: 3 }).slots, 1);
+  t('issue-1938 two batches of one high repo share its cap\'s room between them', capped([hi(null, 0, 2), hi('X-1', 0, 2)], { machine: 4 }).slots, 2);
+  t('issue-1938 this batch\'s own workers count against the cap a claim from its own repo shares',
+    capped([{ ...hi('X-1', 0, 2), slug: 'acme__a', priority: 'normal' }], { on: true, share: 2, cap: 2, running: 2, wanted: 1, slug: 'acme__a' }).claimed, 0);
+  t('issue-1938 a claim with no cap given is not capped', capped([{ ...hi('X-1', 0, 2), cap: undefined }], { machine: 3 }).slots, 1);
+}
 // otherBatches claims only what the other batch's pass can start: none while its last pass was held by
 // a cause no free slot lifts (a budget), its claim kept while slots or the machine held it, and never a
 // ticket linked in a cycle.

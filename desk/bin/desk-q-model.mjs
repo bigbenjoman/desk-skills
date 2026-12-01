@@ -4404,7 +4404,7 @@ export const slotPlan = (r) => {
   const on = borrows(r) && r.cap != null;
   const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug) });
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
   const yielded = plan.yielded ?? 0;
   const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
   return { n: Math.min(n, capNow(r)?.n ?? Infinity), yielded };

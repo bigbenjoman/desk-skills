@@ -153,7 +153,7 @@ export function* decideEligibility(s) {
 // so a higher Batch priority's claim is taken from the machine's room as machineBudget counts it.
 const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
   on, share: s.concurrency, cap: s.cap, running: workers, wanted: s.spawnable,
-  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority,
+  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null,
   elsewhere: Math.max(0, (s.ownBaseFix ?? 0) - baseFix) + (s.auditWorkers ?? 0),
 });
 

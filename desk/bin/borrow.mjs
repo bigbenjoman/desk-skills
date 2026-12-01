@@ -327,8 +327,8 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
   return { room, line: head + held + tail };
 }
 
-// What borrowing needs from each other queue: { slug, batch, live, running, ready, share, last, priority },
-// or { slug, batch, error }. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
+// What borrowing needs from each other queue: { slug, batch, live, running, ready, share, cap, last, priority },
+// or { slug, batch, error }. `cap` is its repo's §3b cap, which all that repo's batches share. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
   bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) } = {}) {
@@ -339,13 +339,15 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
     const ready = (t) => isReady(t, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
+    const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
     return {
       slug,
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
       ready: startsNothing(q) ? 0 : tickets.filter(ready).length,
-      share: batchConcurrency(q, E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'))).n,
+      share: batchConcurrency(q, limits).n,
+      cap: limits.cap,
       last: q.last_start ?? null,
       priority: repoPriority(slug),
     };
@@ -373,6 +375,8 @@ const workers = (n) => `${n} worker${n === 1 ? '' : 's'}`;
 const machineCount = (machine, running, claimed) => `machine ${machine}: ${running} running, ${claimed} claimed by other batches`;
 
 //   priority  this repo's Batch priority (batchPriority's value)
+//   slug      this repo's slug, so a claim from one of its other batches counts this batch's workers
+//             against the §3b cap they share; null where it is not known
 // -> { slots, own, borrow, line, count, yielded, priorityRoom, priorityLine }   line is null when there is
 //    nothing to say; priorityRoom and priorityLine are set only behind a higher-priority claim
 //
@@ -380,7 +384,7 @@ const machineCount = (machine, running, claimed) => `machine ${machine}: ${runni
 // any such claim is open this batch borrows nothing, a handoff's next session above its own number
 // included, so a slot that frees goes to that batch. A claim from a batch of higher Batch
 // priority comes before this batch's own number too; between equals each starts its own number.
-export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal', elsewhere = 0 }) {
+export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal', elsewhere = 0, slug = null }) {
   const base = Math.max(0, share - running);
   const lowMemory = !!memory && memory.start > 0 && memory.avail < memory.start;
   if (held || lowMemory) {
@@ -393,7 +397,7 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   const counted = !bad.length && machine != null && !lock;
   const runningAll = running + elsewhere + (counted ? others.reduce((n, o) => n + o.running, 0) : 0);
   // The other live batches' first claims, a higher Batch priority first.
-  const claims = (counted ? others : []).filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) }))
+  const claims = repoCapped(counted ? others : [], { slug, running: running + elsewhere })
     .filter((o) => o.claim > 0).sort((a, b) => rankOf(b.priority) - rankOf(a.priority));
   const claimed = claims.reduce((n, o) => n + o.claim, 0);
   const ahead = claims.filter((o) => rankOf(o.priority) > rankOf(priority));
@@ -440,6 +444,31 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   if (running + own >= cap) return plan(`borrowing: ${where}: it is at its §3b cap of ${cap}`);
   if (claims.length) return plan(`borrowing: ${where}: ${goFirst(claims, room - own)}, so nothing is borrowed until ${claims.length === 1 ? 'it has' : 'they have'} started them (${count})`);
   return plan(`borrowing: ${where}: no free machine slot (${count})`);
+}
+
+// The other live batches' first claims, each `min(share - running, ready)` and no more than its repo's
+// §3b cap lets it start: that cap is shared by all the repo's batches, so their claims together take
+// at most the cap less every worker the repo's batches run (this batch's too, where `slug` is its repo).
+// The room is dealt as repoBudget deals it: the batch running fewest first, then the oldest last
+// start, then a named batch before the standing one. A batch with no `cap` is not capped.
+//   others    otherBatches(), every one readable
+//   slug      this repo's slug, or null; running this batch's workers in that repo
+function repoCapped(others, { slug, running }) {
+  const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
+  const left = new Map();
+  for (const o of others) {
+    if (o.cap == null || left.has(o.slug)) continue;
+    const used = others.filter((p) => p.slug === o.slug).reduce((n, p) => n + p.running, 0) + (o.slug === slug ? running : 0);
+    left.set(o.slug, Math.max(0, o.cap - used));
+  }
+  const claims = others.filter((o) => o.live).map((o) => ({ ...o, claim: Math.min(Math.max(0, o.share - o.running), o.ready) }));
+  // Dealt in that order; returned in the order given.
+  for (const o of [...claims].sort((a, b) => a.running - b.running || startedAt(a) - startedAt(b) || (a.batch == null) - (b.batch == null))) {
+    if (!left.has(o.slug)) continue;
+    o.claim = Math.min(o.claim, left.get(o.slug));
+    left.set(o.slug, left.get(o.slug) - o.claim);
+  }
+  return claims;
 }
 
 // Which batches the free slots go to first, and why: each below its own number with ready tickets, a
