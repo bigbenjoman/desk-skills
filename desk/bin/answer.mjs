@@ -11,7 +11,7 @@
 import { writeFileSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { stateDir, runBin, queueFile, configValue, ticketKind, SAFE_ID } from './desk-env.mjs';
+import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, SAFE_ID } from './desk-env.mjs';
 import { isHeld, bareHold, bareHoldText, EXIT, crashShowsPerson, readQueue, readTriage, unknownsOf, openUnknowns, refusedStep, neverStep, grantFor, workerRefusedStep, approvesStep } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { NOT_NOW, putOffEntry, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
@@ -20,6 +20,8 @@ import { readRegistry } from './claude-logins.mjs';
 import { parseDecision } from './decisions.mjs';
 import { answerEntry, criteriaNamed, withDecisions } from './decisions-change.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
+import { gapsOnOpenPr } from './fix-tries.mjs';
+import { ANSWER_VIA_ENV, gapsRoute } from './accept-gaps.mjs';
 import { saveAnswer } from './briefing.mjs';
 import { askAnswered, answerLedgerOn, ASK_BY_ENV } from './ask-ledger.mjs';
 
@@ -108,6 +110,23 @@ if (taken && decisionFlag) {
 // The answer goes to the batch holding the ticket, and the queue.mjs it runs follows (DESK_BATCH).
 useTicketBatch(ticket);
 const STATE = stateDir();
+// A ticket done on an open PR held on review gaps the person settles (a person's call, a measurement):
+// an answer here stays in its briefing, or a ticket file it may not have, and no worker on the PR acts on
+// it. Its route is needs-you's answer, or the person's own comment for gaps only that accepts: named
+// here, and nothing recorded. needs-you's own answer comes through here (ANSWER_VIA_ENV) and is recorded.
+if (!taken && process.env[ANSWER_VIA_ENV] !== 'needs-you') {
+  let t = null;
+  try { t = existsSync(queueFile()) ? readQueue(queueFile()).tickets?.[ticket] : null; } catch { /* no queue */ }
+  const held = gapsOnOpenPr(t);
+  if (held) {
+    let repo = null;
+    try { repo = ghRepo(); } catch { /* no repo config: the route names <repo> */ }
+    console.error(`${ticket} is done on PR #${t.result.pr}, which is still open and held on review gaps only the person settles (a person's call or a measurement). `
+      + `An answer here${decisionFlag ? ', --decision or not,' : ''} would stay in its briefing, where no worker on the PR reads it, so nothing was recorded: `
+      + `${gapsRoute(ticket, t.result.pr, held, { repo, text })}.`);
+    process.exit(EXIT.SHOW_PERSON);
+  }
+}
 let takenQuestion = null;
 if (taken) {
   let t = null;

@@ -40,7 +40,7 @@ import { splitOwnEpic, closedUnlanded } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
-import { LINKS_MADE, ownWords, linkSteps, parkFollowOn, set, say, foreignParkPr } from './shared.mjs';
+import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr } from './shared.mjs';
 import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
 
@@ -123,8 +123,8 @@ function* settleClear(t, s) {
   const merges = yield { type: 'merge-park', key: t.key, cond: c };
   if (merges?.call === 'done') {
     yield set(t.key, ...doneOnPr(merges.pr, { summary: `parked only on who merges PR #${merges.pr}, which desk now merges: recorded done` }),
-      // Link steps alone (keepLinks) do not hold the park's words: those are added after them.
-      ...(t.follow_on?.length > linkSteps(t.follow_on).length ? [] : [parkFollowOn(ownWords(t.park.question), t.follow_on)]), 'follow_on_comment=due');
+      // Steps desk made alone (link and upload steps) do not hold the park's words: those are added after them.
+      ...(t.follow_on?.length > deskSteps(t.follow_on).length ? [] : [parkFollowOn(ownWords(t.park.question), t.follow_on)]), 'follow_on_comment=due');
     const review = yield { type: 'pr-verdict', key: t.key, pr: String(merges.pr) };
     yield say(t.key, 'done', `${t.key}: ${review ? `${review}; ` : ''}PR #${merges.pr} recorded done, no longer parked: its park waited only on #${merges.pr} merging, #${merges.pr} is green with a clean review at ${String(merges.head).slice(0, 9)}, and desk may now undraft and merge it (${merges.grant})`);
     return;

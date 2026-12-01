@@ -41,7 +41,8 @@ import { askCategoryIn } from './decisions.mjs';
 import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs } from './desk-env.mjs';
+import { pairs, levers } from './desk-env.mjs';
+import { leverOnFor } from './lever-pin.mjs';
 
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.
@@ -68,7 +69,7 @@ export const tries = (n) => `${n} fix ${n === 1 ? 'try' : 'tries'}`;
 const OWN_HEAD = new Set(['rereview', 'capture', 'protected', 'renames']);
 // A try withdrawn before its worker started (queue.mjs withdraw) made none: only a withdrawn review try
 // holds its head, in reviewFix (withdrawnAt).
-const fixedAt = (done, head) => done.some((x) => x.head === head && !x.withdrawn && !OWN_HEAD.has(x.kind));
+const fixedAt = (done, head) => done.some((x) => x.head === head && !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind));
 const withdrawnAt = (done, head) => (done ?? []).find((x) => x.head === head && x.withdrawn && x.kind === 'review') ?? null;
 
 // The steps the job for `check` failed at, by name and in order, read from `gh run view <run> --json
@@ -253,7 +254,7 @@ const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
   return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
 };
-const isLinesTry = (x) => x.extra && x.kind === 'checks';
+const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
 // Tries spent on red checks whose logs name a cause: once per PR, one more worker with those lines in
 // its brief, outside FIX_TRIES_MAX (`extra`). After it, or with no line to quote, the person's, the
 // reason quoting each check's first line. `base` is againstBase's read, whose record both answers carry
@@ -269,8 +270,9 @@ function spentOnRed(done, { pr, head, draft }, mine, notMine, ctx, checks, base 
 // The tries that count against FIX_TRIES_MAX: all but the extra tries, the review tries (reviewTry),
 // which have REVIEW_TRIES_PER_HEAD at each head, the capture try (captureTry), which is the PR's own one,
 // and the protected-files tries (gateTry), which have their own.
-// A try withdrawn before its worker started (queue.mjs withdraw) counts against none either.
-const ownCount = (x) => x.extra || x.withdrawn || x.kind === 'rereview' || x.kind === 'capture' || x.kind === 'protected';
+// A try withdrawn before its worker started (queue.mjs withdraw) counts against none either, nor does
+// one given back as failed while its environment held (refundsFor, `refunded`).
+const ownCount = (x) => x.extra || x.withdrawn || x.refunded || x.kind === 'rereview' || x.kind === 'capture' || x.kind === 'protected';
 export const triesMade = (done) => (done ?? []).filter((x) => !ownCount(x)).length;
 // No try is left: FIX_TRIES_MAX made, or one already made at this head (triedHere).
 const spent = (done, triedHere) => triesMade(done) >= FIX_TRIES_MAX || triedHere;
@@ -278,13 +280,267 @@ const nextTry = (done, pr, head, fix) => ({ call: 'requeue', fix: { try: triesMa
 // No try is left at this head: FIX_TRIES_MAX made, or a fix try made at it whose worker finished
 // without moving it. Base conflict fix tries (base-fix.mjs) count the same way.
 export const triesSpent = (done, head) => spent(done, fixedAt(done, head));
+
+// ---- the progress budget (issue-1922) ----------------------------------------
+// With the `progress-budget` lever on for a ticket (its pin, else the §3b Phase 0 levers row), its red
+// checks (fixCall, draftChecksFix) and review findings (reviewFix) get fix tries while each makes
+// progress, up to PROGRESS_CEILING, in place of FIX_TRIES_MAX and REVIEW_TRIES_CEILING. After each try
+// the state at the new head is compared with the state the try was sent at: progress is a strict drop in
+// the P0/P1 findings or in the failing checks the gate reads (evaluateGate's `failing`). A dimension is
+// compared only where both sides recorded it, and a review dimension with no P0/P1 on either side (a
+// P2 or gaps round) has nothing to drop, so it is not judged: the ceiling bounds it. A try neither side
+// of which records a dimension the other has is not judged either. A try that made no progress parks
+// the ticket (stuck, with a short report of each try and what it changed), as no escalation step exists
+// yet (issue-1922 part 2). Reviewer reruns (rereview, REVIEW_TRIES_PER_HEAD), capture, protected-files
+// and renames tries, withdrawn and refunded tries, and the person's own tries (gaps, instruction, a
+// review sent back by the person: PERSON_GAPS are theirs) count toward nothing. Conflict, sync and
+// feedback tries keep their own caps, but count toward the ceiling. With the lever off nothing here runs.
+export const PROGRESS_LEVER = 'progress-budget';
+export const PROGRESS_CEILING = 6;
+let rowLevers = null;
+// Whether the lever is on for ticket `t`; a pin that cannot be read reads as off, as pass.mjs leverFor does.
+export const budgetOn = (t) => {
+  try { return leverOnFor(PROGRESS_LEVER, t, (rowLevers ??= levers())); } catch { return false; }
+};
+const BUDGET_OWN = new Set(['rereview', 'capture', 'protected', 'renames']);
+const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
+export const budgetCounts = (x) => !x.withdrawn && !x.refunded && !BUDGET_OWN.has(x.kind) && !byPerson(x);
+export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
+const P01 = new Set(['P0', 'P1']);
+// The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
+// failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
+export const trySnapshot = (x) => ({
+  findings: x.kind === 'review' ? (x.findings ?? []).filter((f) => P01.has(f.sev)) : null,
+  failing: Array.isArray(x.failing) ? x.failing : null,
+});
+// A finding's symbol: the first backticked span that is an identifier (a function, field or constant,
+// `()` dropped), not a path or file:line. Its claim: its text less markup, label, severity and every
+// file:line or line number, as words.
+const symbolOf = (f) => {
+  for (const m of String(f.text ?? '').matchAll(/`([^`]+)`/g)) {
+    const s = m[1].trim().replace(/\(\)$/, '');
+    if (/^[A-Za-z_$][\w$]*(?:[.#][A-Za-z_$][\w$]*)*$/.test(s) && !/\.(?:m?[jt]sx?|py|sh|md|json|ya?ml|css|html)$/.test(s)) return s;
+  }
+  return null;
+};
+const claimWords = (f) => new Set(plain(String(f.text ?? '').replace(new RegExp(AT.source, 'g'), '') || f.claim || '')
+  .replace(/\blines? \d+\b/g, '').split(/[^a-z0-9_$]+/).filter((w) => w.length > 2));
+// The same finding across heads: by claim and the symbol it names, not its file:line, so one moved by a
+// refactor matches. Naming the same symbol, half their claim words shared; naming none, the same claim.
+export function sameFinding(a, b) {
+  const sa = symbolOf(a), sb = symbolOf(b), wa = claimWords(a), wb = claimWords(b);
+  if (sa !== sb) return false;
+  if (!sa) return wa.size > 0 && wa.size === wb.size && [...wa].every((w) => wb.has(w));
+  const shared = [...wa].filter((w) => wb.has(w)).length, all = new Set([...wa, ...wb]).size;
+  return all === 0 || shared / all >= 0.5;
+}
+// Findings at two heads, each new one matched to at most one old one: { fixed, moved, kept, fresh }.
+export function matchFindings(before, after) {
+  const left = [...before], out = { fixed: [], moved: [], kept: [], fresh: [] };
+  for (const f of after) {
+    const i = left.findIndex((b) => sameFinding(b, f));
+    if (i < 0) { out.fresh.push(f); continue; }
+    const [b] = left.splice(i, 1);
+    (firstAt(b.text) !== firstAt(f.text) ? out.moved : out.kept).push(f);
+  }
+  out.fixed = left;
+  return out;
+}
+// A finding named in a report, short, with no ` — `, which a review stuck reason keeps for its items.
+const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${s.slice(0, 77)}...` : s; };
+// What a try changed, from the state it was sent at to the state after it: progress true (a strict drop
+// in either dimension compared), false (compared, no drop), or null (nothing comparable); `said` names
+// each dimension's counts and what was fixed, moved or new.
+export function progressOf(before, after) {
+  const said = [];
+  let compared = false, dropped = false;
+  if (before.findings && after?.findings && (before.findings.length || after.findings.length)) {
+    compared = true;
+    const m = matchFindings(before.findings, after.findings);
+    if (after.findings.length < before.findings.length) dropped = true;
+    said.push(`P0/P1 ${before.findings.length} → ${after.findings.length}${[['fixed', m.fixed], ['moved', m.moved], ['new', m.fresh]].filter(([, xs]) => xs.length).map(([k, xs]) => `; ${k}: ${xs.map(short).join(', ')}`).join('')}`);
+  }
+  if (before.failing && after?.failing) {
+    compared = true;
+    const was = new Set(before.failing), now = new Set(after.failing);
+    if (now.size < was.size) dropped = true;
+    const fixed = [...was].filter((n) => !now.has(n)), fresh = [...now].filter((n) => !was.has(n));
+    said.push(`failing checks ${was.size} → ${now.size}${fixed.length ? `; fixed: ${fixed.join(', ')}` : ''}${fresh.length ? `; new: ${fresh.join(', ')}` : ''}`);
+  }
+  return { progress: compared ? dropped : null, said: said.join('; ') || 'not compared: no state recorded on both sides' };
+}
+// The state after a counted try: the state the next counted try, or the next try of the person's, was
+// sent at (so a person's try that followed it is not credited to it), else the state now.
+const stateAfter = (done, x, now) => {
+  const next = (done ?? []).slice(done.indexOf(x) + 1).find((y) => !y.withdrawn && !y.refunded && (budgetCounts(y) || byPerson(y)));
+  return next ? trySnapshot(next) : now;
+};
+// One entry per counted try: its number, kind and head, and what it changed.
+export function budgetReport(done, now) {
+  return budgetTries(done).map((x, i) => `try ${i + 1} (${x.kind ?? 'fix'}${x.head ? ` at ${String(x.head).slice(0, 12)}` : ''}): ${progressOf(trySnapshot(x), stateAfter(done, x, now)).said}`).join(' | ');
+}
+// A budget reason as a stuck reason carries it: its lead, then each try's report in brackets.
+const budgetText = (b) => `${b.lead}${b.report ? ` [${b.report}]` : ''}`;
+// Whether the budget leaves a try at `head`, with `now` the state at it ({ findings, failing }, either
+// null where this route does not read it): null where one is left, else why it is spent ({ lead, report }): a fix
+// try already made at `head` (fixedAt; reviewFix passes none, as its findings keep their own head rule),
+// the ceiling, or a last try that made no progress.
+export function budgetSpent(done, head, now) {
+  const counted = budgetTries(done);
+  const out = (lead) => ({ lead: `progress budget: ${lead}`, report: counted.length ? budgetReport(done, now) : '' });
+  if (head && fixedAt(done, head)) return out('a fix try was already made at this head');
+  if (counted.length >= PROGRESS_CEILING) return out(`its ceiling of ${tries(PROGRESS_CEILING)} is reached`);
+  const last = counted.at(-1);
+  if (last && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) return out(`fix try ${counted.length} made no progress, and no escalation step is left`);
+  return null;
+}
+// A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
+// its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
+const budgetStuck = (done, mine, notMine, ctx, checks, base, b) => withRecord(checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), base?.record);
+const failingNames = (failing) => [...new Set((failing ?? []).map((f) => f.name))];
+// A requeue under the budget: numbered over the counted tries, of PROGRESS_CEILING, with the failing
+// checks it is sent at (`failing`) kept for the next comparison.
+const budgetTry = (c, done, failing) => (c?.call === 'requeue' && !c.fix.extra
+  ? { ...c, fix: { ...c.fix, try: budgetTries(done).length + 1, of: PROGRESS_CEILING, budget: true, ...(failing ? { failing } : {}) } } : c);
+
+// ---- the host's disk, and tries given back (issue-1919) -----------------------
+// The disk the worktrees live on, or /tmp, full or out of inodes, read as the pass's own checks read
+// them: health.mjs's disk check (`disk`: its result, failing with the free GB under config §3b "Free
+// disk floor (GB)") and the memory watch's TMPFS-HIGH and TMPFS-INODES holds (`harm`: the signals the
+// pass holds spawns on, desk-env.mjs harmHold's [{ signal, line }], TMPFS-HIGH only while /tmp is still
+// over its line after the pass's sweep). A worker started then fails on ENOSPC whatever its ticket, so
+// no fix try is started or spent while it holds. -> what is full, or null.
+const TMP_FULL = new Set(['TMPFS-HIGH', 'TMPFS-INODES']);
+export function hostFull({ disk = null, harm = [] } = {}) {
+  const why = [];
+  if (disk && disk.ok === false && Number.isFinite(disk.gb) && Number.isFinite(disk.floor) && disk.gb < disk.floor) {
+    why.push(`the disk is full: ${disk.gb} GB free on ${disk.path ?? 'the worktrees disk'}, under the ${disk.floor} GB floor`);
+  }
+  // The watch's own line, which opens with its signal ("TMPFS-INODES: /tmp (tmpfs) has used 93% …").
+  for (const h of harm ?? []) if (TMP_FULL.has(h?.signal)) why.push(String(h.line ?? h.signal));
+  return why.length ? why.join('; ') : null;
+}
+// The one line a pass says for the fix tries it held while the host is full (`prs`: '#n (KEY)' each).
+export const frozenLine = (prs, why) => `fix tries: none started or spent this pass, since ${why}: ${prs.join(', ')} ${prs.length === 1 ? 'waits' : 'wait'} with ${prs.length === 1 ? 'its try' : 'their tries'} unspent, and fix tries resume on the first pass with space back`;
+// The spells the host was full, as the pass keeps them from pass to pass: [{ from, to (null while it
+// holds), why }], the newest HOST_SPELLS_KEPT. `full` is hostFull's answer now; `since`, where the
+// condition records its own start, opens the spell then. -> the spells, the same array where nothing
+// changed.
+const HOST_SPELLS_KEPT = 10;
+export function hostSpells(was, full, now, since = null) {
+  const spells = Array.isArray(was) ? was : [];
+  const open = spells.at(-1)?.to === null ? spells.at(-1) : null;
+  if (full && open) return spells;
+  if (full) return [...spells, { from: since ?? now, to: null, why: full }].slice(-HOST_SPELLS_KEPT);
+  if (open) return [...spells.slice(0, -1), { ...open, to: now }];
+  return spells;
+}
+// The spells the base was red, kept from pass to pass as hostSpells keeps the disk's, one per check
+// ([{ from, to, why: 'base red', checks: [name] }]), so a try is given back after the base is green
+// again, and only for the checks red while it ran (refundsFor): a check gone green on the base closes its
+// own spell while another stays red. `checks` are the checks red on the base now (the batch's base_red
+// `check`), null or [] once it is green; the checks red as a spell begins open at `since` (the batch's
+// base_red.since), one gone red later at `now`. -> the spells, the same array where nothing changed.
+const BASE_SPELLS_KEPT = 30;
+export function baseSpells(was, checks, now, since = null) {
+  const spells = Array.isArray(was) ? was : [];
+  const red = new Set(checks ?? []);
+  const anyOpen = spells.some((s) => s?.to === null);
+  let changed = false;
+  const next = spells.map((s) => {
+    if (s?.to !== null || (s.checks ?? []).some((c) => red.has(c))) return s;
+    changed = true;
+    return { ...s, to: now };
+  });
+  for (const c of red) {
+    if (next.some((s) => s?.to === null && s.checks?.includes(c))) continue;
+    next.push({ from: !anyOpen && since ? since : now, to: null, why: 'base red', checks: [c] });
+    changed = true;
+  }
+  return changed ? next.slice(-BASE_SPELLS_KEPT) : spells;
+}
+
+// A fix try that failed while its environment held, not its code, is given back: it counts toward no
+// cap (ownCount). The conditions (`spells`: [{ cond, from, to (null while it holds) }]) are a red base
+// ('base red', the batch's or the ticket's own base_red hold), an outside reviewer down
+// ('reviewer outage', gate-reviewer.mjs outages) and a full disk or /tmp ('disk full', hostSpells). A
+// try failed when its worker finished and the PR still needed a fix: another try came after it, or, for
+// the last, the PR needs one now (`needsFix`). It is given back when its run, from its `at` to its
+// worker's finish (`finished` on the try, stamped by withFinish when the next try is written, else the
+// ticket's `fix` for the last), overlaps a spell of a condition that could fail it: a red base fails a
+// red-checks try, a reviewer down a review or feedback try, a full disk any try. A try with no finish
+// recorded is not given back. A spell a pass opened as it first saw the condition may open at the very
+// pass that stamped the try's finish, so a spell from its finish on overlaps it. A stuck ticket is the
+// person's, so nothing is given back on it. No cap: each try failed so is given back, and what keeps a
+// long spell from buying endless tries is that a condition gives back only the tries it also holds new
+// ones of. A red base gives back a red-checks try only where every check it was sent for (`checks`, kept
+// by pass/shared.mjs fixTryQuote, else read from its `what`) was red on the base while the try ran (a
+// base-red spell naming it overlaps the try, baseSpells), and none was failing tests of the PR's own
+// there (`own`, else its `what`, ownOf): a PR red only where the base is red is held as base red
+// (againstBase), while one red on a check of its own, or failing its own tests in a check the base is
+// red on too, is not, so its tries are not given back. A reviewer down gives back only a feedback try on that
+// reviewer's own review (`external.login`, the spell's `login`) whose worker moved the head: until that
+// reviewer reviews the new head no try is made on it (externalTry waits), so none is bought while they
+// are down; desk's own review tries are not that reviewer's to fail. A full disk freezes every try
+// (pass.mjs applyFix), so it gives back any, those under caps of their own (ownCount: the extra,
+// review, capture, protected-files and renames tries) included, and each of those caps leaves out a
+// try given back.
+// -> [{ index (in fix_tries), cond, spell }]
+const sentFor = (x) => x.checks ?? (/^red: ([^;]+)/.exec(x.what ?? '')?.[1].split(', ') ?? []);
+const ownTests = (x) => (x.checks ? (x.own?.length ?? 0) > 0 : /but failing its own tests there/.test(x.what ?? ''));
+// Each condition's test of a try, given the spell, whether its worker moved the head, and the checks a
+// base-red spell overlapping the try names (`red`).
+const FAILS = {
+  'base red': (x, { red }) => x.kind === 'checks' && !ownCount(x) && !ownTests(x) && sentFor(x).length > 0 && sentFor(x).every((n) => red.has(n)),
+  'reviewer outage': (x, { spell: p, moved }) => x.kind === 'feedback' && !ownCount(x) && Boolean(p.login) && x.external?.login === p.login && moved,
+  'disk full': () => true,
+};
+const ms = (iso) => Date.parse(iso ?? '');
+export function refundsFor(t, spells, { now, needsFix, head = null }) {
+  const done = t?.fix_tries ?? [];
+  if (t?.stuck || !done.length) return [];
+  // The ticket's own red base counts only while it holds the ticket's tries (failure-class.mjs keptHold).
+  const own = t.base_red?.held === true && t.base_red.checks?.length && t.base_red.since ? [{ cond: 'base red', from: t.base_red.since, to: null, checks: t.base_red.checks }] : [];
+  const all = [...(spells ?? []), ...own].filter((p) => FAILS[p.cond] && Number.isFinite(ms(p.from)));
+  const out = [];
+  done.forEach((x, i) => {
+    if (x.withdrawn || x.refunded || !Number.isFinite(ms(x.at))) return;
+    const last = i === done.length - 1;
+    if (last && !needsFix) return;
+    const end = x.finished ? ms(x.finished) : last && workerFinished(t.fix) && t.fix.at === x.at ? ms(t.fix.finished) : NaN;
+    if (!Number.isFinite(end)) return;
+    // Its worker moved the head: the next try was made at another head, or, for the last, the PR's is not its.
+    const after = last ? head : done[i + 1].head;
+    const moved = Boolean(x.head && after && after !== x.head);
+    const live = all.filter((p) => ms(p.from) <= end && (p.to == null ? now : ms(p.to)) > ms(x.at));
+    const red = new Set(live.filter((p) => p.cond === 'base red').flatMap((p) => p.checks ?? []));
+    const spell = live.find((p) => FAILS[p.cond](x, { spell: p, moved, red }));
+    if (!spell) return;
+    out.push({ index: i, cond: spell.cond, spell });
+  });
+  return out;
+}
+// Whether a PR still needs a fix: open and in conflict, red on its gate, or with changes requested.
+export const needsFixNow = (s, gate) => s?.state === 'OPEN' && !!s.head
+  && (prInConflict(s) || s.reviewDecision === 'CHANGES_REQUESTED'
+    || evaluateGate(s.checks ?? [], { required: gate?.required ?? [], advisory: gate?.advisory ?? [] }).state === 'fail');
+// The tries with the last one's worker finish stamped on it (`finished`), from the ticket's `fix`, before
+// the next try is appended, so refundsFor reads that try's run and not the wait for the next one.
+export function withFinish(done, fix) {
+  const tries = done ?? [];
+  const i = tries.length - 1;
+  if (i < 0 || tries[i].finished || !workerFinished(fix) || fix.at !== tries[i].at) return tries;
+  return [...tries.slice(0, i), { ...tries[i], finished: fix.finished }];
+}
+// The why of the disk-full spell a pass kept as still open (hostSpells), or null.
+export const heldSpell = (spells) => (Array.isArray(spells) && spells.at(-1)?.to === null ? spells.at(-1).why ?? null : null);
 // A review fix counts its tries per finding: each finding or gap a review lists gets FIX_TRIES_MAX
 // review fix tries of its own (itemTries), so tries of any other kind, and review tries that quoted
 // other findings, leave a new finding all of them. A review fix try that recorded nothing it quoted
 // counts against every finding, FIX_TRIES_MAX in all. REVIEW_TRIES_CEILING bounds the review fix tries
 // of every finding together, so a loop where every fix makes a new finding still ends.
 export const REVIEW_TRIES_CEILING = 4;
-const isReviewTry = (x) => !x.extra && !x.withdrawn && x.kind === 'review';
+const isReviewTry = (x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'review';
 const quoted = (x) => Boolean(x.findings?.length || x.gaps?.length || x.taken?.length);
 const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 // The review fix tries left: below the ceiling, and FIX_TRIES_MAX over the tries that quoted nothing.
@@ -308,11 +564,12 @@ const quotedItems = (x) => [...(x.findings ?? []), ...(x.gaps ?? []).map((text) 
 // Each open finding and gap (`items`: { item, text, claim }, item as a stuck reason names it) with the review
 // fix tries that quoted it (`tries`) and whether its tries are spent: FIX_TRIES_MAX made, one made at
 // this head (whose review is still that try's), or one the person sent back.
-function itemTries(done, items, head) {
+// Under the progress budget (`budget`) a finding has no FIX_TRIES_MAX of its own: the budget bounds them all.
+function itemTries(done, items, head, budget = false) {
   const before = (done ?? []).filter(isReviewTry).filter(quoted);
   return items.map((x) => {
     const on = before.filter((y) => quotedItems(y).some((q) => sameItem(q, x)));
-    return { ...x, tries: on.length, spent: on.length >= FIX_TRIES_MAX || on.some((y) => y.head === head || y.person) };
+    return { ...x, tries: on.length, spent: (!budget && on.length >= FIX_TRIES_MAX) || on.some((y) => y.head === head || y.person) };
   });
 }
 // The tries that count, by kind in the order first made, as `1 conflict, 1 rereview, 1 review`.
@@ -333,7 +590,7 @@ function triesByKind(done) {
 // try with either read missing counts. CONFLICT_REPAIRS_MAX bounds every try, worked or not.
 const CONFLICT_REPAIRS_MAX = 5;
 const conflictTry = (base, files, draft, at) => ({ kind: 'conflict', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft ' : ''}conflicts with ${base}`, base, files: files ?? null, ...(at ?? {}) });
-const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && x.kind === 'conflict');
+const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
 const repairWorked = (x, next) => !!(x.base_sha && x.merge_base && next?.base_sha && next.merge_base
   && next.head !== x.head && next.merge_base !== x.merge_base && next.base_sha !== x.base_sha);
 export const conflictTriesMade = (done, now) => {
@@ -436,6 +693,9 @@ export function fixCall(t, s, ctx) {
   const tree = dirty ? null : treeHeld(t, s);
   const conflict = dirty || !!tree;
   let fix, split, base, now, built = null, waiting = false;
+  // Under the progress budget (budgetOn), what is left is the budget's: why none is, or null.
+  const budget = !conflict && budgetOn(t);
+  let budgetWhy = null, failingNow = null;
   if (conflict) {
     const at = ctx.baseAt?.() ?? null;
     now = at ? { head: s.head, ...at } : undefined;
@@ -454,7 +714,9 @@ export function fixCall(t, s, ctx) {
     // With no try left at this head, a red check a worker would fix is the person's now: the driver's
     // reruns still run, and a green head still merges, but the pass says so rather than wait in silence.
     // Only that stuck answer skips the wait (`waiting`); the extra try, or a hold, still waits for it.
-    const noTryLeft = spent(done, fixedAt(done, s.head));
+    failingNow = failingNames(gate.failing);
+    budgetWhy = budget ? budgetSpent(done, s.head, { findings: null, failing: failingNow }) : null;
+    const noTryLeft = budget ? budgetWhy != null : spent(done, fixedAt(done, s.head));
     if (gate.pending.length) {
       const only = built && rest.every((f) => built.names.includes(f.name));
       if (only && (built.call.call === 'build' || built.call.call === 'rebuilt')) return built.call;
@@ -511,11 +773,13 @@ export function fixCall(t, s, ctx) {
   // A try beside a check the pass builds tells its worker to leave that check red. With no try left the
   // head is final, so its build runs beside the stuck answer (besideStuck).
   const withBuilds = (c) => (built && c.call === 'requeue' ? { ...c, fix: { ...c.fix, builds: built.names } } : besideStuck(c, built));
-  if (spent(done, fixedAt(done, s.head))) {
+  // Under the budget no extra try is given: the budget is the only bound, and its reason says what each try changed.
+  if (budget && budgetWhy) return withBuilds(budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy));
+  if (!budget && spent(done, fixedAt(done, s.head))) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? null : withBuilds(c);
   }
-  return withBuilds(withRecord(nextTry(done, s.pr, s.head, fix), split.record));
+  return withBuilds(withRecord(budget ? budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow) : nextTry(done, s.pr, s.head, fix), split.record));
 }
 // A platform outage: one check red on OUTAGE_PRS or more open PRs (ready or draft) with a completed run,
 // every one of them with the same error line once normalised (outageLine), is taken for its deploy or
@@ -1034,14 +1298,16 @@ export function reviewFix(t, review, opts = {}) {
   const pulled = withdrawnAt(done, review.head);
   // A review fix try at this head that quoted nothing leaves no finding at it a try of its own.
   const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
-  if (room <= 0 || blind || pulled) {
+  // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
+  const budget = budgetOn(t);
+  if ((!budget && room <= 0) || blind || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
     // Only the body's: its inline comments are not read once no try is left.
     const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
-      : made >= REVIEW_TRIES_CEILING && !blind
+      : !budget && made >= REVIEW_TRIES_CEILING && !blind
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
     return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
   }
@@ -1055,11 +1321,17 @@ export function reviewFix(t, review, opts = {}) {
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
-  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head);
+  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget);
+  if (budget) {
+    // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
+    const b = budgetSpent(done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
+    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}` };
+  }
   const spentItems = items.filter((x) => x.spent);
   if (spentItems.length) return { call: 'stuck', why: `${after} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
   const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
+  if (budget) return budgetTry({ call: 'requeue', fix: { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } }, done, null);
   return { call: 'requeue', fix: { try: made + 1, of: made + room, pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } };
 }
 
@@ -1128,6 +1400,28 @@ export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews
 // on gaps only its person settles, some of which only their own comment accepts (accept-gaps.mjs).
 export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'
   && (draftHasGaps(t) || personGapsIn(t.stuck?.why).some(acceptOnly));
+// Whether a PR is held on review gaps the person settles: a draft whose review has gaps, or a ready PR
+// whose `stuck` (the record as it holds at the PR's head) names tagged gaps. needs-you offers its call
+// on such a PR from this (needs-you.mjs prItem).
+export const reviewGapsHeld = (t, stuck) => draftHasGaps(t) || (t?.pr_status?.isDraft === false && personGapsIn(stuck?.why).length > 0);
+// A stuck record that names no checks, as it holds at the PR's head: one written at another head no
+// longer does (desk-q-model.mjs stuckOf).
+const stuckAtHead = (t) => {
+  const s = t?.stuck, head = t?.pr_status?.head;
+  return !s || Array.isArray(s.checks) || (s.head && head && s.head !== head) ? null : s;
+};
+// How a ticket done on an open PR held on such gaps takes the person's call, as needs-you offers it:
+// { route: 'accept', gaps } where every tagged gap is one only their own comment accepts, else
+// { route: 'answer', draft } (a draft's gaps are on the PR, so whether they all are is not known here).
+// null when the PR is not held on them. answer.mjs and queue.mjs requeue name the route (accept-gaps.mjs
+// gapsRoute).
+export function gapsOnOpenPr(t) {
+  if (t?.state !== 'done' || t.result?.pr == null || t.pr_status?.state === 'MERGED' || t.pr_status?.state === 'CLOSED') return null;
+  const stuck = stuckAtHead(t);
+  if (!reviewGapsHeld(t, stuck)) return null;
+  const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
+  return tagged.length && tagged.every(acceptOnly) ? { route: 'accept', gaps: tagged } : { route: 'answer', draft: draftHasGaps(t) };
+}
 // The gaps fix the person's acceptance on the PR sends it to (gapsFix), so its worker posts the round's
 // verdict again with those gaps accepted. `v`: the PR as `gh pr view --json
 // state,isDraft,headRefOid,comments,reviews` gives it; `logins`: desk's verdict logins, the §1 GitHub
@@ -1230,7 +1524,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
   // Changes requested with every thread resolved is the reviewer's to clear: no worker can.
-  if (!left.length && done.some((x) => x.kind === 'feedback')) {
+  if (!left.length && done.some((x) => x.kind === 'feedback' && !x.refunded)) {
     return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
@@ -1279,7 +1573,7 @@ const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
 export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null, mergeOnly = false }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
-  const here = done.filter((x) => x.head === head && x.kind === 'rereview').length;
+  const here = done.filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded).length;
   if (here >= REVIEW_TRIES_PER_HEAD) {
     return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
@@ -1477,7 +1771,7 @@ const errorLinesOf = (s, gate, ctx = {}) => {
 // The protected-files try for the files these error lines ask an approval for, where one is left
 // (gateTry), marked for a PR out of draft or in it; null where none is.
 function protectedTry(t, s, lines, draft) {
-  const before = (t.fix_tries ?? []).filter((x) => x.kind === 'protected');
+  const before = (t.fix_tries ?? []).filter((x) => x.kind === 'protected' && !x.refunded);
   const judged = new Set(before.flatMap((x) => x.paths ?? []));
   const asks = lines.map((x) => ({ ...x, prot: approvalFiles(x.line) })).filter((x) => x.prot?.files.length);
   const paths = [...new Set(asks.flatMap((x) => x.prot.files))];
@@ -1633,6 +1927,13 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (classed?.call) return withRecord(classed, base?.record);
   const done = t.fix_tries ?? [];
   const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base), draft: true };
+  if (budgetOn(t)) {
+    const failingNow = failingNames(failing);
+    const why = budgetSpent(done, head, { findings: null, failing: failingNow });
+    const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why)
+      : withRecord(budgetTry(nextTry(done, pr, head, fix), done, failingNow), base?.record);
+    return unstated(classed ? withRerunNote(b, classed.note) : b);
+  }
   const c = spent(done, fixedAt(done, head)) ? spentOnRed(done, { pr, head, draft: true }, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base) : withRecord(nextTry(done, pr, head, fix), base?.record);
   return unstated(classed ? withRerunNote(c, classed.note) : c);
 }
@@ -1673,7 +1974,7 @@ export function renamesFix(t, { pr, head, base, renames, draft }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const pair = (r) => `${r.from}\0${r.to}`;
-  const sent = new Set(done.filter((x) => x.kind === 'renames').flatMap((x) => (x.renames ?? []).map(pair)));
+  const sent = new Set(done.filter((x) => x.kind === 'renames' && !x.refunded).flatMap((x) => (x.renames ?? []).map(pair)));
   const fresh = (renames ?? []).filter((r) => !sent.has(pair(r)));
   if (!fresh.length) return null;
   return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'renames', base, renames: fresh, ...(draft ? { draft: true } : {}),
@@ -1688,7 +1989,7 @@ export function renamesFix(t, { pr, head, base, renames, draft }) {
 export function captureTry(t, { pr, head, files }) {
   if (!files?.length) return null;
   const done = t.fix_tries ?? [];
-  if (done.some((x) => x.kind === 'capture')) {
+  if (done.some((x) => x.kind === 'capture' && !x.refunded)) {
     const summary = String(t.result?.summary ?? '');
     const last = t.fix?.kind === 'capture' && workerFinished(t.fix) ? String(t.result?.done?.said ||/\bsaid=(.*)$/.exec(summary)?.[1]?.trim() || summary) : '';
     const said = last ? `; the capture try said: ${last}` : '';
@@ -1903,6 +2204,10 @@ export function fixBrief(t, review = null) {
   if (f.kind === 'review') {
     const og = f.gaps?.length || f.taken?.length ? ' or gap' : '';
     const last = (f.item_tries ?? []).filter((x) => x.try >= FIX_TRIES_MAX).map((x) => firstAt(x.item) ?? x.item);
+    if (f.budget) {
+      lines.push('', `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if the review of your new head lists fewer P0 and P1 findings than this one (a finding that only moved counts as the same one), and none after try ${f.of}. What is left then goes to the person.`, '');
+      return lines.join('\n');
+    }
     lines.push('', f.person || !f.item_tries ? `${f.person ? "desk's own fix tries were spent, and the person sent this one more." : `This is try ${f.try} of ${f.of}.`} A finding${og} quoted here that the review of your new head still lists goes to the person.`
       : `This is try ${f.try} of ${f.of}. Each finding${og} gets ${FIX_TRIES_MAX} fix tries: ${last.length ? `this is the last for ${last.join(', ')}, so one of those the review of your new head still lists goes to the person` : 'one quoted here that the review of your new head still lists gets one more'}.`, '');
     return lines.join('\n');
@@ -1910,7 +2215,8 @@ export function fixBrief(t, review = null) {
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'
     : f.kind === 'conflict' && f.draft ? 'in conflict'
     : f.kind === 'sync' ? `behind ${f.base} with its check build failing` : f.draft ? 'red' : 'red or in conflict';
-  lines.push('', f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
+  lines.push('', f.budget ? `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if fewer checks fail at your new head than now, and none after try ${f.of}. A PR still ${left} then goes to the person.`
+    : f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
     : `This is try ${f.try} of ${f.of}. A PR still ${left} after try ${f.of} goes to the person.`, '');
   return lines.join('\n');
 }
