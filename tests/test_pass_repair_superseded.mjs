@@ -83,6 +83,8 @@ t('a dry run says what it would do and changes nothing',
     `${of(as, 'superseded').length} ${lines(as)[0]}`, '0 base-red-main-20261126175511: its worker left an unpushed fix while main is still red: pushed fix/base-red-main-20261126175511 and opened draft PR #3813');
   const refused = drive(snap([left], live), { 'push-fix': { why: 'config §3 git-push is "ask"' } });
   t('#1532 AC4 a push-fix that reports why it did not push is said, and nothing else is done', `${refused.length} ${/but the pass did not push it: config §3 git-push is "ask"/.test(lines(refused)[0])}`, '2 true');
+  t('DS-1192 the unpushed fix is said with the cause push-fix gives (a §3 row is a grant), and with none it is the person\'s step',
+    [{ why: 'x', cause: 'grant' }, { why: 'x', cause: 'rerun' }, { why: 'x' }].map((p) => of(drive(snap([left], live), { 'push-fix': p }), 'report')[0]?.cause).join(), 'grant,rerun,step');
   t('#1532 AC4 a push-fix with nothing of its own to push goes on to the read as before', j(drive(snap([{ ...left, state: 'failed' }], live)).map((a) => a.type)), '["push-fix","superseded"]');
   t('#1532 AC4 with main not red, a handoff pending, or a dry run, no push-fix is asked',
     [snap([left]), snap([{ ...left, handoff: 'pending' }], live), snap([left], { ...live, dry: true })].map((s) => of(drive(s), 'push-fix').length).join(), '0,0,0');

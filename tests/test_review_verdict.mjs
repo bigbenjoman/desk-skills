@@ -384,18 +384,28 @@ t('DS-570 the body section names each criterion, its need and its step', pmSec[2
 t('DS-570 the section is empty when none is left for after the merge', postMergeSection(base()), '')
 t('DS-570 no post-merge line when none is left for after the merge', render(base({ post_merge: [] })).includes('desk-review:post-merge'), false)
 t('DS-570 AC2 the pass reads back each criterion from the posted body', JSON.stringify(postMergeIn(laterBody)), JSON.stringify(later.post_merge))
-t('DS-570 AC2 DS-785 AC2 DS-788 AC5 each one is a follow-on step naming no §3 row, its step alone, a staging one gated on main', JSON.stringify(postMergeSteps(laterBody)[1]), JSON.stringify({ step: 'place a test call on staging -> it rings', row: null, from: 'review', after: 'main' }))
+t('DS-570 AC2 DS-785 AC2 DS-788 AC5 each one is a follow-on step naming no §3 row, its step alone, a staging one gated on main', JSON.stringify(postMergeSteps(laterBody)[1]), JSON.stringify({ step: 'place a test call on staging -> it rings', row: null, from: 'review', gap: 'AC8', after: 'main' }))
 t('DS-785 AC2 a production criterion is gated on production', postMergeSteps(laterBody)[0]?.after, 'production')
 const gateFor = (needs) => postMergeSteps(render(base({ gaps: 0, post_merge: [pm({ needs })] })))[0]?.after ?? 'none'
 t('DS-785 AC2 deployed is gated on main; device and third-party on the merge alone', ['deployed', 'device', 'third-party'].map(gateFor).join(), 'main,none,none')
 t('DS-570 AC2 a body with no post-merge line keeps none', JSON.stringify(postMergeSteps(render(base()))), '[]')
+// DS-1159: a criterion the ticket types ops or person is left for after the merge by that type.
+const typed = base({ gaps: 0, post_merge: [pm({ gap: 'AC2', needs: 'ops', step: 'delete the Slack DM' }), pm({ gap: 'AC3', needs: 'person', step: 'Ben signs off the copy' })] })
+const typedBody = [render(typed), '', '### Requirement gaps', 'None', '', postMergeSection(typed)].join('\n')
+const typedReview = { pr: 7, head: SHA, verdict: undraftVerdict(typedBody), body: typedBody, comments: [] }
+t('DS-1159 AC2 only ops and person criteria open: the verdict reads clean, so the PR undrafts', `${reads(typed)} ${verdictAt(typedReview.verdict, SHA, CLEAN).clean}`, 'true true')
+t('DS-1159 AC2 and neither a fix try nor a park holds it', `${reviewFix({ key: 'X-1' }, typedReview, { judgement: 'yes' })} ${personGapsCall(typedReview, { judgement: 'yes' })}`, 'null null')
+t('DS-1159 AC2 each typed criterion is a follow-on step on the merge, naming its criterion and keeping its type', JSON.stringify(postMergeSteps(typedBody)), JSON.stringify([
+  { step: 'delete the Slack DM', row: null, from: 'review', gap: 'AC2', type: 'ops' }, { step: 'Ben signs off the copy', row: null, from: 'review', gap: 'AC3', type: 'person' }]))
+t('DS-1159 AC2 the body section names each one\'s type', postMergeSection(typed).split('\n')[2], '- AC2 (needs ops): delete the Slack DM')
+t('DS-1159 AC3 a typed criterion beside an open untagged gap: not clean, so the PR stays in draft', reads(base({ gaps: 1, post_merge: [pm({ needs: 'ops' })] })), false)
 t('DS-570 AC2 a post-merge line whose count disagrees with its items keeps none', postMergeIn(laterBody.replace('post-merge v=1 gaps=2', 'post-merge v=1 gaps=3')).length, 0)
 const pmAndGap = base({ gaps: 1, post_merge: [pm()] })
 t('DS-570 a post-merge criterion beside an open gap: not clean', reads(pmAndGap), false)
 t('DS-570 a post-merge criterion never hides a P1', reads(base({ post_merge: [pm()], findings: [f()] })), false)
 // AC3: a criterion a test, a local run or a preview can check is no post-merge criterion.
 for (const needs of ['unit', 'integration', 'local', 'preview', undefined]) {
-  t(`DS-570 AC3 refuses a post-merge criterion that needs ${needs ?? 'nothing'}`, refused(base({ post_merge: [pm({ needs })] })).includes('needs must be one of production, staging, deployed, device, third-party; a criterion a test, a local run or a preview can check before the merge is a gap'), true)
+  t(`DS-570 AC3 refuses a post-merge criterion that needs ${needs ?? 'nothing'}`, refused(base({ post_merge: [pm({ needs })] })).includes('needs must be one of production, staging, deployed, device, third-party, ops, person; a criterion a test, a local run or a preview can check before the merge is a gap'), true)
 }
 t('DS-570 refuses post_merge that is not a list', refused(base({ post_merge: pm() })).startsWith('post_merge must list each criterion'), true)
 t('DS-570 refuses a post-merge criterion naming no criterion', refused(base({ post_merge: [pm({ gap: ' ' })] })).startsWith('post_merge[0].gap names the criterion'), true)

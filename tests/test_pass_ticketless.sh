@@ -3,8 +3,9 @@
 # layer: L3
 # The real pass.mjs and queue.mjs against a gh stub whose open-PR list holds one desk-opened PR no ticket
 # owns, one a person opened, one under desk's handle without desk's body fence, and one a queued ticket
-# owns: the pass records only the first in the queue's ticketless_prs, says so once, writes nothing on a
-# second pass, and drops it once the PR is merged or closed. Scratch HOME only.
+# owns: the pass records the first, and the unfenced one marked fence false, in the queue's
+# ticketless_prs, says so once, writes nothing on a second pass, and drops them once merged or closed.
+# Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 # shellcheck source=pass_setup.sh
@@ -32,12 +33,14 @@ listed='PR #10 (fix/change-10) into main was opened by a desk session and no tic
 
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-836 AC1 a pass records the desk-opened PR no ticket owns, and says so" \
-  '[ "$(bfield ticketless_prs)" = "[{\"pr\":10,\"title\":\"fix: change 10\",\"branch\":\"fix/change-10\",\"since\":\"2026-11-20T10:00:00Z\"}]" ] && echo "$out" | grep -qF "$listed"'
-check "DS-836 AC3/AC4 a person's PR, one without desk's fence and a queued ticket's PR are not recorded" \
-  '[ "$(bfield ticketless_prs.length)" = 1 ] && [ "$(bfield ticketless_prs.0.pr)" = 10 ]'
+  '[ "$(bfield ticketless_prs.0)" = "{\"pr\":10,\"title\":\"fix: change 10\",\"branch\":\"fix/change-10\",\"since\":\"2026-11-20T10:00:00Z\"}" ] && echo "$out" | grep -qF "$listed"'
+check "DS-1121 AC2 one under desk's handle without desk's fence is recorded fence false, to be listed only" \
+  '[ "$(bfield ticketless_prs.1.pr)" = 12 ] && [ "$(bfield ticketless_prs.1.fence)" = false ]'
+check "DS-836 AC3/AC4 a person's PR under another handle and a queued ticket's PR are not recorded" \
+  '[ "$(bfield ticketless_prs.length)" = 2 ]'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-836 AC5 a second pass keeps the one record and does not say it again" \
-  '[ "$(bfield ticketless_prs.length)" = 1 ] && ! echo "$out" | grep -qF "$listed"'
+check "DS-836 AC5 a second pass keeps the records and does not say them again" \
+  '[ "$(bfield ticketless_prs.length)" = 2 ] && ! echo "$out" | grep -qF "$listed"'
 echo '[]' > "$T/tl-prs.json"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-836 AC2 once the PR is merged or closed, the next pass drops the record" '[ "$(bfield ticketless_prs)" = null ]'
