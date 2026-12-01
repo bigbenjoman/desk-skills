@@ -470,7 +470,8 @@ t('the finder diff command has a fix-range form for a PR', dispatch.includes('gi
 t('the fix-range rule reads from since', SKILL.some((l) => l.includes('git diff <since>..HEAD     # never origin/<base>...HEAD from round 2')), true)
 // since comes from review-range.mjs, which narrows across a rebase or a base merge and falls back to
 // the merge base only when it cannot prove the rest was read; a partial previous round says so.
-const rangeRule = SKILL.join('\n').match(/^\*\*`since` comes from `bin\/review-range\.mjs`[\s\S]*?(?=\n\n\*\*From round 2)/m)?.[0] ?? ''
+t('DS-1217 the fix-range rule points at the range reference', SKILL.join('\n').includes('`references/review-range.md` has the command'), true)
+const rangeRule = readFileSync(join(ROOT, 'skills', 'desk-review', 'references', 'review-range.md'), 'utf8')
 t('DS-1217 since comes from review-range.mjs', rangeRule.includes("node ~/.agents/skills/desk-review/bin/review-range.mjs <previous round's reviewed SHA> --base origin/<base> [--partial]"), true)
 t('DS-1217 a partial previous round passes --partial', rangeRule.includes('Pass `--partial` when the previous verdict was partial'), true)
 for (const kind of ['fix', 'rebase', 'merge', 'whole', 'empty']) t(`DS-1217 the skill names the ${kind} range`, rangeRule.includes(`- **\`${kind}\`**`), true)

@@ -178,39 +178,13 @@ git diff <since>..HEAD     # never origin/<base>...HEAD from round 2
 ```
 
 The previous round's SHA is the `sha=` of the last verdict on the PR, or, before a PR exists
-(desk-ticket Stage 4b), the SHA that round reviewed. From it `bin/review-range.mjs` (below) works out
-`since`, which goes in the results file, the header names the range (`fix range <since
-short>..<head short>`), and verdict.mjs refuses a results file from round 2 on without it. An empty range is a stated stop, as an empty diff is. Earlier findings
+(desk-ticket Stage 4b), the SHA that round reviewed. From it `bin/review-range.mjs` works out `since`,
+across a rebase or a base merge too, never by hand: `references/review-range.md` has the command and
+what each range it prints means. The header names the range, and verdict.mjs refuses a results file
+from round 2 on without `since`. An empty range is a stated stop, as an empty diff is. Earlier findings
 still carried forward (rule 3 above) stay in the counts whatever the range. **The requirements seat
 still reads the whole branch** (`origin/<base>...HEAD`): criteria are met by the whole change, and
 judged against a few fix commits most of them would read as unmet.
-
-**`since` comes from `bin/review-range.mjs`, never worked out by hand**, run in the checkout holding
-`HEAD` (a PR's detached worktree) after `git fetch --quiet origin <base>`:
-
-```bash
-node ~/.agents/skills/desk-review/bin/review-range.mjs <previous round's reviewed SHA> --base origin/<base> [--partial]
-```
-
-It prints `{"since": …, "kind": …, "why": …}`. `since` goes in the results file as it is, and
-`{"kind", "why"}` as `range`, which the heading and a `Range read:` line under it name, so a reader
-tells a narrowed round from a full one. Pass `--partial` when the previous verdict was partial
-(`partial` non-zero: a file the oversized cap skipped or a seat that died): a fix range never reads
-what that round missed, so this round reads the whole branch. The kinds:
-
-- **`fix`**: the branch only grew since the previous head, so `since` is that head.
-- **`rebase`**: the branch was rebased, and its first commits are the same patches (`git patch-id
-  --stable`), in the same order, as the reviewed branch's. `since` is the last of them, so every
-  modified patch (what `git range-diff` shows as changed) and every new commit is read, as one range.
-- **`merge`**: only clean merges of the base (no conflict resolved, checked with `git merge-tree`)
-  sit straight after the previous head, so `since` is the last of them and the fixes after it are
-  read, never the base commits the merge brought in.
-- **`whole`**: anything else (the previous head cannot be found even after a fetch, the rebase changed
-  the first commit or dropped reviewed ones, a fix sits before a base merge, a merge resolved
-  conflicts, or the previous round was partial): `since` is the merge base and `why` says what forced it.
-- **`empty`**: nothing of the branch's own changed (a rebase with every patch unchanged, or only base
-  merges). A stated stop, as an empty diff is, never a clean review. A base change under an unchanged
-  diff is the targeted round's (`references/targeted.md`), not this one's.
 
 **From round 2 a P2 can be carried** instead of blocking: `"carried": true` on its finding, which
 counts it on the carried line, not in `p2`. Carry one when fixing it would mean another round. A P0
@@ -346,4 +320,5 @@ to a human skimming and to any regex over the summary.
 - `references/gotchas.md`: the sweep query, tiering patterns, base-merge count, bot comments, and the
   single-call review post. Read it when a command misbehaves.
 - `bin/verdict.mjs`: the review marker, verdict marker and heading from the results file.
-- `bin/review-range.mjs`: the range a round from round 2 reads, across a rebase or a base merge too.
+- `references/review-range.md` and `bin/review-range.mjs`: the range a round from round 2 reads,
+  across a rebase or a base merge too.
