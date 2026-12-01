@@ -371,6 +371,11 @@ const swBefore = readFileSync(SW, 'utf8');
 const swState = (state) => writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state, ...(state === 'parked' ? { park: { question: 'Which colour?' } } : {}) } } }));
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 const held = () => heldFolders(REG).map((c) => real(c.cwd));
+const plan = async (q) => (await call('GET', `/api/sessions/start?${q}`, { headers: auth })).json;
+const p0 = await plan('repo=acme__studia-web&ticket=SV-3844');
+t('DS-745 with nobody in it, the Start sheet reads that a conversation on SV-3844 runs in its worktree', [real(p0?.folder ?? ''), p0?.copy, p0?.busy, p0?.worker], [real(WT), false, null, false]);
+t('DS-745 the Start sheet\'s read refuses a ticket that is not a key, and a repo not configured',
+  [(await call('GET', '/api/sessions/start?repo=acme__studia-web&ticket=sv%3Brm', { headers: auth })).status, (await call('GET', '/api/sessions/start?repo=nope__x', { headers: auth })).status], [400, 400]);
 const nW = starts().length;
 const w1 = await start({ purpose: 'park', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 1);
@@ -382,9 +387,14 @@ process.kill(sw1.pid, 'SIGTERM');
 await until(() => heldFolders(REG).length === 0);
 t('DS-744 AC3 once its child is gone, the claim is gone', held(), []);
 swState('running');
+const p1 = await plan('repo=acme__studia-web&ticket=SV-3844');
+t('DS-745 AC5 AC6 with its worker running there, the Start sheet reads a fresh copy beside the checkout on the worktree\'s branch, and the worker running',
+  [p1?.copy, p1?.busy, p1?.branch, p1?.worker, real(p1?.folder ?? '') !== real(WT)], [true, 'worker', 'feat/SV-3844', true, true]);
+t('DS-745 reading the Start sheet started nothing', starts().length, nW + 1);
 t('DS-744 a conversation whose child is gone does not start again in a worktree a worker now runs in',
   [(await message(w1.json.id, 'still there?')).json?.error?.code, starts().length], ['folder', nW + 1]);
 await call('DELETE', `/api/sessions/${w1.json.id}`, { headers: auth });
+t('DS-745 an ended conversation is listed with the time it ended', typeof (await item(w1.json.id))?.endedAt, 'string');
 const w4 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 2);
 const sw4 = starts()[nW + 1];

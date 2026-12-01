@@ -89,6 +89,10 @@
 //        the pass then spawns no worker, unless a worker or another process works there: then in a fresh
 //        clone of it, removed once the conversation ends. With no worktree, in the repo's checkout.
 //   GET /api/sessions                      { items }: every conversation, open and ended
+//   GET /api/sessions/start?repo=<slug>[&ticket=<KEY>]   what a start would do now, read with nothing
+//        claimed: { folder, copy, branch, busy, worker, parked }. `folder` is the worktree, or with
+//        `copy` the repo's checkout a fresh copy is made beside, on `branch`; `busy` says who works in
+//        the worktree (worker, process or conversation); `worker` that the ticket's worker runs.
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 //
@@ -898,6 +902,35 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return send(res, 201, { id: e.id, sessionId: e.sessionId, subscription: email, cwd: tilde(e.cwd), state: e.state });
   }
 
+  // GET /api/sessions/start: where a conversation about `ticket` would start (conversationFolder's
+  // choice), read without taking the claim lock, and whether its worker runs; the Start sheet shows it.
+  async function startPlan(res, query) {
+    const q = new URLSearchParams(query);
+    const slug = q.get('repo');
+    const ticket = q.get('ticket') ?? undefined;
+    if (ticket !== undefined && !KEY.test(ticket)) return refuse(res, 400, 'ticket', 'ticket is a ticket key.');
+    let batches, at;
+    try {
+      const { Q, all } = await loadAll();
+      batches = all.filter((r) => r.slug === slug);
+      if (!batches.length) return refuse(res, 400, 'repo', 'That is not a configured repo.');
+      try { at = Q.checkoutOf(batches.find((r) => r.batch == null) ?? batches[0], 'talk about it'); } catch (e) { return refuse(res, 409, 'checkout', e.message); }
+    } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    const recs = ticket ? batches.map((b) => b.q?.tickets?.[ticket]).filter(Boolean) : [];
+    const worker = recs.some((t) => t.state === 'running');
+    const parked = recs.some((t) => t.state === 'parked' && typeof t.park?.question === 'string');
+    const dir = ticket ? E.repoDirs(slug).worktrees : null;
+    const wt = dir ? join(dir, ticket) : null;
+    const plan = { folder: tilde(at.cwd), copy: false, branch: null, busy: null, worker, parked };
+    if (!wt || !existsSync(wt)) return send(res, 200, plan);
+    const workerIn = recs.some((t) => runningHere(t) || (t.state === 'running' && t.worktree === wt));
+    const busy = broker.inFolder(wt) ? 'conversation' : workerIn ? 'worker'
+      : (dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? []).length ? 'process' : null;
+    if (!busy) return send(res, 200, { ...plan, folder: tilde(wt) });
+    const head = await execOut('git', ['-C', wt, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: READ_TIMEOUT_MS });
+    return send(res, 200, { ...plan, copy: true, busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
+  }
+
   async function sessionRoute(req, res, method, id, sub, query) {
     if (!SESSION_ID.test(id) || !broker.find(id)) return refuse(res, 404, 'not_found', 'No such conversation.');
     if (sub === 'messages') {
@@ -1152,6 +1185,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (method === 'GET') return send(res, 200, { items: broker.list() });
         return refuse(res, 405, 'method', 'GET or POST only.');
       }
+      if (path === '/api/sessions/start') return method === 'GET' ? startPlan(res, query) : refuse(res, 405, 'method', 'GET only.');
       const c = path.match(/^\/api\/sessions\/([^/]+)(?:\/([^/]+))?$/);
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
       if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);

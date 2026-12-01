@@ -3,7 +3,7 @@
 // Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
-import { DENSITIES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
+import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { Button, clock, dayClock as day } from './system.jsx';
 import { plural, short } from './words.js';
 
@@ -75,7 +75,7 @@ const Saved = ({ on, className = 'ml-auto shrink-0' }) => (on ? <span role="stat
 // ---- App ------------------------------------------------------------------------------------------
 
 // A choice of one, saved at once.
-function Choice({ label, value, options, onPick }) {
+function Choice({ label, value, options, onPick, names = {} }) {
   const [saved, save] = useSaved();
   const pick = (v) => { if (v !== value) save(label, onPick(v)); };
   const id = `pref-${label.toLowerCase().replaceAll(' ', '-')}`;
@@ -85,7 +85,7 @@ function Choice({ label, value, options, onPick }) {
       <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-md border border-border bg-muted p-0.5">
         {options.map((o) => (
           <button key={o} type="button" role="radio" aria-checked={o === value} onClick={() => pick(o)}
-            className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{cap(o)}</button>
+            className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{names[o] ?? cap(o)}</button>
         ))}
       </div>
       <Saved on={saved === label} className="" />
@@ -104,6 +104,10 @@ function AppSection() {
       <Group title="On this Mac">
         <Choice label="Open at login" value={prefs.openAtLogin} options={SWITCH} onPick={(v) => setPref('openAtLogin', v)} />
         <Choice label="Show dock badge" value={prefs.dockBadge} options={SWITCH} onPick={(v) => setPref('dockBadge', v)} />
+      </Group>
+      <Group title="Conversations">
+        <Choice label="Default place for conversations" value={prefs.conversations} options={PLACES} names={{ iterm: 'iTerm' }}
+          onPick={(v) => setPref('conversations', v)} />
       </Group>
     </>
   );
