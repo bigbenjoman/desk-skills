@@ -6436,7 +6436,7 @@ async function spawnHandoff(t, pick) {
   const refreshed = refreshTicketFile(t);
   const restart = decisionsRestart(t);
   const { data } = readHandoff(STATE, t.key);
-  // A session that parked past the stage it was handed off to resumes that round (issue #1955), with the
+  // A session that parked past the stage it was handed off to resumes that round, with the
   // handoff kept as what came before it; one its worktree's resume file rules out starts at the handoff's
   // stage. A handback's Stage 4b reviews the person's work, so it is never skipped.
   const next = !restart && !data.handedBack ? requeueStage(t) : null;

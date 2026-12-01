@@ -2587,7 +2587,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     const stale = t.park?.stale && t.park.clears_when?.kind === 'none' ? `${capital(t.park.stale)}.` : '';
     const noteWith = (extra = '') => [stale, t.park?.unpushed ? `${capital(t.park.unpushed)}.` : '', extra, approval].filter(Boolean).join(' ') || undefined;
     const note = noteWith();
-    // A worker's park names where the resume after it starts (queue-states.mjs requeueStage).
+    // A worker's park names where the resume after it starts (handoff.mjs requeueStage).
     const at = requeueStage(t)?.stage;
     const resumeNote = noteWith(at ? `A requeue resumes it at Stage ${at}.` : '');
     if (planPark(t)) return { kind: 'plan', need, note, actions: [['answer', 'say start, discard, or the edit to make; the supervisor acts on it at its next tick: an edit is applied and the batch starts, and one it cannot apply comes back here naming why'], ['not-now']] };
