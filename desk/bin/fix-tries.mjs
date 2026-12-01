@@ -176,7 +176,7 @@ export const baseHeldAt = (t, head) => {
 // the base, so the try is owed now, with no rerun first.
 const releasedIn = (t, head, split) => {
   const held = baseHeldAt(t, head);
-  return !!split?.mine.some((f) => held.has(f.name));
+  return !!split?.mine?.some((f) => held.has(f.name));
 };
 // Of the named red checks, those red at the PR's merge base that have passed on the base since. A check
 // its base red hold names at this head is never one: once it passes on the base it is the PR's own and
