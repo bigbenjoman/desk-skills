@@ -404,10 +404,13 @@ import {
   plainTerms,
 } from './park-words.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
-import { staleOwner, ownerWords } from './promotion-owner.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
+import {
+  ownerWords,
+  staleOwner,
+} from './promotion-owner.mjs';
 import { promotionRef } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';

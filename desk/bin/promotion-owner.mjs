@@ -24,10 +24,10 @@
 //
 //   node promotion-owner.mjs drive      one driver loop's look at the batch's promotion PR; prints the
 //                                       lines for the driver's log. Reads DESK_QUEUE and DESK_STATE.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
@@ -300,7 +300,8 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isMain()) {
   const [cmd] = process.argv.slice(2);
   if (cmd !== 'drive') { console.error('usage: promotion-owner.mjs drive'); process.exit(2); }
   process.exit(await drive());

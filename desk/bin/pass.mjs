@@ -63,7 +63,6 @@ import {
   startFromKept,
   syncBase,
 } from './base-sync.mjs';
-import { withBaseSyncLock } from './promotion-owner.mjs';
 import * as BL from './baseline.mjs';
 import {
   EXIT,
@@ -834,6 +833,7 @@ import {
   openPrLookup,
   takePreviewSlot,
 } from './preview-slot.mjs';
+import { withBaseSyncLock } from './promotion-owner.mjs';
 import {
   promotionRef,
   urgentPromotion,
