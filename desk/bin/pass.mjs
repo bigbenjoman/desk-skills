@@ -197,6 +197,7 @@ import {
   UNREADABLE,
   capAfter,
   checkCond,
+  checksWhy,
   commitOnBranch,
   condPath,
   describeCond,
@@ -1692,13 +1693,46 @@ function againstRegister(t, question, log, cond) {
 // or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
 // the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
 // the last park already cleared on: its worker parked on it again, so it is theirs.
+// A checks-pass is read against the PR's checks and §4 Pre-merge steps (checksWhy): one naming a pre-merge
+// step is recorded none, for the person, naming its host action, and one naming a check the PR does not
+// have is kept as unreadable, naming the PR's checks. A commit-on on the ticket's own branch, or a
+// checks-pass on its own PR with commits its worktree has not pushed, waits on its own future commit
+// (ownDraftWhy), and is recorded none too.
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
-  const parsed = parseClearsWhen(raw, { here: GH_REPO });
-  const circular = parsed.ok ? ownDraftWhy(parsed.cond, t) : null;
+  let parsed = parseClearsWhen(raw, { here: GH_REPO });
+  const prView = new Map();
+  const headOf = (n) => {
+    if (!prView.has(n)) prView.set(n, JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'])));
+    return prView.get(n);
+  };
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : MAIN;
+  const own = {
+    commitOn: (sha, branch) => {
+      if (!readOrThrow(`git ls-remote ${branch}`, 'git', ['-C', wt, 'ls-remote', 'origin', `refs/heads/${branch}`])) return { holds: false };
+      readOrThrow(`git fetch ${branch}`, 'git', ['-C', wt, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+      return commitOnBranch((args) => shOut('git', ['-C', wt, ...args]), sha, branch);
+    },
+    unpushed: (n) => {
+      const head = headOf(n)?.headRefOid;
+      if (!head || !t.worktree || !shOut('git', ['-C', t.worktree, 'cat-file', '-e', `${head}^{commit}`]).ok) return 0;
+      return Number(readOrThrow(`git rev-list ${head.slice(0, 9)}..HEAD`, 'git', ['-C', t.worktree, 'rev-list', '--count', `${head}..HEAD`]));
+    },
+  };
+  const circular = parsed.ok ? ownDraftWhy(parsed.cond, t, own) : null;
   if (circular) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${circular}`);
     return { kind: 'none' };
+  }
+  if (parsed.ok && parsed.cond.kind === 'checks-pass') {
+    let checks = null;
+    try { checks = latestPerCheck(normaliseRollup(headOf(parsed.cond.pr)?.statusCheckRollup)); } catch { /* unread: nothing is refused */ }
+    const bad = checksWhy(parsed.cond, { checks, preMerge: parseOperatorChecks(E.configValues('pre-merge-steps')).checks });
+    if (bad?.person) {
+      report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${bad.why}`);
+      return { kind: 'none' };
+    }
+    if (bad) parsed = { ok: false, why: bad.why };
   }
   const p = parsed.ok ? withQuestion(parsed.cond, question, { state: STATE }) : parsed;
   if (p.ok && (p.cond.path !== parsed.cond.path || p.cond.root !== parsed.cond.root)) {
