@@ -720,6 +720,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
   v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', behaviour('handoff-requeue')),

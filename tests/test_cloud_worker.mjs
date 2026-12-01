@@ -17,7 +17,7 @@ import { attributionForbidden } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -887,4 +887,34 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     '0 true true true ["2026-11-29T01:00:00.000Z"]');
 }
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
+// ---- issue-1974: an idle cloud session with nothing pushed is nudged once, then parked ----------
+{
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  const ago = (m) => new Date(now - m * 60_000).toISOString();
+  const win = 20 * 60_000;
+  const at1974 = (o) => cloudIdleNudge({ windowMs: win, now, idle: true, started: ago(25), ...o });
+  t('issue-1974 AC4 an idle session with no push past the window gets one nudge', at1974({})?.act, 'nudge');
+  t('issue-1974 AC4 inside the window it is left alone', at1974({ started: ago(10) }), null);
+  t('issue-1974 AC4 once nudged it gets no second nudge inside the next window', at1974({ nudged: ago(5) })?.act, 'wait');
+  t('issue-1974 AC4 a second window with no push raises the needs-you park', at1974({ nudged: ago(21) })?.act, 'park');
+  t('issue-1974 AC4 a running session is left alone, before a nudge', at1974({ idle: false }), null);
+  t('issue-1974 AC4 a running session is left alone, after a nudge too', at1974({ idle: false, nudged: ago(60) }), null);
+  t('issue-1974 a session that pushed its branch is left to the ETA retry', at1974({ pushed: true, nudged: ago(60) }), null);
+  t('issue-1974 a window of 0 turns it off', at1974({ windowMs: 0 }), null);
+  t('issue-1974 an unrecorded start is never nudged', at1974({ started: null }), null);
+  const idle = idleSessions('widgets-ticket-K-1, session_abc');
+  t('issue-1974 an idle session matches by its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_x' }), true);
+  t('issue-1974 an idle session matches by its id', sessionIdle(idle, { name: 'other', session: 'session_abc' }), true);
+  t('issue-1974 a session not named idle does not match', sessionIdle(idle, { name: 'widgets-ticket-K-2', session: 'session_y' }), false);
+  t('issue-1974 with no --cloud-idle nothing is idle', sessionIdle(idleSessions(undefined), { name: 'widgets-ticket-K-1' }), false);
+  const row = 'Nudge an idle cloud session after (minutes)';
+  t('issue-1974 AC1 the window row is unset: 20 minutes', cloudNudgeWindow(null, row).ms, 20 * 60_000);
+  t('issue-1974 AC1 the window row set: its minutes', cloudNudgeWindow('`45`', row).ms, 45 * 60_000);
+  t('issue-1974 AC1 the window row none: off', cloudNudgeWindow('none', row).ms, 0);
+  t('issue-1974 AC1 a window row that does not read is the default, said', cloudNudgeWindow('soon', row).bad?.includes('want a whole number of minutes') && cloudNudgeWindow('soon', row).ms === 20 * 60_000, true);
+  t('issue-1974 AC1 the nudge names the next step: carry on, or push and a draft PR with the blocker', ['carry on', 'open the draft PR', 'the blocker in its body'].every((x) => CLOUD_NUDGE_MSG.includes(x)), true);
+  t('issue-1974 AC3 the brief says never to end a turn waiting on a background command', prompt.includes('never end your turn while a background command is still running') && prompt.includes('in the foreground'), true);
+  t('issue-1974 AC5 the nudge and the brief line name no repo or person', /widgets|acme|ticket-|@/.test(`${CLOUD_NUDGE_MSG}\n${CLOUD_FOREGROUND}`), false);
+}
+
 process.exit(fails ? 1 : 0);

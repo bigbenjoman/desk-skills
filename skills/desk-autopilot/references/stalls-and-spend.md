@@ -235,7 +235,18 @@ plus the ETA plus half that again, with no push since that retry, it is reported
 with its session URL; a retry that cannot be sent reports it at once. A push after the retry starts
 it over. Its ETA is
 its saved first estimate's span from start to ship (`eta.jsonl`), or with none the forecast's
-typical slot time for its size; with no history either, it is not called stuck. To start a stuck one
+typical slot time for its size; with no history either, it is not called stuck.
+
+An idle session with nothing pushed is caught sooner (issue-1974). A session that ends its turn
+waiting on a background command pauses, and nothing wakes it when the command ends, so the brief
+tells it to run long commands in the foreground. The pass cannot read a session's state, so in a
+session-run batch at Worker location `cloud`, run each pass as `pass.mjs --json --cloud-idle
+<name>,<name>`, naming each of the batch's cloud sessions (`<repo>-ticket-<KEY>`) that `ListAgents`
+shows idle. One named idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after
+(minutes)" (unset is 20) past its start, is sent one nudge: carry on, or push and open a draft PR
+naming the blocker (`cloud.nudged_at`, and a pass line says so). Still idle with nothing pushed that
+long after the nudge, its ticket is parked as a **stuck cloud start** with its session link, which
+puts it on needs-you. A session not named idle is left alone, and the supervisor's passes name none. To start a stuck one
 again, `queue.mjs stop <KEY>` records its session abandoned (`cloud.abandoned_at`), puts it on the
 finished-session list below and holds the ticket as a stopped worker; `queue.mjs requeue <KEY>` (or
 needs-you's start) then gives it a new session. A requeue refuses a running cloud ticket until it is
