@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, expiredUnsurfaced, markResurfaced, markMigrationReported, migrationCounts } from '../desk/bin/not-now.mjs';
 import { scratch } from './scratch.mjs';
+import { readRegisterBeforeDs1110 } from './fixtures/not-now-read-register-before-ds-1110.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -129,11 +130,17 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 AC5 an entry with no recorded date has a deadline of the migration date plus 7 days', of('VPL-4', 'Undated question?')?.deadline, '2026-12-07T12:00:00.000Z');
   t('DS-1110 a claim is left as it was', claimOf(r, 'follow:VPL-1')?.session, 's1');
   const written = readFileSync(notNowPath(d), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  t('DS-1110 AC4 the migration is logged in the register, with the count', JSON.stringify(written.find((l) => l.migrated)), JSON.stringify({ migrated: '2026-11-30T12:00:00.000Z', entries: 6, legacy: 'not-now.legacy.json' }));
+  t('DS-1110 AC4 the migration is logged in the register, with the count', JSON.stringify(written.find((l) => l.migrated)), JSON.stringify({ key: 'migration:2026-11-30T12:00:00.000Z', cleared: '2026-11-30T12:00:00.000Z', migrated: '2026-11-30T12:00:00.000Z', entries: 6, legacy: 'not-now.legacy.json' }));
+  // Older releases keep reading the register while a new one rolls out: main's reader before DS-1110
+  // refused a line with no key, and read the whole register as unreadable.
+  const old = readRegisterBeforeDs1110(notNowPath(d));
+  t('DS-1110 the reader from before DS-1110 reads a migrated register as ok', `${old.ok} ${old.why ?? ''}`, 'true ');
+  t('DS-1110 and holds no entry for the migration line', [...old.entries.keys()].some((k) => k.startsWith('migration:')), false);
   t('DS-1110 the read that wrote it says so, and the migration is still to report', `${r.written} ${r.unreported.map((l) => l.entries).join()}`, 'true 6');
   t('DS-1110 another reader sees the written migration still to report', readRegister(d, { now }).unreported.length, 1);
   markMigrationReported(readRegister(d, { now }).unreported[0], d, new Date(now).toISOString());
   t('DS-1110 once reported, no reader is told of it again', readRegister(d, { now }).unreported.length, 0);
+  t('DS-1110 the reader from before DS-1110 still reads it as ok once the report is recorded', readRegisterBeforeDs1110(notNowPath(d)).ok, true);
   t('DS-1110 the legacy file is kept as not-now.legacy.json, as it was', readFileSync(legacyPath(d), 'utf8'), text);
   t('DS-1110 no key after migration is shared or empty', `${written.filter((l) => l.migrated_from).every((l) => l.ticket && l.cause)} ${migrationCounts(d, { now }).noTicket}`, 'true 0');
   t('DS-1110 a second read migrates nothing', readRegister(d, { now }).migrated, 0);

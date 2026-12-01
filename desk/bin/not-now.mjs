@@ -94,6 +94,9 @@ function legacyParts(e) {
 // re-keyed by its ticket, cause and subject, its deadline the default after its recorded date (or after
 // `at`, the migration's, where it recorded none), and a legacy cleared line clearing every entry its
 // question was moved to. Ends with one line recording the migration. -> { lines, migrated, keys }
+// That line has a key no entry has and reads as cleared, so a reader from before DS-1110, which refuses a
+// line with no key and still runs on older releases mid-rollout, reads it as clearing nothing.
+export const migrationRecord = (at, entries) => ({ key: `migration:${at}`, cleared: at, migrated: at, entries, legacy: 'not-now.legacy.json' });
 export function migrateLines(parsed, at = new Date().toISOString()) {
   const moved = new Map();
   const lines = [];
@@ -112,7 +115,7 @@ export function migrateLines(parsed, at = new Date().toISOString()) {
       migrated++;
     } else lines.push(e);
   }
-  if (migrated) lines.push({ migrated: at, entries: migrated, legacy: 'not-now.legacy.json' });
+  if (migrated) lines.push(migrationRecord(at, migrated));
   return { lines, migrated };
 }
 
@@ -162,7 +165,7 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
   }
   // Migrations written to the file that no pass has reported yet (markMigrationReported), whoever wrote them.
   const reported = new Set(onDisk.filter((l) => l.migrated && l.reported).map((l) => l.migrated));
-  const unreported = onDisk.filter((l) => l.migrated && !l.key && !l.reported && !reported.has(l.migrated));
+  const unreported = onDisk.filter((l) => l.migrated && !l.reported && !reported.has(l.migrated));
   const entries = new Map();
   for (const e of parsed) {
     if (!e.key) continue;
