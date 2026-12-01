@@ -65,7 +65,7 @@ function scriptOf(ws) {
 // turbo's flags that take their value as the next word, which is then not a task.
 const TURBO_VALUE = new Set(['--concurrency', '--cache-dir', '--output-logs', '--log-order', '--log-prefix', '--env-mode', '--cache', '--ui', '--profile', '--team', '--token', '--scope', '--since', '--ignore']);
 // The tasks a `turbo run`'s args name (a `<package>#<task>` as its task) and its --filter values.
-function turboArgs(args) {
+export function turboArgs(args) {
   const tasks = [];
   const filters = [];
   const f = flagsOf(args);
@@ -136,18 +136,19 @@ function scriptState(ws, opts) {
 }
 
 // What `ws` starts, with `scripts` (else `cwd`'s package.json) for a script it runs:
-// -> { tool, via: null | script, pm, simple, has, npm, dashed, at, passed, jest } or null where it starts
+// -> { tool, via: null | script, pm, simple, has, npm, dashed, at, passed, jest, args } or null where it starts
 // neither tool, `pm` the package manager running the script. `simple` is false for a script that is not one simple command or holds a `--`, `has`
 // whether the bound is set already, `at` where it goes in (a script's: the end), `passed` how many words
 // reach the script, `jest` for a turbo run what its tasks start (turboJest's states), and `dashed`
-// for a turbo run of its own whether it has a `--` already.
+// for a turbo run of its own whether it has a `--` already. `args` are the tool's own words after it
+// (for a script, its flags and the flags passed to it).
 export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null } = {}) {
   const after = (xs) => (xs.includes('--') ? xs.slice(xs.indexOf('--') + 1) : []);
   const jestOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a)) ? 'capped' : turboJest(args, { cwd, workspaces }));
   const own = toolOf(ws);
   if (own) {
     return { tool: own.tool, via: null, pm: null, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
-      dashed: own.args.includes('--'), at: own.at, passed: 0, jest: own.tool === 'turbo' ? jestOf(own.args) : null };
+      dashed: own.args.includes('--'), at: own.at, passed: 0, jest: own.tool === 'turbo' ? jestOf(own.args) : null, args: own.args };
   }
   const s = scriptOf(ws);
   if (!s) return null;
@@ -161,7 +162,7 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
   const passed = npm ? (dashed ? s.extra.slice(s.extra.indexOf('--') + 1) : []) : s.extra;
   const simple = !COMPOUND.test(body) && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
   return { tool: t.tool, via: s.script, pm: s.pm, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
-    passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null };
+    passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
 }
 
 export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--concurrency=${n}`);
