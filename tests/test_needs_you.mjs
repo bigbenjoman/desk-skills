@@ -728,6 +728,17 @@ t('DS-501 AC1 a PR with review gaps and a plain open PR both offer resume, with 
 t('DS-501 AC1 negative: a closed PR does not', sg0['SG-6']?.actions.map((a) => a[0]).join(), 'drop,requeue,not-now');
 t('DS-501 AC1 its listed line says what resume does', here('list', 'instr').out.split('\n').some((l) => l.startsWith('instr SG-2 pr') && /\d\. resume \(resume "<instruction>" keeps it for the next worker/.test(l)), true);
 
+// DS-1208: answer on a pr item that takes no answer is refused naming resume and the exact command.
+const answersPre1208 = answers().length;
+const sgAns = here('record', 'instr', 'SG-2', 'answer', 'Fix the issues');
+t('DS-1208 AC1 AC3 answer on a pr item exits naming resume "<instruction>" and its exact command',
+  `${sgAns.code} ${(sgAns.out + sgAns.err).includes('answer is not an action for a pr item (done, resume, not-now). To hand it an instruction, use resume "<instruction>": needs-you.mjs record instr SG-2 resume "<instruction>"')} ${answers().length === answersPre1208} ${sq()['SG-2'].state}`,
+  '11 true true done');
+const sgClosedAns = N.record({ word: 'instr', ticket: 'SG-6', action: 'answer', text: 'x' });
+t('DS-1208 negative: a closed PR, which takes no resume, is not pointed at one', `${sgClosedAns.ok} ${/answer is not an action for a pr item \(drop, requeue, not-now\)\.$/.test(sgClosedAns.line)}`, 'false true');
+t('DS-1208 AC2 every listed pr item that takes resume names its instruction form beside it',
+  here('list', 'instr').out.split('\n').filter((l) => / pr\b/.test(l.split(' | ')[0]) && /\d\. resume\b/.test(l)).every((l) => l.includes('resume "<instruction>"')), true);
+
 // AC2: GitHub is read first, then the instruction is kept and the ticket goes back on its branch.
 const loggedBefore = readFileSync(GH_LOG, 'utf8').length;
 const told = 'Fix the issues, then send it back\nand keep the title';
