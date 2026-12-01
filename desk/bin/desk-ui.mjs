@@ -129,7 +129,7 @@ import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
-import { alive, lockPid, tryLock, unlock } from './dir-lock.mjs';
+import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader } from './desk-ui-ticket.mjs';
@@ -363,12 +363,7 @@ function worktreeUser(wt, ticket, batches) {
 
 // Whether `wt`'s claim lock is held now, read without taking it: by the pass starting a worker there, or
 // by another conversation's start.
-function claimHeld(wt) {
-  const lock = claimLock(E.HOME, wt);
-  if (!existsSync(lock)) return false;
-  const pid = lockPid(lock);
-  return pid == null || alive(pid);
-}
+const claimHeld = (wt) => isHeld(claimLock(E.HOME, wt));
 
 // The queue record of `ticket` while desk has it parked on a question, or undefined.
 const parkedTicket = (ticket, batches) =>

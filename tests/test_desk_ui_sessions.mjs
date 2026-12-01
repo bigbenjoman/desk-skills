@@ -5,7 +5,7 @@
 // three Claude logins signed in to their accounts and a stub `claude` first on PATH that records its
 // argv, its login folder and every stream-json line it reads, and answers each message with a result.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -94,7 +94,7 @@ const inputs = (pid) => lines('input.jsonl').filter((l) => l.pid === pid).map((l
 // ---- the server, in this process, with a clock the test moves and a fixed seed of Jira and GitHub text
 const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
 const { claimLock, heldFolders, makeBroker, userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
-const { tryLock, unlock } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
+const { isHeld, tryLock, unlock } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
 const { machineBudget, otherQueues } = await import(pathToFileURL(join(BIN, 'borrow.mjs')).href);
 let NOW = Date.now();
 const JIRA = 'SV-3844: the hero image picker shows the wrong colour.';
@@ -424,6 +424,11 @@ t('DS-744 a worktree not yet made under a symlinked folder has the claim lock it
 t('DS-744 the test holds the claim lock, as the pass would', tryLock(CL), true);
 const p2 = await plan('repo=acme__studia-web&ticket=SV-3844');
 t('DS-745 while the claim lock is held, the Start sheet reads a fresh copy, as the start makes one', [p2?.copy, p2?.busy], [true, 'worker']);
+const PIDLESS = join(T, 'pidless-lock');
+mkdirSync(PIDLESS);
+const freshPidless = isHeld(PIDLESS);
+utimesSync(PIDLESS, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+t('a lock with no pid yet is held for a minute, then free, as tryLock judges it, and none is free', [freshPidless, isHeld(PIDLESS), isHeld(join(T, 'no-such-lock'))], [true, false, false]);
 const w5 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 3);
 const sw5 = starts()[nW + 2];

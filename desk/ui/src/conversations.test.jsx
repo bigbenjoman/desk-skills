@@ -120,6 +120,12 @@ describe('the Start sheet', () => {
     expect(radio('Start from', "Fresh, with the ticket's briefing").getAttribute('aria-checked')).toBe('true');
   });
 
+  it('AC6 at the repo\'s limit too, Continue the worker\'s session is disabled and says why', async () => {
+    await sheet({ slug: 'studia__desk-skills', ticket: 'DS-563', snap: snapshot({ limited: true }), get: api({ plan: { ...PLAN, worker: true } }) });
+    const cont = radio('Start from', "Continue the worker's session");
+    expect([cont.getAttribute('aria-disabled'), within(cont).getByText('The worker is still running. You can start fresh or wait until it stops.') != null]).toEqual(['true', true]);
+  });
+
   it('AC8 Keep reading closes it and starts nothing', async () => {
     const get = api();
     const onClose = vi.fn();

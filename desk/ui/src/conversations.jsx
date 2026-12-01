@@ -86,7 +86,9 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   const { name, repo, sub, others } = repoSubscription(snapshot, slug);
   const limit = sub?.limit ?? null;
   const choices = limit ? offered(others, plan?.startable) : [];
-  const chosen = pick !== undefined ? pick : choices.find((c) => c.recommended)?.s.name ?? 'wait';
+  // A pick the sheet can no longer offer (the plan, read since, says it is not signed in) falls back.
+  const pickable = pick === 'wait' || choices.some((c) => c.ok && c.s.name === pick);
+  const chosen = pickable ? pick : choices.find((c) => c.recommended)?.s.name ?? 'wait';
   const other = limit && chosen !== 'wait' ? others.find((s) => s.name === chosen) ?? null : null;
   const resetAt = limit?.at != null ? dayTime(limit.at) : null;
   const cap = snapshot?.machine?.cap;
@@ -137,6 +139,19 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   const waiting = limit && chosen === 'wait';
   const desk = openIn === 'desk';
   const runs = other ?? sub;
+  // Start from: fresh, and while the ticket's worker runs, its session shown but not offered. The
+  // at-limit sheet shows it only then, and otherwise the board's one line.
+  const startFrom = (
+    <div className="flex flex-col gap-2">
+      <span id="start-from" className="text-xs font-medium text-muted-fg">Start from</span>
+      <div role="radiogroup" aria-labelledby="start-from" className="flex flex-col gap-2">
+        <RadioCard on title="Fresh, with the ticket's briefing" recommended>{`Starts clean with ${ticket}'s briefing${plan?.parked ? ' and the question it parked on' : ''}.`}</RadioCard>
+        {plan?.worker && (
+          <RadioCard on={false} disabled title="Continue the worker's session">The worker is still running. You can start fresh or wait until it stops.</RadioCard>
+        )}
+      </div>
+    </div>
+  );
   const openInRow = (
     <>
       <dt className="text-muted-fg">Open in</dt>
@@ -186,8 +201,9 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
               </RadioCard>
             </div>
           </div>
+          {plan?.worker && startFrom}
           <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
-            <dt className="text-muted-fg">Start from</dt><dd>Fresh, with the ticket's briefing</dd>
+            {!plan?.worker && <><dt className="text-muted-fg">Start from</dt><dd>Fresh, with the ticket's briefing</dd></>}
             {folder}
             {openInRow}
           </dl>
@@ -196,17 +212,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
         </>
       ) : (
         <>
-          {ticket && (
-            <div className="flex flex-col gap-2">
-              <span id="start-from" className="text-xs font-medium text-muted-fg">Start from</span>
-              <div role="radiogroup" aria-labelledby="start-from" className="flex flex-col gap-2">
-                <RadioCard on title="Fresh, with the ticket's briefing" recommended>{`Starts clean with ${ticket}'s briefing${plan?.parked ? ' and the question it parked on' : ''}.`}</RadioCard>
-                {plan?.worker && (
-                  <RadioCard on={false} disabled title="Continue the worker's session">The worker is still running. You can start fresh or wait until it stops.</RadioCard>
-                )}
-              </div>
-            </div>
-          )}
+          {ticket && startFrom}
           <dl className="grid grid-cols-[76px_1fr] items-center gap-x-3 gap-y-1.5 text-[13px]">
             {folder}
             <dt className="text-muted-fg">Runs on</dt>
