@@ -58,6 +58,8 @@ export function revertedPr(subject) {
 // within a pass of its merge): [{ticket, pr, merged_at, own, base, promotion, repo}]. `own` is the merge
 // commit the pass read from the PR (pr_status.merge_commit) or null, `base` the branch it merged into,
 // and `promotion` the promotion PR that took a batch child on (batch-state promotionPr) or null.
+// `merged_at` is the ticket's first merge, so a reworked ticket's `promotion` may predate this PR:
+// `shipPromotion` is the first after this PR's own merge (pr_status.merged_at), null where unread.
 // `repo` is the owner/name its PR status url names ('' for a url naming none), or null with no url: a
 // ticket done on another repo's PR (needs-you's elsewhereDone) keeps that PR's url, and this repo's
 // reverts and runs are not its own, though its PR may have the same number as one of this repo's.
@@ -69,7 +71,7 @@ export function mergedTickets(queue) {
     const url = t.pr_status?.url;
     if (pr) {
       out.push({ ticket, pr, merged_at: t.merged_at, own, base: t.pr_status?.base ?? null, promotion: promotionPr(queue, t),
-        repo: url ? ownerRepoFromUrl(repoOfPr(url)) ?? '' : null });
+        shipPromotion: promotionPr(queue, { merged_at: t.pr_status?.merged_at }), repo: url ? ownerRepoFromUrl(repoOfPr(url)) ?? '' : null });
     }
   }
   return out;
@@ -216,7 +218,7 @@ export function postMergeScan({ state, queue, log, runs, latest = () => null, br
   let ships = { written: [], unshipped: [], unread: [] };
   if (targets.length && deploys) {
     // A merge's own commit and the one that put it on the default branch: a deployment of either holds it.
-    const shas = (m) => [...new Set([m.own, landing(m, commits)?.sha].filter(Boolean))];
+    const shas = (m) => [...new Set([m.own, landing({ ...m, promotion: m.shipPromotion }, commits)?.sha].filter(Boolean))];
     try { ships = shipRecords({ merges: merges.map((m) => ({ ...m, shas: shas(m) })), have, targets, deploys, at }); }
     catch (e) { ships.unread.push(firstLine(e)); }
   }

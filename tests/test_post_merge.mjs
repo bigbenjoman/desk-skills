@@ -338,7 +338,16 @@ t('DS-1165 unread deployments are said, and record nothing', `${s6.ships.length}
 t('DS-1165 without marking the revert and red-run watch incomplete', s6.scan.complete, true);
 const s7 = prodOnly('ship-unknown-sha', [dep(1, 'f'.repeat(40), 38, ['success'])]);
 t('DS-1165 a deployed commit that cannot be read records nothing', `${s7.ships.length} ${/ffffffffffff of deployment 1 could not be read/.test(s7.scan.deploys_unread)}`, '0 true');
-const s8 = shipScan('ship-off', gha, { targets: [], gh: () => { throw new Error('asked'); } });
+// A reworked ticket: merged_at is its first PR's merge, and promotion #50 carried that one. Its second
+// PR, merged into the batch branch after #50, is on no default-branch commit yet.
+const promotedShip = (name, ownMerged) => postMergeScan({ state: join(tmp, name), log, runs: () => [], now: NOW, targets: ['prod'],
+  queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: shaP }, tickets: { 'T-K': { merged_at: iso(NOW - 30 * H),
+    pr_status: { pr: 7, base: 'epic', merge_commit: 'e'.repeat(40), ...(ownMerged ? { merged_at: ownMerged } : {}) } } } },
+  deploys: ghDeploys('o/r', repo, ghOf({ production: [dep(1, shaP, 19, ['success'])] })) }).written.filter((x) => x.kind === 'shipped').length;
+t('DS-1165 a promotion older than the PR\'s own merge does not ship it', promotedShip('ship-rework', iso(NOW - 10 * H)), 0);
+t('DS-1165 nor does one where the PR\'s own merge time was not read', promotedShip('ship-unread-merge', null), 0);
+t('DS-1165 the promotion after the PR\'s own merge ships it', promotedShip('ship-promoted', iso(NOW - 30 * H)), 1);
+const s8 = shipScan('ship-off',gha, { targets: [], gh: () => { throw new Error('asked'); } });
 t('DS-1165 with no target configured, GitHub\'s deployments are not asked', `${s8.ships.length} ${s8.scan.deploys_unread}`, '0 undefined');
 const rows = (production, staging) => shipTargets((id) => ({ production, staging })[id]).join();
 t('DS-1165 the targets are the configured §4 rows', [rows('https://x.test', 'web: https://s.test'), rows('https://x.test', 'none'), rows(null, 'TODO')].join(' | '), 'prod,staging | prod | ');
