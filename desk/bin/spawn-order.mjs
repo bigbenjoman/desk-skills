@@ -16,6 +16,67 @@ export const bySpawnOrder = (gates, filesOf, named) => (a, b) => gates[b.ticket]
 // How many planned files a triage record names.
 export const plannedFiles = (rec) => (Array.isArray(rec?.files_in_scope) ? rec.files_in_scope.length : 0);
 
+// ---- sweeps: §3b "Sweep: files in scope" and "Sweep: wait limit (hours)" ------------------------------
+// A sweep is a ticket whose triage scope names more than the row's files, or that carries SWEEP_LABEL. It
+// holds no other ticket (by priority, by the per-file budget, or by the re-sort's gates) and its files fill
+// no place, but it starts only once none of its files is named by a running ticket, or once it has
+// waited past the wait limit.
+const SWEEP_LABEL = 'sweep';
+const DEFAULT_SWEEP_FILES = 25;
+const DEFAULT_SWEEP_WAIT_H = 6;
+const rowValue = (raw) => String(raw ?? '').trim().replace(/^`|`$/g, '');
+const unsetRow = (v) => v === '' || /^todo\b/i.test(v);
+// An hours row as read: a number of hours, `0` meaning `zero`; unset is `dflt`, anything else is said
+// and read as `dflt`. -> { hours, bad: null | message }
+const hoursRow = (raw, row, dflt, zero) => {
+  const v = rowValue(raw);
+  if (unsetRow(v)) return { hours: dflt, bad: null };
+  if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
+  return { hours: dflt, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to ${zero}; read as ${dflt}` };
+};
+// One step of a wait's clock, `entry` its record ({ since, released? }) or null: a wait with no clock
+// starts one at `now`; one older than `maxH` hours (0: never) is released.
+// -> { entry: the record as it should now be, lapsed: hours when released by this step, else null }
+const waitClock = (entry, now, maxH) => {
+  if (entry?.released) return { entry, lapsed: null };
+  if (!entry?.since) return { entry: { since: now }, lapsed: null };
+  const hours = (Date.parse(now) - Date.parse(entry.since)) / 3_600_000;
+  if (!(maxH > 0) || !(hours > maxH)) return { entry, lapsed: null };
+  return { entry: { since: entry.since, released: now }, lapsed: hours };
+};
+// The files row as read: a whole number, `0` turning sweeps off; unset is 25, and anything else is said
+// and read as 25. -> { files, bad: null | message }
+export function sweepFiles(raw, row = 'Sweep: files in scope') {
+  const v = rowValue(raw);
+  if (unsetRow(v)) return { files: DEFAULT_SWEEP_FILES, bad: null };
+  if (/^\d+$/.test(v)) return { files: Number(v), bad: null };
+  return { files: DEFAULT_SWEEP_FILES, bad: `config §3b "${row}" is "${raw}" — want a whole number of files, or 0 for no sweeps; read as ${DEFAULT_SWEEP_FILES}` };
+}
+// The wait row as read: hours, `0` never starting a sweep early; unset is 6, anything else is said and
+// read as 6. -> { hours, bad: null | message }
+export const sweepWaitMaxH = (raw, row = 'Sweep: wait limit (hours)') => hoursRow(raw, row, DEFAULT_SWEEP_WAIT_H, 'never start a sweep early');
+// Whether a triage record is a sweep's, with `files` the files row as read (sweepFiles). At 0 none is.
+export const isSweep = (rec, files = DEFAULT_SWEEP_FILES) => files > 0
+  && (plannedFiles(rec) > files || (Array.isArray(rec?.labels) && rec.labels.some((l) => String(l).trim().toLowerCase() === SWEEP_LABEL)));
+
+// A ready sweep's wait for its files, timed across passes. `holders` are the running tickets naming one
+// of its files now; `wait` its record (`sweep_wait`, { since, released? }). A wait starts its clock at
+// `now`; one older than `maxH` hours (0: never) is released, and stays so until the sweep starts or is
+// requeued. Files quiet at a pass keep the clock, so a quiet moment the sweep did not get still counts.
+// -> { wait: the record as it should now be, go: whether it may start over its holders, lapsed: hours
+//    when released by this call, else null }
+export function timedSweepWait(holders, { wait = null, now, maxH = DEFAULT_SWEEP_WAIT_H }) {
+  if (wait?.released) return { wait, go: true, lapsed: null };
+  if (!holders.length) return { wait, go: true, lapsed: null };
+  const { entry, lapsed } = waitClock(wait, now, maxH);
+  return { wait: entry, go: lapsed != null, lapsed };
+}
+
+// The pass's line for a sweep timedSweepWait released: what it waited for, and for how long. It starts at
+// its next free slot.
+export const sweepLapseLine = (key, holders, hours, maxH, row = 'Sweep: wait limit (hours)') =>
+  `${key}: sweep stops waiting for ${holders.join(', ')} to finish with its files: waited ${hours.toFixed(1)} h, past §3b "${row}" (${maxH} h)`;
+
 // Every key reached from `from` through `succ` (key -> the keys it holds), `from` itself left out.
 export const reach = (key, from, succ) => {
   const seen = new Set(); const stack = [...from];
@@ -61,7 +122,9 @@ export const resortable = (t) => unstarted(t) && !t.placed;
 // priority starts first within each kind's list, before SPAWN_ORDER_RULE: the per-person constraint on
 // the throughput order (§3b "Queue order: priority"). At `off`, or without `rank`, priority is not read.
 // `rank` is inherited through blocker links (inheritedRank) before it is read.
-export function resortQueue(tickets, { scope, fileCount, cloud = () => false, rank: own = null, priority = 'off' }) {
+// A sweep (`sweep(key)`) shares no file for gating, either way: it gates only what it blocks through
+// blocker links.
+export function resortQueue(tickets, { scope, fileCount, cloud = () => false, rank: own = null, priority = 'off', sweep = () => false }) {
   const rank = own && inheritedRank(tickets, own);
   const open = tickets.filter(unstarted);
   const movable = open.filter(resortable);
@@ -73,7 +136,7 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
   const shared = (a, b) => [...files.get(a)].filter((f) => files.get(b).has(f));
   const gates = {};
   for (const t of movable) {
-    const from = [...(succ[t.key] ?? []), ...open.filter((o) => o.key !== t.key && shared(t.key, o.key).length).map((o) => o.key)];
+    const from = [...(succ[t.key] ?? []), ...(sweep(t.key) ? [] : open.filter((o) => o.key !== t.key && !sweep(o.key) && shared(t.key, o.key).length).map((o) => o.key))];
     gates[t.key] = [...reach(t.key, from, succ)].filter((k) => openKeys.has(k)).length;
   }
   const was = new Map(movable.map((t, i) => [t.key, i]));
@@ -155,20 +218,20 @@ const laidKeys = (tickets, order) => laidOrder({ tickets: Object.fromEntries(tic
 // the moves already taken. -> resortQueue's result for the queue with those tickets let go, plus
 // `placedMoved`: [{ key, from, to, gainH }], `from` and `to` its
 // 1-based place among the unfinished tickets before and after, `gainH` the hours its own move saved.
-// `cloud`, `rank` and `priority` are resortQueue's, so a placed ticket let go moves only among the places
-// of its own kind, and lands behind every higher priority as an unplaced one does.
-export function placedMoves(tickets, { scope, fileCount, cloud, rank = null, priority = 'off', finish, thresholdH, finished = () => false }) {
+// `cloud`, `rank`, `priority` and `sweep` are resortQueue's, so a placed ticket let go moves only among the
+// places of its own kind, and lands behind every higher priority as an unplaced one does.
+export function placedMoves(tickets, { scope, fileCount, cloud, rank = null, priority = 'off', sweep = () => false, finish, thresholdH, finished = () => false }) {
   const byKey = new Map(tickets.map((t) => [t.key, t]));
   const openKeys = (ts, order) => laidKeys(ts, order).filter((k) => unstarted(byKey.get(k)));
   const as = (released) => tickets.map((t) => (released.has(t.key) ? { ...t, placed: false } : t));
   let released = new Set();
-  let best = resortQueue(tickets, { scope, fileCount, cloud, rank, priority });
+  let best = resortQueue(tickets, { scope, fileCount, cloud, rank, priority, sweep });
   let bestH = finish(openKeys(tickets, best.order));
   const gains = [];
   for (const t of tickets.filter((x) => unstarted(x) && x.placed)) {
     const trial = new Set([...released, t.key]);
     const view = as(trial);
-    const r = resortQueue(view, { scope, fileCount, cloud, rank, priority });
+    const r = resortQueue(view, { scope, fileCount, cloud, rank, priority, sweep });
     const h = finish(openKeys(view, r.order));
     if (bestH - h > thresholdH) {
       gains.push({ key: t.key, gainH: bestH - h });
@@ -220,9 +283,9 @@ export const PRIORITY_MODES = ['strict', 'soft', 'off'];
 // The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `soft`, the template's
 // default; anything else is said and read as `soft`. -> { mode, bad: null | message }
 export function priorityMode(raw, row = 'Queue order: priority') {
-  const v = String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
+  const v = rowValue(raw).toLowerCase();
   if (PRIORITY_MODES.includes(v)) return { mode: v, bad: null };
-  if (v === '' || /^todo\b/.test(v)) return { mode: 'soft', bad: null };
+  if (unsetRow(v)) return { mode: 'soft', bad: null };
   return { mode: 'soft', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as soft` };
 }
 
@@ -264,6 +327,7 @@ export function inheritedRank(tickets, rank) {
 //   soon     h -> whether a higher ticket held anyway may start soon: not behind an unmerged blocker,
 //            a park or an open question, nor colliding with a running ticket. Soft only
 //   released h -> whether `key`'s hold behind h has lapsed (timedPriorityHold). Soft only
+//   sweep    h -> whether h is a sweep (isSweep), which holds no ticket
 // strict: any higher ticket waiting holds it. soft: one only where it would lose time, so `key` may
 // take a slot that would otherwise sit idle: the higher ones that may still start this pass hold it only
 // when they would need its slot, and one held anyway only where it may start soon and `key` shares a
@@ -271,9 +335,9 @@ export function inheritedRank(tickets, rank) {
 // spawn without taking a slot, so the caller tries `key` again once every pending one has been tried
 // (its pending then empty).
 // -> { key: the higher ticket, why, defer? } or null
-export function priorityHold(key, { mode, rank, waiting, pending = new Set(), free = 1, files, blocks = () => false, soon = () => true, released = () => false }) {
+export function priorityHold(key, { mode, rank, waiting, pending = new Set(), free = 1, files, blocks = () => false, soon = () => true, released = () => false, sweep = () => false }) {
   if (mode === 'off') return null;
-  const higher = [...waiting].filter((h) => h !== key && rank(h) < rank(key) && !blocks(key, h) && (mode === 'strict' || !released(h)));
+  const higher = [...waiting].filter((h) => h !== key && rank(h) < rank(key) && !blocks(key, h) && !sweep(h) && (mode === 'strict' || !released(h)));
   if (!higher.length) return null;
   if (mode === 'strict') return { key: higher[0], why: 'strict: a lower priority never starts first' };
   const before = higher.filter((h) => pending.has(h));
@@ -291,12 +355,7 @@ export function priorityHold(key, { mode, rank, waiting, pending = new Set(), fr
 // ticket. A number of hours, as the row's schema type `number` reads it; `0` never lapses; unset (missing,
 // blank, TODO) is 2, and anything else is said and read as 2. -> { hours, bad: null | message }
 const DEFAULT_PRIORITY_HOLD_H = 2;
-export function priorityHoldMaxH(raw, row = 'Queue order: priority hold limit (hours)') {
-  const v = String(raw ?? '').trim().replace(/^`|`$/g, '');
-  if (v === '' || /^todo\b/i.test(v)) return { hours: DEFAULT_PRIORITY_HOLD_H, bad: null };
-  if (/^\d+(\.\d+)?$/.test(v)) return { hours: Number(v), bad: null };
-  return { hours: DEFAULT_PRIORITY_HOLD_H, bad: `config §3b "${row}" is "${raw}" — want a number of hours, or 0 to never lapse; read as ${DEFAULT_PRIORITY_HOLD_H}` };
-}
+export const priorityHoldMaxH = (raw, row = 'Queue order: priority hold limit (hours)') => hoursRow(raw, row, DEFAULT_PRIORITY_HOLD_H, 'never lapse');
 
 // priorityHold with a time bound, at soft. `holds` is the held ticket's record (`priority_holds`,
 // { [higher key]: { since, released? } }): a shared-file hold starts its entry at `now`, and one older
@@ -314,12 +373,10 @@ export function timedPriorityHold(key, opts, { holds = {}, now, maxH = DEFAULT_P
     // A hold that has ended drops its clock, so one that comes back is timed from its own start.
     for (const h of Object.keys(rec)) if (!rec[h].released && h !== hold?.key) delete rec[h];
     if (!hold) return { hold, holds: rec, lapsed };
-    const since = rec[hold.key]?.since;
-    if (!since) { rec[hold.key] = { since: now }; return { hold, holds: rec, lapsed }; }
-    const hours = (Date.parse(now) - Date.parse(since)) / 3_600_000;
-    if (!(maxH > 0) || !(hours > maxH)) return { hold, holds: rec, lapsed };
-    rec[hold.key] = { since, released: now };
-    lapsed.push({ key: hold.key, hours });
+    const step = waitClock(rec[hold.key], now, maxH);
+    rec[hold.key] = step.entry;
+    if (step.lapsed == null) return { hold, holds: rec, lapsed };
+    lapsed.push({ key: hold.key, hours: step.lapsed });
   }
 }
 
@@ -366,6 +423,20 @@ export function* deferringOrder(list, keyOf = (x) => x, cap = list.length) {
     };
     yield { item, ahead: order.slice(at + 1), deferred: count.has(key), defer };
   }
+}
+
+// The tickets ready to start that priorityHold would hold behind `key` once raised, as a dry pass:
+// `key` counts as held anyway, never as pending for a slot. At strict that is every ready ticket it
+// outranks; at soft, those of them sharing a file with it while `key` may start soon, less any whose hold
+// behind it has lapsed; at off, none. `rank` is the rank after the raise, inherited (inheritedRank);
+// `ready` the other keys ready to start; `files`, `blocks` and `soon` as priorityHold's; `released(k, h)`
+// whether k's hold behind h has lapsed (its priority_holds). -> [{ key, why }]
+export function raiseHolds(key, { mode, rank, ready, files, blocks = () => false, soon = () => true, released = () => false }) {
+  return ready.flatMap((k) => {
+    if (k === key) return [];
+    const hold = priorityHold(k, { mode, rank, waiting: [key], files, blocks, soon, released: (h) => released(k, h) });
+    return hold ? [{ key: k, why: hold.why }] : [];
+  });
 }
 
 // The pass's line for a ticket priorityHold holds. It waits on that ticket, not on the person.

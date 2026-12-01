@@ -81,6 +81,18 @@ records `collides_with` for the plan and `desk-q` only, and the pass starts tick
 up to that file's per-file budget (`concurrency-and-memory.md`). A ticket added mid-batch is not
 chained for you: hold it with `queue.mjs hold <SUCCESSOR> <TICKET>` where its merge must wait.
 
+**A sweep holds no other ticket.** A ticket whose triage scope (`files_in_scope`) names more files
+than §3b "Sweep: files in scope" (unset 25, `0` turns sweeps off), or that carries the label `sweep`,
+is a sweep: a change across most of the repo, such as an import cleanup. desk-q marks it `sweep`. It
+never holds another ticket by priority, its files fill no place in the per-file budget while it runs
+(handed off between sessions it keeps them, as any ticket does), and the re-sort counts no shared file
+for it, so it never sorts ahead for one. It starts only once no running or handed-off ticket, in any
+batch of the repo, names one of its files. A ready sweep's wait is recorded on it (`sweep_wait`), and
+kept through a pass that finds its files quiet but cannot start it; once it is older than §3b "Sweep:
+wait limit (hours)" (unset 6, `0` never) the sweep stops waiting for the tickets still on its files and
+starts at its next free slot, and the pass says so once, naming them and the hours waited. The stall
+sentinel's release does not cut that wait short. A ticket it blocks still lends it its priority.
+
 ### Dependencies from Jira links
 
 `triage.sh` records each ticket's "is blocked by" (Blocks) links and size from Jira, and
@@ -91,7 +103,7 @@ chained for you: hold it with `queue.mjs hold <SUCCESSOR> <TICKET>` where its me
 | in the batch, admitted or parked for its lane or size, and triage's `blocker_needs` calls it `merge`, with §3b "Overlap holds" `merge` | built now, its merge held: `merge_order` set, lifted by the pass once the blocker's PR merges (or it is done with no PR); a transfer of the blocker turns it into `merge_after` |
 | in the batch otherwise (`build`, no call, or "Overlap holds" `start`) | holds the successor: parked `held by orchestrator: blocked by … (Jira link)`, `held_by` set, and an entry in the `--deps` it prints |
 | outside the batch and done | nothing (noted) |
-| outside the batch, not done, and triage's `blocker_needs` calls it `build` (needed to build) | holds the successor, `held_outside` set, with no question: the pass lifts the hold once the blocker is Done and on the base |
+| outside the batch, not done, and triage's `blocker_needs` calls it `build` (needed to build) | holds the successor, `held_outside` set, with no question: the pass lifts the hold once the blocker is Done and on the base, or once git has its PR on the base with none still open, Done or not |
 | outside the batch, not done, and `blocker_needs` calls it `merge` (needed only to merge) | built now, its merge held: `merge_after` set, lifted by the pass once the blocker is Done and on the base (Done alone where its Jira Repository is another configured repo) |
 | outside the batch, not done, and `blocker_needs` calls it `none` (not needed), under §3 `autopilot-judgement` `yes` | nothing held: a plan note, and an engineering decision "start without it" logged when the queue is seeded |
 | outside the batch and not done otherwise; in the batch but someone else's; or links that could not be read | a question on the successor, asked at Stage 3 like any unknown |
@@ -142,7 +154,11 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
   behind it, and its start lifts that blocker alone: a ticket also held behind another stays held
   behind that one. Starting one ticket lifts only the blocker its hold names, too. A
   blocker in no batch that the ticket was admitted behind (`held_outside`) is not STUCK: the pass
-  lifts it once it is Done in Jira and its PR has merged to the batch's base. One Done in Jira for a
+  lifts it once it is Done in Jira and its PR has merged to the batch's base, or, Done or not, once
+  git has a PR naming it on the batch's base and none still open (merged into it, or its merge
+  commit reached or held there): a PR merged into the default branch the base has not synced is
+  not on it. One Done in Jira whose PR is still open is raised once, as a desk-needs-you triage
+  item naming the PR: merge or close it, or reopen the blocker. One Done in Jira for a
   day or more (its resolution date) whose PR merged into another branch no PR has promoted is raised
   once, as a desk-needs-you `held` item naming that branch and its promotion PR's state (none,
   draft, open or red), and desk-q shows that state in place of a date: the user promotes the branch
