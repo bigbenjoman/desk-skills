@@ -89,7 +89,7 @@ import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredWhy, lintBlocking, RULES_EXIT, rulesPath } from './batch-state.mjs';
+  coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf } from './batch-state.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
@@ -426,10 +426,8 @@ function blockersFirst(recs) {
 // ({verdict: route | refuse | hold, why, until, repo}).
 // `calls` is the model calls triage.sh counted however it exited ($DESK_STATE/triage/<KEY>.calls), or null.
 function triageOutcome(key, state, t) {
-  const n = Number.parseInt(String(readFileSafe(join(state, 'triage', `${key}.calls`))).trim(), 10);
-  return { ...triageLeft(key, state, t), calls: Number.isInteger(n) && n >= 0 ? n : null };
+  return { ...triageLeft(key, state, t), calls: callsLeft(state, key) };
 }
-const readFileSafe = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 function triageLeft(key, state, t) {
   const rec = t.status === 0 ? readJson(join(state, 'triage', `${key}.json`), null) : null;
   if (rec) return { rec };
@@ -455,11 +453,9 @@ const triage = (key, state, env = process.env) =>
   triageOutcome(key, state, spawnSync(join(HERE, 'triage.sh'), [key], { encoding: 'utf8', env, maxBuffer: 64 << 20 }));
 // The same, run beside others: a promise of its outcome.
 const triageLater = (key, state, env = process.env) => triageRun(key, env).then((r) => triageOutcome(key, state, r));
-// How many model calls a triage outcome made, as every admission logs it: a rule's none, a record's
-// model_calls, else the count triage.sh left however it exited (`calls`), else 0 for a record written
-// before they were counted and none known for a failed one.
-export const modelCalls = (t) => (t?.rule ? 0 : Number.isInteger(t?.rec?.model_calls) ? t.rec.model_calls
-  : Number.isInteger(t?.calls) ? t.calls : t?.rec ? 0 : null);
+// How many model calls a triage outcome made, as every admission logs it: a rule's none, else as
+// modelCallsOf reads its record and the count triage.sh left (`calls`); null for a failed one that left none.
+export const modelCalls = (t) => (t?.rule ? 0 : modelCallsOf(t?.rec, t?.calls));
 export const callsLine = (key, t) => {
   const n = modelCalls(t);
   return `triage: ${key} made ${n == null ? 'an unknown number of' : n} model call${n === 1 ? '' : 's'}${t?.rule ? ` (settled by rule: ${t.rule.verdict})` : ''}`;

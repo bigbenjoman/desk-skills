@@ -13,7 +13,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { FEATURE_PLAN_PREFIX, readQueue, planPark } from './batch-state.mjs';
+import { FEATURE_PLAN_PREFIX, readQueue, planPark, callsLeft, modelCallsOf } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
@@ -367,14 +367,6 @@ async function draft({ epic, state, children, env, claude }) {
   return p.why ? { ...p, called } : { plan: { epic, spine: null, draft: p.draft, owners: p.owners, contributors: p.contributors, untestable: p.untestable }, cost: p.cost, called };
 }
 
-// The model calls one triage.sh run of `key` made: what it left in <state>/triage/<key>.calls however it
-// exited, else its record's model_calls, else 0.
-const triageCallsOf = (state, key, rec) => {
-  let n = NaN;
-  try { n = Number.parseInt(readFileSync(join(state, 'triage', `${key}.calls`), 'utf8').trim(), 10); } catch { /* none left */ }
-  return Number.isInteger(n) && n >= 0 ? n : Number.isInteger(rec?.model_calls) ? rec.model_calls : 0;
-};
-
 // plan-batch's verdict on the children, in the batch: {message, needs_person} or {why}.
 function planOf(children, env) {
   const r = node('plan-batch.mjs', ['--json', ...children], env);
@@ -459,7 +451,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
       // eslint-disable-next-line no-await-in-loop
       t = await triageRun(c, env);
       r = t.status === 0 ? readJson(recPath, null) : null;
-      calls += triageCallsOf(state, c, r);
+      calls += modelCallsOf(r, callsLeft(state, c)) ?? 0;
       say(triageDone(c, r, Date.now() - began));
       // A usage limit does not lift in a minute, so it is never retried.
       if (r || t.status === 3 || tries > 1) break;

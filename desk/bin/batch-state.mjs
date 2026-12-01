@@ -395,6 +395,17 @@ export function unreadCanvases(r) {
 // not there, so intake.mjs reads them without importing triage-rules.mjs, which imports intake.mjs.
 export const RULES_EXIT = 4;
 export const rulesPath = (state, key) => join(state, 'triage', `${key}.rules.json`);
+// The model calls one triage.sh run of `key` counted, however it exited ($DESK_STATE/triage/<key>.calls),
+// or null when it left none.
+export const callsLeft = (state, key) => {
+  let n = NaN;
+  try { n = Number.parseInt(readFileSync(join(state, 'triage', `${key}.calls`), 'utf8').trim(), 10); } catch { /* none left */ }
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+// The model calls a triage made, as every count of them reads it: its record's model_calls, else the count
+// it left (callsLeft), else 0 for a record written before calls were counted, and null with neither.
+export const modelCallsOf = (rec, calls) => (Number.isInteger(rec?.model_calls) ? rec.model_calls
+  : Number.isInteger(calls) ? calls : rec ? 0 : null);
 
 // The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
 // model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
