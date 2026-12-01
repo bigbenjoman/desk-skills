@@ -8,7 +8,7 @@
 #   triage.sh [--force] <TICKET>
 #
 # A ticket triaged before whose inputs are unchanged (triage-inputs.mjs: its text, comments, labels,
-# Size, links and parent, and the answers and calls recorded for it, hashed as the record's
+# Size, links, parent and assignee, and the answers and calls recorded for it, hashed as the record's
 # `inputs_hash`) runs no model pass: its record is kept, its Jira facts read again. --force triages it
 # anyway, for a change outside those inputs (a canvas saved on the base, say).
 #
@@ -115,10 +115,11 @@ desk_tool_args triage || { echo "FAIL: could not read the tool list (worker-tool
 # Taken before this triage reads any answer: the record's `triaged_at`, so an answer saved while the
 # pass runs counts as after it.
 TRIAGE_START="$(node -e 'process.stdout.write(new Date().toISOString())')"
-RECORDED="$(node "$DESK_RUN_BIN/triage-inputs.mjs" recorded "$TICKET" --state "$STATE" 2>/dev/null || true)"
-# The hash of what this triage reads, taken before it reads it, so a change while the pass runs reads
-# as a change next time. A ticket that cannot be read has none, and is triaged as before.
+# The hash of what this triage reads, taken before it reads any of it (the answers below included), so
+# a change while the pass runs reads as a change next time. A ticket that cannot be read has none, and
+# is triaged as before.
 INPUTS_HASH="$(node "$DESK_RUN_BIN/triage-inputs.mjs" hash "$TICKET" --state "$STATE" 2>/dev/null || true)"
+RECORDED="$(node "$DESK_RUN_BIN/triage-inputs.mjs" recorded "$TICKET" --state "$STATE" 2>/dev/null || true)"
 EARLIER="$STATE/triage/$TICKET.earlier.json"
 
 # The same inputs as the last triage that finished: no model pass. Only its Jira facts are read again,

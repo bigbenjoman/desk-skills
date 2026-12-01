@@ -521,7 +521,7 @@ const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, loc
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
 // whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed
 // hash), and the plan is made afresh from the new records, once. A record with no inputs hash (triaged
-// before they were hashed) is planned as it is; so is a ticket that cannot be read, said on stderr.
+// before they were hashed) counts as changed; a ticket that cannot be read is planned as it is, said on stderr.
 if (!process.env.DESK_PLAN_REREAD) {
   const asks = (r) => stepParked(r) || !!ownPark(r) || onCycle.has(r.ticket) || lintBlocking(r).length > 0 || !!r.lint_error
     || !!elsewhere(r)?.unknown || (r.unknowns ?? []).length > 0 || (added[r.ticket] ?? []).length > 0;
@@ -530,7 +530,7 @@ if (!process.env.DESK_PLAN_REREAD) {
     let c;
     try { c = liveChange(r, r.ticket, { state: STATE }); } catch (e) { c = { changed: false, why: e.message }; }
     if (c.changed) changed.push(r.ticket);
-    else if (c.why && r.inputs_hash) console.error(`[plan-batch] ${r.ticket}  not read again before asking: ${c.why}`);
+    else if (c.why) console.error(`[plan-batch] ${r.ticket}  not read again before asking: ${c.why}`);
   }
   if (changed.length) {
     for (const t of changed) {

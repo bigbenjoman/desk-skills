@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// What a ticket's triage reads, hashed: its text, comments, labels, Size, links and parent, plus the
-// answers and calls already recorded for it. triage.sh keeps the hash on the record (`inputs_hash`) and
+// What a ticket's triage reads, hashed: its text, comments, labels, Size, links, parent and assignee,
+// plus the answers and calls already recorded for it. triage.sh keeps the hash on the record (`inputs_hash`) and
 // runs no model pass while it is unchanged; plan-batch reads it again from the live ticket before it
 // parks or asks about one, and triages that ticket again first when it differs.
 //
@@ -18,16 +18,20 @@ import { inputsHash } from './not-now.mjs';
 import { collectAnswers, capBriefing } from './briefing.mjs';
 import { readDecisions } from './digest.mjs';
 import { ticketCalls } from './decisions.mjs';
+import { sizeFieldOf } from './desk-q-eta.mjs';
 
 // Bumped when the set of inputs changes, so every record hashed the old way is triaged once more.
 const VERSION = 1;
 const lastLine = (e) => String(e?.stderr ?? e?.message ?? e ?? '').trim().split('\n').pop();
 
 // What is already settled for `key`: the person's answers in its briefing and the calls logged for it.
-export function recordedFor(key, state = stateDir()) {
+// `own: false` leaves out the calls admission logged from triage's own record (source `triage`) unless
+// someone overrode one: they are triage's output, so hashing them would make every admission a change.
+function recordedFor(key, state = stateDir(), { own = true } = {}) {
   const brief = join(state, 'briefings', `${key}.md`);
   const answers = existsSync(brief) ? collectAnswers(readFileSync(brief, 'utf8')) : '';
-  const { taken, checks } = ticketCalls(readDecisions(state), key);
+  const { taken: all, checks } = ticketCalls(readDecisions(state), key);
+  const taken = own ? all : all.filter((d) => d.source !== 'triage' || d.was !== undefined);
   const calls = [
     ...taken.map((d) => `- ${d.question}: took "${d.chose}"${d.was !== undefined ? `, overriding "${d.was}"${d.by ? ` (${d.by})` : ''}` : ''} (${d.category})`),
     ...checks.map((c) => `- ${c.question}: checked ${c.checked}, which showed ${c.showed}`),
@@ -39,16 +43,18 @@ export function recordedFor(key, state = stateDir()) {
 const text = (v) => String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
 const jiraGet = (key) => JSON.parse(execFileSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }));
 const ghIssue = (n, repo) => {
-  const r = spawnSync('gh', ['issue', 'view', n, '--repo', repo, '--json', 'title,body,labels,comments'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+  const r = spawnSync('gh', ['issue', 'view', n, '--repo', repo, '--json', 'title,body,labels,comments,assignees'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
   if (r.status !== 0) throw new Error(lastLine(r) || 'gh issue view failed');
   return JSON.parse(r.stdout);
 };
 
-// A Jira issue's inputs: what a person editing the ticket changes, never its status, assignee or rank.
-export function jiraInputs(issue) {
+// A Jira issue's inputs: what a person editing the ticket changes, never its status or rank. The
+// assignee is one, since triage records it and plan-batch decides from it whose the ticket is.
+function jiraInputs(issue) {
   const f = issue?.fields ?? {};
-  const sizeField = Object.entries(issue?.names ?? {}).find(([, n]) => /^(t-shirt )?size$/i.test(String(n).trim()))?.[0];
+  const sizeField = sizeFieldOf(issue);
   return {
+    assignee: text(f.assignee?.displayName),
     summary: text(f.summary),
     description: String(f.description ?? ''),
     comments: (f.comment?.comments ?? []).map((c) => String(c?.body ?? '')),
@@ -60,9 +66,10 @@ export function jiraInputs(issue) {
   };
 }
 
-// A GitHub issue's inputs, as `gh issue view --json title,body,labels,comments` gives them.
-export function issueInputs(i) {
+// A GitHub issue's inputs, as `gh issue view --json title,body,labels,comments,assignees` gives them.
+function issueInputs(i) {
   return {
+    assignees: (Array.isArray(i?.assignees) ? i.assignees : []).map((a) => String(a?.login ?? '')).sort(),
     summary: text(i?.title),
     description: String(i?.body ?? ''),
     comments: (Array.isArray(i?.comments) ? i.comments : []).map((c) => String(c?.body ?? '')),
@@ -70,15 +77,14 @@ export function issueInputs(i) {
   };
 }
 
-// {hash} for `key`'s inputs as they are now, or {why} when the ticket could not be read. `read` swaps
-// the tracker reads, for tests.
-export function liveHash(key, { state = stateDir(), read = {} } = {}) {
+// {hash} for `key`'s inputs as they are now, or {why} when the ticket could not be read.
+function liveHash(key, { state = stateDir() } = {}) {
   const kind = ticketKind(key);
   if (!kind.ok) return { why: kind.error ?? `${key} is not a ticket id` };
   let ticket;
   try {
-    if (kind.kind === 'tracker') ticket = jiraInputs((read.jira ?? jiraGet)(key));
-    else if (kind.kind === 'issue') ticket = issueInputs((read.issue ?? ghIssue)(key.replace(/^issue-/, ''), ghRepo()));
+    if (kind.kind === 'tracker') ticket = jiraInputs(jiraGet(key));
+    else if (kind.kind === 'issue') ticket = issueInputs(ghIssue(key.replace(/^issue-/, ''), ghRepo()));
     else {
       const file = join(state, 'tickets', `${key}.md`);
       if (!existsSync(file)) return { why: `no ticket file at ${file}` };
@@ -86,17 +92,16 @@ export function liveHash(key, { state = stateDir(), read = {} } = {}) {
     }
   } catch (e) { return { why: lastLine(e) || 'the ticket could not be read' }; }
   const flat = Object.fromEntries(Object.entries(ticket).map(([k, v]) => [`ticket:${k}`, v]));
-  return { hash: inputsHash({ v: VERSION, ...flat, recorded: recordedFor(key, state) }) };
+  return { hash: inputsHash({ v: VERSION, ...flat, recorded: recordedFor(key, state, { own: false }) }) };
 }
 
 // Whether triage record `rec` was triaged on inputs other than `key`'s now: {changed: true} when they
-// differ, {changed: false} when they match, and {changed: false, why} when there is nothing to compare
-// (a record from before inputs were hashed, or a ticket that could not be read).
+// differ or the record has no hash (triaged before inputs were hashed), {changed: false} when they
+// match, and {changed: false, why} when the live ticket could not be read.
 export function liveChange(rec, key, opts = {}) {
-  if (!rec?.inputs_hash) return { changed: false, why: 'its triage record has no inputs hash' };
   const now = liveHash(key, opts);
   if (now.why) return { changed: false, why: `the live ticket could not be read (${now.why})` };
-  return { changed: now.hash !== rec.inputs_hash, hash: now.hash };
+  return { changed: now.hash !== rec?.inputs_hash, hash: now.hash };
 }
 
 const isMain = (() => {
@@ -108,7 +113,7 @@ if (isMain) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--state');
   const state = at >= 0 ? args[at + 1] : stateDir();
-  const [cmd, key] = args.filter((a, i) => i !== at && i !== at + 1);
+  const [cmd, key] = at >= 0 ? args.filter((a, i) => i !== at && i !== at + 1) : args;
   if (!key || !['hash', 'recorded'].includes(cmd)) {
     console.error('usage: triage-inputs.mjs hash|recorded <TICKET> [--state <dir>]');
     process.exit(2);
