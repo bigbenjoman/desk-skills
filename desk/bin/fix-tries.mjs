@@ -487,6 +487,11 @@ export function rebuildPush(t) {
 // git-force-with-lease not yes (`perm`: row -> its setting), no rebuild branch (`tip` null), or one that
 // holds nothing new: its tip is the try's head or behind it (`behind`, git merge-base --is-ancestor tip
 // head), which a force-push would only rewind the PR to.
+// Whether a landing the pass could not make yet is left for the next pass to try again, by the cause its
+// line was said with: a busy preview slot ('slot'), or a push GitHub answered 5xx or that reached nothing
+// ('rerun'). The try then stays unfinished, so the next pass's fix-finished step lands it; any other
+// cause (a §3 row, no rebuild branch, one with nothing new, a refused lease) finishes the try as it is.
+export const landingRetries = (cause) => cause === 'slot' || cause === 'rerun';
 export function landingRefusal(f, { perm, tip, behind }) {
   const rows = ['git-push', 'git-force-with-lease'].filter((k) => perm(k) !== 'yes');
   if (rows.length) return `config §3 ${rows.map((k) => `${k} is "${perm(k) ?? 'unset'}"`).join(' and ')}, so the pass may not force-push it`;

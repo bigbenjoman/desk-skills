@@ -425,6 +425,7 @@ import {
   hostFull,
   hostSpells,
   landingRefusal,
+  landingRetries,
   parseOperatorChecks,
   prInConflict,
   rebuildPush,
@@ -8000,30 +8001,34 @@ const foldedNow = () => {
 // pushes, under config §3 git-push and git-force-with-lease, through shOut and holding the branch's
 // preview slot, unless landingRefusal says why not. It then moves the worktree's branch onto the rebuild
 // and deletes the rebuild branch. Anything refused leaves the PR as it was, said in the report, and the
-// next read of the PR judges the try as one that made no progress.
+// next read of the PR judges the try as one that made no progress. A landing left to retry
+// (landingRetries: a busy slot, a 5xx or a push that reached nothing) returns true, and the fix-finished
+// step then leaves the try unfinished, so the next pass lands it.
 function landRebuild(t) {
   const p = rebuildPush(t);
-  if (!p || DRY) return;
+  if (!p || DRY) return false;
+  const said = (cause, line) => { sayWait(cause, line); return landingRetries(cause); };
   const f = t.fix, what = `${tryLabel(f)} on PR #${f.pr}`;
   const git = (args) => shOut('git', ['-C', p.cwd, ...args]);
   const tip = existsSync(p.cwd) ? shOut('git', ['-C', p.cwd, 'rev-parse', '--verify', '-q', p.ref], { fresh: true }) : { ok: false };
   const behind = tip.ok && shOut('git', ['-C', p.cwd, 'merge-base', '--is-ancestor', tip.out.trim(), f.head], { fresh: true }).ok;
   const why = landingRefusal(f, { perm: (k) => E.permission(k), tip: tip.ok ? tip.out.trim() : null, behind });
-  // A §3 row only the person can change is theirs; any other refusal leaves the try as no progress, which
-  // the budget's next read of the PR judges.
-  if (why) { sayWait(why.startsWith('config §3') ? 'grant' : 'rerun', `${t.key}: its ${what} was not pushed to the PR: ${why}`); return; }
+  // A §3 row only the person can change is theirs; any other refusal is final, the try one that made no
+  // progress, which the budget's next read of the PR judges and parks with what each try changed.
+  if (why) return said(why.startsWith('config §3') ? 'grant' : 'step', `${t.key}: its ${what} was not pushed to the PR: ${why}`);
   const slot = previewSlot(t, t.branch);
-  if (slot.wait) { sayWait('slot', `${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}`); return; }
+  if (slot.wait) return said('slot', `${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}; the next pass tries again`);
   const push = git(p.push);
   if (!push.ok) {
     freeSlot(slot);
-    const said = String(push.out).split('\n').pop();
-    sayWait(pushCause(push), `${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${said})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${said})` : `the force-push with lease was refused (${said})`}`);
-    return;
+    const last = String(push.out).split('\n').pop();
+    const cause = pushCause(push);
+    return said(cause, `${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${last})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${last})` : `the force-push with lease was refused (${last})`}${landingRetries(cause) ? '; the next pass tries again' : ''}`);
   }
   keepSlot(slot, f.pr);
   const reset = git(p.reset), drop = reset.ok ? git(p.drop) : null;
   out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.ok ? (drop.ok ? '' : `, but its rebuild branch was not deleted (${String(drop.out).split('\n').pop()})`) : `, but its worktree was not moved onto it (${String(reset.out).split('\n').pop()})`}`);
+  return false;
 }
 let unknownMergers = 0;
 runSteps({
@@ -8035,7 +8040,8 @@ runSteps({
     ...OUT_HANDLERS,
     'fix-finished': (a) => {
       const t = qNow.tickets[a.key];
-      landRebuild(t);
+      // A rebuild the pass could not land yet keeps its try open, so the next pass's step lands it.
+      if (landRebuild(t)) return;
       q('set', a.key, `fix.finished=${a.at}`); t.fix.finished = a.at;
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },
