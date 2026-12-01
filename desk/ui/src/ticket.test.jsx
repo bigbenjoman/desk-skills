@@ -21,7 +21,7 @@ const DS676 = {
     model: 'opus', effort: 'high', session_id: '9f2c1e7a-44b0-4c1d-9a1e-0c5b7d2e1f00', log: '~/.desk-autopilot/bigbenjoman__desk-skills/logs/DS-676.log' },
 };
 
-function open(ticket, { path = `/t/desk-skills/${ticket.key}`, pr = null, jira = null } = {}) {
+function open(ticket, { path = `/t/desk-skills/${ticket.key}`, pr = null, jira = null, routes = {} } = {}) {
   const get = vi.fn(async (url) => {
     if (url === `/api/repos/${SNAP.repos[0].slug}/tickets/${ticket.key}`) return json(ticket);
     if (url.endsWith('/pr') && pr) return json(pr);
@@ -29,7 +29,7 @@ function open(ticket, { path = `/t/desk-skills/${ticket.key}`, pr = null, jira =
     return json({ error: { code: 'not_found', message: 'No such route.' } }, 404);
   });
   const go = vi.fn();
-  render(<TicketPage path={path} go={go} snapshot={SNAP} get={get} />);
+  render(<TicketPage path={path} go={go} snapshot={SNAP} get={get} routes={routes} />);
   return { get, go };
 }
 const line = () => document.querySelector('[data-state-line]').textContent;
@@ -58,6 +58,30 @@ describe('the state line', () => {
   ])('AC2: %s', (_, more, want) => {
     const l = stateLine({ ...base, ...more });
     expect(`${l.lead}${l.rest ? ` ${l.rest}` : ''}`).toBe(want);
+  });
+
+  describe('DS-1007 AC2 Answer in Inbox', () => {
+    const NEEDS = { ...DS676, state: 'needs', stage: null, question: 'SV-3844 PR #2699 is an external-shape change with no live check possible.' };
+    const INBOX = { inbox: () => null };
+
+    it('DS-676 needing Ben carries Answer in Inbox, which opens its Inbox item', async () => {
+      const { go } = open(NEEDS, { routes: INBOX });
+      fireEvent.click(await screen.findByRole('button', { name: 'Answer in Inbox' }));
+      expect(go).toHaveBeenCalledWith('/inbox/bigbenjoman__desk-skills/DS-676/parked');
+      expect(line()).toBe(`Needs your answer: ${NEEDS.question}`);
+    });
+
+    it('a ticket that moves without Ben carries none', async () => {
+      open(DS676, { routes: INBOX });
+      await screen.findByText(DS676.title);
+      expect(screen.queryByRole('button', { name: 'Answer in Inbox' })).toBeNull();
+    });
+
+    it('with no Inbox route yet, a ticket needing Ben carries none', async () => {
+      open(NEEDS);
+      await screen.findByText(DS676.title);
+      expect(screen.queryByRole('button', { name: 'Answer in Inbox' })).toBeNull();
+    });
   });
 
   it('a ticket waiting to start does not say it moves while passes are stopped', () => {
@@ -156,6 +180,21 @@ describe('the Jira tab', () => {
     expect(within(gate).getByText('Jira comment on SV-3844')).toBeTruthy();
     expect(gate.querySelector('pre').textContent).toBe(approve.body);
     expect(within(gate).getByText('This is the exact text that will be posted.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve in Inbox' })).toBeNull();
+  });
+
+  it('DS-1007 AC3: a parked JIRA COMMENT on SV-3844 carries Approve in Inbox, which opens that item', async () => {
+    const approve = { kind: 'jira-comment', target: 'SV-3844', body: 'Shipped in #2699: the basket total now rounds once, at the end.' };
+    const { go } = open({ ...SV, state: 'parked', approve }, { path, jira: READ, routes: { inbox: () => null } });
+    await screen.findByText('1 Jira write waits for your approval');
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Approve in Inbox' }));
+    expect(go).toHaveBeenCalledWith('/inbox/bigbenjoman__desk-skills/SV-3844/parked');
+    expect(within(tab()).getByRole('button', { name: 'Open in Jira' })).toBeTruthy();
+  });
+
+  it('DS-1007 AC3: with no parked Jira write, the tab carries no Approve in Inbox', async () => {
+    open({ ...SV, state: 'parked', approve: { kind: 'pr-body', target: '#2699', body: 'x' } }, { path, jira: READ, routes: { inbox: () => null } });
+    await screen.findByText('In Progress');
     expect(screen.queryByRole('button', { name: 'Approve in Inbox' })).toBeNull();
   });
 

@@ -2,7 +2,7 @@
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { SCREENS, shownScreens, ticketPath } from './routes.js';
+import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
@@ -137,7 +137,7 @@ export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dis
       out.push({
         id: `broken ${r.slug} ${key}`, tone: 'crit', glyph: '!',
         body: <>Production is broken in {r.name}: <TicketLink ticket={key} browse={r.jira_browse} open={routes.ticket ? () => go(ticketPath(r.name, key)) : null} /> is waiting for your answer.</>,
-        action: routes.inbox ? { label: 'Answer now', run: () => go('/inbox') } : null,
+        action: routes.inbox ? { label: 'Answer now', run: () => go(inboxItemPath(r.slug, key)) } : null,
       });
     }
   }
