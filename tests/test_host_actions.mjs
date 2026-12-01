@@ -110,6 +110,11 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const dir = scratch('host-refusals-');
   const thrower = { ...echo, id: 'fixture-throws', run: () => { throw new Error('boom'); } };
   t('a run that throws building its command runs nothing', runHandler(thrower, {}, { dir: join(dir, 'throws'), deskCode: code }).error, 'handler fixture-throws failed to build its command: boom');
+  t('a string parameter holding a NUL is refused', checkParams(echo, { text: 'a\u0000b' }).error, 'handler fixture-echo parameter text holds a NUL character');
+  const nul = handleRequest({ key: 'HA-N', head: 'hn', handler: 'fixture-echo', params: JSON.parse('{"text": "a\\u0000b"}') }, { enabled: ['fixture-echo'], dir: join(dir, 'nul'), registry: reg, deskCode: code });
+  t('and a park asking with one runs nothing, without throwing', `${nul.ok} ${nul.error}`, 'false handler fixture-echo parameter text holds a NUL character');
+  const nulArg = runHandler({ ...echo, id: 'fixture-nul-arg', run: () => ({ bin: 'node', args: [join(code, 'echo.mjs'), 'a\u0000b'] }) }, {}, { dir: join(dir, 'nul-arg'), deskCode: code });
+  t('a handler that builds an argument spawn cannot pass fails, without throwing', `${nulArg.code} ${nulArg.error.startsWith('handler fixture-nul-arg could not start: ')}`, 'null true');
   writeFileSync(join(code, 'loud.mjs'), `process.stdout.write('x'.repeat(${MAX_BYTES + 10}));\n`);
   writeFileSync(join(code, 'slow.mjs'), 'setTimeout(() => {}, 10000);\n');
   writeFileSync(join(code, 'fails.mjs'), "console.error('nope'); process.exit(3);\n");

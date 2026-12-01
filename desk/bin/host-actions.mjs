@@ -106,6 +106,8 @@ export function checkParams(def, given) {
     } else {
       if (typeof v !== 'string') return bad('is not a string');
       if (v.length > (p.max ?? 200)) return bad(`is over ${p.max ?? 200} characters`);
+      // No argv item can hold a NUL: spawn would throw on it rather than run.
+      if (v.includes('\0')) return bad('holds a NUL character');
     }
     params[name] = v;
   }
@@ -204,7 +206,10 @@ export function runHandler(def, params, { dir, deskCode = DESK_CODE } = {}) {
   if (refused) return { code: null, out: '', err: '', error: refused };
   mkdirSync(dir, { recursive: true });
   const env = { PATH: SYSTEM_PATH.join(':'), HOME: process.env.HOME ?? '', LANG: 'C.UTF-8', ...(spec.env ?? {}) };
-  const r = spawnSync(resolveBin(spec.bin), spec.args, { cwd: dir, env, shell: false, encoding: 'utf8', timeout: def.timeoutMs, maxBuffer: MAX_BYTES, stdio: ['ignore', 'pipe', 'pipe'] });
+  // spawnSync throws, rather than returning an error, on an argument or env value it cannot pass (a NUL).
+  let r;
+  try { r = spawnSync(resolveBin(spec.bin), spec.args, { cwd: dir, env, shell: false, encoding: 'utf8', timeout: def.timeoutMs, maxBuffer: MAX_BYTES, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} could not start: ${e.message}` }; }
   const out = r.stdout ?? '';
   const err = r.stderr ?? '';
   if (r.error?.code === 'ENOBUFS') return { code: null, out: '', err, error: `handler ${def.id} printed over ${MAX_BYTES} bytes` };
