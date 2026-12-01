@@ -6561,8 +6561,10 @@ if (baseFixResume) await resumeBaseFix(baseFixResume);
 // The branch is fetched first, so a stale origin ref never counts pushed commits as unpushed.
 // -> null, or { why, cause }: the hold, and its cause (pass/causes.mjs). A hold is the person's step (they
 // commit, push or discard the work, or end the process), but for a §3 row that is not yes (grant) and a
-// push waiting on the preview slot (slot).
+// push waiting on the preview slot (slot), and a push that got no answer or a 5xx, which the next pass
+// tries again (rerun).
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
+const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
   if (runsInCloud(t)) return null;
   const resumed = toResume(t) || toHandoff(t);
@@ -6644,7 +6646,7 @@ function busyWorktree(t, { push = false } = {}) {
         return null;
       }
       freeSlot(slot);
-      return worktreeHold(`${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`);
+      return worktreeHold(`${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`, pushCause(forced));
     }
     const has = merges ? `${merges.split('\n').filter(Boolean).length} merge commit(s) the head does not hold, whose resolutions git cherry cannot compare`
       : lost ? `${lost.length} commit(s) the head does not hold by their patch` : 'commits git cherry could not compare';
@@ -6652,7 +6654,7 @@ function busyWorktree(t, { push = false } = {}) {
     return worktreeHold(`${why}: its last worker rebased it, but origin/${branch} has ${has}, so the pass does not overwrite them. Check them, then push with git push ${lease} origin ${branch} from ${wt}`);
   }
   freeSlot(slot);
-  return worktreeHold(`${why}: they are its last worker's, and the pass's git push origin ${branch} was refused (${said.length ? said.join('; ') : lastLine(pushed.out)})`);
+  return worktreeHold(`${why}: they are its last worker's, and the pass's git push origin ${branch} was refused (${said.length ? said.join('; ') : lastLine(pushed.out)})`, pushCause(pushed));
 }
 // The commits a push of HEAD over `tip` would add that break the rules the pass's attribution rewrite
 // `rw` (pass_rewrite) enforced: an attribution mark where it stripped them, or an author other than its

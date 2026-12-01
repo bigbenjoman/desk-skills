@@ -124,6 +124,11 @@ t('DS-1192 AC5 every waiting action written out by hand names a cause', j(hits(/
   t('DS-1192 a worktree held by its last worker\'s commits that §3 git-push keeps the pass from pushing is said as a grant', holdCause(/config §3 git-push is/), 'grant');
   t('DS-1192 one whose push waits on the preview slot waits on nobody', holdCause(/the pass's push of them \$\{slot\.wait\}/), 'slot');
   t('DS-1192 one another process works in is the person\'s step', holdCause(/is the working directory of/), 'step');
+  const refused = src['pass.mjs'].split('\n').filter((l) => /return worktreeHold\(.*was refused/.test(l));
+  t('DS-1192 a refused push of its last worker\'s commits, with a lease or without, is said by why it was refused',
+    j([refused.length, refused.every((l) => /, pushCause\((forced|pushed)\)\);$/.test(l))]), j([2, true]));
+  t('DS-1192 one that got no answer or a 5xx is a re-run, as the next pass pushes again; any other refusal is the person\'s step',
+    /const pushCause = \(r\) => \(r\.unreached \|\| transientPush\(r\.out\) \? 'rerun' : 'step'\);/.test(src['pass.mjs']), true);
 }
 // A time-class line pushed onto the person list, each way round the router, is caught by the same scan.
 {
