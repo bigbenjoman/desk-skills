@@ -84,8 +84,7 @@ node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> override <id> "<cho
 ```
 
 Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move` and
-`promote`. Each prints what it records. desk-q's `r` key and `desk-q resolve` run this same command,
-so an item the user answered there is already recorded and off the list.
+`promote`. Each prints what it records.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
   answered but not requeued. `SendMessage` that text to the session named `<name>`. If it is unreachable,
