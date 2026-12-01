@@ -88,7 +88,7 @@ const stepText = (f, n) => {
 const paraAfter = (f, start) => { const at = f.findIndex((l) => l.startsWith(start)); const end = f.findIndex((l, i) => i > at && !l.trim()); return at < 0 ? null : squash(f.slice(at, end)); };
 const folderOf = (f) => /CLAUDE_CONFIG_DIR=~\/\.claude-logins\/(login-\d+)/.exec(f.join('\n'))?.[1] ?? null;
 const waitingRow = (f) => f.find((l) => l.includes('waiting for you to sign in…')) ?? null;
-const KEYS = '↑↓ select · ←→ or 1–6 view · y copy command · esc stop adding · : command · q quit';
+const KEYS = '↑↓ select · ←→ or 1–7 view · y copy command · esc stop adding · : command · q quit';
 const L = (n) => join(H, '.claude-logins', n);
 const pinRow = (name, email, rule) => new RegExp(`^\\| \`claude\` \\| \`${name}\` \\| \`~/\\.claude-logins/${name}\` \\| \`${email.replace('.', '\\.')}\` \\| \`${rule}\` \\|$`, 'm');
 
