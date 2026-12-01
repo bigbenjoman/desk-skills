@@ -4,14 +4,15 @@
 // later round never re-reads the whole branch for a small fix. Falls back to the merge base with the
 // base, the whole branch, whenever it cannot prove the rest was already read.
 //
-//   node review-range.mjs <previous reviewed SHA> [--base origin/<base>] [--head <ref>] [--partial]
+//   node review-range.mjs <previous reviewed SHA> --base origin/<base> [--partial]
 //
 // Prints one JSON object: { "since": "<full SHA>", "kind": "<kind>", "why": "<one line>" }, the
 // results file's `since` and `range`. Exit 2 when the arguments or git fail.
 //
 //   fix      the branch only grew since the previous head: since is that head
-//   rebase   a rebase kept the branch's first commits as the same patches: since is the last of them,
-//            so every changed patch (git range-diff's modified ones) and every new commit is read
+//   rebase   a rebase kept the branch's first commits as the same patches, byte for byte, and dropped
+//            none of the reviewed ones: since is the last of them, so every changed patch (git
+//            range-diff's modified ones) and every new commit is read
 //   merge    only clean merges of the base sit between the previous head and the fixes after them:
 //            since is the last such merge
 //   whole    anything else: since is the merge base, and `why` says what forced it
@@ -24,14 +25,12 @@ import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-export const KINDS = ['fix', 'rebase', 'merge', 'whole', 'empty']
-
-export class RangeError extends Error {}
-const no = (m) => { throw new RangeError(m) }
+class RangeFail extends Error {}
+const no = (m) => { throw new RangeFail(m) }
 const short = (s) => s.slice(0, 7)
 const plural = (c, one, many = `${one}s`) => `${c} ${c === 1 ? one : many}`
 
-export function reviewRange({ previous, base, head = 'HEAD', partial = false, cwd = process.cwd(), fetch = true }) {
+export function reviewRange({ previous, base, partial = false, cwd = process.cwd(), fetch = true }) {
   const git = (args, input) => spawnSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 })
   const ok = (args) => git(args).status === 0
   const out = (args, what) => {
@@ -44,7 +43,7 @@ export function reviewRange({ previous, base, head = 'HEAD', partial = false, cw
 
   if (!/^[0-9a-f]{40}$/.test(String(previous ?? ''))) no('the previous reviewed SHA must be the full 40-character SHA')
   if (!base) no('--base names the base, as origin/main')
-  const tip = commit(head)
+  const tip = commit('HEAD')
   const baseTip = commit(base)
   const mb = out(['merge-base', baseTip, tip], `${short(tip)} shares no history with ${base}`)
   const whole = (why) => ({ since: mb, kind: 'whole', why: `whole branch from the merge base ${short(mb)}: ${why}` })
@@ -77,9 +76,9 @@ export function reviewRange({ previous, base, head = 'HEAD', partial = false, cw
     return { since, kind: 'merge', why: `${base} was merged in at ${short(since)} with no conflict resolved, so this round reads the ${plural(chain.length - 1 - last, 'commit')} after it` }
   }
 
-  // Rebased: the previous head is not on this branch. The branch's commits that are the same patches,
-  // in the same order, as the reviewed branch's first commits were read; from the first that is not,
-  // every commit is read, a modified patch and anything after it.
+  // Rebased: the previous head is not on this branch. The branch's commits that are the same patches
+  // (whitespace included), in the same order, as the reviewed branch's first commits were read; from
+  // the first that is not, every commit is read, a modified patch and anything after it.
   const oldMb = git(['merge-base', baseTip, previous])
   if (oldMb.status !== 0) return whole(`the previous reviewed head ${short(previous)} shares no history with ${base}`)
   const range = (from, to) => list(['--reverse', '--parents', `${from}..${to}`]).map((l) => l.split(' '))
@@ -95,16 +94,26 @@ export function reviewRange({ previous, base, head = 'HEAD', partial = false, cw
     return { since: tip, kind: 'empty', why: `the branch was rebased onto ${base} with every patch unchanged since ${short(previous)}` }
   }
   const since = now[same - 1][0]
+  // A reviewed commit the rebase dropped shows in no later commit, yet the code it took away was
+  // reviewed beside the matched ones. So every file the unmatched reviewed commits changed must be in
+  // this round's diff, where a modified patch puts it; one that is not reads the whole branch.
+  if (same < before.length) {
+    const names = (from, to) => out(['diff', '--name-only', '--no-renames', from, to], 'cannot list changed files').split('\n').filter(Boolean)
+    const read = new Set(names(since, tip))
+    const unread = names(before[same - 1][0], previous).filter((f) => !read.has(f))
+    if (unread.length) return whole(`the branch was rebased and a reviewed change to ${unread.slice(0, 3).join(', ')}${unread.length > 3 ? ` and ${unread.length - 3} more` : ''} is in no commit this round reads, so it may have been dropped`)
+  }
   return { since, kind: 'rebase', why: `rebased onto ${base}: the first ${plural(same, 'commit')} are the patches read at ${short(previous)}, so this round reads the ${plural(now.length - same, 'changed or new commit')} after ${short(since)}` }
 }
 
-// Each commit's stable patch id, or none for a commit with no diff. Throws when git fails.
+// Each commit's patch id, whitespace included (--verbatim), or none for a commit with no diff. Throws
+// when git fails.
 function patchIds(shas, git) {
   const ids = new Map()
   if (!shas.length) return ids
   const log = git(['log', '-p', '--no-walk=unsorted', '--format=commit %H', ...shas])
   if (log.status !== 0) no(`cannot read the branch's patches: ${(log.stderr || '').trim()}`)
-  const r = git(['patch-id', '--stable'], log.stdout)
+  const r = git(['patch-id', '--verbatim'], log.stdout)
   if (r.status !== 0) no(`git patch-id failed: ${(r.stderr || '').trim()}`)
   for (const line of r.stdout.split('\n')) {
     const [id, sha] = line.split(' ')
@@ -123,10 +132,10 @@ if (isMain) {
     const rest = []
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--partial') opt.partial = true
-      else if (args[i] === '--base' || args[i] === '--head') opt[args[i].slice(2)] = args[++i]
+      else if (args[i] === '--base') opt.base = args[++i]
       else rest.push(args[i])
     }
-    if (rest.length !== 1) no('usage: review-range.mjs <previous reviewed SHA> --base origin/<base> [--head <ref>] [--partial]')
+    if (rest.length !== 1) no('usage: review-range.mjs <previous reviewed SHA> --base origin/<base> [--partial]')
     process.stdout.write(`${JSON.stringify(reviewRange({ previous: rest[0], ...opt }))}\n`)
   } catch (e) {
     process.stderr.write(`review-range.mjs: ${e.message}\n`)

@@ -17,7 +17,7 @@ const SCRIPT = join(ROOT, 'skills', 'desk-review', 'bin', 'review-range.mjs')
 let fails = 0
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`) }
 
-Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_NOSYSTEM: '1' })
+Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
 const T = scratch('desk-review-range-')
 let n = 0
 
@@ -110,6 +110,34 @@ function repo() {
   r.git('checkout', '-q', '-B', 'feat', 'main')
   r.git('cherry-pick', f1)
   t('rebase dropped a reviewed commit: whole', r.range(A).kind, 'whole')
+}
+
+// A rebase that dropped a reviewed commit and added a fix: the drop shows in no later commit, so the
+// whole branch is read, not only the fix.
+{
+  const r = repo()
+  const f1 = r.commit('a.txt', 'a\n'); const A = r.commit('guard.txt', 'guard\n')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('checkout', '-q', '-B', 'feat', 'main')
+  r.git('cherry-pick', f1)
+  r.commit('fix.txt', 'fix\n')
+  const got = r.range(A)
+  t('rebase dropped a reviewed commit, then a fix: whole', [got.kind, /reviewed change to guard\.txt is in no commit this round reads/.test(got.why)], ['whole', true])
+}
+
+// A rebase that changed only the whitespace of a reviewed patch: that patch is read, not skipped.
+{
+  const r = repo()
+  const f1 = r.commit('a.txt', 'a\n'); r.commit('b.py', 'if x:\n    run()\n'); const A = r.commit('c.txt', 'c\n')
+  r.onMain('upstream.txt', 'u\n')
+  r.git('checkout', '-q', '-B', 'feat', 'main')
+  r.git('cherry-pick', f1)
+  const f1New = r.head()
+  r.commit('b.py', 'if x:\n  run()\n', 'b.py')
+  r.commit('c.txt', 'c\n')
+  const got = r.range(A)
+  t('whitespace-only change: kind rebase', got.kind, 'rebase')
+  t('whitespace-only change: the re-indented patch is read', [got.since === f1New, r.files(got.since)], [true, ['b.py', 'c.txt']])
 }
 
 // A clean merge from the base, then a fix: only the fix is read, never the base's commits.
