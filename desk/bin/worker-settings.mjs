@@ -249,6 +249,13 @@ const READ_DENY = [
 const CREDS = E.credsDir();
 const credForms = !CREDS ? [] : [CREDS, ...(tilde(CREDS) ? [tilde(CREDS), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${CREDS.slice(E.HOME.length)}`)] : [])];
 const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMap((b) => bash(b, ...credForms.map((c) => ` *${c}*`)))];
+// The user's cloud and tool credential files, which an SDK reads when no profile or path is set: denied
+// to the Read tool, and to every read command by an argument naming one, as the env files are.
+const CLOUD_FILES = ['.aws', '.config/gcloud', '.azure', '.kube', '.docker/config.json', '.netrc', '.config/gh/hosts.yml'];
+const CLOUD_DENY = [
+  ...CLOUD_FILES.flatMap((f) => [`Read(${abs(join(E.HOME, f))})`, `Read(${abs(join(E.HOME, f))}/**)`]),
+  ...READS.flatMap((b) => bash(b, ...CLOUD_FILES.map((f) => ` */${f}*`))),
+];
 // The product's env files, where its keys live in the main checkout: the dotenv names that hold them
 // and each §4 Env files path, denied to the Read tool (and so to Grep and Glob) in the main checkout,
 // in the given worktrees and anywhere, and to every read command by an argument naming one. A
@@ -329,7 +336,7 @@ if (mode === 'triage') {
     `Edit(${abs(STATE)}/triage/${T}.json)`, `Edit(${abs(STATE)}/triage/${T}.challenge.json)`,
   );
   deny.push(
-    ...READ_DENY, ...CREDS_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
+    ...READ_DENY, ...CREDS_DENY, ...CLOUD_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
     ...READS.flatMap((b) => bash(b)),
     // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
     ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*',
@@ -839,7 +846,7 @@ if (mode === 'triage') {
   // stay unreadable: the directory is never granted, and CREDS_DENY covers the spellings it lists.
   const configPath = E.configPathOrNull();
   if (configPath && existsSync(configPath)) allow.push(`Read(${abs(configPath)})`);
-  deny.push(...CREDS_DENY, ...envDeny([...new Set([MAIN_ROOT, ...WTS].filter(Boolean))]));
+  deny.push(...CREDS_DENY, ...CLOUD_DENY, ...envDeny([...new Set([MAIN_ROOT, ...WTS].filter(Boolean))]));
   // The user's subagent definitions, which workers list and read when a skill names an agent.
   const agents = join(E.HOME, '.claude', 'agents');
   if (existsSync(agents)) dirs.add(agents);

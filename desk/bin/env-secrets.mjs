@@ -8,7 +8,8 @@
 //   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
 //
 // A variable holds a key when its name says so (*_KEY, *_TOKEN, *_PASS, *_PWD, *_CREDENTIALS, *SECRET*,
-// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, `-` and `.` read as `_`), its value starts with a
+// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, a cloud profile or credentials path (CLOUD_NAME),
+// `-` and `.` read as `_`), its value starts with a
 // known key prefix (SECRET_VALUE) or holds a private key or service account on any of its lines
 // (SECRET_ANYWHERE). A DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id),
 // though its value still can be. A value public by design (PUBLIC_VALUE: a publishable key) is not a
@@ -54,6 +55,11 @@ const RUNTIME = /^CLAUDE_|^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_FOU
 // Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
 // (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
 const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
+// A cloud profile, or the path of a file or endpoint a cloud CLI reads its credentials or token cache
+// from: a key by name whatever its value, since it reaches the key without holding it. On Bedrock the
+// worker process keeps the AWS ones it may sign in with (CLOUD_BEDROCK), as it keeps BEDROCK_RUNTIME.
+const CLOUD_NAME = /^(AWS_PROFILE|AWS_DEFAULT_PROFILE|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_FULL_URI|AWS_CONTAINER_CREDENTIALS_RELATIVE_URI|AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE|CLOUDSDK_CONFIG|CLOUDSDK_ACTIVE_CONFIG_NAME|CLOUDSDK_AUTH_ACCESS_TOKEN_FILE|CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE|AZURE_CONFIG_DIR|AZURE_FEDERATED_TOKEN_FILE|AZURE_CLIENT_CERTIFICATE_PATH|KUBECONFIG|DOCKER_CONFIG)$/;
+const CLOUD_BEDROCK = /^(AWS_PROFILE|AWS_DEFAULT_PROFILE|AWS_SHARED_CREDENTIALS_FILE|AWS_CONFIG_FILE|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_FULL_URI|AWS_CONTAINER_CREDENTIALS_RELATIVE_URI|AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE)$/;
 
 const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
 export const isSecret = (name, value) => {
@@ -67,7 +73,7 @@ export const isSecret = (name, value) => {
     || words(raw).some((w) => WEBHOOK.test(w) || keyWord(w))) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
-  if (STRONG_NAME.test(n)) return true;
+  if (STRONG_NAME.test(n) || CLOUD_NAME.test(n.toUpperCase())) return true;
   // A public value is not a key under a _KEY or _TOKEN name (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
   return !PUBLIC_VALUE.test(v) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()));
 };
@@ -99,6 +105,24 @@ function keyWord(w) {
 }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
+
+// The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
+// shaped like a generated key (keyWord: a transcript names hosts like sk-learn-inference, which an env
+// file's stray line would not), `private key` for a PEM private key and `service account` for a service
+// account file. Never more of a key than its prefix, so the answer can be shown and logged.
+export function keyPrefixesIn(text) {
+  const raw = String(text ?? '');
+  const out = new Set();
+  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(raw)) out.add('private key');
+  if (/\\?"type\\?"\s*:\s*\\?"service_account/.test(raw)) out.add('service account');
+  for (const w of words(raw)) {
+    if (!keyWord(w)) continue;
+    const whole = WHOLE_VALUE.findIndex((r) => r.test(w));
+    const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
+    out.add(whole === 0 ? 'pat' : whole === 1 ? 'dp.' : p[0]);
+  }
+  return [...out];
+}
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
@@ -218,7 +242,7 @@ export function stripEnvText(text) {
 // ones, since they may be any account's.
 export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWorker = false } = {}) => {
   const bedrock = !!env.CLAUDE_CODE_USE_BEDROCK && !/^(0|false)?$/i.test(env.CLAUDE_CODE_USE_BEDROCK);
-  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && BEDROCK_RUNTIME.test(k));
+  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && (BEDROCK_RUNTIME.test(k) || CLOUD_BEDROCK.test(k)));
   return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
 };
 

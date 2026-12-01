@@ -82,6 +82,8 @@ if [ "${1:-}" = "--for-worker" ]; then FOR_WORKER=1; shift; fi
 if [ -n "$FOR_WORKER" ]; then
   KEYS="$(node "$DESK_ENV_DIR/env-secrets.mjs" names --keep-runtime </dev/null)" || { echo "FAIL: could not list the key variables to clear" >&2; exit 1; }
   while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
+  # Every command it runs goes through with-lock.sh, which clears the rest but for an install.
+  export DESK_NO_KEYS=1
 fi
 FROZEN=""; FROZEN_DIR=""
 if [ "${1:-}" = "--frozen" ]; then FROZEN="${2:?--frozen needs a commit and a directory}"; FROZEN_DIR="${3:?--frozen needs a commit and a directory}"; shift 3; fi
@@ -147,8 +149,7 @@ if [ -n "$INSTALL_CMDS" ]; then
 fi
 
 run_tool() { # run_tool <dir relative to the worktree> <configured command> [<with-lock.sh lock>]
-  if [ -n "${3:-}" ]; then ( cd "$WT/$1" && bash "$DESK_ENV_DIR/with-lock.sh" "$3" -- sh -c "${PREFIX:+$PREFIX }$2" )
-  else ( cd "$WT/$1" && sh -c "${PREFIX:+$PREFIX }$2" ); fi
+  ( cd "$WT/$1" && bash "$DESK_ENV_DIR/with-lock.sh" "${3:-nolock}" -- sh -c "${PREFIX:+$PREFIX }$2" )
 }
 run_cmds() { # run_cmds <DIR<TAB>CMD lines> [<lock>] — every item, each in its directory; stops at the first failure
   local d c
