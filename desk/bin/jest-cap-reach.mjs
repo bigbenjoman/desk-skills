@@ -9,19 +9,18 @@
 //     or the global `globalEnv`/`globalPassThroughEnv` name (`*` a wildcard, `!` excluding). A package's
 //     own turbo.json task replaces the root's lists, unless it holds "$TURBO_EXTENDS$". turbo 1's
 //     `pipeline` schema runs loose by default, so it stops nothing here.
-//   - the Jest config. Jest reads no JEST_WORKER_CAP itself: a config must (or one it imports).
-import { existsSync, readFileSync } from 'node:fs';
+//   - the Jest config. Jest reads no JEST_WORKER_CAP itself: a config must, or a module it imports or
+//     names as its `preset`, relative or a package (a workspace package or one in node_modules).
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, resolve } from 'node:path';
 import { workspacePackages } from './test-scope.mjs';
-import { analyse, classify, filtered, turboArgs } from './run-bounds.mjs';
+import { MENTIONS_JEST, analyse, classify, filtered, globRe, turboArgs, unwrap, words } from './run-bounds.mjs';
 
 const VAR = 'JEST_WORKER_CAP';
 export const CONFIG_READ = `maxWorkers: process.env.${VAR} ?? '50%'`;
 const JEST_CONFIGS = ['jest.config.js', 'jest.config.ts', 'jest.config.mjs', 'jest.config.cjs', 'jest.config.mts', 'jest.config.cts', 'jest.config.json'];
-const MENTIONS_JEST = /(?:^|[\s/])jest(?:\s|$)/;
 const OPERATOR = /^(?:&&|\|\||[;|&])$|[;&|<>`$()]/;
 
-const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8').replace(/^\s*\/\/.*$/gm, '')); } catch { return null; } };
 
 // The nearest directory at or above `dir` holding turbo.json, or null.
@@ -35,14 +34,13 @@ function turboRoot(dir) {
 // Whether turbo's env list `list` lets `name` through: its wildcards match, and no `!` entry drops it.
 export function envListed(list, name = VAR) {
   if (!Array.isArray(list)) return false;
-  const re = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-  const hit = (xs) => xs.some((g) => typeof g === 'string' && re(g).test(name));
+  const hit = (xs) => xs.some((g) => typeof g === 'string' && globRe(g).test(name));
   return hit(list.filter((g) => !String(g).startsWith('!'))) && !hit(list.filter((g) => String(g).startsWith('!')).map((g) => g.slice(1)));
 }
 
 // Why turbo drops the variable for `task` in each package `pkgs` names, from the turbo.json at `root`:
 // -> [{ file, why, add }], none where it reaches them all.
-export function turboDrops(root, task, pkgs, flags = []) {
+function turboDrops(root, task, pkgs, flags = []) {
   const top = readJson(join(root, 'turbo.json'));
   if (!top?.tasks) return [];
   const mode = flags.map((f, i) => (/^--env-mode=/.test(f) ? f.slice(11) : f === '--env-mode' ? flags[i + 1] : null)).filter(Boolean).pop() ?? top.envMode ?? 'strict';
@@ -78,27 +76,57 @@ function jestConfigOf(root, dir, body) {
   return readJson(join(root, dir, 'package.json'))?.jest ? posix.join(dir, 'package.json') : null;
 }
 
-// Whether a config file, or a relative module it imports or requires (three levels deep), reads the variable.
-function reads(file, depth = 0, seen = new Set()) {
+const EXTS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'];
+const isFile = (f) => { try { return statSync(f).isFile(); } catch { return false; } };
+
+// The files a module path stands for, as Node or Jest would find them: the file, it with an extension,
+// or, for a directory, its package.json `main` (or, as a preset, its jest-preset) or its index.
+function moduleFiles(base, preset) {
+  const out = [base, ...EXTS.map((x) => base + x)].filter(isFile);
+  if (out.length) return out.slice(0, 1);
+  const main = readJson(join(base, 'package.json'))?.main;
+  const names = [...(preset ? EXTS.map((x) => `jest-preset${x}`) : []), ...(typeof main === 'string' ? [main, ...EXTS.map((x) => main + x)] : []), ...EXTS.map((x) => `index${x}`)];
+  const hit = names.map((n) => join(base, n)).find(isFile);
+  return hit ? [hit] : [];
+}
+
+// The files a specifier `spec` in `file` names: relative to it, else a package in a node_modules at or
+// above it, else a workspace package by name (`names`: name -> absolute dir).
+function resolveSpec(file, spec, names, preset) {
+  if (/^(?:node:|[a-z]+:)/.test(spec)) return [];
+  if (/^\.{1,2}(?:\/|$)/.test(spec)) return moduleFiles(resolve(dirname(file), spec), preset);
+  for (let d = dirname(file); ; d = dirname(d)) {
+    const hit = moduleFiles(join(d, 'node_modules', spec), preset);
+    if (hit.length) return hit;
+    if (dirname(d) === d) break;
+  }
+  const parts = spec.split('/');
+  const n = spec.startsWith('@') ? 2 : 1;
+  const dir = names.get(parts.slice(0, n).join('/'));
+  return dir ? moduleFiles(join(dir, ...parts.slice(n)), preset) : [];
+}
+
+// Whether a config file, or a module it imports, requires or names as its `preset` (three levels deep),
+// reads the variable.
+function reads(file, names, depth = 0, seen = new Set()) {
   if (seen.has(file) || depth > 3) return false;
   seen.add(file);
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return false; }
   if (text.includes(VAR)) return true;
-  for (const m of text.matchAll(/(?:from\s+|require\(\s*|import\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) {
-    const base = resolve(dirname(file), m[1]);
-    const hit = [base, ...['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'].map((x) => base + x)].find((f) => existsSync(f) && !f.endsWith('/'));
-    if (hit && reads(hit, depth + 1, seen)) return true;
-  }
-  return false;
+  const specs = [...text.matchAll(/(?:from\s+|require\(\s*|import\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm)].map((m) => [m[1], false]);
+  specs.push(...[...text.matchAll(/["']?preset["']?\s*:\s*['"]([^'"]+)['"]/g)].map((m) => [m[1], true]));
+  return specs.some(([spec, preset]) => resolveSpec(file, spec, names, preset).some((f) => reads(f, names, depth + 1, seen)));
 }
 
 // Why the Jest config of each package [{ dir, body }] does not read the variable: -> [{ file, why, add }].
 function configDrops(root, pkgs) {
   const out = [];
+  let names;
   for (const { dir, body } of pkgs) {
     const cfg = jestConfigOf(root, dir, body);
-    if (cfg && !cfg.endsWith('package.json') && reads(join(root, cfg))) continue;
+    names ??= new Map(workspacePackages(root).filter((p) => p.name).map((p) => [p.name, join(root, p.dir)]));
+    if (cfg && !cfg.endsWith('package.json') && reads(join(root, cfg), names)) continue;
     const file = cfg && !cfg.endsWith('package.json') ? cfg : posix.join(dir, 'jest.config.js');
     const why = cfg ? `${cfg} does not read ${VAR}` : `${dir === '.' ? 'the root' : dir} has no Jest config to read ${VAR}`;
     if (!out.some((x) => x.file === file)) out.push({ file, why, add: CONFIG_READ });
@@ -117,8 +145,8 @@ const startsJest = (root, dir, body) => {
 // and what to add to it: -> [{ file, why, add }], `file` relative to `root` (default `cwd`). None where
 // it reaches every Jest this can find, or the command starts none it can name.
 export function capReach(ws, { cwd = process.cwd(), root = cwd } = {}) {
-  if (basename(ws[1] ?? '') === 'run-for.mjs' && ws[3] === '--') return capReach(ws.slice(4), { cwd, root });
-  if (ws.length === 3 && ws[1] === '-c' && /^(?:ba|z|da)?sh$/.test(basename(ws[0]))) return capReach(words(ws[2]), { cwd, root });
+  const w = unwrap(ws);
+  if (w) return capReach(w.inner, { cwd, root });
   const a = analyse(ws, { cwd });
   const rel = (f) => posix.normalize(relative(root, f).split('\\').join('/') || '.');
   if (a?.tool === 'turbo') {

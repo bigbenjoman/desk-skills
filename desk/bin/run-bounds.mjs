@@ -24,7 +24,11 @@ const COMPOUND = /[;&|<>`$()\n]/;
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const FLAG = { jest: /^(?:--maxWorkers(?:=|$)|-w$)/, turbo: /^--concurrency(?:=|$)/ };
 
-const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
+export const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
+// A turbo glob (`*` any run of characters) as a RegExp matching a whole name.
+export const globRe = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+// A command that names jest as a word of its own, here or as a path's last part.
+export const MENTIONS_JEST = /(?:^|[\s/])jest(?:\s|$)/;
 // The words before the first `--`: a tool's own flags.
 const flagsOf = (ws) => (ws.includes('--') ? ws.slice(0, ws.indexOf('--')) : ws);
 const readScripts = (cwd) => { try { return JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { return {}; } };
@@ -83,8 +87,7 @@ export function turboArgs(args) {
 // narrows nothing, so the result always holds every package turbo would run.
 export function filtered(pkgs, filters) {
   const plain = (g) => /^[@\w*][\w@*/.-]*$/.test(g) && !g.includes('...');
-  const re = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-  const hits = (globs) => pkgs.filter((p) => p.name && globs.some((g) => re(g).test(p.name)));
+  const hits = (globs) => pkgs.filter((p) => p.name && globs.some((g) => globRe(g).test(p.name)));
   const keep = filters.filter((x) => !x.startsWith('!'));
   const kept = keep.length && keep.every(plain) ? hits(keep) : [];
   const drop = new Set(hits(filters.filter((x) => x.startsWith('!') && plain(x.slice(1))).map((x) => x.slice(1))));
@@ -98,7 +101,7 @@ const LAUNCHERS = /^(?:node|sh|bash|zsh|dash|turbo|nx|lerna|env|cross-env|mise)$
 export function classify(body) {
   const t = COMPOUND.test(body) ? null : toolOf(words(body));
   if (t?.tool === 'jest') return flagsOf(t.args).some((a) => FLAG.jest.test(a)) ? 'capped' : t.args.includes('--') ? 'unknown' : 'jest';
-  if (/(?:^|[\s/])jest(?:\s|$)/.test(body) || t) return 'unknown';
+  if (MENTIONS_JEST.test(body) || t) return 'unknown';
   const opaque = body.split(/&&|\|\||[;|]/).some((part) => {
     const w = past(words(part));
     const first = basename(w[0] ?? '');
@@ -165,6 +168,14 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
     passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
 }
 
+// The command a wrapper runs: run-for.mjs's timed one (`node run-for.mjs <ms> -- <command...>`) or a
+// `sh -c '<string>'`'s words. -> { via: 'run-for' | 'sh', inner } or null for any other command.
+export function unwrap(ws) {
+  if (basename(ws[1] ?? '') === 'run-for.mjs' && ws[3] === '--') return { via: 'run-for', inner: ws.slice(4) };
+  if (ws.length === 3 && ws[1] === '-c' && /^(?:ba|z|da)?sh$/.test(basename(ws[0]))) return { via: 'sh', inner: words(ws[2]) };
+  return null;
+}
+
 export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--concurrency=${n}`);
 
 // `ws` with its bound added, where it needs one and `limits` ({ jest, turbo }, each a whole number or
@@ -180,12 +191,13 @@ export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--
 // -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why }.
 export function bound(ws, limits, opts = {}) {
   const none = { words: ws, added: [], env: null, why: null };
-  if (basename(ws[1] ?? '') === 'run-for.mjs' && ws[3] === '--') {
-    const r = bound(ws.slice(4), limits, opts);
+  const w = unwrap(ws);
+  if (w?.via === 'run-for') {
+    const r = bound(w.inner, limits, opts);
     return { ...r, words: [...ws.slice(0, 4), ...r.words] };
   }
-  if (ws.length === 3 && ws[1] === '-c' && /^(?:ba|z|da)?sh$/.test(basename(ws[0]))) {
-    const inner = words(ws[2]);
+  if (w?.via === 'sh') {
+    const { inner } = w;
     if (COMPOUND.test(ws[2])) return none;
     const r = bound(inner, limits, opts);
     if (!r.added.length) return { ...none, env: r.env, why: r.why };

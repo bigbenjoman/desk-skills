@@ -433,9 +433,10 @@ rmSync(join(repoDir, 'jest.config.js'), { force: true });
   pk('pkgs/docs', { name: 'docs', scripts: { test: 'node check.js' } });
   writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ tasks: { test: { env: ['CI'] } } }));
   writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: '50%' };\n");
-  const NOCAP = (file, why, add) => `NOCAP    §4 Unit tests item "turbo run test" sets JEST_WORKER_CAP, the test cap, as not every task the turbo run names is a script that starts Jest as one simple command, but it will not reach Jest: ${why}: add ${add} to ${file}`;
-  d = drift(`${conf()}| Unit tests | \`turbo run test\` |\n`);
-  t('#1946 AC1 turbo stripping the variable and a Jest config not reading it are each named NOCAP', d.out.split('\n').filter((l) => l.startsWith('NOCAP')).join('\n'), [
+  const NOCAP = (file, why, add) => `NOCAP    §4 Unit tests item "turbo run test --concurrency=1" sets JEST_WORKER_CAP, the test cap, as not every task the turbo run names is a script that starts Jest as one simple command, but it will not reach Jest: ${why}: add ${add} to ${file}`;
+  // The item bounds its own turbo run, so NOCAP is all drift prints and alone makes it exit 1.
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC1 turbo stripping the variable and a Jest config not reading it are each named NOCAP', d.out, [
     NOCAP('turbo.json', 'turbo runs the test task in strict env mode and turbo.json passes it no JEST_WORKER_CAP', '"JEST_WORKER_CAP" to tasks["test"].passThroughEnv'),
     NOCAP('pkgs/web/jest.config.js', 'pkgs/web/jest.config.js does not read JEST_WORKER_CAP', "maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'"),
   ].join('\n'));

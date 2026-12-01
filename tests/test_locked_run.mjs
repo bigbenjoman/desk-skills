@@ -199,6 +199,22 @@ writeFileSync(join(reach, 'turbo.json'), JSON.stringify({ globalEnv: ['JEST_*'],
 jestCfg("import base from './jest.base.mjs';\nexport default base;\n");
 writeFileSync(join(reach, 'packages', 'web', 'jest.base.mjs'), READS);
 t('#1946 AC3 with both in place, through a global wildcard and an imported base config, it stays quiet', [cr(), cr(['bun', 'run', 'test'])], [[], []]);
+// A config that reads it through a shared workspace package, a directory import or a preset is read.
+mkdirSync(join(reach, 'packages', 'jest-config', 'base'), { recursive: true });
+writeFileSync(join(reach, 'packages', 'jest-config', 'package.json'), JSON.stringify({ name: '@r/jest-config', main: 'main.js' }));
+writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+writeFileSync(join(reach, 'packages', 'jest-config', 'jest-preset.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+writeFileSync(join(reach, 'packages', 'jest-config', 'base', 'index.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+mkdirSync(join(reach, 'packages', 'web', 'config'), { recursive: true });
+writeFileSync(join(reach, 'packages', 'web', 'config', 'index.mjs'), READS);
+t('#1946 a config reading it through a shared package, a package subpath, a directory or a preset stays quiet', [
+  "import base from '@r/jest-config';\nexport default base;\n", "import base from '@r/jest-config/base';\nexport default base;\n",
+  "import base from './config';\nexport default base;\n", "export default { preset: '@r/jest-config' };\n"].map((x) => (jestCfg(x), cr())), [[], [], [], []]);
+t('#1946 a shared package that does not read it is still named', (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = {};\n'),
+  jestCfg("import base from '@r/jest-config';\nexport default base;\n"), cr()), [CFG_DROP]);
+rmSync(join(reach, 'packages', 'jest-config'), { recursive: true });
+rmSync(join(reach, 'packages', 'web', 'config'), { recursive: true });
+jestCfg("import base from './jest.base.mjs';\nexport default base;\n");
 turboJson({ env: ['CI'] });
 t('#1946 AC1 a package script whose turbo run drops it is named too', cr(['bun', 'run', 'test']), [TURBO_DROP]);
 t('#1946 a loose env mode, in turbo.json or on the run, passes everything', [

@@ -20,7 +20,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { bound } from './run-bounds.mjs';
-import { capReach, reachText } from './jest-cap-reach.mjs';
+import { CONFIG_READ, capReach, reachText } from './jest-cap-reach.mjs';
 
 const GIB = 2 ** 30;
 const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) >= 1 ? Number(v) : null);
@@ -140,7 +140,7 @@ async function cli(argv) {
     out = ['env', `JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}`, ...out];
     const drops = capReach(ws);
     console.error(`with-lock.sh: set JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}, the test cap, as ${r.why}; ${drops.length
-      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : 'a Jest config reads it as maxWorkers: process.env.JEST_WORKER_CAP ?? \'50%\''}`);
+      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ}`}`);
   }
   process.stdout.write(out.map((w) => `${w}\0`).join(''));
   return 0;
