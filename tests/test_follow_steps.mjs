@@ -43,6 +43,8 @@ t('AC4 a step naming a §3 row is not runnable, however it reads', kind('read au
 t('AC4 a step gated on production is not runnable (DS-785 owns those)', kind('the CI run on production is green', { after: 'production' }), 'unknown');
 t('a step gated on the default branch can be', kind('the CI run on main is green', { after: 'main' }), 'runnable');
 t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: read audit.jsonl for the cost', {}, ['needs-ben']), 'person');
+t('DS-1159 a step from a criterion typed ops or person is the person\'s, however it reads',
+  ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
 t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for the cost', {}, ['needs-ben']), 'runnable');
 {
   const STEP = "two weeks after the merge, compare ps + tail + TaskStop calls per session (phase0-report --per-ticket's wait_calls) and CI-red fix tries per ticket across the two weeks before and after, in DS-692's report.";

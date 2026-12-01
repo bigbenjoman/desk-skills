@@ -120,7 +120,7 @@
 //     it counts in `carried`, not in p2, and an unrefuted one still counts in unrefuted;
 //   - an accepted gap names its criterion, who accepted it, when, and the PR comment or review that
 //     records it, once each: one without all four is refused, never counted out of gaps;
-//   - a post-merge criterion names its criterion, a live-only need and its step, once, and is not also
+//   - a post-merge criterion names its criterion, a live-only need (or its ops or person type) and its step, once, and is not also
 //     accepted: one a test could check before the merge is refused, never counted out of gaps;
 //   - a settled criterion quotes a dated Decisions entry that names it, who decided and the evidence,
 //     once, and is neither accepted nor left for after the merge.
@@ -169,7 +169,9 @@ export function settlingEntry(entry, gap) {
 }
 // What only exists once the PR has merged: the production system, a shared staging one, a deployed
 // build, a physical device, or a third party's live service. A unit, integration or local check is none.
-const POST_MERGE_NEEDS =['production', 'staging', 'deployed', 'device', 'third-party']
+// `ops` and `person` are the ticket's own type on a criterion (`AC<n> (ops):`, `AC<n> (person):`):
+// a step only an operator or a person can take, whatever it checks.
+const POST_MERGE_NEEDS = ['production', 'staging', 'deployed', 'device', 'third-party', 'ops', 'person']
 const POST_MERGE_STEP_MAX = 300
 const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback']
 const FINDING = ['id', 'seat', 'severity', 'where', 'title', 'result', 'refuted_by', 'duplicate_of', 'deferred', 'carried', 'fixed', 'follow_up', 'anchor', 'check', 'semantic', 'checked']
@@ -599,7 +601,7 @@ export function postMergeSection(r) {
   if (!t.postMerge.length) return ''
   return [
     '### After the merge',
-    'Only a live system can check these criteria, so the verdict does not count them in `gaps`. Each becomes a follow-on step for after the merge:',
+    'Only a live system, an operator or a person can check these criteria, so the verdict does not count them in `gaps`. Each becomes a follow-on step for after the merge:',
     ...t.postMerge.map((p) => `- ${p.gap} (needs ${p.needs}): ${p.step}`),
   ].join('\n')
 }

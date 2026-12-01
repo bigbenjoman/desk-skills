@@ -25,7 +25,8 @@
 //     `rebase --exec` and `--upload-pack` are refused.
 //   - gh: named read subcommands, plus `pr create --draft`, `pr edit`, `pr comment`, `pr review`,
 //     `pr update-branch`, `run rerun` each only where its §3 row is `yes`, and `workflow run` only as
-//     the exact §4 Worker workflows commands on the ticket's own branch. `gh api` (any method) and
+//     the exact §4 Worker workflows commands on the ticket's own branch, or through dispatch.mjs,
+//     which holds an entry's `-f key=~<regex>` inputs to their regex. `gh api` (any method) and
 //     `gh alias` are denied: a GET cannot be told from a write by prefix. `desk-gh read` is the
 //     read-only `gh api`: it parses its arguments and refuses a mutation or a non-GET method itself.
 //     `review-post.mjs` posts the self-review as §4 Review account under §3 pr-self-review-comment, and
@@ -77,6 +78,7 @@ import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
 import { envFileRels, wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
+import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
 import { parseRecipe } from './preview-db.mjs';
 
 const [mode, ...rest] = process.argv.slice(2);
@@ -360,18 +362,25 @@ if (mode === 'triage') {
   // the branch it pushes was rebased before its park.
   const leaseOk = E.permission('git-push') === 'yes' && E.permission('git-force-with-lease') === 'yes';
   const REBASE = !REMOTE_SHA || leaseOk ? GIT_REBASE : GIT_REBASE.filter((s) => !s.startsWith(' rebase origin/'));
-  // §3 worker-workflow-dispatch: only the exact `gh workflow run` commands §4 Worker workflows names,
-  // each on this ticket's own branch, never the default branch or the batch base. An exact rule takes
-  // no further argument, so a worker cannot add `-f environment=production` or name another workflow.
+  // §3 worker-workflow-dispatch: only the §4 Worker workflows entries, each on this ticket's own
+  // branch, never the default branch or the batch base. A literal-only entry is its exact
+  // `gh workflow run` command, which takes no further argument, so a worker cannot add
+  // `-f environment=production` or name another workflow. Every entry, a `-f key=~<regex>` one
+  // included, also runs through dispatch.mjs with the branch fixed by the rule: it checks the workflow
+  // and each input against the row itself, as no allow rule can hold a value to a regex.
   const DISPATCH = E.permission('worker-workflow-dispatch');
   const dispatchRef = branchOk && !baseFix && BRANCH !== BATCH_BASE;
   const DISPATCH_RULES = [];
+  const DISPATCH_SCRIPT_RULES = [];
   if (DISPATCH === 'yes') {
     for (const raw of cfgList('worker-workflows')) {
-      const m = /^([A-Za-z0-9._-]+\.ya?ml)((?: -f [A-Za-z0-9_-]+=[A-Za-z0-9._:/-]+)*)$/.exec(raw.trim());
-      if (!m) { warns.push(`§4 Worker workflows item "${raw}" is not \`<file>.yml\` followed by \`-f key=value\` inputs — not allow-listed`); continue; }
+      const item = parseWorkflowItem(raw);
+      if (item.error) { warns.push(`§4 Worker workflows item "${raw}" ${item.error} — not allow-listed`); continue; }
       if (!dispatchRef) continue;
-      for (const r of ['', ...(REPO ? [` --repo ${REPO}`] : [])]) DISPATCH_RULES.push(...exact('gh', ` workflow run ${m[1]}${r} --ref ${BRANCH}${m[2]}`));
+      if (!DISPATCH_SCRIPT_RULES.length) DISPATCH_SCRIPT_RULES.push(...BIN_FORMS.map((b) => `Bash(node ${b}/dispatch.mjs ${BRANCH} *)`));
+      if (hasRegex(item)) continue;
+      const inputs = item.inputs.map((i) => ` -f ${i.key}=${i.literal}`).join('');
+      for (const r of ['', ...(REPO ? [` --repo ${REPO}`] : [])]) DISPATCH_RULES.push(...exact('gh', ` workflow run ${item.workflow}${r} --ref ${BRANCH}${inputs}`));
     }
   }
   // §4 Evidence workflow, under the same row, for this ticket's own PR from the moment it opens, so
@@ -686,8 +695,8 @@ if (mode === 'triage') {
   grant('pr-update-branch', bash('gh', ' pr update-branch'));
   grant('ci-rerun', bash('gh', ' run rerun'));
   if (DISPATCH !== 'yes') denied.push(`${E.permissionKey('worker-workflow-dispatch')} (${setting('worker-workflow-dispatch')})`);
-  else if (!DISPATCH_RULES.length && !EVIDENCE_RULES.length) warns.push(`§3 worker-workflow-dispatch is yes, but ${dispatchRef ? '§4 Worker workflows names no usable workflow' : 'this ticket has no branch of its own to run one on'} — no workflow is allowed`);
-  allow.push(...DISPATCH_RULES, ...EVIDENCE_RULES);
+  else if (!DISPATCH_SCRIPT_RULES.length && !EVIDENCE_RULES.length) warns.push(`§3 worker-workflow-dispatch is yes, but ${dispatchRef ? '§4 Worker workflows names no usable workflow' : 'this ticket has no branch of its own to run one on'} — no workflow is allowed`);
+  allow.push(...DISPATCH_RULES, ...DISPATCH_SCRIPT_RULES, ...EVIDENCE_RULES);
   // §3 worker-preview-db: §4 Preview database's recipe for this ticket's own PR, through preview-db.mjs up
   // with this ticket's branch fixed by the rule; it checks the PR is the branch's own open one and adds
   // a migration. The error-page check reads and moves only this ticket's screenshots. A repo with no
@@ -814,6 +823,7 @@ if (mode === 'triage') {
       ...bash('git', ' push'),
       ...bash('gh', ' pr create', ' pr edit', ' pr review', ' pr comment', ' issue comment', ' pr update-branch', ' run rerun', ' workflow'),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/evidence.mjs dispatch:*)`),
+      ...BIN_FORMS.map((b) => `Bash(node ${b}/dispatch.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/preview-db.mjs up:*)`),
       ...bash('desk-jira', ' edit', ' comment', ' create', ' create-batch', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
     );
