@@ -14,7 +14,8 @@ the core's reference table names.
 node ~/.claude/desk/bin/batch.mjs start ABC-900 feat/ABC-900-<slug> --batch ABC-900   # an epic's own feature batch beside the standing one; refused while another is live on its branch
 node ~/.claude/desk/bin/batch.mjs discard ABC-900 --batch ABC-900    # its plan declined: removes the batch, and its branch when main has all of it
 node ~/.claude/desk/bin/expand-parent.mjs ABC-900 --batch ABC-900     # an epic -> its batch keys (stdout), drops on stderr
-~/.claude/desk/bin/triage.sh ABC-123                                  # read-only, no worktree
+~/.claude/desk/bin/triage.sh ABC-123                                  # read-only, no worktree; inputs unchanged since its last triage: record kept, no pass
+~/.claude/desk/bin/triage.sh --force ABC-123                          # triage anyway, for a change its inputs hash misses (a canvas saved, a config row)
 AUTOPILOT_WRITE_QUEUE=1 node ~/.claude/desk/bin/plan-batch.mjs --json ABC-GATE ABC-123 ABC-124   # prints SPAWN ORDER under its rule (order-and-holds.md)
 # Seeding assigns each unassigned ticket to you first (§3 jira-assign-self; a GitHub issue: gh-issue-edit), never one someone
 # else has. At ask, needs_person carries one question per unassigned ticket, all the same text: ask it once at Stage 3, then

@@ -3,7 +3,8 @@
 // covers: desk/bin/spawn-order.mjs desk/bin/queue-writer.mjs desk/bin/config-schema.mjs desk/bin/pass/shared.mjs
 import { resortQueue, resortLine, chainName, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder,
-  timedPriorityHold, priorityHoldMaxH, priorityLapseLine, releasedHolds } from '../desk/bin/spawn-order.mjs';
+  timedPriorityHold, priorityHoldMaxH, priorityLapseLine, releasedHolds,
+  isSweep, sweepFiles, sweepWaitMaxH, timedSweepWait, sweepLapseLine } from '../desk/bin/spawn-order.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { readFileSync } from 'node:fs';
 import { layOrder, laidOrder, applySet } from '../desk/bin/queue-writer.mjs';
@@ -380,6 +381,63 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   t('#1552 a slotless fix try ahead is not pending for the slot', [...pool([SEND, HC], { local: 2, ...passReads }).pending].join(','), 'HC');
   t('#1552 a slotless ticket weighs no slot', priorityPool(SEND, [], { local: 1, cloud: 1, ...passReads }), null);
   t('#1624 a blocker still starts before what it blocks, whatever its priority', resortQueue([tk('LO'), tk('HI', { state: 'parked', held_by: 'LO' })], { scope: () => [], fileCount: () => 0, rank: (k) => (k === 'HI' ? 0 : 3), priority: 'strict' }).order.join(' '), 'LO HI');
+}
+{
+  // DS-1193: sweeps.
+  const scope = (n) => ({ files_in_scope: Array.from({ length: n }, (_, i) => `f${i}`) });
+  t('DS-1193 AC1 a scope of more than the row\'s files is a sweep; one of exactly that many is not',
+    [26, 25, 4].map((n) => isSweep(scope(n), 25)).join(' '), 'true false false');
+  t('DS-1193 AC1 the sweep label makes one whatever its scope, in any case',
+    [['sweep'], ['Sweep'], ['autopilot']].map((labels) => isSweep({ ...scope(2), labels }, 25)).join(' '), 'true true false');
+  t('DS-1193 a row of 0 turns sweeps off, the label too', `${isSweep(scope(90), 0)} ${isSweep({ labels: ['sweep'] }, 0)}`, 'false false');
+  t('DS-1193 AC7 an unset or TODO files row is 25; a bad one is said and read as 25',
+    [undefined, '', 'TODO', '`40`', '0'].map((v) => sweepFiles(v).files).join(' ') + ` | ${sweepFiles('many').files} ${sweepFiles('many').bad}`,
+    '25 25 25 40 0 | 25 config §3b "Sweep: files in scope" is "many" — want a whole number of files, or 0 for no sweeps; read as 25');
+  t('DS-1193 an unset wait row is 6 hours; a bad one is said and read as 6',
+    [undefined, 'TODO', '1.5', '0'].map((v) => sweepWaitMaxH(v).hours).join(' ') + ` | ${sweepWaitMaxH('later').bad}`,
+    '6 6 1.5 0 | config §3b "Sweep: wait limit (hours)" is "later" — want a number of hours, or 0 to never start a sweep early; read as 6');
+  for (const [id, label, dflt] of [['sweep-files', 'Sweep: files in scope', '25'], ['sweep-wait-max-h', 'Sweep: wait limit (hours)', '6']]) {
+    const row = ROWS.find((e) => e.id === id);
+    const tmpl = readFileSync(new URL('../desk-config.md', import.meta.url), 'utf8').split('\n').find((l) => l.startsWith(`| ${label} |`));
+    t(`DS-1193 AC7 the schema and template have ${id}, default ${dflt}`, `${row?.section} ${row?.label} ${row?.default} ${tmpl?.split('|')[2].trim()}`, `3b ${label} ${dflt} \`${dflt}\``);
+  }
+
+  // AC2: an unstarted sweep S, higher priority, sharing a file with L, holds L neither strict nor soft.
+  const files = { S: ['a', 'b', 'c'], L: ['a'] };
+  const base = { rank: (k) => (k === 'S' ? 0 : 1), files: (k) => files[k] ?? [], waiting: ['S', 'L'], pending: new Set(['S']), free: 1, sweep: (k) => k === 'S' };
+  t('DS-1193 AC2 a sweep holds no ticket by priority, strict or soft',
+    ['strict', 'soft'].map((mode) => String(priorityHold('L', { ...base, mode }))).join(' '), 'null null');
+  t('DS-1193 AC2 without the sweep flag the same S holds L', priorityHold('L', { ...base, mode: 'strict', sweep: () => false })?.key, 'S');
+  // The re-sort: S shares a file with A and B, so it would gate both; as a sweep it gates none.
+  const ts = [tk('A'), tk('B'), tk('S')];
+  const sf = { A: ['a'], B: ['b'], S: ['a', 'b', 'c'] };
+  const opts = { scope: (k) => sf[k], fileCount: (k) => sf[k].length };
+  const plain = resortQueue(ts, opts);
+  const swept = resortQueue(ts, { ...opts, sweep: (k) => k === 'S' });
+  t('DS-1193 AC2 the re-sort counts no shared file for a sweep, so it does not sort ahead of what it shares with',
+    `${plain.order.join(' ')} | ${swept.order.join(' ')} ${swept.gates.S} ${swept.gates.A}`, 'S A B | A B S 0 0');
+  // AC6: a sweep blocking a higher ticket inherits its rank and still starts before it.
+  const blocks = [tk('L'), tk('S'), tk('H', { state: 'parked', held_by: 'S' })];
+  const rank = (k) => ({ H: 0, L: 1, S: 2 })[k];
+  const inh = resortQueue(blocks, { scope: () => [], fileCount: () => 0, rank, priority: 'soft', sweep: (k) => k === 'S' });
+  t('DS-1193 AC6 a sweep that blocks a higher ticket inherits its priority, so it starts ahead of L, and gates it', `${inh.order.join(' ')} ${inh.gates.S}`, 'S H L 1');
+
+  // AC4 AC5: the wait for its files, timed.
+  const NOW = '2026-11-30T12:00:00.000Z';
+  const ago = (h) => new Date(Date.parse(NOW) - h * 3_600_000).toISOString();
+  const w = (holders, wait, maxH = 6) => timedSweepWait(holders, { wait, now: NOW, maxH });
+  t('DS-1193 AC4 a sweep with a running ticket on its files waits, its clock starting now', JSON.stringify(w(['R']), null), `{"wait":{"since":"${NOW}"},"go":false,"lapsed":null}`);
+  t('DS-1193 AC4 under the limit it still waits', `${w(['R'], { since: ago(5) }).go}`, 'false');
+  t('DS-1193 files quiet at a pass let it start, and keep the clock should it not get a slot', JSON.stringify(w([], { since: ago(5) })), `{"wait":{"since":"${ago(5)}"},"go":true,"lapsed":null}`);
+  t('DS-1193 a quiet pass with no clock starts none', JSON.stringify(w([], null)), '{"wait":null,"go":true,"lapsed":null}');
+  t('DS-1193 AC5 a clock kept through a quiet pass still lapses once its files are busy again', `${w(['R'], w([], { since: ago(7) }).wait).go}`, 'true');
+  const lapse = w(['R', 'X in batch b'], { since: ago(7) });
+  t('DS-1193 AC5 past the limit it starts, and the line names what it waited for',
+    `${lapse.go} ${JSON.stringify(lapse.wait)} ${sweepLapseLine('S', ['R', 'X in batch b'], lapse.lapsed, 6)}`,
+    `true {"since":"${ago(7)}","released":"${NOW}"} S: sweep stops waiting for R, X in batch b to finish with its files: waited 7.0 h, past §3b "Sweep: wait limit (hours)" (6 h)`);
+  const again = w(['R'], lapse.wait);
+  t('DS-1193 AC5 a released wait stays released and is not said again', `${again.go} ${again.lapsed}`, 'true null');
+  t('DS-1193 a limit of 0 never starts it early', `${w(['R'], { since: ago(300) }, 0).go}`, 'false');
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

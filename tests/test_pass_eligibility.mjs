@@ -220,6 +220,14 @@ function slots(s) {
     'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1');
   t('AC5 and the slots are what is left of the machine', s.slots, 1);
 }
+// issue-1938: another repo's blind audits and shadow reviews (repoSides) count against the machine's cap.
+{
+  const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
+  const other = { slug: 'o__r', batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } } };
+  const s = slots(slotsSnap(e, { machineCap: 3, machineProfiled: true, otherRepos: [other], repoSides: { o__r: 1 } }));
+  t('issue-1938 another repo\'s running ticket and audit leave 1 of the machine\'s 3', s.slots, 1);
+  t('issue-1938 and the machine line counts both', s.machineLine.startsWith('machine budget: 2 of the machine\'s 3'), true);
+}
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   t('with no machine profile, the repo uses its own rows', slots(slotsSnap(e)).machineLine, 'machine budget: none — no machine profile, so this repo uses its own §3b rows');
@@ -250,6 +258,31 @@ function slots(s) {
   t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0 }));
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
+}
+// issue-1938: a higher Batch priority claim filling the machine's free slots leaves none for this
+// batch's audit or base worker either: the pass gates both on priorityRoom and says why on priorityLine.
+{
+  const high = { slug: 'acme__hi', batch: null, live: true, running: 0, share: 2, ready: 2, priority: 'high' };
+  const idle = eligibility(snap({}));
+  const behind = (more) => slots(slotsSnap(idle, { running: 1, machineCap: 3, machineProfiled: true, auditWanted: true, baseWanted: true, others: [high], ...more }));
+  const full = behind({});
+  t('issue-1938 behind a high claim filling the free slots, no room is left for an audit or base worker', j([full.slots, full.priorityRoom]), j([0, 0]));
+  t('issue-1938 and the line says which batch the slots go to',
+    full.priorityLine, 'batch priority: the 2 free slots go first to acme/hi (2 ready, 0 of its own 2 running, Batch priority high), below its own number with ready tickets (machine 3: 1 running, 2 claimed by other batches)');
+  t('issue-1938 a slot the claim leaves is room for one', behind({ machineCap: 4 }).priorityRoom, 1);
+  t('issue-1938 with borrowing on, the same', behind({ borrowOn: true }).priorityRoom, 0);
+  t('issue-1938 a normal claim leaves the room as before', behind({ others: [{ ...high, priority: 'normal' }] }).priorityRoom, Infinity);
+  t('issue-1938 so does a high batch behind no one', behind({ priority: 'high' }).priorityRoom, Infinity);
+  // The machine's room behind the claim counts this batch's base conflict fix and the repo's audits, as
+  // machineBudget does: on a machine of 4 with 1 ticket, a base fix and an audit running, the high claim
+  // of 2 is past the 1 free slot, so nothing is left for this batch.
+  const crowded = behind({ machineCap: 4, ownBaseFix: 1, auditWorkers: 1 });
+  t('issue-1938 a running base fix and audit leave the high claim no room to spare', j([crowded.slots, crowded.priorityRoom]), j([0, 0]));
+  t('issue-1938 and the line counts them as running', /machine 4: 3 running, 2 claimed/.test(crowded.priorityLine), true);
+  t('issue-1938 with only the audit, a slot is left over the claim', behind({ machineCap: 5, auditWorkers: 1 }).priorityRoom, 1);
+  // ticketSlotsOf counts a live base fix in its workers, so its plan does not count it again.
+  const tk = ticketSlotsOf(slotsSnap(idle, { running: 1, concurrency: 3, machineCap: 5, others: [high], ownBaseFix: 1 }), 3, { baseFixLive: true, baseFixOn: true });
+  t('issue-1938 ticketSlotsOf counts the live base fix once', j([tk.workers, tk.plan.priorityRoom]), j([2, 1]));
 }
 
 // DS-916: the memory reservations sit beside the machine's worker count, and the stricter decides.

@@ -64,6 +64,16 @@ t('#1361 a later install with the same rows missing keeps the ask as it was, and
 config('acme__lacks', { rows: [['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`'], ['Preview database', '`none`'], ['Staging', '`none`']], perm: [['autopilot-workers', '`yes`'], ['worker-preview-db', '`no`']] });
 t('#1361 once the config has the rows, the next install drops the ask', `${D.recordDriftAsks({}).filter((l) => l.startsWith('acme__lacks')).length} ${readAsks(E.batchPaths('acme__lacks').state).length}`, '0 0');
 
+// DS-1135 AC2: an earlier release's drift ask that named a row whose value is now the current default
+// is collected again without it: desk sets that row, and the ask names only the rows still the person's.
+const { addAsk } = await import('../desk/bin/asks.mjs');
+config('acme__older', { rows: [['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`']], perm: [['autopilot-workers', '`yes`'], ['worker-preview-db', '`no`']] });
+addAsk(E.batchPaths('acme__older').state, 'config drift: desk 0ld added 2 config rows', Date.now(), { rows: ['§4 "Preview database"', '§4 "Staging"'], settles: 'drift' });
+const older = D.recordDriftAsks({ short: 'abc12345' }).filter((l) => l.startsWith('acme__older'));
+const olderAsks = readAsks(E.batchPaths('acme__older').state);
+t('DS-1135 AC2 the row at its current default is set by desk, not asked', older[0], 'acme__older had 1 config row(s) desk set itself, each noted as desk\'s and in the check-in digest (§4 "Preview database" = none)');
+t('DS-1135 AC2 and the ask that named it is replaced by one naming only the rest', JSON.stringify(olderAsks.map((a) => a.rows)), JSON.stringify([['§4 "Staging"']]));
+
 // A row the config refuses (no table for it to sit in) goes to the person instead.
 mkdirSync(join(T, 'cfg', 'repos', 'acme__notable'), { recursive: true });
 writeFileSync(cfgPath('acme__notable'), `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n${table([['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`'], ['Preview database', '`none`'], ['Staging', '`none`']])}`);
