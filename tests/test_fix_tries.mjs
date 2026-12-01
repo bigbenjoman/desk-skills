@@ -1229,7 +1229,7 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
 // ---- A Review gate failure a change on the branch may clear goes to a worker before the person. The
 // protected lines are the recorded studia-web ones and those desk's own review-gate.mjs writes.
 {
-  const { failureLines, approvalFiles, staleVerdict } = await import('../desk/bin/gate.mjs');
+  const { failureLines, approvalFiles, staleVerdict, stateFailing } = await import('../desk/bin/gate.mjs');
   const failureLine = (notes) => failureLines(notes)[0] ?? null;
   const { checkApproval, checkVerdict } = await import('../desk/templates/scripts/desk/review-gate.mjs');
   const NOTES = JSON.parse(readFileSync(new URL('./fixtures/review-gate-annotations.json', import.meta.url), 'utf8'));
@@ -1261,6 +1261,13 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-583 AC2 once the review tries at its head are spent, it is stuck naming the verdict step',
     gateTry(tk({ fix_tries: [r1.fix, r1.fix] }), pr([ok('tests'), gateRed(noReviewLine)]), APPROVAL)?.why,
     `no review verdict readable at its head after 2 review tries at it: its "${GATE}" check says: ${noReviewLine}`);
+  // The line studia-web's gate gives when the review must come from one account.
+  const fromLine = 'No PullBot review from agent-pullbot at ee373afa2 yet. The Mac mini posts one by itself, or run /pullbot 3836 signed in as that account; a verdict posted from any other account does not count. This check re-runs when it lands.';
+  t('DS-1205 AC1 a line saying no review from an account is at the head reads stale', staleVerdict(fromLine), true);
+  const f1 = gateTry(tk(), pr([ok('tests'), gateRed(fromLine)]), APPROVAL);
+  t('DS-1205 AC2 a gate listed as approval red on that line goes to a review try', `${f1?.call} ${f1?.fix.kind} ${f1?.fix.try}/${f1?.fix.of}`, 'requeue rereview 1/2');
+  t('DS-1205 AC2 and stateFailing takes it as its verdict step, not an approval', JSON.stringify(stateFailing([{ name: GATE }], [{ name: GATE, kind: 'approval' }], () => fromLine)), JSON.stringify([{ name: GATE, kind: 'verdict', listed: 'approval' }]));
+  t('DS-1205 AC3 a line asking an approval stays an approval', stateFailing([{ name: GATE }], [{ name: GATE, kind: 'approval' }], () => deskLine)[0]?.kind, 'approval');
 
   // AC1: a protected file the criteria may not need goes to a worker, with the files in its brief.
   const p1 = gateTry(tk(), pr([ok('tests'), gateRed(pkgLine)]), gctx());
