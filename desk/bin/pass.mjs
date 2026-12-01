@@ -533,7 +533,6 @@ import {
   resumableRequests,
   slotPools,
 } from './leases.mjs';
-import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   renderLedger,
   syncLedger,
@@ -703,6 +702,7 @@ import {
   decideFollowSteps,
   followAwaits,
 } from './pass/follow-steps.mjs';
+import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   decideClears,
   decideDateHolds,
