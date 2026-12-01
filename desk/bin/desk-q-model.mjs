@@ -196,6 +196,7 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import { badgeOf } from './desk-ui-settings.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import {
   FIX_TRIES_MAX,
@@ -1568,6 +1569,16 @@ export function probesDue(repos, { now } = {}) {
   const probeOwn = !pinnedOwn(own) && (!own || own.rule == null || (inUse(own) && probed(own)));
   if (!own || !others.length) return probeOwn && probeDue({ running: machineRunning(repos), reading: readUsage({ login: own, now }), now }) ? [{ login: own }] : [];
   return [...(probeOwn ? [own] : []), ...others.filter(probed)].filter((login) => probeDue({ running: runningOn(repos, login), reading: readLoginUsage({ login, now }), now })).map((login) => ({ login }));
+}
+// Whether desk-ui's server probes `login` when its probesDue makes it due. The server starts with no
+// CLAUDE_CONFIG_DIR, so a config folder reaches its probes only as one of otherLogins: in rotation or
+// on standby, and probed. A folder with no rule (only a CLAUDE_CONFIG_DIR names it, or one found under
+// the logins folder with no subscriptions file) never does, so the desk-q naming it probes it itself.
+// The default is the server's own login, probed as a desk-q on it would.
+/** @param {any} login */
+export function serverProbesLogin(login) {
+  if (!login?.configDir) return true;
+  return inUse(login) && probedBy()(login);
 }
 // The repo's tickets and unmerged PRs in Needs you: what its count is, and what /desk-needs-you asks about.
 export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'needs');
@@ -3218,15 +3229,37 @@ function limitOf(x, now) {
 // While a repo's new work runs on the fallback (fallback-login.mjs), the pass keeps the default's limit in
 // the queue's login_fallback rather than usage_hold. One still holding, a limit and not pacing, its reset
 // not passed, is the default login's limit as { at, type }, as the pass reads it until a probe finds it
-// lifted; null for any other login, or with none. A record whose fallback (`login`) is the default now
-// was made for the default before it, so it holds nothing.
+// lifted; null for any other login, or with none. A switch at the share (`share`, fallback-login.mjs
+// fallbackCall), its window past the switch but short of its limit, is no limit either: the default
+// still has room. Only a record naming the current fallback counts: one
+// left for a login that is no longer the fallback (an idle batch's, which no pass has rewritten) holds
+// nothing.
 function fallbackOut(repos, l, now) {
-  let def = null;
-  try { def = loginUses().defaults.claude; } catch { return null; }
-  if (!def || def.dir !== l.dir) return null;
+  let uses = null;
+  try { uses = loginUses(); } catch { return null; }
+  const def = uses.defaults.claude;
+  const fb = uses.fallback;
+  if (!def || !fb || def.dir !== l.dir) return null;
   for (const q of withOthers(repos).flatMap((r) => (r.batches ?? [r]).map((b) => b.q))) {
-    const f = q?.login_fallback;
-    if (f?.type && f.type !== 'pace' && f.login !== def.name && (f.resets_at == null || now < f.resets_at * 1000)) return { at: f.resets_at ?? null, type: f.type };
+    const f = liveSwitch(q?.login_fallback, fb.name, now);
+    if (f?.type && f.type !== 'pace' && !f.share) return { at: f.resets_at ?? null, type: f.type };
+  }
+  return null;
+}
+// A queue's login_fallback while it is a switch to fallback login `name` whose limit has not lifted, or null.
+const liveSwitch = (f, name, now) => (f?.login && f.login === name && (f.resets_at == null || now < f.resets_at * 1000) ? f : null);
+// The switch to fallback login `name` that new local work of a repo's batches starts on, as a batch's
+// last pass recorded it (pass.mjs FALLBACK, the queue's login_fallback: set only once it moved there,
+// cleared once the default has room or the fallback cannot take the work), while the limit it was for has
+// not lifted: that record ({ login, type, resets_at, … }), or null. Each batch's record is matched to
+// `name` before one is taken, so a sibling batch's record for a retired fallback hides no current switch.
+// Cloud sessions never move (pass.mjs repoLogin).
+function onFallback(repos, slug, now, name) {
+  for (const r of withOthers(repos).filter((x) => x.slug === slug)) {
+    for (const b of r.batches ?? [r]) {
+      const f = liveSwitch(b.q?.login_fallback, name, now);
+      if (f) return f;
+    }
   }
   return null;
 }
@@ -3238,9 +3271,9 @@ export const loginLimit = (repos, login, now = Date.now()) =>
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):
 //   -> [{ x, limit, repos }], `repos` the repo-table rows whose subscription is that login, the most
 //   tickets ready first.
-function waitingFor(t, repos) {
+// `fb`: the fallback repos following the default start on instead; null when `repos` leaves them out.
+function waitingFor(t, repos, fb = fallbackFree(t)) {
   // A repo following the default runs on the fallback while the default is full, unless that is full too.
-  const fb = fallbackFree(t);
   const on = (x) => repos.filter((r) => r.sub?.login?.dir === x.login.dir && !(fb && r.sub.source === 'default')).sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
   return t.claude.filter((x) => x.limit).map((x) => ({ x, limit: x.limit, repos: on(x) }))
     .filter((w) => w.repos.length)
@@ -5682,8 +5715,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  *   group: string | null, pos: number | null, lane: string | null, stage: number | string | null, pr: number | null } }} TicketView
  */
 /**
- * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean, pinned: string[],
- *   workers: number | null, reading: UsageReading | null, read: InputAge, limit: { type: string, at: number | null } | null }} UsageLogin
+ * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean, fallback: boolean,
+ *   pinned: string[], workers: number | null, reading: UsageReading | null, read: InputAge, limit: { type: string, at: number | null } | null }} UsageLogin
  */
 /**
  * @typedef {JsonEnvelope<'usage', { usage: (InputAge & { login: string | null })[] }> & {
@@ -5961,10 +5994,100 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
 export function usageViewJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const login = (x) => ({ tool: x.tool, label: loginLabel(x.login), name: x.login?.name ?? null, off: x.login?.rule === 'off',
-    plan: x.plan ?? null, default: !!x.use?.isDefault, pinned: x.use?.pinned ?? [],
+    plan: x.plan ?? null, default: !!x.use?.isDefault, fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [],
     workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
   return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
     { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
+}
+
+// The subscriptions desk-ui's Usage & costs screen draws, as figures and no clock text: each
+// Claude and Codex subscription with its rule, the repos pinned to it and both windows; each repo with the
+// account it runs on and whether a subscription here is signed in to it (`off`: the login set off that
+// is, where only one set off is); each subscription at its limit with the repos waiting for it. Every
+// time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
+// Nothing here names a standby, a rotation or the most room: the only switch desk makes is new work of
+// the repos following the default starting on Claude's fallback while the default is at its limit.
+const secMs = (s) => (s == null ? null : s * 1000);
+const limitJson = (l) => (l ? { type: l.type ?? null, at: secMs(l.at) } : null);
+const windowJson = (w, now) => (w ? ((u) => ({ pct: u.pct, resets_at: w.resetsAt * 1000 }))(windowUse(w, now)) : null);
+const readingJson = (r, now) => (r?.at == null ? null : { five_hour: windowJson(r.five_hour, now), seven_day: windowJson(r.seven_day, now), at: r.at, none: r.none ?? [] });
+// One repo of usageTable's `repos` as the screen reads it. `known`: it has a login to start work on (a
+// repo on the default while the default is off has none, logins.mjs repoSubscription). `unread`: its
+// Subscription row could not be read (`sub` null: the rows failed), so nothing is known about where it
+// runs, and the screen draws a dash, as desk-q's Usage table does, never an account named null.
+export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel(r.sub), source: r.sub?.source ?? null, known: !!r.sub?.login, unread: !r.sub,
+  on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, ready: r.ready });
+export function subscriptionsJson(repos, { now = Date.now() } = {}) {
+  const u = usageTable(repos, now);
+  const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
+  const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [] });
+  const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, badge: badgeOf(use(x)),
+    is_default: use(x).default, is_fallback: use(x).fallback, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
+    limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
+  const def = u.claude.find((x) => x.use?.isDefault && x.login.rule !== 'off') ?? null;
+  const fb = u.claude.find((x) => x.use?.isFallback) ?? null;
+  // The repos following the default whose last pass started new local work on the fallback (onFallback):
+  // what the pass did, never what it might do, so a fallback it could not use is never shown as taking work.
+  const switches = new Map(fb ? u.repos.filter((r) => r.sub?.source === 'default').map((r) => /** @type {[string, ReturnType<typeof onFallback>]} */ ([r.slug, onFallback(repos, r.slug, now, fb.login.name)])).filter(([, f]) => f) : []);
+  const moved = new Set(switches.keys());
+  // While work is on the fallback, a limit the pass keeps in login_fallback alone (usage_hold cleared by
+  // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
+  // honours. A record left for a login that is no longer the fallback is none.
+  if (def && moved.size) def.limit ??= fallbackOut(repos, def.login, now);
+  // Why the pass moved: the default at a limit; else a window past the switch share but short of its
+  // limit ('share', a `share` record); else only past its usage pacing headroom (a 'pace' record,
+  // fallback-login.mjs defaultFull). With 'share' or 'pace' the default has room left and no limit holds.
+  const sw = [...switches.values()];
+  const why = !moved.size ? null : def?.limit || sw.some((f) => f.type !== 'pace' && !f.share) ? 'limit' : sw.some((f) => f.share) ? 'share' : 'pace';
+  // A repo whose new work moved waits on the fallback, should that reach its own limit, never the default.
+  const runsOn = u.repos.map((r) => (moved.has(r.slug) ? { ...r, sub: { ...r.sub, login: fb.login } } : r));
+  const entry = (w, back = null) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
+    repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })), back: back != null, via: back });
+  // A moved repo waiting on the fallback's limit starts again at whichever limit lifts first: the
+  // fallback's, or the default's, when the pass sends new work back to the default (pass.mjs FALLBACK).
+  // Where the default's lifts first those repos wait on it, `back`, `via` the fallback that is full too.
+  // A repo whose pass would find the default past its usage pacing headroom when that limit lifts
+  // (fallback-login.mjs defaultFull, on the repo's own pacing row, judged at the lift as the pass judges
+  // it, so a 7-day reading that resets then holds nothing) keeps new work on the fallback, so it waits on
+  // the fallback.
+  // The default's limit lifts for a moved repo only once its own pass finds it with room (pass.mjs
+  // FALLBACK): every limit that pass holds the default on has lifted (its batches' own usage hold on the
+  // default and its own switch record, never another repo's, with the default's limit here as a floor),
+  // and then the default's reading has no window still full (fallback-login.mjs defaultFull). So a repo's
+  // lift is the latest of those limits, or the reset of a window the reading has full past it.
+  const lifts = (l) => l.at ?? Infinity;
+  const ownHold = (slug) => holdOn(withOthers(repos).filter((x) => x.slug === slug).flatMap((x) => (x.batches ?? [x]).map((b) => b.q)),
+    def.login, loginOf(process.env.CLAUDE_CONFIG_DIR), now);
+  const liftOf = (r) => {
+    const f = switches.get(r.slug);
+    const h = ownHold(r.slug);
+    const held = [def.limit, ...(f?.type && f.type !== 'pace' ? [{ type: f.type, at: f.resets_at ?? null }] : []),
+      ...(h ? [{ type: h.type ?? def.limit.type, at: h.resets_at ?? null }] : [])];
+    const last = held.reduce((a, b) => (lifts(b) > lifts(a) ? b : a));
+    const w = last.at == null ? null : fullWindow(def.reading, last.at * 1000);
+    return w ? { type: w.type, at: w.resetsAt } : last;
+  };
+  const paced = (r, l) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: l.at * 1000 }));
+  const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
+    const back = w.x === fb && def?.limit ? w.repos.filter((r) => moved.has(r.slug)).map((r) => ({ r, l: liftOf(r) }))
+      .filter(({ r, l }) => lifts(l) < lifts(w.limit) && !paced(r, l)) : [];
+    if (!back.length) return [entry(w)];
+    const stay = w.repos.filter((r) => !back.some((b) => b.r === r));
+    // Repos going back at the same limit's lift wait together.
+    const groups = [...back.reduce((m, b) => m.set(`${b.l.type} ${b.l.at}`, [...(m.get(`${b.l.type} ${b.l.at}`) ?? []), b]), new Map()).values()];
+    return [...(stay.length ? [entry({ ...w, repos: stay })] : []),
+      ...groups.map((g) => entry({ x: def, limit: g[0].l, repos: g.map(({ r }) => r) }, email(fb) ?? loginLabel(fb.login)))];
+  }).sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+  return {
+    claude: u.claude.map(sub),
+    codex: u.codex.map(sub),
+    default_email: def ? email(def) ?? loginLabel(def.login) : null,
+    // Claude's fallback, `active` while any repo's new local work starts on it, and `why` it moved there.
+    fallback: fb ? { name: fb.login.name, email: email(fb) ?? loginLabel(fb.login), active: moved.size > 0, why } : null,
+    repos: u.repos.map((r) => ({ ...repoSubJson(r), on_fallback: moved.has(r.slug) })),
+    waiting,
+    probe_every_ms: PROBE_EVERY_MS,
+  };
 }
 
 // This month's charges by name, or one name's by supplier, from the cost cache.

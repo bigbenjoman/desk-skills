@@ -78,10 +78,13 @@ export function repoSettings(slug, root = E.deskConfigRoot()) {
 
 // ---- subscriptions (§9.5) -----------------------------------------------------------------------
 
-// The badge rule, here and in Usage & costs: Default, else Off, else Pinned · N repos, else Unused.
+// The badge rule, here and in Usage & costs: Default, else Off, else Fallback (Claude's fallback, which
+// new work of the repos following the default starts on while it is at its limit), else Pinned · N
+// repos, else Unused.
 export function badgeOf(l) {
   if (l.default) return 'Default';
   if (l.off) return 'Off';
+  if (l.fallback) return 'Fallback';
   const n = l.pinned?.length ?? 0;
   return n ? `Pinned · ${n} repo${n === 1 ? '' : 's'}` : 'Unused';
 }

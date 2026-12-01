@@ -1444,7 +1444,9 @@ const FALLBACK = (() => {
   const storedLogin = stored ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    // A switch made at the share (`share`) is no limit: the reading decides it again below, so a probe
+    // that fails without finding a limit never turns it into one.
+    ...(record?.type && record.type !== 'pace' && !record.share ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);

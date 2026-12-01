@@ -8,7 +8,7 @@
 // repo's name is typed.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, Kbd, TicketLink, useWidth, waited } from './frame.jsx';
-import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
+import { Button, clock, Command, dayTime, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 
@@ -51,9 +51,6 @@ export function recordCommand(item, action, text = '') {
   if (needsText(item, action) && !typed) return null;
   return [...NEEDS_YOU, ...['record', item.batch, item.key, ...action.split(' '), ...(typed ? [text] : [])].map(shellArg)].join(' ');
 }
-
-// A time as a weekday and a clock, Tue 08:00.
-const dayTime = (at) => `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}`;
 
 // Actions the record route does not take here: override and move name an argument of their own, and a
 // drop records here only after its two-step confirm, and an action the server marks confirm: 'typed' only

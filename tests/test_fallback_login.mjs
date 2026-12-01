@@ -44,6 +44,9 @@ t('AC1 at 100, the window at its limit is full, as before', defaultFull({ readin
 // ---- AC2: the move, said once in one login: line naming the share and the reset
 fc = fallbackCall({ def: DEF, fallback: FBL, full, now: NOW });
 t('AC2 95%: new work starts on the fallback, recorded with its window', `${fc.on} ${fc.record.login} ${fc.record.type}`, 'fallback gmail seven_day');
+t('the record keeps that the switch was at the share, not a limit', fc.record.share, true);
+t('a switch at the limit records no share',
+  fallbackCall({ def: DEF, fallback: FBL, full: defaultFull({ reading: reading(0.4, 1), at: 95, now: NOW }), now: NOW }).record.share, undefined);
 t('AC2 the login: line names the share, the switch and the reset',
   fc.line, 'login: new workers start on fallback login gmail, as default login default is at 95% of the weekly usage limit, past the switch to the fallback at 95% until 2026-11-30 05:50 UTC; workers already running stay on their own login');
 const stay = fallbackCall({ def: DEF, fallback: FBL, full: defaultFull({ reading: reading(0.4, 0.97), at: 95, now: NOW + 60000 }), record: fc.record, now: NOW + 60000 });
