@@ -4739,7 +4739,9 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
-const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
+// An escalation try (fix-tries.mjs escalationStep) runs on a local worker: its model, effort and Codex
+// diagnosis are set at a local start.
+const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
 function worktreeUnpushed(t) {
@@ -7077,7 +7079,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
   const base = models.off ? '' : models[tier];
-  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: startModel(t, base) };
+  // A Fable escalation try (fix-tries.mjs escalationStep) runs on its own model and effort, and its brief
+  // carries a diagnose-only Codex run's root cause, made once here in its worktree and kept on the try.
+  const fable = t.fix && !t.fix.finished && t.fix.escalate === 'fable' ? t.fix : null;
+  if (fable && !fable.diagnosis) {
+    t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnose(fable, wt) };
+    if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`);
+  }
+  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: fable ? fable.model : startModel(t, base), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its
