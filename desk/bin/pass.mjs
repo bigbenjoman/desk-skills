@@ -38,6 +38,7 @@ import {
   promotionChecksCall,
   promotionChecksTask,
   promotionChecksTicket,
+  startDue,
 } from './base-fix.mjs';
 import {
   makeBaseReads,
@@ -4726,7 +4727,7 @@ let lockWhy = null;
 // start a base conflict fix worker with no ticket to spawn, so it counts under the lock as a ticket's
 // spawn does. Pacing holds no fix try (below).
 const gateFixDue = E.batchBase() != null && !fresh.base_fix?.running
-  && ((fresh.gate?.state === 'failed' && Array.isArray(fresh.gate.conflict)) || (fresh.base_fix?.start != null && fresh.base_fix.start.failed < START_TRIES_MAX));
+  && ((fresh.gate?.state === 'failed' && Array.isArray(fresh.gate.conflict)) || startDue(fresh.base_fix));
 const BASE = E.batchBase();
 const SOURCE = E.configValue('default-branch');
 const baseLines = [];
