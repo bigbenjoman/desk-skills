@@ -565,10 +565,13 @@ for (let i = collisions.length - 1; i >= 0; i--) if (moves[collisions[i].a] || m
 // A pair one of which already waits on the other is held in that order, and any other pair in the
 // order the kinds give, so the chain cannot close a cycle. At §3b "Overlap holds" `merge` the chain
 // orders only the merges (merge_order): both start, and the later one's PR waits for the earlier one's.
+// A hold a ticket that stays gave up because its blocker moves (leftBehind) counts too: a move refused
+// at seeding gives it back unchecked (rejoin), so a pair chained without it could close a cycle with it.
 const waitsOn = (t, p) => {
   const seen = new Set(); const stack = [t];
   while (stack.length) {
-    for (const x of after(stack.pop())) {
+    const y = stack.pop();
+    for (const x of [...after(y), ...(leftBehind[y] ?? []).map((h) => h.p)]) {
       if (x === p) return true;
       if (!seen.has(x)) { seen.add(x); stack.push(x); }
     }

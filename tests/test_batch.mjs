@@ -904,6 +904,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
     'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
     'SE-17': { blockers: [], files_in_scope: ['src/SE-11.ts'] },
+    // A cycle a refused move could close: SE-31 is held behind SE-33, which moves and merges after SE-32,
+    // and SE-31 and SE-32 share a file.
+    'SE-31': { blockers: [{ key: 'SE-33', category: 'new' }], blocker_needs: needsBuild('SE-33'), files_in_scope: ['src/se-shared.ts'] },
+    'SE-32': { blockers: [], files_in_scope: ['src/se-shared.ts'] },
+    'SE-33': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-32', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-32': { needs: 'merge', why: 'it only edits the same file' } } },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -964,6 +969,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1142 a refused move is chained again with a ticket sharing its files',
     `${p.here['SE-17']?.collides_with} ${String(p.here['SE-11']?.collides_with).includes('SE-17')} ${[p.here['SE-17']?.merge_order, p.here['SE-17']?.held_by, p.here['SE-11']?.merge_order].some((v) => String(v).includes('SE-1'))}`,
     'SE-11 true true');
+
+  // The file overlap is chained knowing SE-31's hold on SE-33, so the refused move giving it back closes
+  // no cycle: SE-31 merges after SE-32 (which SE-33 merges after), never SE-32 after SE-31.
+  p = sePlan('yes', ['SE-31', 'SE-32', 'SE-33'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-33' } });
+  t('DS-1142 a refused move closes no merge-order cycle with a pair chained while it was to go',
+    `${'SE-33' in p.there} ${p.here['SE-31']?.held_by} ${p.here['SE-33']?.merge_order} ${String(p.here['SE-31']?.merge_order).includes('SE-32')} ${String(p.here['SE-32']?.merge_order).includes('SE-31')}`,
+    'false SE-33 SE-32 true false');
 
   p = sePlan('yes', ['SE-13', 'SE-14']);
   t('DS-1142 at yes a dependant also held behind a ticket that stays is held here, saying why',
