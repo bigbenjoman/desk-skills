@@ -1,6 +1,7 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding } from '../desk/bin/pass/report.mjs';
+import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
@@ -9,6 +10,7 @@ import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { causedReport } from '../desk/bin/pass/causes.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -104,10 +106,12 @@ const after = (fields = {}) => ({
     { key: 'H', merged_at: '2026-11-18T10:00:00Z', promotion_hold: 'run the migration', result: { pr: 9 } },
     { key: 'G', merged_at: '2026-11-18T09:00:00Z', promotion_hold: 'old', result: { pr: 8 } },
   ]);
-  const acts = decideReportLines(after({ tickets, base: 'feat/x', promotion: { pr: 40, since: '2026-11-18T09:30:00Z' }, report: { ...emptyReport(), waiting: ['W: earlier'] } }));
-  t('a merge hold since the last promotion is waiting on the person, after what was already waiting', j(acts), j([
-    { type: 'report', list: 'waiting', line: 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
-    { type: 'out', line: 'WAITING ON YOU:\n  W: earlier\n  promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
+  const report = causedReport({ ...emptyReport(), waits: [] });
+  report.say('answer', 'W: earlier');
+  const acts = decideReportLines(after({ tickets, base: 'feat/x', promotion: { pr: 40, since: '2026-11-18T09:30:00Z' }, report }));
+  t('a merge hold since the last promotion is waiting on the person, after what was already waiting, each saying why it is theirs', j(acts), j([
+    { type: 'report', list: 'waiting', cause: 'step', line: 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
+    { type: 'out', line: 'WAITING ON YOU:\n  W: earlier (yours: an answer only you can give)\n  promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration (yours: a step only you can take)' },
   ]));
   t('with no promotion PR yet, the hold names the base and the default branch',
     lines(decideReportLines(after({ tickets, base: 'feat/x' })))[0].split(':')[0], 'WAITING ON YOU');
@@ -454,6 +458,50 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-899 AC4 but names a later merge of it with its PR missing',
     mergeGapLine([{ key: 'A', merge: { ...merge(null), at: '2026-11-22T09:00:00.000Z' } }], mergeGaps(kept)),
     'merges: 1 recorded with the PR missing (A): queue.mjs merged was run with no --pr, so the merge names no PR');
+}
+
+// ---- NOTIFY counts held roots, and a pass with eligible work says why it is idle
+{
+  const held = (key, by) => ({ key, state: 'parked', park: { question: `${HELD_PREFIX}: behind ${by}` }, held_by: by });
+  const s = vsnap([
+    { key: 'R-1', state: 'parked', park: { question: 'Which copy?' } },
+    held('H-1', 'R-1'), held('H-2', 'R-1'), held('H-3', 'H-2'),
+    { key: 'Q-1', state: 'parked', park: { question: 'Which price?' } },
+  ]);
+  t('DS-1132 AC1 three tickets held behind one root count as one root holding three', lines(decideVerdict(s))[0],
+    'NOTIFY: 2 item(s) need you, holding 3 ticket(s) — R-1 (holding 3), Q-1');
+  t('DS-1132 AC1 heldRoots names each root once, with the held tickets behind it',
+    j(heldRoots(s.queue, ['R-1', 'Q-1', 'R-1']).map((r) => [r.key, [...r.behind].sort()])), j([['R-1', ['H-1', 'H-2', 'H-3']], ['Q-1', []]]));
+}
+{
+  const base = { spawned: 0, unspawned: ['A', 'B', 'C', 'D', 'E', 'F'], hold: null, priority: { A: 'Z' }, archive: ['B'], lockQueue: ['C'],
+    said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
+  const w = whyIdle(base);
+  t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
+    'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +
+    'C: held by the test lock queue; D: its own line above says why; E: every slot is taken: 2 worker(s) running against the batch\'s cap of 2; F: no reason recorded');
+  t('DS-1132 AC3 a held ticket with no recorded reason is returned to be logged', j(w.unexplained), j(['F']));
+  const f = unexplainedFinding(w.unexplained);
+  t('DS-1132 AC3 its desk finding reads as a DESK_FINDING does, and is the same for the same tickets',
+    j([parseFinding(j(f)).ok, findingEntry({ finding: f, source: 'pass' }).id === findingEntry({ finding: unexplainedFinding(['F']), source: 'pass', at: 'later' }).id]), '[true,true]');
+  const memory = holdOf({ spawned: 0, eligible: 1, lowMemory: true, availGB: 2, minAvailGB: 4, machine: { room: 1 }, repo: { room: 1 }, concurrency: 2 });
+  t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
+    'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
+  t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
+  t('DS-1132 AC2 no login to start on is the reason for the tickets it stopped, and only those',
+    j(whyIdle({ ...base, unspawned: ['C', 'F', 'K'], login: { why: 'this repo\'s subscription is signed out', keys: ['F'] } })),
+    j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — C: held by the test lock queue; F: no login could start a new session: this repo\'s subscription is signed out; K: no reason recorded', unexplained: ['K'] }));
+  const lock = { cause: 'test-lock', scope: 'batch', numbers: { stall: false, running: 2, concurrency: 2 }, holders: [], tickets: ['C'], action: null };
+  t('DS-1132 AC3 a test-lock hold names only its own tickets, so another with no reason is still found',
+    j(whyIdle({ ...base, hold: lock }).unexplained), j(['F']));
+  t('DS-1132 AC2 a ticket held on a file\'s budget, or with its own STALLED line, has its reason',
+    whyIdle({ ...base, unspawned: ['G', 'H', 'I'], collisions: ['G'], said: ['H: read-only repo could not be refreshed'], cloud: ['I'] }).line,
+    'why idle: 3 eligible ticket(s) spawned nothing — G: held on a file\'s budget beside a running ticket; H: its own line above says why; ' +
+    'I: placed in the cloud, where no session could start this pass');
+  t('DS-1132 AC2 slots spent on starts that did not come up are not called taken',
+    whyIdle({ ...base, unspawned: ['E'], slotsStarted: false, running: 0, concurrency: 1 }).line,
+    'why idle: 1 eligible ticket(s) spawned nothing — E: this pass\'s start slots went to starts that did not come up: 0 worker(s) running against the batch\'s cap of 1');
+  t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

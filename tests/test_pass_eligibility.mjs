@@ -415,7 +415,7 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   // Every start past the floor is backed by a distinct pending resume or handoff: the swap displaces the
   // first one read, A, here held by its worktree anyway, so B still starts: 2 past the floor, of 2 pending.
   t('issue-1975 AC1 the swap displaces the first pending handoff read, so the floor never carries more than its pending resumes and handoffs',
-    j(spawnPass(byKey(F(), triaged('A', { handoff: 'pending' }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0, reads: { A: { busy: 'x' } } }).started), j(['F', 'B']));
+    j(spawnPass(byKey(F(), triaged('A', { handoff: 'pending' }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0, reads: { A: { busy: { why: 'x', cause: 'step' } } } }).started), j(['F', 'B']));
   t('issue-1975 AC1 a fronted start placed in a cloud session swaps nothing: the handoff keeps its local slot',
     j(spawnPass(byKey(F('F', { cloud_ok: true }), triaged('H', { handoff: 'pending' })), { ticketSlots: 1, localSlots: 0, cloudSlots: 1, personUse: true }).started), j(['F', 'H']));
   const sendA = () => triaged('A', { handoff: 'pending', cloudFix: 'send', fix: { pr: 9, kind: 'conflict' } });
@@ -433,16 +433,16 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   const L = frontSlotLedger();
   t('issue-1975 AC1 a priority hold holds no fronted start promised the slot, as it holds no resume or handoff',
     j([L.priorityExempt(F()), L.priorityExempt(triaged('H', { handoff: 'pending' })), L.priorityExempt(F('G', { front_waits: 1 }))]), j([true, true, false]));
-  const busy = spawnPass(ticketsOf(), { reads: { F: { busy: 'its last worker is still pushing' } } });
+  const busy = spawnPass(ticketsOf(), { reads: { F: { busy: { why: 'its last worker is still pushing', cause: 'step' } } } });
   t('issue-1975 AC2 when its worktree rules it out the handoff takes the slot, and the line says why it was passed over', j(busy),
     j({ started: ['H'], lines: ['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (its last worker is still pushing)); H took it'] }));
   t('issue-1975 AC2 a collision names the per-file budget', spawnPass(ticketsOf(), { reads: { F: { 'file-budget': true } } }).lines[0],
     'F: passed over for a free local slot after 2 passes held at the front of the spawn order (a file it names is at its per-file budget); H took it');
-  t('issue-1975 AC2 a taker that never ran is not named, and nothing else took the slot', j(spawnPass(ticketsOf(), { reads: { F: { busy: 'x' } }, refused: ['H'] })), j({ started: [], lines: [] }));
-  const later = spawnPass(byKey(F(), triaged('H', { handoff: 'pending' }), triaged('R', { resume: 'pending' })), { ticketSlots: 2, reads: { F: { busy: 'x' } }, refused: ['H'] });
+  t('issue-1975 AC2 a taker that never ran is not named, and nothing else took the slot', j(spawnPass(ticketsOf(), { reads: { F: { busy: { why: 'x', cause: 'step' } } }, refused: ['H'] })), j({ started: [], lines: [] }));
+  const later = spawnPass(byKey(F(), triaged('H', { handoff: 'pending' }), triaged('R', { resume: 'pending' })), { ticketSlots: 2, reads: { F: { busy: { why: 'x', cause: 'step' } } }, refused: ['H'] });
   t('issue-1975 AC2 the line names the ticket that did run', j(later.lines), j(['F: passed over for a free local slot after 2 passes held at the front of the spawn order (its worktree is in use (x)); R took it']));
   t('issue-1975 AC2 a fix try sent to its cloud session takes no local slot, so it is named as no taker',
-    j(spawnPass(byKey(F(), triaged('S', { cloudFix: 'send' })), { reads: { F: { busy: 'x' } } })), j({ started: ['S'], lines: [] }));
+    j(spawnPass(byKey(F(), triaged('S', { cloudFix: 'send' })), { reads: { F: { busy: { why: 'x', cause: 'step' } } } })), j({ started: ['S'], lines: [] }));
   t('issue-1975 AC2 a park is named as one', frontHeldWhy({ type: 'park', key: 'F', line: 'x' }), 'it was parked');
 }
 

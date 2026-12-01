@@ -93,7 +93,10 @@ Numbers, names and paths. "Tested and works" is not a Testing bullet.
 **What a person still has to check is an unchecked task item.** A step only a person can do after
 merge, on §4 Staging, goes in Testing as `- [ ] <what to look at, and where>`; checks that ran stay
 plain bullets. The autopilot's daily staging-check page lists each merged PR's unchecked items, and
-puts a PR with none under "Nothing to look at". A fix for a live production breakage opens its intro
+puts a PR with none under "Nothing to look at". A criterion the ticket types `AC<n> (ops):` or
+`AC<n> (person):` is one of these, written `- [ ] AC<n> (ops): <the step>`: the PR does not claim it
+met, and review leaves it for after the merge rather than holding the draft
+(`desk-review`'s `phase-5-requirements.md`). A fix for a live production breakage opens its intro
 with `PRODUCTION BROKEN: <what is broken>`, so its promotion question is asked as soon as it merges.
 
 **A step that closes an issue later names the issue first.** GitHub closes an issue at merge

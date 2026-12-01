@@ -2,6 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideSpawn, whyOf } from '../desk/bin/pass/spawn-loop.mjs';
+import { listOf } from '../desk/bin/pass/causes.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -74,7 +75,7 @@ const { threw, calls } = withNoIo(() => {
     t('AC1 a stopped loop reads nothing for the candidate', j(types(actions)), j(['skip']));
     t('AC1 with no slot left, it is skipped as full, so a cloud ticket after it may still start', j(step(snap(ticket('B'), { attempts: 2, slots: 2 })).verdict), j({ type: 'skip', key: 'B', full: true }));
     t('issue-1975 AC2 its skip says what held it, for the line naming a fronted start passed over', step(snap(ticket('B'), { attempts: 2, slots: 2 })).why, 'waits for a local slot');
-    t('issue-1975 AC2 so does a busy worktree', step(snap(ticket('B')), { busy: 'pushing' }).why, 'its worktree is in use (pushing)');
+    t('issue-1975 AC2 so does a busy worktree', step(snap(ticket('B')), { busy: { why: 'pushing', cause: 'step' } }).why, 'its worktree is in use (pushing)');
   }
 
   // AC2: two free slots, three candidates, the first shipped outside its worker.
@@ -161,7 +162,7 @@ const { threw, calls } = withNoIo(() => {
     const { actions, verdict } = step(snap(ticket('A')), { 'claim-upload': { ok: true, up: { pr: 41 } } });
     t('AC7 the step skips the candidate', j(verdict), j({ type: 'skip', key: 'A' }));
     t('AC7 with a line saying the worker waits for the upload', lines(actions)[0], 'A: its last round\'s upload to PR #41 is running in the machine\'s upload queue, so its next round\'s worker waits for it to end. The next pass looks again');
-    t('issue-1491 AC5 and lists it as waiting with nothing for the person to do, not WAITING ON YOU', actions.find((a) => a.type === 'report')?.list, 'waits');
+    t('issue-1491 AC5 and lists it as waiting with nothing for the person to do, not WAITING ON YOU', listOf(actions.find((a) => a.type === 'report')?.cause), 'waits');
     const unread = step(snap(ticket('A')), { 'claim-upload': { ok: false, why: 'EACCES' } });
     t('an upload queue that cannot be read holds it too', lines(unread.actions)[0], 'A: the machine\'s upload queue could not be read to drop its last round\'s upload (EACCES), so no worker was spawned. The next pass looks again');
     const resumed = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false });
@@ -184,12 +185,16 @@ const { threw, calls } = withNoIo(() => {
   // The holds that take no slot, and the start of each kind of session.
   {
     t('a fix try that ended with no worker is skipped', j(types(step(snap(ticket('A')), { 'fix-try-stale': true }).actions)), j(['file-budget', 'fix-try-stale', 'skip']));
-    const busy = step(snap(ticket('A')), { busy: 'its worktree /wt/A is the working directory of vim' });
+    const busy = step(snap(ticket('A')), { busy: { why: 'its worktree /wt/A is the working directory of vim', cause: 'step' } });
     t('a worktree in use is held and recorded on the ticket', j([types(busy.actions), sets(busy.actions)]), j([['file-budget', 'fix-try-stale', 'shipped', 'fresh', 'placement', 'rows-needed', 'busy', 'busy-held', 'set', 'report', 'skip'],
       [`worktree_busy=${j({ why: 'its worktree /wt/A is the working directory of vim', at: AT })}`]]));
-    const same = step(snap(ticket('A', { worktree_busy: { why: 'x', at: 'then' } })), { busy: 'x' });
+    const said = (cause) => step(snap(ticket('A')), { busy: { why: 'x', cause } }).actions.find((a) => a.type === 'report');
+    t('DS-1192 a hold only the person clears is said as theirs, under WAITING ON YOU', j([said('step').cause, listOf(said('step').cause)]), j(['step', 'waiting']));
+    t('DS-1192 so is one a §3 row that is not yes makes', listOf(said('grant').cause), 'waiting');
+    t('DS-1192 a push waiting on the preview slot waits on nobody', listOf(said('slot').cause), 'waits');
+    const same = step(snap(ticket('A', { worktree_busy: { why: 'x', at: 'then' } })), { busy: { why: 'x', cause: 'step' } });
     t('one held for the same reason is not recorded again', sets(same.actions).length, 0);
-    t('a dry run records nothing', sets(step(snap(ticket('A'), { dry: true }), { busy: 'x' }).actions).length, 0);
+    t('a dry run records nothing', sets(step(snap(ticket('A'), { dry: true }), { busy: { why: 'x', cause: 'step' } }).actions).length, 0);
     t('the test-lock queue holds it without a slot', j(types(step(snap(ticket('A')), { 'lock-queue': true }).actions).slice(-2)), j(['lock-queue-held', 'skip']));
     const noLogin = step(snap(ticket('A')), { login: null });
     t('a new session with no login to start on is skipped without a slot', j([noLogin.verdict.type, types(noLogin.actions).includes('take-slot')]), j(['skip', false]));
