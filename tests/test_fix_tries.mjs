@@ -1656,6 +1656,15 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const other = { sev: 'P0', text: '`src/tax.ts:3` `vatRate` reads the wrong country' };
   t('issue-1922 AC1 a finding moved by a refactor is the same finding', sameFinding(total10, total40), true);
   t('issue-1922 AC1 one on another symbol is not', sameFinding(total10, elsewhere), false);
+  // DS-1211 AC2: the symbol rule: naming the same symbol, a reworded claim sharing half its words is the
+  // same finding, and one sharing fewer is not; naming none, a reworded claim is not.
+  const reworded = { sev: 'P1', text: '`src/cart.ts:52` `cartTotal` returns NaN when the cart is empty' };
+  const another = { sev: 'P1', text: '`src/cart.ts:12` `cartTotal` drops the discount on gift cards' };
+  const bare = (f) => ({ ...f, text: f.text.replace(/ `cartTotal`/, '') });
+  t('DS-1211 AC2 naming the same symbol, a reworded claim sharing half its words is the same finding', sameFinding(total10, reworded), true);
+  t('DS-1211 AC2 naming the same symbol, a claim sharing under half its words is not', sameFinding(total10, another), false);
+  t('DS-1211 AC2 naming no symbol, the same reworded claim is not', sameFinding(bare(total10), bare(reworded)), false);
+  t('DS-1211 AC2 a reworded finding on the same symbol is matched as moved', JSON.stringify(Object.values(matchFindings([total10], [reworded])).map((x) => x.length)), JSON.stringify([0, 1, 0, 0]));
   t('issue-1922 AC1 a moved finding is matched as moved, not fixed and new', JSON.stringify(Object.values(matchFindings([total10], [total40])).map((x) => x.length)), JSON.stringify([0, 1, 0, 0]));
   t('issue-1922 AC1 a moved finding is no progress', progressOf({ findings: [total10] }, { findings: [total40] }).progress, false);
   t('issue-1922 AC1 its report says it moved', progressOf({ findings: [total10] }, { findings: [total40] }).said.includes('moved: P1 carttotal returns nan'), true);
