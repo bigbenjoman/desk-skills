@@ -295,21 +295,21 @@ export const triesSpent = (done, head) => spent(done, fixedAt(done, head));
 // and renames tries, withdrawn and refunded tries, and the person's own tries (gaps, instruction, a
 // review sent back by the person: PERSON_GAPS are theirs) count toward nothing. Conflict, sync and
 // feedback tries keep their own caps, but count toward the ceiling. With the lever off nothing here runs.
-export const PROGRESS_LEVER = 'progress-budget';
+const PROGRESS_LEVER = 'progress-budget';
 export const PROGRESS_CEILING = 6;
 let rowLevers = null;
-// Whether the lever is on for ticket `t`; a pin that cannot be read reads as off, as pass.mjs leverFor does.
-export const budgetOn = (t) => {
-  try { return leverOnFor(PROGRESS_LEVER, t, (rowLevers ??= levers())); } catch { return false; }
+// Whether the lever is on for ticket `t`: its pin, else `row` (its repo's levers, as parseLevers gives
+// them), else this process's (levers()). A pin that cannot be read reads as off, as pass.mjs leverFor does.
+export const budgetOn = (t, row = null) => {
+  try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
-const BUDGET_OWN = new Set(['rereview', 'capture', 'protected', 'renames']);
 const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
-export const budgetCounts = (x) => !x.withdrawn && !x.refunded && !BUDGET_OWN.has(x.kind) && !byPerson(x);
+const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
-export const trySnapshot = (x) => ({
+const trySnapshot = (x) => ({
   findings: x.kind === 'review' ? (x.findings ?? []).filter((f) => P01.has(f.sev)) : null,
   failing: Array.isArray(x.failing) ? x.failing : null,
 });
@@ -376,7 +376,7 @@ const stateAfter = (done, x, now) => {
   return next ? trySnapshot(next) : now;
 };
 // One entry per counted try: its number, kind and head, and what it changed.
-export function budgetReport(done, now) {
+function budgetReport(done, now) {
   return budgetTries(done).map((x, i) => `try ${i + 1} (${x.kind ?? 'fix'}${x.head ? ` at ${String(x.head).slice(0, 12)}` : ''}): ${progressOf(trySnapshot(x), stateAfter(done, x, now)).said}`).join(' | ');
 }
 // A budget reason as a stuck reason carries it: its lead, then each try's report in brackets.
