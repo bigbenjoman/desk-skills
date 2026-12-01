@@ -6,7 +6,6 @@
 // detail lives here and only a summary reaches the conversation.
 import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
-import { diagnose } from './diagnose.mjs';
 import {
   ASK_BY_ENV,
   measure as measureAsks,
@@ -346,6 +345,7 @@ import {
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
