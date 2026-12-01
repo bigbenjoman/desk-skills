@@ -41,6 +41,10 @@ export const BEHAVIOURS = Object.freeze([
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
   { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
     what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
+  { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'off', isNew: false,
+    what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
+  { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: false,
+    what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;
