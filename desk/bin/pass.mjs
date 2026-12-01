@@ -1191,7 +1191,7 @@ const hostFullNow = () => {
 // due (supervisor.mjs). It counts none toward WEDGE_PASSES, so extra passes never stop a quiet worker
 // sooner than the interval would.
 const WOKEN = process.argv.includes('--woken');
-// --cloud-idle <name or session id>,...: the cloud sessions the orchestrator's session list (ListAgents)
+// --cloud-idle <session id or name>,...: the cloud sessions the orchestrator's session list (ListAgents)
 // shows idle this pass (cloud-worker.mjs cloudIdleNudge). A session it does not name is left alone.
 const IDLE_AT = process.argv.indexOf('--cloud-idle');
 const CLOUD_IDLE = idleSessions(IDLE_AT < 0 ? '' : process.argv[IDLE_AT + 1]);
@@ -2423,38 +2423,48 @@ function cloudEtaOf(t) {
   return cloudEta({ typicalH });
 }
 
+// When ticket `t`'s branch on origin was last committed to (ISO), or null with no branch there, or none
+// read: cloudNudged and cloudStuck read a push from it.
+function branchPushedAt(t) {
+  const head = t.branch ? sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], { tolerant: true }) : '';
+  return /^\d{4}-\d\d-\d\dT/.test(head) ? head : null;
+}
+
 // issue-1974: a cloud session with no PR that the orchestrator names idle (--cloud-idle) and that has
 // pushed nothing to origin: one nudge once §3b "Nudge an idle cloud session after (minutes)" has passed
 // since its start, then, still idle with nothing pushed a window after it, parked for the person as a
-// stuck cloud start, with its session link (cloud-worker.mjs cloudIdleNudge). The branch is read from
-// GitHub only once the window has passed. -> true where it acted or waits on its nudge, so the ETA
-// retry (cloudStuck) sends nothing beside it; false leaves the session to that.
+// stuck cloud start, its session recorded abandoned and listed for archiving as queue.mjs stop does
+// (abandonCloud), so a requeue starts it again in a new session (cloud-worker.mjs cloudIdleNudge). The
+// branch is read from GitHub only once the window has passed. -> true where it acted or waits on its
+// nudge, so the ETA retry (cloudStuck) sends nothing beside it; false leaves the session to that.
 const NUDGE_ROW = E.CONFIG_ROWS['cloud-idle-nudge'].row;
 let nudgeWindow = null;
 function cloudNudged(t, c, where) {
-  if (!sessionIdle(CLOUD_IDLE, c)) return false;
+  if (!CLOUD_IDLE.size) return false;
+  let others = [];
+  try { others = [...readPending(STATE), ...readEnded(STATE).values()]; } catch { /* none read: a name matches alone */ }
+  if (!sessionIdle(CLOUD_IDLE, c, others)) return false;
   if (!nudgeWindow) {
     let raw = null;
     try { raw = E.configValue('cloud-idle-nudge'); } catch { /* no config: the default */ }
     nudgeWindow = cloudNudgeWindow(raw, NUDGE_ROW);
     if (nudgeWindow.bad) report.quiet.push(nudgeWindow.bad);
   }
-  const windowMs = nudgeWindow.ms;
-  const args = { started: c.started, nudged: c.nudged_at ?? null, idle: true, windowMs };
+  const args = { started: c.started, nudged: c.nudged_at ?? null, windowMs: nudgeWindow.ms };
   if (!cloudIdleNudge(args)) return false;
-  const pushed = !!t.branch && /^\d{4}-\d\d-\d\dT/.test(sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], { tolerant: true }));
-  const d = cloudIdleNudge({ ...args, pushed });
-  if (!d) return false;
-  const mins = `${Math.round(windowMs / 60_000)} min`;
+  const act = cloudIdleNudge({ ...args, pushed: branchPushedAt(t) != null });
+  if (!act) return false;
+  const mins = `${Math.round(nudgeWindow.ms / 60_000)} min`;
   const branch = t.branch ?? 'its branch';
-  if (d.act === 'wait') {
+  if (act === 'wait') {
     report.quiet.push(`${t.key}: cloud session ${where} idle with nothing pushed to ${branch}, nudged at ${c.nudged_at}; parked as a stuck cloud start if still so ${mins} after that`);
     return true;
   }
-  if (d.act === 'park') {
-    const line = `stuck cloud start: cloud session ${where} is idle with nothing pushed to ${branch}, ${mins} after desk nudged it at ${c.nudged_at}. ` +
-      `Open the session to see what stopped it and message it to carry on, or start the ticket again in a new session: queue.mjs requeue ${t.key}`;
-    if (DRY) { report.stalled.push(`${t.key}: ${line} (dry run: not parked)`); return true; }
+  if (act === 'park') {
+    const head = `stuck cloud start: cloud session ${where} is idle with nothing pushed to ${branch}, ${mins} after desk nudged it at ${c.nudged_at}`;
+    if (DRY) { report.stalled.push(`${t.key}: ${head} (dry run: not parked)`); return true; }
+    const done = abandonCloud(t, null);
+    const line = `${head}, so ${done}. Open the session to see what stopped it; queue.mjs requeue ${t.key} starts the ticket again in a new session`;
     q('park', t.key, line);
     report.parked.push(`${t.key}: ${line}`);
     return true;
@@ -2477,8 +2487,7 @@ function cloudNudged(t, c, where) {
 function cloudStuck(t, c) {
   const eta = cloudEtaOf(t);
   if (!cloudStall({ started: c.started, eta, retried: c.retried_at })) return null;
-  const head = t.branch ? sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], { tolerant: true }) : '';
-  const lastPush = /^\d{4}-\d\d-\d\dT/.test(head) ? head : null;
+  const lastPush = branchPushedAt(t);
   const s = cloudStall({ started: c.started, eta, lastPush, retried: c.retried_at });
   if (!s) return null;
   const was = eta.from === 'estimate' ? 'its saved estimate' : `the typical slot time for its size (${sizeOf(STATE, t.key)})`;

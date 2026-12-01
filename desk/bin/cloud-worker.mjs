@@ -349,7 +349,8 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
     `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
       `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
-    '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',    `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
+    '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
+    `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
     ...reviewSteps(review),
     ...(env ? servicesSection({ branch, base, needs, setup, shots }) : []),
     ...rulesSection(rules),
@@ -501,21 +502,21 @@ export const CLOUD_RETRY_MSG = 'desk has seen no push or PR from this session pa
 // ---- an idle cloud session with nothing pushed (issue-1974) -----------------------------------------
 // A session that ends its turn waiting on a background command (its test suite, say) pauses, and nothing
 // wakes it until it is messaged. Nothing here reads a cloud session's state, so the orchestrator names
-// the sessions its session list (ListAgents) shows idle: `pass.mjs --cloud-idle <name or id>,...`. A
-// ticket whose session is named there, with no branch on origin, is sent one nudge (CLOUD_NUDGE_MSG)
-// once config §3b "Nudge an idle cloud session after (minutes)" has passed since its start; still idle
-// with nothing pushed a window after the nudge, it is parked for the person as a stuck cloud start. A
-// session not named idle is left alone, nudged or not.
-//   `started` the session's start, `nudged` when its nudge was sent (null before), `idle` whether the
-//   orchestrator named it idle this pass, `pushed` whether its branch is on origin (a caller reads it
-//   only once this says something without it), `windowMs` the row's window.
-//   -> null (leave it alone), or { act: 'nudge' | 'wait' | 'park', since } with `since` the start or the nudge
-export function cloudIdleNudge({ started, nudged = null, idle, pushed = false, windowMs, now = Date.now() }) {
-  if (!idle || pushed || !(windowMs > 0)) return null;
+// the sessions its session list (ListAgents) shows idle: `pass.mjs --cloud-idle <id or name>,...`. A
+// ticket whose session is named there (sessionIdle), with no branch on origin, is sent one nudge
+// (CLOUD_NUDGE_MSG) once config §3b "Nudge an idle cloud session after (minutes)" has passed since its
+// start; still idle with nothing pushed a window after the nudge, it is parked for the person as a stuck
+// cloud start. A session not named idle is left alone, nudged or not.
+//   `started` the session's start, `nudged` when its nudge was sent (null before), `pushed` whether its
+//   branch is on origin (a caller reads it only once this says something without it), `windowMs` the
+//   row's window. Called only for a session named idle.
+//   -> null (leave it alone), or 'nudge' | 'wait' | 'park'
+export function cloudIdleNudge({ started, nudged = null, pushed = false, windowMs, now = Date.now() }) {
+  if (pushed || !(windowMs > 0)) return null;
   const sent = Date.parse(nudged ?? '');
-  if (Number.isFinite(sent)) return { act: now - sent > windowMs ? 'park' : 'wait', since: nudged };
+  if (Number.isFinite(sent)) return now - sent > windowMs ? 'park' : 'wait';
   const from = Date.parse(started ?? '');
-  return Number.isFinite(from) && now - from > windowMs ? { act: 'nudge', since: started } : null;
+  return Number.isFinite(from) && now - from > windowMs ? 'nudge' : null;
 }
 // §3b "Nudge an idle cloud session after (minutes)" (`raw`, row label `row`) as { ms, bad }: unset or
 // TODO is CLOUD_NUDGE_MINUTES, `0` or `none` turns it off, and anything but a whole number reads as the
@@ -530,8 +531,15 @@ export function cloudNudgeWindow(raw, row) {
 }
 // The names and ids `--cloud-idle` gives (comma or space separated), as a Set; empty with none.
 export const idleSessions = (raw) => new Set(String(raw ?? '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean));
-// Whether ticket `t`'s cloud session is one of `idle` (idleSessions), by its session id or its name.
-export const sessionIdle = (idle, c) => !!c && ((!!c.session && idle.has(c.session)) || (!!c.name && idle.has(c.name)));
+// Whether cloud record `c`'s session is one of `idle` (idleSessions): by its session id, or by its name
+// while no other session of that name waits on the archive list (`others`, finishedCloud-shaped rows of
+// sessions given up on and not yet archived: readPending's and readEnded's). Every session of a ticket
+// has its name (cloudName), so an abandoned one still listed idle would otherwise name the new one idle.
+export function sessionIdle(idle, c, others = []) {
+  if (!c) return false;
+  if (c.session && idle.has(c.session)) return true;
+  return !!c.name && idle.has(c.name) && !others.some((d) => d?.name === c.name && d.session !== c.session);
+}
 // The nudge: the next step, carry on or push what it has as a draft PR saying what blocks it.
 export const CLOUD_NUDGE_MSG = 'desk sees this session idle with nothing pushed to origin yet. If you ended your turn waiting on a command, run it again in the foreground and carry on with the ticket. ' +
   'If something blocks you, push what you have now and open the draft PR as your brief says, with WIP in its title and the blocker in its body. ' +
