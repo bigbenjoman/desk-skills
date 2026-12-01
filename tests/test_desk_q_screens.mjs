@@ -80,7 +80,7 @@ repo('screens', {
     // no longer waits for the session's archive, so it would take S-6's free slot.
     'S-5': { state: 'triaged', location: 'cloud', result: { pr: 905 }, cloud: { session: 'session_5', url: 'https://claude.ai/code/session_5', pr_at: iso(NOW - 3 * HOUR) }, fix: conflict(905) },
     'S-9': { state: 'parked', park: { question: 'which copy?', since: iso(NOW - HOUR) } },
-    'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: 'check the invoice totals', row: null }] },
+    'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: "check PR #910's checks cover the invoice totals", row: null }] },
   },
   files: {
     'logs/S-3.log': `${JSON.stringify({ type: 'desk_spawn', session: 's3', stage: 'task', at: iso(NOW - 40 * MIN) })}\n${said('AUTOPILOT_DONE: pr=903 jira=none')}\n`,
@@ -146,12 +146,12 @@ t('AC6 the time parked names the suite wait as a person knows it, shortened rath
 
 for (const w of WIDTHS) {
   const q = screens[w].Queue, h = headOf(q);
-  // ---- AC1: the check after merge is its own group and never counted as needing you, beside the
+  // ---- AC1: the check for a session is its own group and never counted as needing you, beside the
   // parked ticket and the cloud session to archive, which do need you
-  const [, you] = /^◆ (\d+) tickets? needs? you · 1 check after merge/.exec(h[0]) ?? [];
-  const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  Checks after merge · 1');
-  t(`AC1 at ${w}: the counts line counts what needs you and names the check after merge apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
-  t(`AC1 at ${w}: the check is under Checks after merge and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
+  const [, you] = /^◆ (\d+) tickets? needs? you · 1 check for a session/.exec(h[0]) ?? [];
+  const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  For a session · 1');
+  t(`AC1 at ${w}: the counts line counts what needs you and names the check for a session apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
+  t(`AC1 at ${w}: the check is under For a session and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
   // ---- AC2: a cap the last pass's hold lowered says both and why; a narrow screen shortens the reason
   t(`AC2 at ${w}: the cap a memory harm signal lowered reads with the cap set and its reason`,
     headOf(held[w].Queue).some((l) => (w >= 175 ? /cap 1 \(set 7; memory: vmmem 17\.0G over 15\.0G\)/ : /cap 1 \(set 7; memory: vmmem/).test(l)), true);

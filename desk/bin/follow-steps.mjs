@@ -86,6 +86,25 @@ export function followKind(s, labels = []) {
   return report || CI.test(rest) || DESK.test(rest) ? 'runnable' : 'unknown';
 }
 
+// What only a person can do: a live sign-in, a look at a page or screen, a judgement, a word with
+// someone, or anything done by hand.
+const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?in|browser|screenshots?|pages?|portal|screens?|ui|dashboards?|visual(?:ly)?|eyeball|looks? (?:right|good|ok)|judg(?:e|ed|ing|e?ment)|decide|opinion|by hand|manual(?:ly)?|yourself|ask|tell|approve|customers?|users?|slack|e-?mails?|phone|stripe|aws|vercel|staging|production|prod)\b/i;
+// A command a session can run (a backtick span, a desk script, gh) or a record it can read.
+const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
+// Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
+// or read (a command, a record, a PR's checks) and none needs a human, else 'person'. A step a review
+// typed ops or person, one carrying a §4 Person-step label (`labels`) or one naming a §3 row is a person's.
+export function followWho(steps, labels = []) {
+  const agent = (s) => {
+    const text = String(s?.step ?? '');
+    if (s?.row || followKind(s, labels) === 'person') return false;
+    if (followKind(s, labels) === 'runnable') return true;
+    const rest = namesReport(text) ? withoutReports(text) : text;
+    return !HUMAN.test(rest) && (COMMAND.test(text) || CI.test(rest) || DESK.test(rest));
+  };
+  return steps.length && steps.every(agent) ? 'agent' : 'person';
+}
+
 // The desk files step `s` names (a `.jsonl` or `.log` name, or a path to one, or a `.json` path rooted
 // at desk's state: $DESK_STATE, ~/.desk-autopilot or ~/.claude/desk) that desk does not know. An
 // absolute path is known only when it exists; any other name only when desk's own source (every
