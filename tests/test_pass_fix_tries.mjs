@@ -553,6 +553,14 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1885 AC1 with tries left too it is a review try, not a fix try spent on the threads', j([applied(fresh)[0]?.call.fix?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(fresh)[0]?.call.fix?.what)]), j(['rereview', true]));
   const own = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(false) });
   t('issue-1885 AC2 at try 2 of 2, a head with a commit of its own follows the tries: the person\'s', j([applied(own)[0]?.call.call, /^review feedback still open after 2 fix tries/.test(applied(own)[0]?.call.why)]), j(['stuck', true]));
+  t('DS-1133 AC4 a stuck feedback route on a head nothing owes a review is marked the feedback\'s and not owed', j([applied(own)[0]?.call.feedback, applied(own)[0]?.call.review_owed]), j([true, undefined]));
+  // On a head a fix try pushed CI-first (atHead `owed`), the feedback route's stuck call holds the merge for
+  // that head's review only while no clean verdict is at it.
+  const owedReads = (at) => () => reads({ reads: { atHead: () => at, verdict: () => at, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => false }) } });
+  const owedOpen = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 a stuck feedback route on an owed head with no clean verdict keeps the review owed', j([owedOpen?.call, owedOpen?.feedback, owedOpen?.review_owed]), j(['stuck', true, true]));
+  const owedClean = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ head: HEAD, clean: true, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 one with a clean verdict at that head owes no review: the feedback\'s own line', j([owedClean?.call, owedClean?.feedback, owedClean?.review_owed]), j(['stuck', true, undefined]));
   const ownLeft = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(false) });
   t('issue-1885 AC2 with a try left, it is that fix try, as now', j([applied(ownLeft)[0]?.call.fix?.kind, applied(ownLeft)[0]?.call.fix?.try]), j(['feedback', 2]));
   const noThreads = drive(snap([[spentT, green]]), { feedback: { ...fb, left: [] }, reads: moved(true) });

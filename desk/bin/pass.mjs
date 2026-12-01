@@ -8710,9 +8710,11 @@ const sentNow = new Map();
       },
       apply: (a) => {
         const { t } = fixTicket(a.key);
-        // A stuck call from the feedback route (feedbackFix: `feedback`) waits on the reviewer, whatever the
-        // try history says, so it is reported as changes requested; any other on an owed head is the review's.
-        const owed = a.call.call === 'stuck' && a.call.feedback !== true && ciReviewOwed(t, a.head);
+        // A stuck call from the feedback route (feedbackFix: `feedback`) holds the merge for the head's review
+        // only where feedbackCall read that review still owed and not clean (`review_owed`): ciReviewOwed reads
+        // the try history alone, so a clean verdict already at the head leaves it to the feedback's own line.
+        // Any other stuck call on an owed head is the review's.
+        const owed = a.call.call === 'stuck' && (a.call.feedback === true ? a.call.review_owed === true : ciReviewOwed(t, a.head));
         const r = applyFix(t, a.pr, a.head, a.call);
         if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind === 'rereview' ? 'review' : 'fix');
         else if (owed) sentNow.set(a.key, 'stuck');

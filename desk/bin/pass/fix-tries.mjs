@@ -446,6 +446,10 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     if (rv?.call === 'requeue') return rv;
   }
   const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: fb.left.filter((x) => !settled.includes(x.id)) }) : null;
+  // A stuck feedback route on a head a fix try pushed CI-first still holds the merge for that head's review
+  // where no clean verdict is at it (`review_owed`, read by the pass's sentNow): resolving the threads, or the
+  // reviewer clearing their request, would leave the head unreviewed. With a clean verdict there, it does not.
+  if (ff?.call === 'stuck') { const at = atHead(); return at?.owed && !at.clean ? { ...ff, review_owed: true } : ff; }
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
   const gaps = fb.review ? personGapsCall(fb.review, { judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
