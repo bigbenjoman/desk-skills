@@ -227,6 +227,7 @@ console.log([
   JSON.stringify(checkCond({ kind: 'pr-merged', pr: 991, repo: 'o/r' }, { pr: (n, repo) => ({ state: repo === 'o/r' ? 'MERGED' : 'OPEN' }) })),
   JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(1, '2026-11-01T10:00:00Z', 'FAILURE'), run(2, '2026-11-01T11:00:00Z', 'SUCCESS')]))),
   JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(2, '2026-11-01T11:00:00Z', 'SUCCESS'), run(3, '2026-11-01T12:00:00Z', 'FAILURE')]))),
+  JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(46494184344, '2026-11-30T09:00:00Z', 'FAILURE'), run(46498092772, '2026-11-30T10:00:00Z', 'SUCCESS'), run(46494184344, '2026-11-30T11:00:00Z', 'FAILURE')]))),
   p('gh pr view 991 --repo github.com/o/r --json state reports MERGED'), p('gh pr view 991 -R github.com/O/R reports MERGED', 'o/r'),
 ].join('|'));
 ")
@@ -247,9 +248,11 @@ check "DS-563 a check named as workflow / job matches, and a failed commit statu
 check "DS-563 a failed checks read is an error, not holding" '[ "$(cut -d"|" -f16 <<< "$r")" = "{\"error\":\"gh pr view 874: HTTP 502\"}" ]'
 check "DS-563 another repo's PR is read in that repo" '[ "$(cut -d"|" -f17 <<< "$r")" = "{\"holds\":true}" ]'
 check "DS-563 AC2 only a check's latest run counts: a failure a later run passed holds, a pass a later run failed does not" \
-  '[ "$(cut -d"|" -f18,19 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123\"}|{\"holds\":false,\"note\":\"\\\"Flows image\\\" is failure at abcdef123\"}" ]'
+  '[ "$(cut -d"|" -f18,19 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123, by \\\"Flows image\\\" run 2 attempt 1\"}|{\"holds\":false,\"note\":\"\\\"Flows image\\\" is failure at abcdef123\"}" ]'
+check "issue-1966 AC1-3 a re-run attempt of an older run that fails after a newer run passed does not outrank it, and the pass names the run and attempt it judged by" \
+  '[ "$(cut -d"|" -f20 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123, by \\\"Flows image\\\" run 46498092772 attempt 1\"}" ]'
 check "DS-563 AC1 a --repo with its host is the last two parts, and this repo's stores none" \
-  '[ "$(cut -d"|" -f20,21 <<< "$r")" = "{\"kind\":\"pr-merged\",\"pr\":991,\"repo\":\"o/r\"}|{\"kind\":\"pr-merged\",\"pr\":991}" ]'
+  '[ "$(cut -d"|" -f21,22 <<< "$r")" = "{\"kind\":\"pr-merged\",\"pr\":991,\"repo\":\"o/r\"}|{\"kind\":\"pr-merged\",\"pr\":991}" ]'
 # DS-542 AC5: a park waiting on main being merged into the batch base.
 parked B-1 A "requeue me once main has been merged into the base"
 out=$(node "$B/queue.mjs" clears-when B-1 "base contains main" 2>&1); rc=$?
@@ -687,7 +690,7 @@ check "DS-496 AC2 the 5xx over: the next pass pushes and requeues" 'on_origin P-
 check "DS-496 AC3 a refusal is not tried again" '! on_origin P-3 && [ "$(field P-3 state)" = "\"parked\"" ]'
 check "DS-269 AC3 C-1's PR merged: requeued, with one line naming the condition" '[ "$(field C-1 state)" = "\"triaged\"" ] && [ "$(grep -c "C-1: \"PR #41 merged\" holds: requeued" <<< "$out")" = 1 ]'
 check "DS-563 AC2 the check green at the PR's head: the pass settles the park" \
-  '[ "$(field C-7 state)" = "\"triaged\"" ] && grep -q "C-7: ..Flows image. passing on PR #874.s head, at ddddddddd. holds: requeued" <<< "$out"'
+  '[ "$(field C-7 state)" = "\"triaged\"" ] && grep -q "C-7: ..Flows image. passing on PR #874.s head, at ddddddddd, by .Flows image. run 2 attempt 1. holds: requeued" <<< "$out"'
 check "DS-269 AC6 a failed variable read leaves the park and is named" '[ "$(field V-2 state)" = "\"parked\"" ] && grep -q "V-2: could not check \"repo variable FOO set\" (gh variable list: gh: HTTP 401: Bad credentials): left parked" <<< "$out"'
 check "DS-269 AC4 still lane C: never requeued" '[ "$(field D-1 state)" = "\"parked\"" ]'
 pushpark P-7 A; out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)

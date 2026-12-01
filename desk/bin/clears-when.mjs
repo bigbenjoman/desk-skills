@@ -518,7 +518,11 @@ export function checkCond(c, read) {
           const bad = runs.find((r) => checkState(r) !== 'success');
           return bad ? [`"${name}" is ${checkState(bad)}`] : [];
         });
-        return behind.length ? { holds: false, note: `${behind.join(', ')} at ${head}` } : { holds: true, note: `at ${head}` };
+        if (behind.length) return { holds: false, note: `${behind.join(', ')} at ${head}` };
+        // The run and attempt each named check was judged by (issue-1966), where it has a run id.
+        const by = (c.checks ?? []).flatMap((name) => (p.checks ?? []).filter((r) => sameCheck(r, name) && r.runId)
+          .map((r) => `"${name}" run ${r.runId}${r.attempt ? ` attempt ${r.attempt}` : ''}`));
+        return { holds: true, note: `at ${head}${by.length ? `, by ${by.join(', ')}` : ''}` };
       }
       case 'commit-on': return read.commitOn(c.sha, c.branch);
       case 'after': {

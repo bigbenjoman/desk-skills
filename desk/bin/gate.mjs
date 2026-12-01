@@ -155,6 +155,7 @@ export function normaliseCheck(c) {
 export const normaliseRollup = (nodes) => (nodes || []).filter((n) => n && (n.name || n.context)).map((n) => ({
   ...normaliseCheck(n), workflow: n.workflowName ?? null, startedAt: n.startedAt ?? null, completedAt: n.completedAt ?? null,
   jobId: /\/job\/(\d+)/.exec(n.detailsUrl ?? '')?.[1] ?? null,
+  ...(/\/attempts\/(\d+)/.test(n.detailsUrl ?? '') ? { attempt: Number(/\/attempts\/(\d+)/.exec(n.detailsUrl)[1]) } : {}),
   // A status context's own words (a deploy service's "Deployment has failed"): its only error line.
   ...(n.description ? { description: String(n.description) } : {}),
 }));
@@ -163,22 +164,28 @@ export const normaliseRollup = (nodes) => (nodes || []).filter((n) => n && (n.na
 // statusCheckRollup keeps EVERY check run on the head commit, so a check that failed and then passed
 // in a later workflow run (a PR closed and reopened, a new pull_request event) appears twice. Counting
 // the old failure kept a green PR red, and listed the superseded run for a rerun, which replays the
-// old event payload and fails again. Grouped by workflow and name; the newest start wins, and a
-// check not yet started (queued) is newer than any that has; ties go to the higher run id. Checks
-// with no run id (status contexts, external apps) are kept as they are: GitHub already reports only
-// the latest state of a status context.
+// old event payload and fails again. Grouped by workflow and name; the run created last wins, by its
+// run id, which GitHub gives in creation order: a re-run attempt of an older run replays that run's
+// event and finishes later, but never outranks a run created after it (issue-1966). Within one run
+// the latest attempt wins: the newest start, a check not yet started (queued) newer than any that
+// has. Each kept check carries `attempt`: the attempt its detailsUrl names, else how many of the
+// run's attempts the rollup holds. Checks with no run id (status contexts, external apps) are kept
+// as they are: GitHub already reports only the latest state of a status context.
 export function latestPerCheck(checks) {
   const keep = [];
   const best = new Map();
+  const tries = new Map();
   const when = (c) => (c.status === 'queued' && !c.startedAt ? Infinity : Date.parse(c.startedAt ?? '') || 0);
-  const newer = (a, b) => when(a) !== when(b) ? when(a) > when(b) : Number(a.runId) > Number(b.runId);
+  const newer = (a, b) => Number(a.runId) !== Number(b.runId) ? Number(a.runId) > Number(b.runId) : when(a) > when(b);
   for (const c of checks) {
     if (!c.runId) { keep.push(c); continue; }
     const k = `${c.workflow ?? ''}\u0000${c.name}`;
+    const t = `${k}\u0000${c.runId}`;
+    tries.set(t, (tries.get(t) ?? 0) + 1);
     const cur = best.get(k);
     if (!cur || newer(c, cur)) best.set(k, c);
   }
-  return [...keep, ...best.values()];
+  return [...keep, ...[...best].map(([k, c]) => ({ ...c, attempt: c.attempt ?? tries.get(`${k}\u0000${c.runId}`) }))];
 }
 
 // An open promotion PR as `gh pr list --json isDraft,mergeable,mergeStateStatus,statusCheckRollup` gives

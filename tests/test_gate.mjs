@@ -158,6 +158,13 @@ t('later failure still fails', G(regressed).state, 'fail');
 t('later failure runId', G(regressed).failing[0].runId, '2');
 const requeued = [run(req[0], 'SUCCESS', 2, '2026-10-09T05:57:01Z'), run(req[1], 'FAILURE', 1, '2026-10-09T05:54:55Z'), { name: req[1], status: 'QUEUED', conclusion: null, workflowName: 'Validate PRs', detailsUrl: 'https://github.com/o/r/actions/runs/3/job/1' }];
 t('queued rerun supersedes old failure', G(requeued).state, 'pending');
+// issue-1966: run A failed, run B (created later) passed, then A's attempt 2 failed after B. Ranked by
+// when the run was created, not when its latest attempt ran, B stands.
+const rerunOld = [run(req[0], 'SUCCESS', 46498092772, '2026-11-30T10:00:00Z'), run(req[1], 'FAILURE', 46494184344, '2026-11-30T09:00:00Z'), run(req[1], 'SUCCESS', 46498092772, '2026-11-30T10:00:00Z'), run(req[1], 'FAILURE', 46494184344, '2026-11-30T11:00:00Z')];
+t('issue-1966 AC1 a re-run attempt of an older run does not outrank a newer run', G(rerunOld).state, 'pass');
+t('issue-1966 AC2 the kept run carries its run id and attempt', latestPerCheck(normaliseRollup(rerunOld)).filter((c) => c.name === req[1]).map((c) => `${c.runId}#${c.attempt}`).join(), '46498092772#1');
+t('issue-1966 within one run the later attempt wins, its attempt counted', latestPerCheck(normaliseRollup([run('b', 'FAILURE', 5, '2026-11-30T09:00:00Z'), run('b', 'SUCCESS', 5, '2026-11-30T11:00:00Z')])).map((c) => `${c.conclusion}#${c.attempt}`).join(), 'success#2');
+t('issue-1966 an attempt the detailsUrl names is taken from it', latestPerCheck(normaliseRollup([{ ...run('b', 'SUCCESS', 5, '2026-11-30T09:00:00Z'), detailsUrl: 'https://github.com/o/r/actions/runs/5/attempts/3/job/9' }]))[0].attempt, 3);
 t('same name, other workflow kept', latestPerCheck(normaliseRollup([run('build', 'SUCCESS', 1, '2026-10-09T05:00:00Z', 'A'), run('build', 'FAILURE', 2, '2026-10-09T05:01:00Z', 'B')])).length, 2);
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
