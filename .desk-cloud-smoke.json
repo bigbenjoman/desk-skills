@@ -1,0 +1,5 @@
+{"checks": [
+  {"name": "environment", "status": "fail", "detail": "checkout at /home/user/desk-skills; no 'desk setup:' line was visible to this session (env-manager logs hold none), though /opt/desk-skills-marketplace and a temp desk-skills clone exist, so the plugin step appears to have run; the repo has no dev server, so no variable it needs is unset", "setup": []},
+  {"name": "toolchain", "status": "pass", "detail": "node v22.23.5, python 3.13.18, bun 1.4.4"},
+  {"name": "unit-test", "status": "pass", "detail": "node tests/test_cloud_env.mjs: exit 0, 83 ok, all passed"}
+]}
