@@ -1931,18 +1931,22 @@ export function driverReviewTry(t, s, ctx) {
   return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, ...(at.owed ? { owed: true } : { held: true }) } } : c;
 }
 
-// Whether a ready PR's head at `head` owes a desk review because a fix try pushed it CI-first: the
-// ticket's last try is a ready review fix (not one the person sent) or diagnosis try whose worker
-// finished and pushed past the head it was given, or the review try that followed one, at the same head.
+// Whether a ready PR's head at `head` owes a desk review because a fix try pushed CI-first: since the
+// ticket's last ready review fix (not one the person sent) or diagnosis try (fix_tries, `ready` as the
+// pass records it), the head moved past that try's, and no review try has run at another head since.
+// The tries after it, a red check's fix included, post no verdict of their own, so the head they leave
+// is still owed one. The current try must be finished, or be a review try at this head (its second).
 // Out of draft, as in draft, those tries push with no review of their own (fixTask's ciFirst), so a red
 // head goes to fixCall before any model reads it, and a green one with no clean verdict gets a review
 // try here (driverReviewTry) even where no merge grant has the driver wait on a verdict.
+const ciFirstTry = (x) => x?.ready === true && !x.withdrawn && !x.refunded && ((x.kind === 'review' && !x.person) || x.kind === 'diagnosis');
 export function ciReviewOwed(t, head) {
-  const f = t?.fix;
-  if (!f || !head || f.ready !== true) return false;
-  if (f.kind === 'rereview') return f.owed === true && f.head === head;
-  const pushed = (f.kind === 'review' && !f.person) || f.kind === 'diagnosis';
-  return pushed && workerFinished(f) && !!f.head && f.head !== head;
+  const f = t?.fix, done = t?.fix_tries ?? [];
+  if (!f || !head) return false;
+  const i = done.findLastIndex(ciFirstTry);
+  if (i < 0 || !done[i].head || done[i].head === head) return false;
+  if (done.slice(i + 1).some((x) => x.kind === 'rereview' && x.head !== head)) return false;
+  return f.kind === 'rereview' ? f.head === head : workerFinished(f);
 }
 
 // A ready PR held by a red check whose error lines (pr_status checks[].errors, which the pass reads)

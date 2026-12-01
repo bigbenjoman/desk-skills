@@ -173,21 +173,29 @@ const readyDiagFix = { try: 1, of: 1, pr: 9, head: HEAD, kind: 'diagnosis', what
 t('DS-1133 AC4 nor does a ready PR\'s diagnosis try', `${fixTask({ key: 'T-1', fix: readyDiagFix }).includes('Skip Stage 4b')} ${fixTask({ key: 'T-1', fix: readyDiagFix }).includes('self-review it (Stage 4b)')}`, 'true false');
 // Its green head is then owed a review try with no merge grant (ciReviewOwed, read by the pass's atHead),
 // and its red head goes to fixCall: verdictTry reaches driverReviewTry only on a green head.
+// The pass records `ready` on each try in fix_tries (applyFix), which ciReviewOwed reads.
 const done = (fix) => ({ ...fix, finished: '2026-12-01T00:00:00Z' });
-t('DS-1133 AC4 a finished ready review fix try that pushed owes its new head a review', ciReviewOwed({ fix: done({ ...try1.fix, ready: true }) }, H2), true);
-t('DS-1133 AC4 so does a ready diagnosis try', ciReviewOwed({ fix: done(readyDiagFix) }, H2), true);
-t('DS-1133 AC4 not one that pushed nothing', ciReviewOwed({ fix: done({ ...try1.fix, ready: true }) }, try1.fix.head), false);
-t('DS-1133 AC4 nor one still running', ciReviewOwed({ fix: { ...try1.fix, ready: true } }, H2), false);
-t('DS-1133 AC4 nor a draft\'s (undraft reviews that)', ciReviewOwed({ fix: done(try1.fix) }, H2), false);
-t('DS-1133 AC4 nor the person\'s own try, which reviews itself', ciReviewOwed({ fix: done({ ...try1.fix, ready: true, person: true }) }, H2), false);
+const rec = (fix) => ({ try: fix.try, head: fix.head, kind: fix.kind, what: fix.what, ...(fix.ready ? { ready: true } : {}), ...(fix.person ? { person: true } : {}) });
+const owes = (fix, head, before = []) => ciReviewOwed({ fix, fix_tries: [...before, rec(fix)] }, head);
+const readyTry = { ...try1.fix, ready: true };
+t('DS-1133 AC4 a finished ready review fix try that pushed owes its new head a review', owes(done(readyTry), H2), true);
+t('DS-1133 AC4 so does a ready diagnosis try', owes(done(readyDiagFix), H2), true);
+t('DS-1133 AC4 not one that pushed nothing', owes(done(readyTry), try1.fix.head), false);
+t('DS-1133 AC4 nor one still running', owes(readyTry, H2), false);
+t('DS-1133 AC4 nor a draft\'s (undraft reviews that)', owes(done(try1.fix), H2), false);
+t('DS-1133 AC4 nor the person\'s own try, which reviews itself', owes(done({ ...readyTry, person: true }), H2), false);
+// A red check's fix try after it posts no verdict of its own, so the head it leaves is still owed.
+const checksAfter = { try: 1, of: 2, pr: 9, head: H1, kind: 'checks', what: 'red' };
+t('DS-1133 AC4 the head a checks try left after a CI-first try is still owed its review', owes(done(checksAfter), H2, [rec(readyTry)]), true);
 const greenReady = { pr: 9, state: 'OPEN', isDraft: false, head: H2, checks: [{ name: 'tests', status: 'completed', conclusion: 'success' }] };
 const owedAt = { head: H2, clean: false, why: 'no desk-review verdict at the head', settle: false, person: false, owed: true };
-const rv = verdictTry({ key: 'T-1', fix: done({ ...try1.fix, ready: true }), fix_tries: [try1.fix] }, greenReady, { required: ['tests'], atHead: () => owedAt });
+const rv = verdictTry({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, greenReady, { required: ['tests'], atHead: () => owedAt });
 t('DS-1133 AC4 a ready PR\'s green owed head goes to a review try, marked owed, not held', `${rv?.call} ${rv?.fix?.kind} ${rv?.fix?.owed} ${rv?.fix?.held} ${rv?.fix?.ready}`, 'requeue rereview true undefined true');
 t('DS-1133 AC4 its brief says the fix try pushed it with no review', fixBrief({ key: 'T-1', fix: rv.fix }).includes('pushed its head'), true);
-t('DS-1133 AC4 that review try keeps the head owed, for its second try there', ciReviewOwed({ fix: done(rv.fix) }, H2), true);
+t('DS-1133 AC4 that review try keeps the head owed, for its second try there', owes(done(rv.fix), H2, [rec(readyTry)]), true);
+t('DS-1133 AC4 once a review try has run at that head, a later head is not owed one', ciReviewOwed({ fix: done(checksAfter), fix_tries: [rec(readyTry), rec(rv.fix), rec(checksAfter)] }, 'e'.repeat(40)), false);
 const redReady = { ...greenReady, checks: [{ name: 'tests', status: 'completed', conclusion: 'failure' }] };
-t('DS-1133 AC4 a red one gets no review try', verdictTry({ key: 'T-1', fix: done({ ...try1.fix, ready: true }) }, redReady, { required: ['tests'], atHead: () => owedAt }), null);
+t('DS-1133 AC4 a red one gets no review try', verdictTry({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, redReady, { required: ['tests'], atHead: () => owedAt }), null);
 t('DS-1133 AC4 the person\'s own try still self-reviews', fixTask({ key: 'T-1', fix: { ...try1.fix, person: true } }).includes('self-review it (Stage 4b)'), true);
 const cfg = { localReview: '/desk-review', clean: 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0', handle: 'me', required: ['tests'] };
 const pr = (conclusion) => ({ number: 9, head: H1, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviews: [], checks: [{ name: 'tests', status: 'completed', conclusion, runId: 5 }] });

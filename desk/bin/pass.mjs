@@ -8677,6 +8677,10 @@ function fixReads(t, s, dirty, dirtyFiles) {
 }
 // An outside gate reviewer's reads and the PRs waiting on it, this pass (gate-reviewer.mjs).
 const externalSeen = [], externalWaits = [];
+// The ready PRs' tickets the fix tries step sent back to a worker this pass, each with its try's kind: a
+// green one is not put to the person to merge while that try (a review try of a head a fix pushed CI-first,
+// say) is still to run.
+const sentNow = new Map();
 {
   const fixTicket = (k) => undrafted.find((e) => e.t.key === k);
   runSteps({
@@ -8704,7 +8708,7 @@ const externalSeen = [], externalWaits = [];
         const { t } = fixTicket(a.key);
         return a.call.call === 'build' ? startCheckBuild(t, a.pr, a.head, a.call, null, true) : rerunBuilt(t, a.pr, a.head, a.call, null, true);
       },
-      apply: (a) => applyFix(fixTicket(a.key).t, a.pr, a.head, a.call),
+      apply: (a) => { const r = applyFix(fixTicket(a.key).t, a.pr, a.head, a.call); if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind); return r; },
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
     },
@@ -8885,7 +8889,7 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
 }
@@ -9174,6 +9178,10 @@ if (!merger.driver && undrafted.length) {
     const firsts = keysOf(t.merge_order);
     if (firsts.length) {
       report.waiting.push(`${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
+      continue;
+    }
+    if (sentNow.has(t.key)) {
+      report.waiting.push(`${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key) === 'rereview' ? 'review' : 'fix'} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
       continue;
     }
     if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED') {
