@@ -26,8 +26,8 @@
 // with no P0 or P1 lifts it (a `shadow_hold` event, outcome `lifted`). A clean cloud verdict alone does
 // not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
 // A PR that merged before its review was logged is still reviewed: a missed hold's P0s and P1s are
-// filed as a follow-up issue linked to the merged PR (runShadows' followUp), retried each pass until
-// filed. The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
+// filed as a follow-up issue linked to the merged PR (runShadows' followUp; the pass files it only
+// where §3 gh-issue-create is `yes`, else puts it to the person), retried each pass until filed. The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
 // Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
 // the cloud one missed, by severity, and any missed hold (summaryLines).
 //

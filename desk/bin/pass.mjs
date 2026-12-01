@@ -9042,9 +9042,15 @@ if (!DRY) {
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
         room: reviewRoom,
-        // A PR merged with a P0/P1 its shadow review found: a follow-up issue linked to it.
+        // A PR merged with a P0/P1 its shadow review found: a follow-up issue linked to it, filed only
+        // where §3 gh-issue-create is `yes`; otherwise put to the person with its text, each pass until filed.
         followUp: (item, findings, head) => {
           const { title, body } = shadowFollowUpIssue(item, findings, head);
+          const perm = E.permission('gh-issue-create');
+          if (perm !== 'yes') {
+            report.waiting.push(`${item.ticket}: FOLLOW-UP TO FILE — PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found, and config §3 ${E.permissionKey('gh-issue-create')} is "${perm}", so desk files no issue: open one titled "${title}" with this body:\n${body}`);
+            return { ok: false, why: `config §3 ${E.permissionKey('gh-issue-create')} is "${perm}": put to you to file` };
+          }
           const r = shOut('gh', ['issue', 'create', '--repo', GH_REPO, '--title', title, '--body', body]);
           return r.ok ? { ok: true, url: r.out.split('\n').pop().trim() || null } : { ok: false, why: r.out.split('\n').pop() };
         },

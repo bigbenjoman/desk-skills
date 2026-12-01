@@ -185,6 +185,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   // An issue's state: issues.json maps a number to OPEN or CLOSED; any other issue is open.
   const f = '$T/issues.json', is = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
   out({ state: is[a[2]] ?? 'OPEN' });
+} else if (a[0] === 'issue' && a[1] === 'create') {
+  console.log('https://github.com/acme/widgets/issues/900');
 } else if (a[0] === 'issue' && a[1] === 'close') {
   const f = '$T/issues.json', is = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
   is[a[2]] = 'CLOSED'; fs.writeFileSync(f, JSON.stringify(is));
