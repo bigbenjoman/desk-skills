@@ -2938,7 +2938,11 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   const allowed = [...item.actions.map(([a]) => a.split(' ')[0]), ...(MOVABLE.includes(item.kind) ? ['move'] : []), ...(putOffRow ? ['drop'] : [])];
   // A put-off ticket row takes no done: done means a step was taken, and drop dismisses the rest.
   if (verb === 'done' && putOffRow) return { ok: false, line: `${r.name} ${ticket}: ${putOffDoneRefusal(item.kind, allowed)}` };
-  if (!allowed.includes(verb)) return offDrop() ?? { ok: false, line: `${r.name} ${ticket}: ${verb} is not an action for a ${item.kind} item (${[...new Set(allowed)].join(', ')}).` };
+  // An instruction on a PR item is a resume: answer is taken only where its review left gaps, so a
+  // refused answer names the command that hands the instruction to a worker on the PR.
+  const toResume = verb === 'answer' && item.kind === 'pr' && allowed.includes('resume')
+    ? ` To hand it an instruction, use resume "<instruction>": needs-you.mjs record ${word} ${ticket} resume "<instruction>"` : '';
+  if (!allowed.includes(verb)) return offDrop() ?? { ok: false, line: `${r.name} ${ticket}: ${verb} is not an action for a ${item.kind} item (${[...new Set(allowed)].join(', ')}).${toResume}` };
   const w = runner(r);
   const tail = w.by === 'stopped' ? ` Passes are stopped in ${r.name}: nothing acts on it until they resume.` : '';
   let copiedNote = '';
