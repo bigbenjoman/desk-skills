@@ -91,6 +91,7 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
     ['check abc123 is on main: `git merge-base --is-ancestor abc123 origin/main`', 'run `git merge base` on main'],
     ['check the CI checks of the merge queue run on main are green', 'check the CI run on main is green, then add PR #81 to the merge queue'],
     ["check PR #81's checks show no merge conflicts", "check PR #81's checks, then resolve the merge conflicts"],
+    ["check PR #81's checks show no merge conflicts on main", "check PR #81's checks, then merge conflict fixes into main"],
   ];
   // A step saying when it runs ("after the merge", "post-merge") is no write.
   t('issue-1936 agent: the merge and post-merge name when, not a write',
