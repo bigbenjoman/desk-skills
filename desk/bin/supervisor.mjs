@@ -87,7 +87,8 @@
 // the rest to run. A named batch whose epic's plan has been answered in /desk-needs-you is acted on
 // before its pass (epic-plan.mjs actOnPlan): started, started with the edit applied, asked again
 // naming what could not be applied, or discarded. Each named batch first gets its archive check (batch.mjs archiveCheck): once its
-// last promotion PR is merged, or its promotion PR closed, with no ticket running and no ticket PR open, it is moved under
+// last promotion PR is merged, or its promotion PR closed, or its base holds nothing to promote and nothing waits to run in it
+// a week on, with no ticket running and no ticket PR open, it is moved under
 // batches/.done/, logged in the standing batch's log, and not run. A merge driver still merging for such
 // a batch is stopped first (the repo's one driver, started again without it), and the batch is not run until a later tick archives it. An explicit DESK_BATCH, DESK_QUEUE or
 // DESK_AUTOPILOT_STATE names one batch, and a tick runs only that one, with no archive check.
@@ -110,7 +111,8 @@ import { readCloseouts } from './closeout.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
-import { outAt } from './needs-you.mjs';
+import { outAt, pushClaim } from './needs-you.mjs';
+import { pushList } from './needs-you-contract.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, launchctl, plist, unloadAgent, platform } from './run-by.mjs';
@@ -405,6 +407,9 @@ function needsPushes(v, others) {
   ].map((i) => ({ key: `needs:${i.text.slice(0, 160)}`, text: i.text.slice(0, 300), ticket: i.ticket }));
   return { pushes: items.filter((i) => !named.has(i.ticket)), covered: items.filter((i) => named.has(i.ticket)).map((i) => i.key) };
 }
+
+// The interactive session holding ticket `key` of batch `state`, or null (needs-you.mjs pushClaim).
+const claimedBy = (state, q) => pushClaim({ slug: E.repoSlug(), stateDir: state }, q);
 
 // One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
 // what the log says went out. A computer with no notifier that works shows none and the log is the
@@ -1048,10 +1053,18 @@ function runPass(state, q, s, log, stamp, intake = []) {
 
   // A pass that crashed or hung gave no verdict, and needs the person as much as one that said so. An
   // ask handed on that its question-handling arm pushes goes out with it.
-  const asks = duePushes(state, qAfter, { queue: qf, slug });
-  const told = [...toPush(v), ...asks];
-  const needs = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, told);
-  const pushes = [...told, ...needs.pushes];
+  // One a live interactive session has claimed is left out: that session is already answering it.
+  const held = claimedBy(state, qAfter);
+  const duePlain = duePushes(state, qAfter, { queue: qf, slug });
+  const passPlain = toPush(v);
+  const due = pushList(duePlain, held);
+  const passPush = pushList(passPlain, held);
+  const asks = due.push;
+  // "Something new needs me" skips a ticket another push names, claimed or not, and a claimed one too.
+  const needsAll = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, [...passPlain, ...duePlain]);
+  const needs = { ...pushList(needsAll.pushes, held), covered: needsAll.covered };
+  const pushes = [...passPush.push, ...asks, ...needs.push];
+  for (const l of [...passPush.left, ...due.left, ...needs.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
   const items = [...pushes.map((p) => p.key), ...needs.covered];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
@@ -1232,7 +1245,9 @@ function asksOf(items, q, steps) {
 function idleAskPushes(state, s, log, q) {
   if (takeLock(state)) return;
   try {
-    const due = duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() });
+    // One a live interactive session has claimed is left out, as a pass leaves it out (runPass, which
+    // logs it; an idle tick comes too often to log each one again).
+    const due = pushList(duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() }), claimedBy(state, q)).push;
     for (const p of due) pushOnce(state, s, log, stamp, 'ask', p);
     const lines = markPushed(state, shownOnly(s, due.filter((p) => s.notified.includes(p.key))), { queue: E.queueFile() });
     if (lines.length) log([`== ${stamp()} ${lines.join('\n')}`]);
