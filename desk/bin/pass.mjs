@@ -637,6 +637,10 @@ import {
   redChecks,
 } from './pass/base-gate.mjs';
 import {
+  repairStall,
+  stalledRepair,
+} from './pass/base-repair-stalled.mjs';
+import {
   decideBaseSync,
   decideBaseline,
 } from './pass/batch-base.mjs';
@@ -702,7 +706,6 @@ import {
   greenRead,
   unpushedRepair,
 } from './pass/repair-superseded.mjs';
-import { repairStall, stalledRepair } from './pass/base-repair-stalled.mjs';
 import {
   blockedOf,
   crashVerdict,
