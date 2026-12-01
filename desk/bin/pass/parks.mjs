@@ -606,7 +606,19 @@ export function decideMergeOrder(s) {
 // resumes, its branch meets what the others merged as any conflict does, and the conflict fix covers
 // the overlap.
 //
+// Each write stands only for the record it was decided on (claimReleaseStands), checked as it is applied
+// and again under the queue lock: a `queue.mjs hold` landing meanwhile takes its keys out of
+// overlap_held while leaving held_by as it was, and an unguarded write would then drop the person's hold.
+//
 // The snapshot: tickets, triage, containers, feature, releaseMs, now, dry.
+const CLAIM_FIELDS = ['merge_order', 'held_by', 'overlap_held', 'freed_from'];
+// The guard on a release written to `t` for the parked `freed`: each claim field of the ticket as `t` had
+// it, and each of `freed` still parked with no session's claim. -> (ticket, queue) => boolean
+export function claimReleaseStands(t, freed) {
+  const read = Object.fromEntries(CLAIM_FIELDS.map((f) => [f, keysOf(t[f]).join('|')]));
+  return (x, cur) => CLAIM_FIELDS.every((f) => keysOf(x[f]).join('|') === read[f])
+    && freed.every((p) => { const h = cur?.tickets?.[p]; return h?.state === 'parked' && !h.park?.claim?.session; });
+}
 export function decideClaimRelease(s) {
   const out = [];
   if (!(s.releaseMs > 0)) return out;
@@ -639,7 +651,7 @@ export function decideClaimRelease(s) {
         `overlap_held=${overlap.filter((p) => !offHold.includes(p)).join('|') || 'null'}`] : []),
       `freed_from=${[...new Set([...keysOf(t.freed_from), ...freed])].join('|')}`,
     ];
-    out.push(set(t.key, ...fields), { type: 'out', line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
+    out.push({ ...set(t.key, ...fields), when: claimReleaseStands(t, freed) }, { type: 'out', line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
   }
   return out;
 }

@@ -2,7 +2,7 @@
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds,
-  decideMergeHolds, decideMergeOrder, decideClaimRelease } from '../desk/bin/pass/parks.mjs';
+  decideMergeHolds, decideMergeOrder, decideClaimRelease, claimReleaseStands } from '../desk/bin/pass/parks.mjs';
 import { HELD_PREFIX, STOPPED_PREFIX, badLabelText, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
 import { newPark, applySet } from '../desk/bin/queue-writer.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
@@ -474,6 +474,18 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   // `queue.mjs hold`, or one planned before the field: it stays.
   const explicit = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P' })) });
   t('DS-1161 AC1 a start hold not named in overlap_held is kept, a person\'s queue.mjs hold included', j(explicit), '[]');
+  // Each release is written only while the record it was decided on stands, checked again under the
+  // queue lock: a `queue.mjs hold C P` landing meanwhile takes P out of overlap_held, held_by unchanged.
+  const guard = old.find((a) => a.type === 'set' && a.key === 'C')?.when;
+  const cur = (c, p = holder(13)) => ({ tickets: byKey(p, c) });
+  t('DS-1161 AC1 a release carries its guard, which holds on the record it read', typeof guard === 'function' && guard(startHeld, cur(startHeld)), true);
+  const personHeld = { ...startHeld, overlap_held: null };
+  t('DS-1161 AC1 a person\'s hold landing meanwhile keeps the release from being written', guard(personHeld, cur(personHeld)), false);
+  const claimedNow = holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(0) } } });
+  t('DS-1161 AC1 so does a session claiming the parked one meanwhile', guard(startHeld, cur(startHeld, claimedNow)), false);
+  t('DS-1161 AC1 and the parked one resuming meanwhile', guard(startHeld, cur(startHeld, { ...holder(13), state: 'running', park: null })), false);
+  t('DS-1161 AC1 the guard reads the fields as keys, so an empty value and none are the same',
+    claimReleaseStands({ key: 'X', held_by: 'P', overlap_held: '' }, ['P'])({ key: 'X', held_by: 'P' }, cur(startHeld)), true);
   t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([
     'file claims released: B no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h',
     'file claims released: C no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h']));

@@ -1382,8 +1382,16 @@ const deskFindings = [];
 const selfReviewOffSaid = new Set();
 // The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line, a
 // waiting one on the list its cause says (pass/causes.mjs reportAction).
+// A set carrying `when` (ticket, queue) => boolean is written only while it holds, now and again under
+// the lock (queue-writer.mjs applyIf).
 const PHASE_HANDLERS = {
-  set: (a) => q('set', a.key, ...a.fields),
+  set: (a) => {
+    if (!a.when) return q('set', a.key, ...a.fields);
+    const args = ['set', a.key, ...a.fields];
+    const w = QW.apply(args, { when: a.when });
+    if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+    return w.ok && !w.skipped ? w.out : '';
+  },
   report: reportAction(report),
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
