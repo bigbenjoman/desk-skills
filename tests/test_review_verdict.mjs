@@ -174,6 +174,21 @@ t('DS-368 AC3 round 2 with a P1 is not clean', reads(r2([p2(), f({ id: 'F2' })])
 t('DS-368 AC3 round 2 with a P0 is not clean', reads(r2([f({ severity: 'P0' })])), false)
 t('DS-368 an uncarried P2 on round 2 still blocks', reads(r2([f({ severity: 'P2' })])), false)
 
+// ---- DS-1217 AC4: the range review-range.mjs chose, named in the heading and why under the markers
+const ranged = (kind, why = 'rebased onto origin/main: the first 2 commits are the patches read at fedcba9') => r2([], { range: { kind, why } })
+t('DS-1217 AC4 a rebase range: the heading names it', heading(ranged('rebase')).startsWith('**desk-review, round 2, fix range after a rebase fedcba9..0123456: No P0, P1 or P2 findings at `0123456`**'), true)
+t('DS-1217 AC4 a base-merge range: the heading names it', heading(ranged('merge')).startsWith('**desk-review, round 2, fix range after a base merge fedcba9..0123456: '), true)
+t('DS-1217 AC4 a whole-branch round: the heading says whole branch, not fix range', heading(ranged('whole')).startsWith('**desk-review, round 2, whole branch fedcba9..0123456: '), true)
+t('DS-1217 AC4 a plain fix range reads as before', heading(ranged('fix')), heading(r2()))
+t('DS-1217 AC4 the why is the last opening line', render(ranged('rebase')).split('\n').at(-1), 'Range read: rebased onto origin/main: the first 2 commits are the patches read at fedcba9')
+t('DS-1217 AC4 no range, no line', render(r2()).includes('Range read:'), false)
+t('DS-1217 AC4 the carried section names a whole-branch round', carriedSection(r2([p2()], { range: { kind: 'whole', why: 'x' } })).split('\n')[1].startsWith('desk-review round 2 read the whole branch fedcba9..0123456.'), true)
+t('DS-1217 AC4 the range leaves the marker clean', reads(ranged('whole')), true)
+{
+  const gate = await import('../desk/templates/scripts/desk/review-gate.mjs')
+  for (const kind of ['fix', 'rebase', 'merge', 'whole']) t(`DS-1217 AC4 the gate reads a ${kind} round's heading`, gate.headingMismatch(gate.parseVerdict(render(ranged(kind)))), null)
+}
+
 // ---- DS-648: on round 1 a P2 split to a filed follow-up ticket is carried, so no round 2 is needed
 const r1Split = base({ findings: [p2({ follow_up: 'DS-999' })] })
 const r1Lines = render(r1Split).split('\n')
@@ -452,14 +467,14 @@ const dispatch = SKILL.join('\n').match(/^3\. The diff command[\s\S]*?(?=^4\. )/
 t('DS-368 AC1 the finder diff command switches to the fix range from round 2', dispatch.includes('**From round 2, the fix range instead**'), true)
 t('the finder diff command has a fix-range form for a branch', dispatch.includes('git diff "<since>..HEAD"'), true)
 t('the finder diff command has a fix-range form for a PR', dispatch.includes('git diff "<since>..refs/desk-review/pr-<n>"'), true)
-t('the fix-range rule names since as the previous round\'s SHA', SKILL.some((l) => l.includes("git diff <previous round's reviewed SHA>..HEAD")), true)
-// A fix range reads only what changed, so it is safe only after a whole read of a branch that has
-// only grown since: after a partial round, a rebase or a base merge, the round reads the whole branch.
-const whole = SKILL.join('\n').match(/^\*\*The fix range holds only when[\s\S]*?(?=\n\n(?!- ))/m)?.[0] ?? ''
-t('the fix range falls back to the merge base', whole.includes('`since` is the branch\'s merge base, `git merge-base origin/<base> HEAD`'), true)
-t('after a partial previous round', whole.includes('**The previous verdict was partial**'), true)
-t('after a rebase', whole.includes('`git merge-base --is-ancestor <since> HEAD` fails'), true)
-t('after a base merge', whole.includes('`git log --merges --oneline <since>..HEAD` prints anything'), true)
+t('the fix-range rule reads from since', SKILL.some((l) => l.includes('git diff <since>..HEAD     # never origin/<base>...HEAD from round 2')), true)
+// since comes from review-range.mjs, which narrows across a rebase or a base merge and falls back to
+// the merge base only when it cannot prove the rest was read; a partial previous round says so.
+const rangeRule = SKILL.join('\n').match(/^\*\*`since` comes from `bin\/review-range\.mjs`[\s\S]*?(?=\n\n\*\*From round 2)/m)?.[0] ?? ''
+t('DS-1217 since comes from review-range.mjs', rangeRule.includes("node ~/.agents/skills/desk-review/bin/review-range.mjs <previous round's reviewed SHA> --base origin/<base> [--partial]"), true)
+t('DS-1217 a partial previous round passes --partial', rangeRule.includes('Pass `--partial` when the previous verdict was partial'), true)
+for (const kind of ['fix', 'rebase', 'merge', 'whole', 'empty']) t(`DS-1217 the skill names the ${kind} range`, rangeRule.includes(`- **\`${kind}\`**`), true)
+t('DS-1217 whole falls back to the merge base', rangeRule.includes('`since` is the merge base and `why` says what forced it'), true)
 
 // DS-422 AC5: --check reads a review body as the repo's review gate does, before the worker pushes.
 {
