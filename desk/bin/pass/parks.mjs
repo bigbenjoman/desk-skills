@@ -34,7 +34,8 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent } from '../batch-state.mjs';
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld } from '../batch-state.mjs';
+import { describeUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
@@ -309,6 +310,24 @@ export function decideDateHolds(s) {
     out.push({ type: 'park', key: t.key, kind: 'date', question: why });
     out.push(set(t.key, `held_label=${want.label}`));
     if (held) out.push(dateLine(`date hold: ${t.key}: now held on its label ${want.label}`));
+  }
+  return out;
+}
+
+// ---- condition holds -----------------------------------------------------
+// A ticket queue.mjs hold --until holds is released, back to triaged in its place in the queue, once
+// its condition is met: another repo has N running, or a time has passed (hold-until.mjs). Nobody is
+// asked. One whose condition cannot be read stays held, for the person (desk-q holdOf).
+//
+// The snapshot: tickets, now (ms), runningOf(slug) (borrow.mjs liveRunning), dry.
+export function decideUntilHolds(s) {
+  const out = [];
+  for (const t of Object.values(s.tickets)) {
+    const h = untilHeld(t);
+    if (!h || h.bad || !untilMet(h.cond, s)) continue;
+    if (s.dry) { out.push(dateLine(`until hold (dry run): ${t.key}: would release it`)); continue; }
+    out.push(set(t.key, 'state=triaged', 'park=null', 'held_until=null', 'held_reason=null'));
+    out.push(dateLine(`until hold: ${t.key}: ${describeUntil(h.cond)}; RELEASED`));
   }
   return out;
 }

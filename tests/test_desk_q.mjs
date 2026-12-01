@@ -3950,5 +3950,32 @@ try {
   t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
 }
 
+// #1940 AC2: a ticket held on purpose (queue.mjs hold --until) shows under WAIT with `held: <reason>`,
+// never in NEEDS YOU, and is not counted in "n tickets need you". U-1 waits on another repo's running
+// tickets, U-2 on a time; U-3 asks its own question, so it alone needs the person.
+{
+  const until1940 = (cond, reason) => ({ state: 'parked', held_until: cond, held_reason: reason,
+    park: { kind: 'until', since: minsAgo(30), question: `held by orchestrator: held: ${reason} — starts by itself once ${cond}` } });
+  put(I.T, I.env, 'until1940', { port: 6040, conc: '2 / 3', beat: 1, queue: { batch: 'until1940', concurrency: 2, tickets: {
+    'U-1': until1940('acme/web has 2 running', "held for web: Avi's priority"),
+    'U-2': until1940('after 2026-12-02T09:00:00Z', 'after the release freeze'),
+    'U-3': { state: 'parked', park: { question: 'which colour?', since: minsAgo(30) } },
+  } } });
+  const r1940 = Q.loadRepos(NOW).find((r) => r.repo === 'until1940');
+  const screen1940 = lines(Q.repoScreen(r1940, { now: NOW }));
+  const ov1940 = lines(Q.overview([r1940], { now: NOW, avail: 30 }));
+  for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__until1940'), { recursive: true, force: true });
+  // The group heading each ticket's row sits under on the repo screen.
+  const group1940 = (key) => { let g = null; for (const l of screen1940) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
+  t('#1940 AC2 a ticket held until a condition is waiting, not needing the person', ['U-1', 'U-2', 'U-3'].map((k) => Q.shownState(r1940.q, r1940.q.tickets[k], r1940.ctx)).join(' '), 'waiting waiting needs');
+  t('#1940 AC2 on the repo screen it sits under Waiting, and the park under Needs you', ['U-1', 'U-2', 'U-3'].map(group1940).join(' '), 'Waiting Waiting Needs you');
+  t('#1940 AC2 its line says held: <reason>, and what releases it', Q.holdOf(r1940.q, r1940.q.tickets['U-1'], r1940.ctx).text,
+    "held: held for web: Avi's priority · starts once acme/web has 2 running");
+  t('#1940 AC2 its row on the screen carries held: <reason>', screen1940.some((l) => /U-2 .*held: after the release freeze/.test(l)), true);
+  t('#1940 AC2 only the park counts toward n tickets need you', `${Q.needsRows(r1940).map((x) => x.t.key).join()} ${ov1940.find((l) => l.startsWith('◆ '))?.startsWith('◆ 1 ticket')}`, 'U-3 true');
+  t('#1940 a condition desk cannot read needs the person, with the release command',
+    Q.shownState({ tickets: {} }, { key: 'U-9', ...until1940('whenever', 'x') }, r1940.ctx), 'needs');
+}
+
 console.log(fails ? `${fails} FAILED` : 'all desk-q checks passed');
 process.exit(fails ? 1 : 0);
