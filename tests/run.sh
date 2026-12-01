@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs every desk-skills regression test. Each test uses a throwaway HOME and git repos; nothing
-# touches your real ~/.claude, ~/.config/desk, repos, Jira or GitHub. Written for bash 3.2 (stock
+# touches your real ~/.claude, ~/.config/desk, ~/.desk-autopilot, repos, Jira or GitHub. Every suite
+# starts with a HOME of the run's own (below), so one that sets none still cannot reach the live desk
+# state. Written for bash 3.2 (stock
 # macOS /bin/bash) as well as 4+/5.
 #   tests/run.sh                          every suite
 #   tests/run.sh test_jira.sh test_ci.mjs only those suites (file names or paths under tests/), plus
@@ -80,6 +82,8 @@ if [ "${TEST_JOB_TOKENS:-}" != held ] && [ -f "$jt_bin" ] && [ "$(node "$jt_bin"
   for v in DESK_LEASE_DIR DESK_MACHINE DESK_CONFIG_ROOT DESK_TEST_LOCK_SLOTS DESK_LOCK_DIR; do
     eval "jv=\${$v-}"; [ -z "$jv" ] || jt_env="$jt_env export $v=$(printf %q "$jv");"
   done
+  # And the caller's HOME, which the suites do not get (below): the machine's job pool is under it.
+  jt_env="$jt_env export HOME=$(printf %q "$HOME");"
 fi
 export TEST_JOB_TOKENS=held
 # shellcheck source=suite_env.sh
@@ -93,6 +97,19 @@ OUT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")" || exit 1
 # on Linux too.
 ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
+# Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
+# (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
+# and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its
+# own HOME would read and write the person's real register (DS-1110, twice on 30 Nov and once on 1 Dec).
+# Only what suites need from the caller's HOME is linked in: git's identity, and desk's pinned Playwright
+# with its browsers (install.sh's ~/.claude/desk/playwright, where CI installs it too).
+suite_home="$OUT/home"; mkdir -p "$suite_home" || exit 1
+for p in .gitconfig .claude/desk/playwright Library/Caches/ms-playwright .cache/ms-playwright; do
+  [ -e "$HOME/$p" ] || continue
+  mkdir -p "$(dirname "$suite_home/$p")" && ln -s "$HOME/$p" "$suite_home/$p"
+done
+export HOME="$suite_home"
+unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not
 # a DESK_* name: suites see no DESK_* variable but the ones suite_env.sh keeps (test_run_env.sh).
 export REPO_TPL_ROOT="$OUT/tpl"

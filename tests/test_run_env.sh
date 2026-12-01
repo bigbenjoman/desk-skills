@@ -79,4 +79,36 @@ check "the suite's TMPDIR is a symlink to the real temporary directory" \
 check "a path the suite makes with mktemp is not its resolved form" \
   'printf "%s\n" "$out" | grep -qx "mktemp path is not its resolved form"'
 
+# DS-1110: a suite run inside a worker cannot write the live desk state. The worker's HOME holds a live
+# register, and its environment points DESK_AUTOPILOT_STATE and DESK_STATE at it; the writer suite sets no
+# HOME and writes where a desk script would find the state. Afterwards the live register is as it was,
+# and nothing new is under the worker's ~/.desk-autopilot. The writer writes where a desk script would
+# find the state: DESK_AUTOPILOT_STATE or DESK_STATE where set, else ~/.desk-autopilot/<slug>, from the
+# shell and from node.
+cat > "$R/tests/test_writer.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "$HOME" > "$PROBE_HOME"
+d=${DESK_AUTOPILOT_STATE:-${DESK_STATE:-$HOME/.desk-autopilot/acme__live}}
+mkdir -p "$d" && echo probe >> "$d/not-now.jsonl"
+node -e 'const fs = require("fs"), p = require("path"), d = p.join(require("os").homedir(), ".desk-autopilot", "acme__live"); fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(p.join(d, "not-now.jsonl"), "node probe\n");'
+echo "ok writer"
+EOF
+LIVE="$HOME/.desk-autopilot/acme__live"; mkdir -p "$LIVE"; echo '{"key":"abc","question":"Live?"}' > "$LIVE/not-now.jsonl"
+live_before=$(cd "$HOME/.desk-autopilot" && find . | LC_ALL=C sort; cat "$LIVE/not-now.jsonl")
+export PROBE_HOME="$T/probe.home"; : > "$PROBE_HOME"
+out=$(TEST_RUNS_LOG= DESK_AUTOPILOT_STATE="$LIVE" DESK_STATE="$LIVE" bash "$R/tests/run.sh" test_writer.sh 2>&1); rc=$?
+check "DS-1110 run.sh with the writer suite passes" '[ $rc -eq 0 ]'
+check "DS-1110 the suite's HOME is not the caller's" '[ -s "$PROBE_HOME" ] && [ "$(cat "$PROBE_HOME")" != "$HOME" ]'
+live_after=$(cd "$HOME/.desk-autopilot" && find . | LC_ALL=C sort; cat "$LIVE/not-now.jsonl")
+check "DS-1110 a suite run inside a worker writes nothing under the worker's ~/.desk-autopilot" '[ "$live_after" = "$live_before" ]'
+# The caller's git identity reaches the suite, as its HOME's .gitconfig is linked in.
+cat > "$R/tests/test_gitid.sh" <<'EOF'
+#!/usr/bin/env bash
+git config --global user.email > "$PROBE_HOME"
+echo "ok gitid"
+EOF
+cp "$GIT_CONFIG_GLOBAL" "$HOME/.gitconfig"
+out=$(env -u GIT_CONFIG_GLOBAL bash "$R/tests/run.sh" test_gitid.sh 2>&1); rc=$?
+check "DS-1110 the caller's git identity still reaches the suite" '[ $rc -eq 0 ] && [ "$(cat "$PROBE_HOME")" = t@example.com ]'
+
 echo "run env: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
