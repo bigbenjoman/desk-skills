@@ -783,6 +783,7 @@ import {
   fixTryQuote,
   fromCloudPr,
   frontSlotLedger,
+  frontHeldWhy,
   frontWaitsPass,
   gateListsOf,
   isSpineOf,
@@ -4864,7 +4865,8 @@ runSteps({
   report,
 });
 // ELIG_CLOUD_HELD: what holds every cloud start, or null; memory harm, this computer's, is not among them.
-const { eligible, spawnable, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD } = ELIGIBILITY;
+// PACED: the usage pace holds new tickets this pass (a fix try still starts, within the worker count).
+const { eligible, spawnable, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD, paced: PACED } = ELIGIBILITY;
 // A front ticket that takes a file ahead of a pending handoff is said by name, with why (#1667).
 for (const line of frontWins()) sayWait('priority', line);
 
@@ -5150,11 +5152,12 @@ const cloudSlots = cloudHeld ? 0 : Math.max(0, cloudCapN - cloudRunning);
 // The loop starts none of them locally this pass; while the person uses the computer they never go local.
 const cloudOverflow = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - cloudSlots);
 // The first expedited ticket (config §3b Expedite label) that would start on this computer, or one the
-// usage pace kept out of spawnable (`paced`): it may take one slot above the batch's own number
-// (pass/eligibility.mjs shareOf), and the report says whether it did or what held it.
+// usage pace holds (`paced`; a fix try it lets start does so within the worker count): it may take one
+// slot above the batch's own number (pass/eligibility.mjs shareOf), and the report says whether it did
+// or what held it.
 const EXPEDITE = (() => {
   const r = eligible.find((t) => t.expedited && (spawnableLocal.includes(t) || !spawnable.includes(t)));
-  return r ? { key: r.key, paced: !spawnable.includes(r) } : null;
+  return r ? { key: r.key, paced: !!PACED || !spawnable.includes(r) } : null;
 })();
 const SLOTS_SNAP = {
   expedite: EXPEDITE,
@@ -5180,7 +5183,7 @@ const SLOTS_SNAP = {
 };
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
-const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT } = SLOTS;
+const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT } = SLOTS;
 // What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts
 // (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
@@ -5618,13 +5621,21 @@ const triageBrief = (t) => {
 // holds one of the batch's own number; the machine and repo budgets have counted it already. In a batch
 // of 1 it holds the batch's one worker, from the pass that starts it, and no ticket borrows a way round
 // that.
-const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null });
+const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: plainTicketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null, plainSlots });
 // The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's,
 // nor a fronted start's that takes a pending one's slot in its place (shared.mjs frontSlotLedger).
 const localSlots = Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
 const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x) });
-const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots, localSlots, attempts });
+// An expedited ticket's extra slot (pass/eligibility.mjs shareOf) is its own: until it has taken a local
+// slot this pass, every other ticket is held to the slots without it. EXPEDITE_TOOK is set in the loop.
+const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
+let EXPEDITE_TOOK = false;
+let EXPEDITE_WHY = null;
+const slotsFor = (t, ahead) => {
+  const less = EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0;
+  return FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketSlots - less, localSlots: Math.min(ticketSlots - less, PERSON_ROOM), attempts });
+};
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
@@ -7193,7 +7204,8 @@ for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, 
 // the loop), so time spent out of the loop never counts toward a hold's limit.
 const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
-  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || stallReleased(t.key)) return null;
+  // An expedited ticket (config §3b Expedite label) starts ahead of every other candidate: no priority holds it.
+  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || t.expedited || stallReleased(t.key)) return null;
   const mine = firstFor[t.key];
   const waiting = Object.values(fresh.tickets).filter((x) => unstarted(x) && !startedNow.has(x.key) && !(mine && heldBehind(x, mine))).map((x) => x.key);
   // The slot it would take, as decideSpawn places it: a cloud-able ticket with the cloud full may still
@@ -7233,6 +7245,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }).slice(-1);
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
+  if (t.key === EXPEDITE_SLOT?.key) {
+    if (verdict?.type === 'start' && verdict.how !== 'cloud' && verdict.how !== 'send') EXPEDITE_TOOK = true;
+    else EXPEDITE_WHY = frontHeldWhy(verdict);
+  }
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
   if (verdict?.type === 'skip' && verdict.full) {
     // A deferred retry comes after every ticket in spawnable: none is left behind it.
@@ -7401,7 +7417,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
 for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
 // An expedited ticket's extra slot: taken, or the gate that held it (pass/eligibility.mjs expediteLine).
 {
-  const said = expediteLine(EXPEDITE_SLOT, { started: !!EXPEDITE_SLOT && runningKeys.has(EXPEDITE_SLOT.key), share: concurrency, cap: SLOTS_SNAP.cap });
+  const said = expediteLine(EXPEDITE_SLOT, { started: !!EXPEDITE_SLOT && runningKeys.has(EXPEDITE_SLOT.key), share: concurrency, cap: SLOTS_SNAP.cap, why: EXPEDITE_WHY });
   if (said?.cause) sayWait(said.cause, said.line);
   else if (said) report.advanced.push(said.line);
 }

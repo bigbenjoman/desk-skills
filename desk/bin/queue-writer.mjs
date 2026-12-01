@@ -74,6 +74,12 @@ export const position = (q, key) => unfinished(q).indexOf(key) + 1;
 // where they put it, and the returned text says so.
 export function toFront(q, key) {
   if (q.tickets[key].placed) return `stays at position ${position(q, key)} of the spawn order, where the user placed it`;
+  // An expedited ticket is already ahead of every other; it keeps its place among the expedited ones, so
+  // they keep the order they were admitted in.
+  if (q.tickets[key].expedited) {
+    expeditedFirst(q);
+    return `stays at position ${position(q, key)} of the spawn order, among the expedited tickets in the order they were admitted`;
+  }
   q.tickets = Object.setPrototypeOf({ [key]: q.tickets[key], ...Object.fromEntries(Object.entries(q.tickets).filter(([k]) => k !== key)) },
     Object.getPrototypeOf(q.tickets));
   // Marked until it starts, so a pass that holds it for a slot counts its waits (pass.mjs front_waits).
@@ -81,7 +87,7 @@ export function toFront(q, key) {
   // Expedited tickets (config §3b Expedite label) stay ahead of it.
   expeditedFirst(q);
   const at = position(q, key);
-  return at > 1 && !q.tickets[key].expedited ? `moved to the front of the spawn order, behind the expedited ticket${at > 2 ? 's' : ''} at position${at > 2 ? 's' : ''} 1${at > 2 ? `–${at - 1}` : ''}` : 'moved to the front of the spawn order';
+  return at > 1 ? `moved to the front of the spawn order, behind the expedited ticket${at > 2 ? 's' : ''} at position${at > 2 ? 's' : ''} 1${at > 2 ? `–${at - 1}` : ''}` : 'moved to the front of the spawn order';
 }
 
 // Config §3b "Expedite label": the label as read, lowercased, or null where the row is unset, `none` or
@@ -90,9 +96,6 @@ export function expediteLabel(raw) {
   const v = String(raw ?? '').trim().replace(/^`|`$/g, '').trim();
   return !v || /^(none|todo)\b/i.test(v) ? null : v.toLowerCase();
 }
-// Whether a triage record's labels carry the expedite label (expediteLabel, already read).
-export const carriesExpedite = (labels, label) => !!label && Array.isArray(labels)
-  && labels.some((l) => String(l).trim().toLowerCase() === label);
 
 // The unfinished expedited tickets laid first, in the order they hold now; every other ticket keeps its
 // order behind them. -> whether the order changed.

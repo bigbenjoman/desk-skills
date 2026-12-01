@@ -328,7 +328,7 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
-import { blockersOf } from './queue-states.mjs';
+import { blockersOf, FINISHED } from './queue-states.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -4643,7 +4643,7 @@ const placedMoved = (x) => {
 const sweepRow = (x) => !x.pr && !!x.t.sweep;
 // An unfinished expedited ticket (config §3b Expedite label, queue-writer.mjs toExpedited): first in the
 // spawn order, and it may take one slot above the batch's own number.
-const expeditedRow = (x) => !!x.t.expedited && !['done', 'failed'].includes(x.t.state);
+const expeditedRow = (x) => !!x.t.expedited && !FINISHED.includes(x.t.state);
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.

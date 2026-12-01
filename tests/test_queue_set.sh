@@ -261,6 +261,8 @@ qe admit X-1; o=$out; order
 check "DS-208 AC1 a ticket carrying the label is expedited and first, ahead of a placed ticket" '[ $rc -eq 0 ] && [ "$(exp X-1)" = true ] && [ "${out%% *}" = X-1 ] && [[ "$o" == *"expedited (config §3b Expedite label): position 1 of the spawn order"* ]]'
 qe admit N-1; qe admit X-2; o=$out; order
 check "DS-208 AC3 a second expedited ticket goes behind the first, ahead of the rest" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 E-2 E-1 N-1" ] && [ "$(exp N-1)" = false ] && [[ "$o" == *"position 2 of the spawn order"* ]]'
+qe front X-2; o=$out; order
+check "DS-208 AC3 a front or requeue of a later expedited ticket keeps the admission order" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 E-2 E-1 N-1" ] && [[ "$o" == *"among the expedited tickets in the order they were admitted"* ]]'
 qe front N-1; o=$out; order
 check "DS-208 AC2 a front lands behind the expedited tickets, and says so" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 N-1 E-2 E-1" ] && [ "$o" = "N-1 moved to the front of the spawn order, behind the expedited tickets at positions 1–2" ]'
 qe move E-1 1; o=$out; order

@@ -146,29 +146,32 @@ export function* decideEligibility(s) {
   const spawnable = paced ? eligible.filter((r) => r.fix && !r.fix.finished) : eligible;
   const spawnHeld = held === PACE_HELD && spawnable.length ? null : held;
   const cloudHeld = cloudHold === PACE_HELD && spawnable.length ? null : cloudHold;
-  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld };
+  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced };
 }
 
 // Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,
-// { key, paced }) and the batch's own number (`s.concurrency`) all in use, the batch's number for this
-// pass is one higher, never above the §3b cap (`s.cap`). The memory gate, the usage pace and every other
-// hold on spawning still apply (borrowPlan, machineBudget, repoBudget), and nothing running is stopped.
-// A worker count of 0 is a pause, which expediting does not undo. -> the number the borrow plan reads.
-export const shareOf = (s) => (wantsExtra(s) ? Math.max(s.concurrency, Math.min(s.concurrency + 1, s.cap)) : s.concurrency);
-const wantsExtra = (s) => !!s.expedite?.key && !s.expedite.paced && s.concurrency > 0 && s.running >= s.concurrency;
+// { key, paced }) and the batch's own number (`s.concurrency`) all in use, its base conflict fix
+// included, the batch's number for this pass is one higher, never above the §3b cap (`s.cap`). The
+// memory gate, the usage pace and every other hold on spawning still apply (borrowPlan, machineBudget,
+// repoBudget), and nothing running is stopped. The extra slot is the expedited ticket's alone: decideSlots
+// says how many slots there are without it (`plainSlots`), which every other ticket is held to. A worker
+// count of 0 is a pause, which expediting does not undo. -> the number the borrow plan reads.
+const shareOf = (s) => (wantsExtra(s) ? Math.max(s.concurrency, Math.min(s.concurrency + 1, s.cap)) : s.concurrency);
+const ownBusy = (s) => s.running + (s.ownBaseFix ?? 0);
+const wantsExtra = (s) => !!s.expedite?.key && !s.expedite.paced && s.concurrency > 0 && ownBusy(s) >= s.concurrency;
 
 // What became of the expedited ticket's extra slot, for the report: null where there is no expedited
 // ticket, or the batch's own number has room for it; else { key, extra: whether the slots include the
 // extra one, why: the gate holding it where they do not }.
 function expediteOf(s, slots, machine, repo, unlocked) {
   const e = s.expedite;
-  if (!e?.key || s.concurrency <= 0 || s.running < s.concurrency) return null;
+  if (!e?.key || s.concurrency <= 0 || ownBusy(s) < s.concurrency) return null;
   const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
   const why = e.paced ? PACE_HELD
     : s.maintHold ? 'the maintenance window holds every spawn'
     : s.spawnHeld ? s.spawnHeld
     : lowMemory ? `the memory gate: available memory ${s.memory.avail.toFixed(1)}G is under the ${s.memory.start}G spawn gate`
-    : Math.max(s.running, s.concurrency) >= s.cap ? `the batch is at its §3b cap of ${s.cap}`
+    : Math.max(ownBusy(s), s.concurrency) >= s.cap ? `the batch is at its §3b cap of ${s.cap}`
     : machine.room <= 0 ? machine.line
     : repo.room <= 0 ? repo.line
     : unlocked ?? (slots <= 0 ? 'no slot is free this pass' : null);
@@ -176,12 +179,12 @@ function expediteOf(s, slots, machine, repo, unlocked) {
 }
 
 // The report's line on an expedited ticket's extra slot (expediteOf), once the spawn loop has run:
-// `started` whether its worker started this pass, `share` the batch's own number. -> { cause, line }, or
-// null with nothing to say.
-export function expediteLine(e, { started, share, cap }) {
+// `started` whether its worker started this pass, `share` the batch's own number, `why` what the spawn
+// loop said held it, where it did. -> { cause, line }, or null with nothing to say.
+export function expediteLine(e, { started, share, cap, why = null }) {
   if (!e) return null;
   if (e.extra && started) return { cause: null, line: `${e.key}: expedited, started in one extra slot above the batch's own number of ${share} (${share + 1} of the §3b cap of ${cap}); nothing running was stopped` };
-  if (e.extra) return { cause: 'rerun', line: `${e.key}: expedited, its extra slot was free but it did not start this pass; the next pass tries again` };
+  if (e.extra) return { cause: 'rerun', line: `${e.key}: expedited, its extra slot was kept for it but it did not start this pass${why ? ` (${why})` : ''}; no other ticket took the slot, and the next pass tries again` };
   return { cause: 'slot', line: `${e.key}: expedited, but no extra slot above the batch's own number of ${share}: ${e.why}` };
 }
 
@@ -245,16 +248,21 @@ export function decideSlots(s) {
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
+  const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
 // own number; the machine and repo budgets have counted it already. In a batch of 1 it holds the batch's
-// one worker, from the pass that starts it, and no ticket borrows a way round that.
-//   -> {workers, plan, slots}
-export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn }) {
+// one worker, from the pass that starts it, and no ticket borrows a way round that. `plainSlots`
+// (decideSlots) leaves out an expedited ticket's extra slot, as `plain` does.
+//   -> {workers, plan, slots, plain: the slots any ticket but the expedited one may take}
+export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn, plainSlots = slots }) {
   const workers = s.running + (baseFixLive ? 1 : 0);
-  const plan = planOf(s, workers, s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1), baseFixLive ? 1 : 0);
-  return { workers, plan, slots: Math.min(slots, plan.slots) };
+  const on = s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1);
+  const plan = planOf(s, workers, on, baseFixLive ? 1 : 0);
+  const bare = planOf({ ...s, expedite: null }, workers, on, baseFixLive ? 1 : 0);
+  return { workers, plan, slots: Math.min(slots, plan.slots), plain: Math.min(plainSlots, bare.slots, slots, plan.slots) };
 }

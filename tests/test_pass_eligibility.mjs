@@ -518,6 +518,16 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   // AC6: a hold is a wait: nothing running is stopped, and the line is not the person's.
   t('DS-208 AC6 a held extra slot waits for a free slot', expediteLine(capped.expedite, { started: false, share: 2, cap: 2 }).cause, 'slot');
   t('DS-208 AC8 with nothing expedited there is nothing to say', expediteLine(null, { started: false, share: 2, cap: 3 }), null);
+  // The extra slot is the expedited ticket's alone: every other ticket is held to the slots without it.
+  t('DS-208 AC4 the slots without the extra one are what any other ticket may take', j([one.slots, one.plainSlots]), j([1, 0]));
+  const tk = ticketSlotsOf(slotsSnap(e, { running: 2, expedite: { key: 'X', paced: false } }), one.slots, { baseFixLive: false, baseFixOn: false, plainSlots: one.plainSlots });
+  t('DS-208 AC4 ticketSlotsOf gives the extra slot, and keeps it out of the plain count', j([tk.slots, tk.plain]), j([1, 0]));
+  t('DS-208 AC4 an extra slot kept but not taken says why and that no other ticket took it',
+    expediteLine(one.expedite, { started: false, share: 2, cap: 3, why: 'its worktree is in use (x)' }).line,
+    'X: expedited, its extra slot was kept for it but it did not start this pass (its worktree is in use (x)); no other ticket took the slot, and the next pass tries again');
+  // A live base conflict fix holds one of the batch's own number, so it counts toward a full batch.
+  const baseFix = full({ running: 1, ownBaseFix: 1 });
+  t('DS-208 AC4 a live base conflict fix fills the batch\'s own number with the running ticket', j([baseFix.slots, baseFix.expedite]), j([1, { key: 'X', extra: true, why: null }]));
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
