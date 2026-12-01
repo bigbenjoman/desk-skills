@@ -474,6 +474,7 @@ such thing.
 | Staging | `TODO` (one span per app, `` `<app>: <url>` ``, and how access is protected; or `none`) |
 | Staging bypass token location | `TODO` (a file only you read, e.g. `~/.config/desk/repos/<slug>/vercel-staging-bypass`: the path, never the token) |
 | Production | `TODO` (URL and how it is deployed; skills never deploy it) |
+| Main deploys production | `TODO` (`yes` when a merge into §0 Default branch deploys production, `no` when it does not. The merge driver merges a green, clean-reviewed desk PR no ticket owns into the default branch only at `no`; at `yes`, or with the row unset, it raises one needs-you item for that PR and leaves the merge to you) |
 | Promotion ref | `TODO` (the ref production was last deployed from, e.g. `origin/production` (an `origin/` branch must be named `production`, `prod` or `release`); or `none`. At the day's last check-in the digest asks once whether to promote what merged to the default branch since it, with a staging-check page of those PRs. A follow step that needs production is listed only once this ref reaches its merge commit. Unset or `none`: no promotion question, and the digest says why; such a step is listed once its merge is on the default branch, saying production was not checked) |
 | Vercel | `TODO` (team slug, then one span per project, `` `<app>: <project id>` ``; or `none`) |
 | Slack channels | `TODO` (channels relevant to this repo, or `none`) |
