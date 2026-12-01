@@ -245,7 +245,7 @@ import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf,
@@ -2323,14 +2323,14 @@ export function ghRepoSettings(repo) {
 
 // The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
 // ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
-// writes the case up and waits on each use.
+// writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
 export function askVolume(value, workers) {
   if (value === 'ask') return `one ask per use${workers ? ', each one stalling a worker until you answer' : ''}`;
   if (value === 'stop') return 'one stop per use: desk writes it up and waits for you';
   if (value === 'yes') return 'no asks: done without asking';
+  if (value === 'merged') return 'no asks: done without asking, for merged branches only';
   return value === 'unset' ? 'no asks: reads as no, so never done' : 'no asks: never done';
 }
-const PERM_WORD = /^(yes|ask|no|never|stop)\b/i;
 // Each §3 row the config has, in file order, with its expected asks: -> [{ key, value, volume }]. A
 // blank or TODO row is `unset`; a row whose value is not a permission (Worker permission mode) is left out.
 export function askRows(parsed) {
@@ -2338,7 +2338,7 @@ export function askRows(parsed) {
   const workers = /^yes\b/i.test(String(s3['autopilot-workers']?.value ?? '').trim());
   const out = [];
   for (const [key, { value: v }] of Object.entries(s3)) {
-    const value = unset(v) ? 'unset' : PERM_WORD.exec(String(v).trim())?.[1].toLowerCase();
+    const value = unset(v) ? 'unset' : permMatch(key, v);
     if (value) out.push({ key, value, volume: askVolume(value, workers) });
   }
   return out;

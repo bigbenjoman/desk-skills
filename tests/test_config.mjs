@@ -229,16 +229,34 @@ t('DS-1135 AC1 settings gh cannot read are unknown, not off', grantOut('yes', nu
 ghReads = [];
 t('DS-1135 AC1 a row at no is not drift, and GitHub is not read', `${grantOut('no', autoOff)} ${ghReads.length}`, 'no drift 0');
 t('DS-1135 AC1 with no §0 GitHub repo, GitHub is not read', `${grantOut('yes', autoOff, { repo: false })} ${ghReads.length}`, 'no drift 0');
+// The command itself, reading GitHub through a gh first on PATH that answers repos/acme/widgets with
+// the given body, or fails.
+const ghDrift = (v, answer) => {
+  const bin = join(T, `gh-${grantN++}`);
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nif [ "$1 $2" = "api repos/acme/widgets" ] && [ -n '${answer}' ]; then echo '${answer}'; exit 0; fi\nexit 1\n`, { mode: 0o755 });
+  const c = join(T, `grant-${grantN++}.md`);
+  writeFileSync(c, `${P0}${conf({ perms: { 'pr-auto-merge': v } })}`);
+  const r = spawnSync('node', [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, PATH: `${bin}:${process.env.PATH}` }) });
+  return { code: r.status, out: r.stdout.trim() };
+};
+d = ghDrift('yes', '{"allow_auto_merge":false}');
+t('DS-1135 AC1 desk-env drift reads GitHub with gh and names the inert grant', d.out.startsWith('GRANT    §3 pr-auto-merge is yes, but auto-merge is off in acme/widgets'), true);
+t('DS-1135 AC1 and exits 1', d.code, 1);
+t('DS-1135 AC1 desk-env drift with auto-merge on in GitHub is not drift', ghDrift('yes', '{"allow_auto_merge":true}').out, 'no drift');
+d = ghDrift('yes', '');
+t('DS-1135 AC1 desk-env drift where gh fails is not drift, and exits 0', `${d.out} ${d.code}`, 'no drift 0');
 
 t('DS-1135 AC3 a row at yes, no, never or unset asks nothing', ['yes', 'no', 'never', 'unset'].map((v) => askVolume(v, true)).join(' | '),
   'no asks: done without asking | no asks: never done | no asks: never done | no asks: reads as no, so never done');
 t('DS-1135 AC3 a row at ask asks once per use, and stalls a worker only with autopilot-workers yes', `${askVolume('ask', true)} | ${askVolume('ask', false)}`,
   'one ask per use, each one stalling a worker until you answer | one ask per use');
 t('DS-1135 AC3 a row at stop waits on each use', askVolume('stop', true), 'one stop per use: desk writes it up and waits for you');
+t('DS-1135 AC3 branch-delete at merged deletes merged branches unasked', askVolume('merged', true), 'no asks: done without asking, for merged branches only');
 const rowsCfg = join(T, 'rows.md');
-writeFileSync(rowsCfg, conf({ perms: { 'batch-base-push': 'ask', 'pr-ready': 'TODO', 'autopilot-worker-mode': 'dontAsk + generated allow-list' } }));
-t('DS-1135 AC3 a TODO row is unset, and a row holding no permission is left out', askRows(parseConfigFile(rowsCfg)).map((r) => `${r.key}=${r.value}`).join(' '),
-  'autopilot-workers=yes git-push=yes pr-ready=unset pr-merge-green=yes batch-base-push=ask');
+writeFileSync(rowsCfg, conf({ perms: { 'batch-base-push': 'ask', 'pr-ready': 'TODO', 'autopilot-worker-mode': 'dontAsk + generated allow-list', 'branch-delete': 'merged' } }));
+t('DS-1135 AC3 a TODO row is unset, a row\'s own extra value is kept, and a row holding no permission is left out', askRows(parseConfigFile(rowsCfg)).map((r) => `${r.key}=${r.value}`).join(' '),
+  'autopilot-workers=yes git-push=yes pr-ready=unset pr-merge-green=yes batch-base-push=ask branch-delete=merged');
 d = drift(conf({ perms: { 'batch-base-push': 'ask' } }), '--rows');
 t('DS-1135 AC3 drift --rows lists every §3 row with its expected asks after the drift report', d.out, ['no drift',
   'ASKS     §3 autopilot-workers yes: no asks: done without asking',
