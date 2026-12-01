@@ -141,12 +141,13 @@ export function* decideSpawn(s) {
   // A row it needs that the config lacks is asked for now, not after its PR opens, without taking a slot.
   const needs = fresh ? yield { type: 'rows-needed', key } : null;
   if (needs) return yield { type: 'park-ask', key, line: needs };
-  // Held without taking a slot: another ticket may spawn in its place.
+  // Held without taking a slot: another ticket may spawn in its place. `busy` is { why, cause }: the hold,
+  // and whose it is (pass.mjs busyWorktree).
   const busy = yield { type: 'busy', key };
   if (busy) {
     yield { type: 'busy-held', key };
-    if (!s.dry && t.worktree_busy?.why !== busy) yield set(key, `worktree_busy=${JSON.stringify({ why: busy, at: s.at })}`);
-    yield wait('rerun', `WORKTREE IN USE — ${busy}, so no worker was spawned. The next pass looks again`);
+    if (!s.dry && t.worktree_busy?.why !== busy.why) yield set(key, `worktree_busy=${JSON.stringify({ why: busy.why, at: s.at })}`);
+    yield wait(busy.cause, `WORKTREE IN USE — ${busy.why}, so no worker was spawned. The next pass looks again`);
     return yield skip;
   }
   // Held without taking a slot: a resume at a stage that runs no suite may still start in its place.

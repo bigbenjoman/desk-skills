@@ -109,6 +109,21 @@ t('DS-1192 AC5 every waiting action written out by hand names a cause', j(hits(/
     causeOf(/recorded abandoned, could not be put on watch/), 'step');
   t('DS-1192 an abandoned cloud session\'s late push that could not be recorded is said as a step, for the same reason',
     causeOf(/after it was recorded abandoned could not be recorded/), 'step');
+  // Ended sessions whose record file cannot be read: no pass can write it until the person fixes it.
+  t('DS-1192 ended cloud sessions the pass could not record for an unreadable file are said as a step',
+    causeOf(/if \(e\?\.unreadable\) sayWait/), 'step');
+  t('DS-1192 and for anything else, such as a lock it could not take in time, as a re-run',
+    causeOf(/sayWait\('rerun', `cloud sessions: what was ended could not be recorded/), 'rerun');
+  // A worktree hold: the person's step, but a §3 row that is not yes (grant) and a wait on the preview slot.
+  // null where no hold line matches; a hold naming no cause takes worktreeHold's default, step.
+  const holdCause = (re) => {
+    const l = src['pass.mjs'].split('\n').find((x) => /return worktreeHold\(/.test(x) && re.test(x));
+    return l == null ? null : /, '([a-z-]+)'\);$/.exec(l)?.[1] ?? 'step';
+  };
+  t('DS-1192 worktreeHold\'s default cause is step', /const worktreeHold = \(why, cause = 'step'\)/.test(src['pass.mjs']), true);
+  t('DS-1192 a worktree held by its last worker\'s commits that §3 git-push keeps the pass from pushing is said as a grant', holdCause(/config §3 git-push is/), 'grant');
+  t('DS-1192 one whose push waits on the preview slot waits on nobody', holdCause(/the pass's push of them \$\{slot\.wait\}/), 'slot');
+  t('DS-1192 one another process works in is the person\'s step', holdCause(/is the working directory of/), 'step');
 }
 // A time-class line pushed onto the person list, each way round the router, is caught by the same scan.
 {

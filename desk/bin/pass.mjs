@@ -6559,13 +6559,17 @@ if (baseFixResume) await resumeBaseFix(baseFixResume);
 // Uncommitted changes at that head are its interrupted worker's:
 // the fix try spawns over them (fix.left_dirty names them) and its worker tests and commits them.
 // The branch is fetched first, so a stale origin ref never counts pushed commits as unpushed.
+// -> null, or { why, cause }: the hold, and its cause (pass/causes.mjs). A hold is the person's step (they
+// commit, push or discard the work, or end the process), but for a §3 row that is not yes (grant) and a
+// push waiting on the preview slot (slot).
+const worktreeHold = (why, cause = 'step') => ({ why, cause });
 function busyWorktree(t, { push = false } = {}) {
   if (runsInCloud(t)) return null;
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
   const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
-  if (users.length) return `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`;
+  if (users.length) return worktreeHold(`its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`);
   if (!(t.fix && !t.fix.finished) || resumed) return null;
   const git = (args) => { const o = shOut('git', ['-C', wt, ...args]); return o.ok ? o.out : null; };
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -6584,11 +6588,11 @@ function busyWorktree(t, { push = false } = {}) {
     return null;
   }
   // Only an ahead hold (gitHeld names no worktree) can be the last worker's own commits.
-  if (!why || gitHeld(why)?.wt !== null || !own) return why;
-  if (E.permission('git-push') !== 'yes') return `${why}: they are its last worker's, but config §3 git-push is "${E.permission('git-push')}", so the pass does not push them`;
+  if (!why || gitHeld(why)?.wt !== null || !own) return why ? worktreeHold(why) : null;
+  if (E.permission('git-push') !== 'yes') return worktreeHold(`${why}: they are its last worker's, but config §3 git-push is "${E.permission('git-push')}", so the pass does not push them`, 'grant');
   if (!push || DRY) return null;
   const slot = previewSlot(t, branch);
-  if (slot.wait) return `${why}: they are its last worker's, but the pass's push of them ${slot.wait}`;
+  if (slot.wait) return worktreeHold(`${why}: they are its last worker's, but the pass's push of them ${slot.wait}`, 'slot');
   const pushed = shOut('git', ['-C', wt, 'push', 'origin', branch]);
   if (pushed.ok) {
     keepSlot(slot);
@@ -6609,7 +6613,7 @@ function busyWorktree(t, { push = false } = {}) {
     const tree = (rev) => git(['rev-parse', `${rev}^{tree}`]);
     if (tree('HEAD') && tree('HEAD') === tree(tip)) {
       freeSlot(slot);
-      if (git(['reset', '-q', '--keep', tip]) == null) return `${why}: origin/${branch} is a rewrite of its last worker's head with the same tree, which the pass adopts rather than overwrite, but its git reset --keep ${tip.slice(0, 9)} in ${wt} failed`;
+      if (git(['reset', '-q', '--keep', tip]) == null) return worktreeHold(`${why}: origin/${branch} is a rewrite of its last worker's head with the same tree, which the pass adopts rather than overwrite, but its git reset --keep ${tip.slice(0, 9)} in ${wt} failed`);
       const adopted = { sha: tip, at: PASS_AT, adopted: t.worker_head.sha };
       q('set', t.key, `worker_head=${JSON.stringify(adopted)}`);
       t.worker_head = adopted;
@@ -6624,7 +6628,7 @@ function busyWorktree(t, { push = false } = {}) {
       if (broken == null || broken.length) {
         freeSlot(slot);
         const what = broken == null ? 'the pass could not read the commits a push would add' : broken.slice(0, 3).join('; ');
-        return `${why}: its last worker rebased it, but a push would put back what the pass's own attribution rewrite of ${branch} removed (${what}), so the pass does not overwrite it. Fix those commits, then push with git push ${lease} origin ${branch} from ${wt}`;
+        return worktreeHold(`${why}: its last worker rebased it, but a push would put back what the pass's own attribution rewrite of ${branch} removed (${what}), so the pass does not overwrite it. Fix those commits, then push with git push ${lease} origin ${branch} from ${wt}`);
       }
     }
     const merges = git(['rev-list', '--merges', `HEAD..origin/${branch}`]);
@@ -6640,15 +6644,15 @@ function busyWorktree(t, { push = false } = {}) {
         return null;
       }
       freeSlot(slot);
-      return `${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`;
+      return worktreeHold(`${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`);
     }
     const has = merges ? `${merges.split('\n').filter(Boolean).length} merge commit(s) the head does not hold, whose resolutions git cherry cannot compare`
       : lost ? `${lost.length} commit(s) the head does not hold by their patch` : 'commits git cherry could not compare';
     freeSlot(slot);
-    return `${why}: its last worker rebased it, but origin/${branch} has ${has}, so the pass does not overwrite them. Check them, then push with git push ${lease} origin ${branch} from ${wt}`;
+    return worktreeHold(`${why}: its last worker rebased it, but origin/${branch} has ${has}, so the pass does not overwrite them. Check them, then push with git push ${lease} origin ${branch} from ${wt}`);
   }
   freeSlot(slot);
-  return `${why}: they are its last worker's, and the pass's git push origin ${branch} was refused (${said.length ? said.join('; ') : lastLine(pushed.out)})`;
+  return worktreeHold(`${why}: they are its last worker's, and the pass's git push origin ${branch} was refused (${said.length ? said.join('; ') : lastLine(pushed.out)})`);
 }
 // The commits a push of HEAD over `tip` would add that break the rules the pass's attribution rewrite
 // `rw` (pass_rewrite) enforced: an attribution mark where it stripped them, or an author other than its
@@ -7466,7 +7470,12 @@ runSteps({
         else report.advanced.push(`${d.key}: cloud session ${d.url} ended, ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);
       }
       if (!DRY && records.length) {
-        try { recordEnded(STATE, records); } catch (e) { sayWait('rerun', `cloud sessions: what was ended could not be recorded (${lastLine(String(e?.message ?? e))}); the next pass tries again`); }
+        // A file that cannot be read stays so whatever the next pass does: that is the person's to fix.
+        try { recordEnded(STATE, records); } catch (e) {
+          const why = lastLine(String(e?.message ?? e));
+          if (e?.unreadable) sayWait('step', `cloud sessions: what was ended could not be recorded (${why})`);
+          else sayWait('rerun', `cloud sessions: what was ended could not be recorded (${why}); the next pass tries again`);
+        }
       }
     }
   }

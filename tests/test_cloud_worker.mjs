@@ -13,7 +13,7 @@ import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflict
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
 import { execFileSync } from 'node:child_process';
-import { attributionForbidden } from '../desk/bin/desk-env.mjs';
+import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
@@ -615,6 +615,11 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '3 true');
   recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
   t('issue-1621 one the person has since recorded archived leaves the ended list, an abandoned one too', `${readEnded(ed).size} ${readEnded(ed).has('session_e')} ${readEnded(ed).has('session_w')}`, '1 false false');
+  // DS-1192: a file no retry can read is flagged, so the pass says it as the person's step.
+  writeFileSync(join(repoStateOf(ed), 'cloud-archived.json'), '{not json');
+  let thrown = null;
+  try { recordEnded(ed, [{ session: 'session_a', pushed_head: 'ccc' }], now); } catch (e) { thrown = e; }
+  t('DS-1192 an unreadable record file refuses the write, flagged unreadable', `${thrown?.unreadable} ${/fix or remove it first/.test(thrown?.message ?? '')}`, 'true true');
 }
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------
