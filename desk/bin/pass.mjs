@@ -3370,6 +3370,8 @@ runClears(false);
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
 const RECONCILE_MODES = ruleModes((id) => E.configValue(id));
+// §4 Ticket key pattern as a regex source, null where the row is none, TODO or blank: it is then no pattern.
+const ticketPatternRow = () => { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; };
 // The standing line of each failed ticket the step retries or has raised, said in place of the pass's
 // own FAILED line below.
 const reconcileFailed = new Map();
@@ -3384,12 +3386,17 @@ const stepPutOffs = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
   const reg = readRegister(dir);
   return reg.ok ? [...reg.entries.values()].filter((e) => String(e.ticket ?? '').startsWith('step:') && e.question).map((e) => ({ ticket: e.ticket, question: e.question, dir })) : [];
 });
+// Releases `key` as releaseCommand does (`extra` fields ride on the set), then moves it to the front.
+// -> the queue's two results: `set`, and `front` (null where the set was refused).
+const releaseSteps = (key, extra = []) => {
+  const [setArgs, frontArgs] = E.releaseCommand(key, '').split(/, then /).map((x) => x.trim().split(/\s+/));
+  const set = qTry([...setArgs, ...extra]);
+  return { set, front: set.ok ? qTry(frontArgs) : null };
+};
 const RECONCILE_VERBS = {
   release: (a) => {
-    const [setArgs, frontArgs] = E.releaseCommand(a.key, '').split(/, then /).map((x) => x.trim().split(/\s+/));
-    const set = qTry([...setArgs, 'held_outside=null', 'outside_read=null']);
+    const { set, front } = releaseSteps(a.key, ['held_outside=null', 'outside_read=null']);
     if (!set.ok) return set.out;
-    const front = qTry(frontArgs);
     if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
     return null;
   },
@@ -3421,7 +3428,7 @@ if (anyRule(RECONCILE_MODES)) {
       let ledger = null;
       try { ledger = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
-        base: DEFAULT_BRANCH, ticketPattern: String(E.configValue('ticket-pattern') ?? '').trim() || null, stepPutOffs: stepPutOffs(),
+        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -9516,10 +9523,8 @@ const releasedNow = [];
 // Releases `t` as releaseCommand does and moves it to the front, saying `why` it was released.
 // -> null once released, or the queue's refusal of the release.
 const releaseNow = (t, why) => {
-  const [setArgs, frontArgs] = E.releaseCommand(t.key, '').split(/, then /).map((s) => s.trim().split(/\s+/));
-  const set = qTry(setArgs);
+  const { set, front } = releaseSteps(t.key);
   if (!set.ok) return set.out.split('\n').pop();
-  const front = qTry(frontArgs);
   releasedNow.push(t);
   out.push(`released: ${t.key}, ${why}${front.ok ? `; ${front.out.split('\n').pop()}` : `, but it was not moved to the front (${front.out.split('\n').pop()})`}`);
   return null;

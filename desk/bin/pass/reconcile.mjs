@@ -23,6 +23,7 @@
 import { createHash } from 'node:crypto';
 import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
+import { outsideLanded } from './parks.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
@@ -123,7 +124,7 @@ function* personStepPutOffs(s) {
 
 // Whether blocker `p` of held ticket `t` has its code on this batch's base. One in this batch has once its
 // current work merged, or, recorded done, once git has a merged PR of it there and none open. One in no
-// batch is read as the outside holds read it (pass/parks.mjs decideOutsideHolds).
+// batch lands by the rule the outside holds use (pass/parks.mjs outsideLanded).
 function* hasLanded(t, p, s, truths) {
   function* truth() {
     if (!truths.has(p)) truths.set(p, yield { type: 'landed', key: p });
@@ -136,9 +137,9 @@ function* hasLanded(t, p, s, truths) {
     return o.state === 'done' && onBase(yield* truth());
   }
   const b = (s.triage[t.key]?.blockers ?? []).find((x) => x?.key === p);
-  if (!b || closedUnlanded(b)) return false;
-  if (b.category === 'done') return (yield* truth())?.landed === true;
-  return !isEpic({ name: b.type }) && onBase(yield* truth());
+  // Only a blocker that could have landed is read: the rule itself is parks.mjs outsideLanded.
+  if (!b || closedUnlanded(b) || (b.category !== 'done' && isEpic({ name: b.type }))) return false;
+  return outsideLanded(b, yield* truth());
 }
 function* landedHold(t, s, truths) {
   if (!isHeld(t) || stoppedHold(t) || dateHeld(t) || claimed(t)) return false;

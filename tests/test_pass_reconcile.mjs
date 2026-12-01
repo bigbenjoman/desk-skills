@@ -82,6 +82,7 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   t('AC4 a key of another project counts too', run(snap(byKey(prose('AB-1', 'AB-7 and XY-2')))).settles.length, 0);
   t('AC3 prose naming no key is left', run(snap(byKey(prose('AB-1', 'when the vendor replies')))).actions.length, 1);
   t('AC3 prose naming only its own key is left', run(snap(byKey(prose('AB-1', 'AB-1 is reviewed')))).settles.length, 0);
+  t('AC3 with no ticket key pattern a park is never typed', run(snap(byKey(prose('AB-1', 'once AB-7 or none has shipped')), { ticketPattern: null })).settles.length, 0);
   t('keys are read once each', j(keysNamed('AB-7, ab-7 and AB-7.', 'AB-[0-9]+')), j(['AB-7']));
 }
 
@@ -120,7 +121,7 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   t('AC8 listed for the person', third.failed[0]?.cause, 'step');
   const still = run(snap(failed('e3'), { ledger: third.ledger, passAt: at(2e8) }), { evidence: { ...HEAD, base: 'cccccccccccc' } });
   t('AC8 not raised or requeued again', verbs(still), '[]');
-  t('AC8 the item keeps its wording', still.failed[0]?.line, third.failed[0]?.line);
+  t('AC8 the item keeps its wording', still.failed[0]?.line === third.failed[0]?.line && !!third.failed[0]?.line, true);
   const fourth = run(snap(failed('e4'), { ledger: third.ledger, passAt: at(3e8) }));
   t('AC8 the same evidence failing again is not raised again', verbs(fourth), '[]');
   const decision = run(snap(failed('e1', 'needs your approval')), {});
