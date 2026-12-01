@@ -5,7 +5,7 @@ import { keep, kept, saveKept, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
-import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
+import { clock, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
@@ -97,25 +97,58 @@ function Body({ c, get, routes, reload, desk, Events }) {
   }, []);
   const [palette, setPalette] = useState(false);
   const recent = useRecent(path);
+  const down = c.view === 'unreachable';
+  const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
-  if (card) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
+  if (card && !down) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
   const screen = screenAt(path, routes);
   const Screen = screen ? routes[screen.id] : null;
   return (
     <>
-      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
-        banners={banners} search={() => setPalette(true)}>
-        {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} Events={Events} /> : (
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+        banners={banners} search={() => setPalette(true)} reach={reach} server={server}>
+        {down && !browsing ? card : Screen ? <Screen path={path} go={open} snapshot={c.snapshot} get={get} routes={routes} Events={Events} /> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
             {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
           </main>
         )}
       </Frame>
-      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={go} recent={recent} />
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={open} recent={recent} />
     </>
   );
+}
+
+// §2.8: while the server is down the frame stays around the server-down card, and the window can still
+// move between the screens it loaded while the server answered. Opening one swaps the card for that
+// screen drawn from the copy kept, with the card's state as a banner over it; a screen never loaded
+// has nothing kept, so it stays shut until the server is back. Each outage starts on the card.
+//   browsing  a kept screen shows in place of the card
+//   open      go, refusing a screen not loaded while the server is down
+//   reach     whether screen `id` was loaded, while down (null while the server answers)
+//   server    the server-down banner over a kept screen, or null
+function useServerDown(c, down, routes, path, go) {
+  const loaded = useRef(new Set());
+  const [browsing, setBrowsing] = useState(false);
+  useEffect(() => { if (!down) setBrowsing(false); }, [down]);
+  const shown = screenAt(path, routes);
+  if (!down && c.view === 'app' && shown) loaded.current.add(shown.id);
+  const reach = down ? (id) => loaded.current.has(id) : null;
+  const open = (to) => {
+    if (down) {
+      const s = screenAt(to, routes);
+      if (s && !reach(s.id)) return;
+      setBrowsing(true);
+    }
+    go(to);
+  };
+  const copy = c.snapshot?.at ? ` You're looking at the copy from ${clock(c.snapshot.at)}.` : '';
+  const server = down && browsing ? {
+    id: 'unreachable', tone: 'warn', glyph: '!', body: `Desk can't reach its local server.${copy}`, sub: retryText(c.left, c.attempt),
+    actions: [{ label: 'Try now', run: c.retry }, { label: 'Show the fix', run: () => setBrowsing(false) }],
+  } : null;
+  return { browsing, open, reach, server };
 }
 
 // `deps` stands in for fetch, EventSource, Cache Storage and the countdown's second (useConnection),

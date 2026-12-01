@@ -85,6 +85,9 @@ function Card({ width = 'w-[520px]', children, ...props }) {
   );
 }
 
+// The server-down card's status line, which the banner over a page kept from before says too.
+export const retryText = (left, attempt) => (left > 0 ? `Trying again in ${left} s… (attempt ${attempt})` : `Trying again… (attempt ${attempt})`);
+
 export function Unreachable({ snapshot, attempt, left, onRetry }) {
   return (
     <Card aria-labelledby="unreachable-title">
@@ -95,9 +98,7 @@ export function Unreachable({ snapshot, attempt, left, onRetry }) {
       </p>
       <Command text={KICKSTART} />
       <div className="flex items-center gap-2.5 border-t border-border pt-3.5" role="status">
-        <span className="flex-1 text-[13px] text-muted-fg tabular-nums">
-          {left > 0 ? `Trying again in ${left} s… (attempt ${attempt})` : `Trying again… (attempt ${attempt})`}
-        </span>
+        <span className="flex-1 text-[13px] text-muted-fg tabular-nums">{retryText(left, attempt)}</span>
         <Button variant="primary" onClick={onRetry}>Try now</Button>
       </div>
     </Card>
