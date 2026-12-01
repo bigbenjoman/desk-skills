@@ -171,14 +171,15 @@ export function* decideBaseSync(s) {
     // as no marker. Once per limit: a resume that ends before the model answers, with no new rejection,
     // leaves the same count of limits in the log, and then ends the try as any other exit.
     const awaitsLift = exited && !!atLimit && bf.resume_limits !== usage.limits.length;
-    // A merge try's session gone at a limit that has not lifted, on a login new work no longer starts on (the
+    // A try's session gone at a limit that has not lifted, on a login new work no longer starts on (the
     // fallback took over): waiting there holds the base worktree, and with it the sync and every spawn
     // it holds, until that login's reset, days off for a weekly limit. The try ends instead, spending
-    // none, and the next conflict this pass meets starts a new try on the login new work starts on.
+    // none (base-fix.mjs countedTry), and a new one starts on the login new work starts on: for a merge
+    // try at the next conflict this pass meets, and for an epic PR review or promotion check try at the
+    // same head, which the ended try does not count as tried.
     const from = awaitsLift || paused ? yield { type: 'fix-login', login: bf.login } : null;
     const up = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
-    // Only a merge try: a review or check try counts one per head, so ending it would leave its PR stuck.
-    const movedOff = awaitsLift && !up && mergeTry(bf.tries?.[bf.tries.length - 1]) && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
+    const movedOff = awaitsLift && !up && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
     const outcome = movedOff ? `exited at ${limitName(atLimit.type)}${untilText(atLimit)} on ${loginText(from)}, which new work has moved off, so it ends`
       : awaitsLift ? null
       : idle >= WEDGE_PASSES && !said ? `was stopped as wedged, with no output for ${idle} passes`
@@ -209,9 +210,9 @@ export function* decideBaseSync(s) {
       if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length } };
       else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
       else if (paused || awaitsLift) {
-        // Alone on the repo's login only while no fallback takes new work: a merge try on another login
-        // has ended above, and a review or check try waits on its own login whatever new work does.
-        if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: mergeTry(bf.tries?.[bf.tries.length - 1]) && sameLogin(s.repoLogin, from) };
+        // Alone on the repo's login only while no fallback takes new work: a try on another login has
+        // ended above.
+        if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: sameLogin(s.repoLogin, from) };
         yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
         // On the repo's login its limit holds the batch, as a paused ticket's worker does, unless new
         // work moves to the fallback login, where this worker alone waits for its own login.

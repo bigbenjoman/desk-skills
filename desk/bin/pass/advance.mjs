@@ -585,9 +585,11 @@ function* linksOnDone(t, pr) {
 // worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
 // waits for its limit, and the batch with it, as before; and while a limit there holds the batch
 // nothing moves onto it, unless it is the default and a fallback login takes new sessions over: then
-// they move to fresh sessions on the fallback. An unfinished fix try never moves: its next worker
-// continues from the head its last one left (worker_head), which a fresh session after a move could
-// not tell from a commit made by hand.
+// they move to fresh sessions on the fallback. An unfinished fix try (a red-main repair's too) moves as
+// any worker does: requeue leaves its worktree uncommitted at the head its worker left (queue.mjs
+// keepPaused), and its fresh worker takes the same try over from there (pass.mjs busyWorktree). A moved
+// worker's limit is noted for the login it left (usage-probe.mjs noteLimit), so no probe of that login
+// runs before the reset its worker was paused until.
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
@@ -612,7 +614,8 @@ function* linksOnDone(t, pr) {
 //
 // Actions, beside `set` and `report`:
 //   fall-back {limit}          -> the fallback login, once new sessions start there, else null
-//   move-login {key, from}     -> requeue's line when the worker went to a fresh session, else null
+//   move-login {key, from, limit}  -> requeue's line when the worker went to a fresh session, else null;
+//              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
 //   lifted {limit, login}      -> whether the limit on that login has lifted
 //   usage-hold {hold}          the batch's hold: { type, resetsAt, preflight, login }
@@ -628,13 +631,12 @@ export function* decideUsageLimit(s) {
   }
   let { repoLogin, fallback, moves } = s;
   const off = (login) => moves !== false && !!repoLogin && !!login && !sameLogin(repoLogin, login);
-  const fixing = (key) => !!s.tickets[key]?.fix && !s.tickets[key].fix.finished;
   const onto = () => (fallback ? `fallback login ${fallback}` : `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`);
   // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
-  function* move(key, from, was, paused = null) {
+  function* move(key, from, was, paused = null, limit = null) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from };
+    const out = yield { type: 'move-login', key, from, limit };
     if (out == null) return false;
     yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${onto()} (${out})`);
     return true;
@@ -673,13 +675,16 @@ export function* decideUsageLimit(s) {
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const moving = !holding && off(h.login) && !fixing(h.key);
-    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark))) continue;
+    const moving = !holding && off(h.login);
+    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
   }
   for (const w of holding ? [] : s.waiting ?? []) {
-    if (s.tickets[w.key]?.state === 'triaged' && off(w.login) && !fixing(w.key)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit');
+    const t = s.tickets[w.key];
+    // The limit it exited at, where its pause was marked: noted for its login once it moves.
+    const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
+    if (t?.state === 'triaged' && off(w.login)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit);
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {

@@ -141,6 +141,13 @@ noteLimit(B, { type: 'five_hour', resetsAt: secs(Date.now() - 60000) }, USAGE);
 noteLimit(B, { type: 'pace', resetsAt: null }, USAGE);
 await pass(B);
 t('DS-1127 AC1 a noted limit already past, or with no reset, is not kept, and the noted one holds until its reset', calls().length, 0);
+// Several workers paused on the login at different resets, moved one by one: the latest reset is kept.
+const noteOf = () => JSON.parse(readFileSync(join(USAGE, 'probe.b.until'), 'utf8')).resetsAt;
+noteLimit(B, { type: 'five_hour', resetsAt: ahead - 600 }, USAGE);
+t('DS-1127 AC1 a noted reset is not replaced by an earlier one', noteOf(), ahead);
+noteLimit(B, { type: 'seven_day', resetsAt: ahead + 86400 }, USAGE);
+t('DS-1127 AC1 a later reset replaces it', noteOf(), ahead + 86400);
+writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: ahead })}\n`);
 writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: secs(Date.now() - 60000) })}\n`);
 await pass(B);
 t('DS-1127 AC1 once the noted reset has passed it is probed', calls().length, 1);

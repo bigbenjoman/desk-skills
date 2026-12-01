@@ -261,9 +261,12 @@ re-running a ticket from scratch.
   (`login=<name> (fallback)`), and desk-q's row says `on fallback <account>`. A worker paused at the
   default's limit then has its work committed and is requeued as a fresh session on the fallback,
   from its handoff stage, as `queue.mjs requeue` moves one; a red-main repair paused there starts a
-  new repair session on the fallback. A running session is never switched to another login
-  mid-session: it is moved only once it has ended at the limit. An unfinished fix try stays on its
-  login. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
+  new repair session on the fallback. An unfinished fix try moves too, its worktree left as its
+  worker left it for the same try's fresh worker, and so does a feature base's conflict, epic PR
+  review or promotion check try, ended spending no try and started again on the fallback. The
+  default's reset each moved worker was paused until is noted, so no probe of the default runs before
+  it. A running session is never switched to another login mid-session: it is moved only once it has
+  ended at the limit. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
   signed out, signed in to the default's own account, or at its own limit too, the workers wait for
   the reset as above.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before

@@ -684,8 +684,24 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
     { 'fall-back': () => fbl, 'move-login': () => 'placed', lifted: (a) => a.login === fbl });
   t('DS-1127 AC3 once the fallback worker\'s limit has lifted, the default\'s workers move there', types(fbLifted).includes('move-login'), true);
   t('DS-1127 a repo already on its fallback moves a worker paused on the default there', j(types(us({ tickets, holds, repoLogin: fbl, fallback: 'spare', moves: true }, { 'move-login': () => 'placed' })).includes('move-login')), 'true');
-  const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }] }, { 'move-login': () => 'placed' });
-  t('an unfinished fix try never moves: it waits on its own login', j([types(fixTry).includes('move-login'), lines(fixTry, 'paused').length]), '[false,1]');
+  // AC3/AC4: an unfinished fix try, a red-main repair's included, moves as any worker does: queue.mjs
+  // requeue keeps its worktree for the same try's fresh worker.
+  const fixTry = us({ tickets: { A: { key: 'A', state: 'running', fix: { try: 1, of: 2 } }, 'base-red-main-1': { key: 'base-red-main-1', state: 'running', fix: { kind: 'checks', try: 1, of: 2 } } }, holds: [{ ...holds[0], login: other }, { ...holds[0], key: 'base-red-main-1', login: other }] }, { 'move-login': () => 'placed' });
+  t('DS-1127 AC3/AC4 an unfinished fix try, a repair\'s too, moves to a fresh session like any paused worker', j([fixTry.filter((a) => a.type === 'move-login').map((a) => a.key), lines(fixTry, 'paused').length]), j([['A', 'base-red-main-1'], 0]));
+  const fixWait = [];
+  us({ tickets: { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's', fix: { try: 1, of: 2 } } }, waiting: [{ key: 'W', login: other }] }, { 'move-login': (a) => { fixWait.push(a.key); return 'x'; } });
+  t('DS-1127 AC3 a fix try waiting to resume after a limit moves too', j(fixWait), '["W"]');
+  // New work already on the fallback for pacing (no limit to fall back on, canFallBack false): a worker
+  // paused on the default moves there, and the move carries its own known reset, which pass.mjs notes for
+  // the login it left, so desk-q's probe does not try the default before it.
+  const known = { ...limit, resetsAt: NOW / 1000 + 3600 };
+  const later = { ...limit, type: 'seven_day', resetsAt: NOW / 1000 + 86400 };
+  const paced = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [{ ...holds[0], limit: known }, { ...holds[0], key: 'C', limit: later }], repoLogin: fbl, fallback: 'spare', moves: true, canFallBack: false }, { 'move-login': () => 'placed' });
+  t('DS-1127 a move onto a fallback new work went to for pacing carries each worker\'s own reset, for the login it left',
+    j(paced.filter((a) => a.type === 'move-login').map((a) => [a.key, a.from.name, a.limit.resetsAt])), j([['A', 'own', known.resetsAt], ['C', 'own', later.resetsAt]]));
+  const waitPaused = [];
+  us({ tickets: { W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's', usage_paused: { type: 'five_hour', resets_at: known.resetsAt } } }, waiting: [{ key: 'W', login: other }] }, { 'move-login': (a) => { waitPaused.push(a.limit); return 'x'; } });
+  t('DS-1127 one waiting to resume carries the limit its pause was marked with', j(waitPaused), j([{ type: 'five_hour', resetsAt: known.resetsAt }]));
   t('a ticket left waiting to move logins resumes its own session there, and the field goes from every ticket',
     j(moved.filter((a) => a.type === 'set')), j([{ type: 'set', key: 'M', fields: ['login_move=null', 'resume=usage', 'resume_why=was waiting to move off login work, which desk no longer does'] }, { type: 'set', key: 'N', fields: ['login_move=null'] }]));
 }

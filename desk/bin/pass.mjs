@@ -2769,6 +2769,9 @@ runSteps({
       const head = `${a.key} requeued: `;
       const line = r.out.split('\n').find((l) => l.startsWith(head));
       if (line && !r.ok) report.failed.push(`${a.key}: moved off login ${a.from.name ?? a.from.dir} to a fresh session, but its worktree's work was not committed: look at it before its next worker starts (${line.slice(head.length)})`);
+      // The worker was what kept its login from being probed: its known reset is noted for the login it
+      // left, so desk-q's probe and a pass's wait for it (usage-probe.mjs probeHeld).
+      if (line && a.limit) noteLimit(a.from, a.limit);
       if (line) return line.slice(head.length);
       report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
       return null;
@@ -4932,8 +4935,10 @@ let baseWt = null;
 // next sync, which refuses a worktree holding anything, must reach the merge again to report it.
 const dropTryMerge = (path, last) => { if (cleanedTry(last)) dropUnpushed({ path, base: BASE }); };
 // The ref a try's unpushed commits are kept on: a merge try's by its place in base_fix's tries, a check
-// try's by its PR and try number, since a sync drops the merge tries before it and keeps it.
-const keptRef = (n, x) => `refs/desk/base-fix/${BASE_FIX_KEY}/${x?.kind === 'checks' ? `checks-${x.pr}-${x.try}` : n}`;
+// try's by its PR and try number, since a sync drops the merge tries before it and keeps it. A check try
+// ended at a usage limit on a login new work moved off (usage_moved) leaves its number to the try that
+// takes its head over, so its ref adds its place in the tries.
+const keptRef = (n, x) => `refs/desk/base-fix/${BASE_FIX_KEY}/${x?.kind === 'checks' ? `checks-${x.pr}-${x.try}${x.usage_moved ? `-moved-${n}` : ''}` : n}`;
 // What the base worktree holds of its own, which a try started there would have dropped with its own
 // when it ends: uncommitted changes, or commits origin's base does not have. null when it holds neither.
 function baseWtHolds(path) {
@@ -4949,7 +4954,7 @@ function endTry(outcome, path, extra = {}) {
   recordEpicFindings(join(STATE, 'logs', `${BASE_FIX_KEY}.log`));
   const n = bf.tries.length;
   const last = bf.tries[n - 1];
-  const kept = !DRY && path && cleanedTry(last) ? keepUnpushed({ path, base: BASE, ref: keptRef(n, last) }) : null;
+  const kept = !DRY && path && cleanedTry(last) ? keepUnpushed({ path, base: BASE, ref: keptRef(n, { ...last, ...extra }) }) : null;
   bf = { tries: bf.tries.map((x, i) => (i === n - 1 ? { ...x, outcome, ...extra, ...(kept ? { kept } : {}) } : x)), running: null, port: null, ...(bf.start ? { start: bf.start } : {}) };
   if (DRY) return;
   q('set-batch', `base_fix=${JSON.stringify(bf)}`);

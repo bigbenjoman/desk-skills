@@ -133,10 +133,15 @@ export function noteSignIn(login, check, dir = usageDir()) {
 // The limit the pass holds a login at, kept beside its probe stamp (probe.until, or probe.<login>.until):
 // the reset it names is otherwise only in the logs of the workers paused there, which no probe reads, so
 // once the pass moves the last of them to the fallback login nothing else would keep a probe of the login
-// from running before that reset. A limit with no reset time, or one already past, is not kept.
+// from running before that reset. A limit with no reset time, or one already past, is not kept, nor one
+// resetting before a note already kept for the login: several workers paused there at different resets
+// leave the latest.
 const untilNote = (dir, login) => join(dir, `probe${forLogin(login)}.until`);
 export function noteLimit(login, limit, dir = usageDir(), now = Date.now()) {
   if (!(limit?.resetsAt * 1000 > now)) return;
+  let kept = null;
+  try { kept = JSON.parse(readFileSync(untilNote(dir, login), 'utf8')); } catch { /* none noted */ }
+  if (kept?.resetsAt * 1000 > now && kept.resetsAt >= limit.resetsAt) return;
   try { mkdirSync(dir, { recursive: true }); writeFileSync(untilNote(dir, login), `${JSON.stringify({ type: limit.type ?? 'unknown', resetsAt: limit.resetsAt })}\n`); } catch { /* the pass's own hold stands without it */ }
 }
 
