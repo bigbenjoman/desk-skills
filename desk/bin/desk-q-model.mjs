@@ -2479,6 +2479,36 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
     foot: [segLine(fitRuns([[`  ${pad('total', nw)}`, GREY], [rpad(usd(c.total), aw), BOLD], ...useTotal, ...includes], width)), ...(notes.length ? ['', ...noteLines(notes, Math.max(nw, noteWidth(notes)), width)] : []), ...subsBlock, ...foot] };
 }
 
+// The desk app's Bills tab (screen-spec §11.2): the figures Costs above shows, from the same reading,
+// as words. `header` is Costs' charged line, `rows` its table with each row's tag as `note` (`stale`
+// where it is a figure not read today), and `stale` one sentence per supplier with figures not read
+// today, oldest first. `state` is `ok`, or `none` / `unread` with `text` saying why there is no figure.
+export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), cache = readCache() } = {}) {
+  if (!costs.exists || !costs.entries.length) return { state: 'none', text: NO_COST_SOURCES };
+  const fc = forCosts(cache, costs);
+  const c = chargesByName({ cache: fc, names: [...new Set(costs.entries.map((e) => e.name))] });
+  if (!c) return { state: 'unread', text: allUnread({ cache: fc, costs }) ? NO_COST_READABLE : NO_COST_READING };
+  const month = monthText(c.period).replace('–', '-');
+  const header = `Charged ${usd(c.total)} in ${month}${c.suppliers.map((s) => ` · ${SUPPLIER_LABEL[s.supplier]} ${usd(s.total)}`).join('')}`;
+  const suppliersOf = (name) => SUPPLIERS.filter((s) => costs.entries.some((e) => e.name === name && e.supplier === s));
+  const repoless = new Set(costs.entries.filter((e) => !costs.entries.some((o) => o.name === e.name && o.repo)).map((e) => e.name));
+  const rows = c.names.map((x) => {
+    const tag = costTag(x, { now, suppliersOf, repoless });
+    return { name: x.name, total: x.total, note: tag?.[0] ?? null, stale: staleReads(x, now).length > 0 };
+  });
+  if (c.shared != null) rows.push({ name: 'shared', total: c.shared, note: c.sharedParts.map((p) => `${SUPPLIER_LABEL[p.supplier]} ${p.label} ${usd(p.total)}`).join(' · ') || null, stale: false });
+  const reads = c.names.filter((x) => x.total != null).flatMap((x) => staleReads(x, now));
+  const stale = SUPPLIERS.map((s) => reads.filter((r) => r.supplier === s)).filter((rs) => rs.length).map((rs) => {
+    const oldest = rs.reduce((a, r) => (r.days > a.days ? r : a));
+    const { days } = oldest;
+    const n = rs.length;
+    return { supplier: oldest.supplier, figures: n, days,
+      text: `${SUPPLIER_LABEL[oldest.supplier]} hasn't answered since ${dayMonth(oldest.at)}, so ${n} figure${n === 1 ? ' is' : 's are'} ${days} day${days === 1 ? '' : 's'} old.` };
+  }).sort((a, b) => b.days - a.days);
+  return { state: 'ok', header, total: c.total, period: c.period, month, suppliers: c.suppliers.map((s) => ({ supplier: s.supplier, label: SUPPLIER_LABEL[s.supplier], total: s.total })),
+    rows, total_note: staleBills(c, now) ? `includes ${staleBills(c, now)}` : null, stale };
+}
+
 // ---- Claude and Codex subscriptions on Costs ---------------------------------------------------
 export const FEE_NOT_SET = 'fee not set: /desk-setup costs';
 const LIST_HEAD = 'LIST PRICE';

@@ -1,8 +1,10 @@
-// The ticket page (screen-spec §6.1-6.6), at /t/<repo>/<KEY>[/live|/pr|/jira]: the header and its
-// state line, then the Overview, Live, PR & CI or Jira tab. Read only. The ticket comes from the server's
+// The ticket page (screen-spec §6.1-6.7), at /t/<repo>/<KEY>[/live|/pr|/jira|/cost]: the header and its
+// state line, then the Overview, Live, PR & CI, Jira or Cost tab. Read only. The ticket comes from the server's
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { CostTab } from './costs.jsx';
+import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
 import { ticketAt, ticketPath } from './routes.js';
@@ -76,7 +78,7 @@ function Header({ t, tab, go, base }) {
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
-  const tabs = [['overview', 'Overview', base], ['live', 'Live', `${base}/live`], ['pr', 'PR & CI', `${base}/pr`], ['jira', 'Jira', `${base}/jira`]];
+  const tabs = [['overview', 'Overview', base], ['live', 'Live', `${base}/live`], ['pr', 'PR & CI', `${base}/pr`], ['jira', 'Jira', `${base}/jira`], ['cost', 'Cost', `${base}/cost`]];
   return (
     <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4">
       <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b></div>
@@ -241,28 +243,6 @@ function Checks({ checks, get, base }) {
   );
 }
 
-// GET `url`'s JSON, read again when `deps` change or on refresh(), none while `url` is null: [read,
-// refresh], read null until the first answer. A refused read is failed(its message, else ''), and no
-// answer failed(null, the last read).
-function useRead(get, url, failed, deps) {
-  const [read, setRead] = useState(null);
-  const [n, setN] = useState(0);
-  const refresh = useCallback(() => setN((x) => x + 1), []);
-  useEffect(() => {
-    if (!url) return undefined;
-    let live = true;
-    (async () => {
-      try {
-        const r = await get(url);
-        const body = await r.json();
-        if (live) setRead(r.ok ? body : failed(String(body?.error?.message ?? '')));
-      } catch { if (live) setRead((was) => failed(null, was)); }
-    })();
-    return () => { live = false; };
-  }, [get, url, n, ...deps]);
-  return [read, refresh];
-}
-
 export function PrTab({ t, get, base }) {
   const [read, refresh] = useRead(get, t.pr ? `${base}/pr` : null,
     (m) => ({ error: m === null ? "The server didn't answer, so the PR can't be read." : m || "The PR can't be read." }), [t.pr?.number]);
@@ -383,9 +363,10 @@ function JiraTab({ t, get, base }) {
   );
 }
 
-const TABS = ['overview', 'live', 'pr', 'jira'];
-// /t/<repo>/<KEY>[/live|/pr|/jira]: <repo> is the snapshot's repos[].name. Live is the Workers screen's
-// live view of its worker (workers.jsx WorkerLive), under this header.
+const TABS = ['overview', 'live', 'pr', 'jira', 'cost'];
+// /t/<repo>/<KEY>[/live|/pr|/jira|/cost]: <repo> is the snapshot's repos[].name. Live is the Workers
+// screen's live view of its worker (workers.jsx WorkerLive), under this header; Cost its rounds in the
+// token log (costs.jsx CostTab).
 export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const { repo: name = '', key = '', tab = 'overview' } = ticketAt(path) ?? {};
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
@@ -399,6 +380,7 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o), Ev
       <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} />
       {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
         : tab === 'jira' ? <JiraTab t={t} get={get} base={api} />
+          : tab === 'cost' ? <CostTab ticket={key} get={get} base={api} />
           : tab === 'live' ? <WorkerLive key={`${repo.slug}/${key}`} embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
             : <Overview t={t} go={go} />}
     </div>

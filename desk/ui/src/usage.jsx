@@ -1,10 +1,14 @@
-// Usage & costs (screen-spec §11.1, §11.3, §11.4): how full each subscription's windows are,
-// which subscription each repo runs on, and which repos wait for a reset. Read only: every
+// Usage & costs (screen-spec §11.1-11.4), at /usage and /usage/bills: how full each subscription's
+// windows are, what workers spent in tokens by day and by ticket, which subscription each repo runs on,
+// which repos wait for a reset, and on the Bills tab this month's charges. Read only: every
 // subscription write (pin, default, off, add, remove) is its own story, so no control for one is drawn.
-// Read from the snapshot's `subscriptions` (desk-q-model subscriptionsJson), which the server's probe
-// loop keeps fresh; drawn again every 30 s so the stamp and the pace move with the clock.
-import { useEffect } from 'react';
+// Subscriptions are read from the snapshot's `subscriptions` (desk-q-model subscriptionsJson), which the
+// server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
+// tokens and charges from GET /api/costs (costs.jsx).
+import { useEffect, useState } from 'react';
+import { BillsTab, TokensCard, TopTickets, useCosts } from './costs.jsx';
 import { Icon } from './icons.jsx';
+import { ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { activeFallback, atShare, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
 import { listed } from './words.js';
@@ -291,28 +295,52 @@ function SectionHead({ id, title, children }) {
   );
 }
 
-export function Usage({ snapshot, path = '/usage' }) {
+const TABS = [['usage', 'Usage', '/usage'], ['bills', 'Bills', '/usage/bills']];
+
+export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) => fetch(u, o) }) {
   const now = useNow();
   const subs = snapshot?.subscriptions ?? null;
+  const tab = path === '/usage/bills' ? 'bills' : 'usage';
+  const [days, setDays] = useState(14);
+  const [repo, setRepo] = useState(null);
+  const [costs] = useCosts(get, days, repo);
+  const repos = snapshot?.repos ?? [];
   useEffect(() => {
     if (path === '/usage/subscriptions') document.getElementById('subscriptions')?.scrollIntoView?.({ block: 'start' });
   }, [path]);
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
+  // What workers spent, from the token log: drawn whether or not the subscriptions have been read.
+  const spend = (
+    <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
+      <TokensCard read={costs} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} />
+      <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
+    </div>
+  );
   return (
     <main className="flex flex-col">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
         <h1 className="text-lg font-semibold tracking-tight">Usage &amp; costs</h1>
-        {stamp && <span className={`text-[13px] tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
+        {stamp && tab === 'usage' && <span className={`text-[13px] tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
+        <nav aria-label="Usage & costs" className="ml-auto flex gap-1 rounded-md bg-muted p-0.5 text-[13px]">
+          {TABS.map(([id, label, to]) => (
+            <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}
+              className={`h-7 rounded-sm px-3 font-medium ${tab === id ? 'bg-background text-foreground shadow-xs' : 'text-muted-fg hover:text-foreground'}`}>{label}</button>
+          ))}
+        </nav>
       </div>
-      {!subs ? (
-        <p className="p-5 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p>
-      ) : subs.error ? (
-        <p role="alert" className="m-5 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">
-          {`desk couldn't read this computer's subscriptions: ${subs.error}`}
-        </p>
+      {tab === 'bills' ? <BillsTab read={costs} /> : !subs || subs.error ? (
+        <div className="flex max-w-[1180px] flex-col gap-6 p-5">
+          {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
+            <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">
+              {`desk couldn't read this computer's subscriptions: ${subs.error}`}
+            </p>
+          )}
+          {spend}
+        </div>
       ) : (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           <Hero subs={subs} now={now} />
+          {spend}
           <section aria-labelledby="subscriptions" className="flex flex-col gap-3">
             <SectionHead id="subscriptions" title="Subscriptions">
               {subs.fallback
