@@ -3431,19 +3431,22 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
 // WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
 // day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
 // never cut.
+// SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
 const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
-const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - W_NAME - W_SHIPPED - W_HERE));
+const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
+const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - nameW(list) - W_SHIPPED - W_HERE));
 export function whatsNewParts(list, { width = null, since = null } = {}) {
   const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
   if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
   const ww = whatW(list, width);
+  const nw = nameW(list);
   const row = (r) => {
-    const segs = [['  ', null], ...fitCell([[cut(r.name, W_NAME - 1), null]], W_NAME), ...fitCell([[cut(r.what, ww - 1), null]], ww),
+    const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
       ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
     return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
   };
   const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
-  return { head, rows: [bold(`  ${pad('SETTING', W_NAME)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
+  return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
 }
 
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
