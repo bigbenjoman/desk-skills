@@ -3741,6 +3741,9 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else if (h) out.push(h.grey ? greyNote(r.repo, `${what}: ${h.what} ${h.then}`) : note(`${what}: ${h.what} `, h.then));
     else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
     else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
+    // The repo's §3b cap, shared by its batches (borrow.mjs repoBudget, whose line opens with the count):
+    // say so, not that "every worker" is busy. The no-lock hold (pass/eligibility.mjs) is not the cap.
+    else if (/^repo workers: \d/.test(why)) out.push(greyNote(r.repo, `${what}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`));
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
@@ -3911,12 +3914,21 @@ function runsOnOf(claude) {
 // put off after it, and widens to fit.
 const NUM_COLS = [['RUN', 'running', 4], ['READY', 'ready', 7], ['MERGING', 'merging', 9], ['WAIT', 'waiting', 6], ['NEEDS YOU', 'needs', 11], ['DONE', 'done', 6]];
 const needsCell = ({ shown, putOff }) => `${shown}${putOff ? ` (+${putOff} put off)` : ''}`;
+// The lines the repo's last pass listed under WAITING ON YOU (pass-metrics `waiting_on_you`, each of a
+// person cause), summed over its batches; null where no batch's last pass recorded the count. NEEDS YOU
+// counts tickets, and this counts the pass's lines, so the row says it apart, when there are any.
+export const waitingOnYou = (r) => {
+  const n = (r.batches ?? [r]).map((b) => b.passLine?.waiting_on_you).filter(Number.isInteger);
+  return n.length ? n.reduce((a, x) => a + x, 0) : null;
+};
+const onYouText = (r) => (waitingOnYou(r) > 0 ? ` · ${waitingOnYou(r)} waiting on you` : '');
 function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
+  // The compact cell is the last step, so it leaves the WAITING ON YOU count out rather than lose the cell.
   const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${onYouText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },

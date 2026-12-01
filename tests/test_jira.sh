@@ -707,6 +707,20 @@ acline 'Given the release, when it ships, then p95 latency in production is unde
 check "lint: a then-clause only production can meet is still a production run" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, a live production run"'
 acline 'Given the billing tables, when a read-only query is run against the live database, then it returns no orphaned subscriptions.'
 check "lint: a read-only query run against the live database is still a production run" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, a live production run"'
+# DS-1159: a criterion typed ops or person is one only an operator or a person meets, after the merge.
+typedac(){ clean | awk -v a="$1" '{ print } /^1\. AC1/ { print "2. " a }' > "$LD/typed.md"; lint "$LD/typed.md" customfield_10208=M; }
+for a in 'AC2 (ops): Given the old Slack DM, when the operator deletes it by hand, then it is gone.' \
+  'AC2 (person): Given the release, when it ships, then p95 latency in production is under 300 ms.' \
+  'AC2 (Ops): Given the billing tables, when a read-only query is run against the live database, then it returns no orphaned subscriptions.'; do
+  typedac "$a"
+  check "DS-1159 AC1 lint: a criterion typed ops or person is accepted ($a)" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "^blocking"'
+done
+typedac 'AC2: Given the old Slack DM, when the operator deletes it by hand, then it is gone.'
+check "DS-1159 AC1 lint: the same criterion untyped still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+typedac 'AC2 (dev): Given the old Slack DM, when the operator deletes it by hand, then it is gone.'
+check "DS-1159 AC1 lint: a type other than ops or person is no type" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step"'
+typedac 'AC2 (ops): Given the old Slack DM, when it is deleted, then it is gone.\n- Given a park, when desk-q renders, then the operator signs it off by hand.'
+check "DS-1159 AC1 lint: the type ends with its criterion, so an unlabelled one after it still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step.*the operator signs it off by hand"'
 # Words that sit only in quoted copy, an example list or a note naming where a value comes from
 # leave nothing open and ask nobody to act; the same words in the ticket's own prose still block.
 # desk-jira reads a body only from inside the repo's worktree, so each fixture is copied into it first.
@@ -770,6 +784,8 @@ wikiac '# AC2: Given a ticket, the worker drafts the script' 'And the operator s
 check "GH-1835 AC2 lint: an And line after a wiki Given that ended at a stop still blocks" "$humanstep"
 wikiac '# AC2: Given a park whose question asks the operator to sign off the script.' 'When desk-q renders' 'Then it shows under Needs you.'
 check "GH-1835 AC1 lint: a wiki Given line ending in a stop with its When/Then under it is not a person step" '[ $rc -eq 0 ]'
+wikiac '# AC2 (ops): Given the old Slack DM' 'When the operator deletes it by hand' 'Then it is gone.' '# AC3: Given a park' 'When desk-q renders' 'Then the operator signs it off by hand.'
+check "DS-1159 AC1 lint: a typed wiki criterion's lines are accepted, and the untyped one after it still blocks" '[ $rc -eq 1 ] && [ "$(printf "%s\n" "$out" | grep -c "an operator or human step")" -eq 1 ] && printf "%s\n" "$out" | grep -q "Then the operator signs it off by hand"'
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given the v37 call script"; print "   When it is drafted"; print "   Then the operator signs it off." }' > "$LD/acgiven.md"
 lint "$LD/acgiven.md" customfield_10208=M
 check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" "$humanstep"

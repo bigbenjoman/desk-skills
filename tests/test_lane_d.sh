@@ -59,11 +59,12 @@ EOF
 export DESK_CONFIG="$T/config.md" DESK_HOME="$SRC/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json"
 cd "$T/repo" || exit 1
 
-# ticket <slug> <lane> <Design section text>: the ticket file, a triage record, then its facts.
+# ticket <slug> <lane> <Design section text>: the ticket file, a triage record stamped with the hash of
+# the inputs it was triaged on (as triage.sh stamps it, so plan-batch reads it as unchanged), then its facts.
 ticket(){
   printf '# %s\n\nSource: the user, in this conversation\n\n## Outcome\nA new screen.\n\n## Design\n%s\n' "$1" "$3" > "$T/state/tickets/$1.md"
-  printf '{"ticket": "%s", "type": "Story", "lane": "%s", "lane_reason": "a new screen from its design", "summary": "s", "branch": "feat/%s", "change_kind": "surface", "files_in_scope": ["src/%s"], "unknowns": []}\n' \
-    "$1" "$2" "$1" "$1" > "$T/state/triage/$1.json"
+  printf '{"ticket": "%s", "type": "Story", "lane": "%s", "lane_reason": "a new screen from its design", "summary": "s", "branch": "feat/%s", "change_kind": "surface", "files_in_scope": ["src/%s"], "unknowns": [], "inputs_hash": "%s"}\n' \
+    "$1" "$2" "$1" "$1" "$(node "$B/triage-inputs.mjs" hash "$1")" > "$T/state/triage/$1.json"
   node "$B/ticket-facts.mjs" "$1" >/dev/null 2>&1; }
 fact(){ jq -r ".design$2" "$T/state/triage/$1.json"; }
 plan(){ node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" "$@" 2>&1); rc=$?; }

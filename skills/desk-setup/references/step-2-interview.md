@@ -9,6 +9,20 @@ the autonomy rows*, already loaded.
 `references/permission-rows.md` holds every row: the question, the Recommended option with what
 it unlocks and what it exposes, the alternatives, and the harness rules it maps to. Read it now.
 
+**Rows the user approved from needs-you come first.** A `gap:` item in `/desk-needs-you` groups the
+tickets parked on one §3 row, and its approve queues the proposed row for this interview, since no pass
+writes the config. Read the queue before the first round:
+
+```bash
+node ~/.claude/desk/bin/config-gaps.mjs queued <slug>   # SLUG from desk-env where; [] when none
+```
+
+Each entry is `{row, value, line, tickets, at}`. Ask each queued row first, as its own question, with
+the queued `value` as the first option labelled `(Approved in needs-you)` and the tickets parked on it
+named in the question; the user still answers it here. Step 5 clears each from the queue once it is
+written. Then say: once it reads `yes`, done on the `gap:` item in `/desk-needs-you` has the next pass
+requeue its tickets.
+
 **How to ask:**
 
 - `AskUserQuestion`, **one question per row, at most four per call**, in the rounds the reference
