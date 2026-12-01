@@ -270,17 +270,20 @@ out=$(DESK_CONFIG="$T/config-stale-plain.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVE
 check "DS-561: under a plain-text clean row, a clean plain review at the head newer than the run reruns it, not an older marker review" 'grep -q "run rerun --job 94101 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#194 \"🔐 Review gate\" failed in a run started $RAN, before a clean review verdict at c94444444 (2026-11-10T22:02:33Z)"'
 
 # ---- DS-583: a gate listed as approval that failed its verdict step takes the verdict route ---------
-SHA583=d583000000000000000000000000000000000000; SHA584=d584000000000000000000000000000000000000
+SHA583=d583000000000000000000000000000000000000; SHA584=d584000000000000000000000000000000000000; SHA585=d585000000000000000000000000000000000000
 ap 1583 "agent-pullbot|COMMENTED|2026-11-10T22:02:40Z|$SHA583|verdict"
 ap 1584 "tester|COMMENTED|2026-11-10T22:01:00Z|$SHA584"
-printf '{ %s, %s }\n' "$(gate_pr 1583 "$SHA583" '🔐 Review gate' 9583 58301)" "$(gate_pr 1584 "$SHA584" '🔐 Review gate' 9584 58401)" > "$T/prs.json"
-echo '{ "58301": "No PullBot review at d58300000 yet", "58401": "No PullBot review at d58400000 yet" }' > "$T/annotations.json"
+ap 1585 "tester|COMMENTED|2026-11-10T22:01:00Z|$SHA585"
+printf '{ %s, %s, %s }\n' "$(gate_pr 1583 "$SHA583" '🔐 Review gate' 9583 58301)" "$(gate_pr 1584 "$SHA584" '🔐 Review gate' 9584 58401)" "$(gate_pr 1585 "$SHA585" '🔐 Review gate' 9585 58501)" > "$T/prs.json"
+# 58501 is studia-web's line when the review must come from one account.
+echo '{ "58301": "No PullBot review at d58300000 yet", "58401": "No PullBot review at d58400000 yet", "58501": "No PullBot review from agent-pullbot at d58500000 yet. The Mac mini posts one by itself, or run /pullbot 1585 signed in as that account; a verdict posted from any other account does not count. This check re-runs when it lands." }' > "$T/annotations.json"
 q init merge-verdict-step
-for k in T-583 T-584; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+for k in T-583 T-584 T-585; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
 : > "$T/gh.log"
-vsloop(){ out=$(DESK_CONFIG="$T/config-stale.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-583 T-584" 2>&1); rc=$?; }
+vsloop(){ out=$(DESK_CONFIG="$T/config-stale.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-583 T-584 T-585" 2>&1); rc=$?; }
 vsloop
 check "DS-583 AC1: a ready PR red only on its verdict step records no approval note, and its log names the verdict step" '[ "$(qf T-584 .merge_blocked)" = null ] && ! echo "$out" | grep -q "#1584 at d58400000 waits on an approval" && echo "$out" | grep -qF "#1584 \"🔐 Review gate\" failed (verdict state): No PullBot review at d58400000 yet" && ! grep -q "run rerun.*\(9584\|58401\)" "$T/gh.log"'
+check "DS-1205 AC2/AC3: one whose line says no review from an account is at the head is not put to a person as an approval either" '[ "$(qf T-585 .merge_blocked)" = null ] && ! echo "$out" | grep -q "#1585 at d58500000 waits on an approval" && echo "$out" | grep -qF "#1585 \"🔐 Review gate\" failed (verdict state): No PullBot review from agent-pullbot at d58500000 yet" && ! grep -q "run rerun.*\(9585\|58501\)" "$T/gh.log"'
 check "DS-583 AC5: a clean verdict another account posted at the head after the run started reruns that check's job once" 'grep -q "run rerun --job 58301 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#1583 \"🔐 Review gate\" failed in a run started $RAN, before a clean review verdict at d58300000 (2026-11-10T22:02:40Z): rerunning it once at this head"'
 : > "$T/gh.log"
 vsloop
