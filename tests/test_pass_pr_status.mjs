@@ -87,6 +87,11 @@ const lists = (acts) => acts.at(-1);
   const older = done('O', 17, { merged_at: '2026-11-18T09:00:00Z', merge: { by: 'session s', pr: 27, at: '2026-11-20T09:00:00Z' } });
   const before = run(snap([older]), { 17: status(17, 'MERGED', { merged_at: '2026-11-19T09:00:00Z' }) });
   t('DS-1216 nor an older PR merged before the merge recorded, which would replace that later record', ofType(before, 'merged').length, 0);
+  // Its merge write failed once, after its MERGED status was kept: the next pass records it from that status.
+  const kept = done('K', 15, { merged_at: '2026-11-18T09:00:00Z', merge: { by: 'merge-driver x', pr: 14, at: '2026-11-18T09:00:00Z' },
+    pr_status: status(15, 'MERGED', { merged_at: '2026-11-19T09:00:00Z' }) });
+  const retry = run(snap([kept]), {});
+  t('DS-1216 a later PR whose merge write failed is recorded on the next pass from its kept status, with no read', j(retry.filter((a) => a.type === 'read-pr' || a.type === 'merged').map((a) => [a.type, a.pr])), j([['merged', 15]]));
 }
 
 // ---- AC2: a PR already recorded merged or closed is not read

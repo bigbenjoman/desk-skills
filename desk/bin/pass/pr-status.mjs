@@ -116,6 +116,13 @@ function previewFinished(checks) {
   return { failed: p.filter((c) => FAILED.has(c.conclusion)).map((c) => c.name), at: new Date(Math.min(...times)).toISOString() };
 }
 
+// Whether ticket t's PR #n, merged as status st has it, is a later merge not yet recorded: a reworked ticket
+// keeps its first merged_at, so a later PR of its own merged is recorded too where its merge names another
+// PR and #n merged after that merge (an older PR never replaces a later merge's record). That record is
+// the one that owes the ticket its tracker Done step, so a write of it that failed is tried again.
+const laterMerge = (t, n, st) => st?.state === 'MERGED' && !!t.merged_at && t.merge?.pr != null && Number(t.merge.pr) !== Number(n)
+  && Date.parse(st.merged_at ?? '') > Date.parse(t.merge.at ?? t.merged_at);
+
 // A PR recorded merged or closed is not read again, unless it merged and the ticket has no merged_at yet.
 // A merged PR whose kept status names post-merge criteria not yet made follow-on steps is read on
 // (harvest.mjs postMergeOwed).
@@ -211,7 +218,7 @@ export function* decidePrStatus(s) {
       // prStates is this repo's PRs by number: a status naming another repo's PR (needs-you's
       // elsewhereDone) never fills the slot of this repo's PR of the same number.
       if (!t.pr_status.url || !s.repo || repoOfPr(t.pr_status.url) === repoOfPr(`https://github.com/${s.repo}/pull/${n}`)) prStates[n] = t.pr_status.state;
-      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t))) { yield* fold(); continue; }
+      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t) && !laterMerge(t, n, t.pr_status))) { yield* fold(); continue; }
       if (t.pr_status.merged_at && !commitOwed(t)) st = t.pr_status;
     }
     if (!st) {
@@ -249,13 +256,9 @@ export function* decidePrStatus(s) {
     yield* fold();
     // merged_at on the ticket and its eta-history line (queue.mjs merged keeps the first merge time and
     // appends a key once), with who merged it, which the ledger records as one merged event. The merge log
-    // is read again here, after the PR's read: a merger records its line only once it has merged. A
-    // reworked ticket keeps its first merged_at, so a later PR of its own merged is recorded too: one its
-    // merge does not name, merged after that merge (an older PR never replaces a later merge's record).
-    // That record is the one that owes the ticket its tracker Done step.
-    const laterPr = !!t.merged_at && t.merge?.pr != null && Number(t.merge.pr) !== Number(n)
-      && Date.parse(st.merged_at ?? '') > Date.parse(t.merge.at ?? t.merged_at);
-    if (st.state === 'MERGED' && (!t.merged_at || laterPr) && !s.dry) {
+    // is read again here, after the PR's read: a merger records its line only once it has merged. A later
+    // PR's merge is recorded too (laterMerge).
+    if (st.state === 'MERGED' && (!t.merged_at || laterMerge(t, n, st)) && !s.dry) {
       const own = s.ledger && ownRepoPr(s, t, n);
       const log = own ? ((yield { type: 'merge-log' }) ?? { events: s.mergeLog }).events : null;
       const merge = own ? mergerOf(s, n, st, log) : null;

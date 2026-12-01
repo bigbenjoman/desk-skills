@@ -1,9 +1,9 @@
-// A merged tracker ticket's Done step, as a decision. The merge driver moves the tickets it merges
-// itself (merge-driver.sh close_merged). A merge made anywhere else (a session relaying
-// the merge line, a hand merge, GitHub's auto-merge) is marked tracker_done=due where queue.mjs merged
-// first records it, whether the pass read it on GitHub or a session recorded it, and this step makes the
-// Done step the driver would: the ticket goes to §4 Done state under §3 jira-close-own-merged, by the
-// transition whose target is that state, once no other PR on the key is still open (until then it stays
+// A merged tracker ticket's Done step, as a decision. Every merge queue.mjs merged records is marked
+// tracker_done=due, whoever made it: the merge driver, a session relaying the merge line, a hand merge or
+// GitHub's auto-merge, whether the pass read it on GitHub or a session recorded it. Where the merge driver
+// already moved the ticket (merge-driver.sh close_merged) the status reads Done and nothing more is done;
+// where it did not (a row that is not yes, a read that failed), this step makes the Done step: the
+// ticket goes to §4 Done state under §3 jira-close-own-merged, by the transition whose target is that state, once no other PR on the key is still open (until then it stays
 // due, so the pass that finds the last one merged moves it), with one comment naming the PR and its merge
 // commit under §3 jira-comment (posted once: its marker is looked for first), and its status read back.
 // A ticket in §4 Done state, moved or already there, has its linked GitHub issues closed as the driver's
