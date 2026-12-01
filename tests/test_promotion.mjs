@@ -159,7 +159,10 @@ const g1 = goPromote({ inputs: sInputs, state: S.state, sha: TO, cmd: CMD, by: '
 t('DS-1164 AC2 a go is recorded and promoted', g1.ok, true);
 const a1 = readPromotionState(S.state).approvals?.[0] ?? {};
 t('DS-1164 AC2 it stores the repo, the SHA, the target, who and when', JSON.stringify([a1.repo, a1.sha, a1.target, a1.by, a1.at]), JSON.stringify(['acme__s', TO, 'origin/production', 'Ben', '2026-12-01T12:05:00.000Z']));
-t('DS-1164 AC3 the Promotion command runs for exactly that SHA and target', ran.at(-1), `/repo ./scripts/promote.sh ${TO} 'origin/production'`);
+t('DS-1164 AC3 the Promotion command runs for exactly that SHA and target', ran.at(-1), `/repo ./scripts/promote.sh ${TO} origin/production`);
+t('DS-1164 AC3 a command quoting its placeholders gets the values as they are', promotionCommand('./p.sh "{sha}" "{target}"', { sha: TO, target: 'origin/production' }).cmd, `./p.sh "${TO}" "origin/production"`);
+t('a target a shell could read as syntax is refused', /holds a character a command could read as shell syntax/.test(promotionCommand(CMD, { sha: TO, target: "x'; rm -r y" }).why), true);
+t('DS-1164 AC6 a go whose shown target is no longer the Promotion ref records nothing', `${goPromote({ inputs: sInputs, state: S.state, sha: TO, target: 'origin/release', cmd: CMD, by: 'Ben', exec: standExec(), shell }).ok} ${readPromotionState(S.state).approvals.length}`, 'false 1');
 t('DS-1164 AC3 a command naming no {sha} takes it last', promotionCommand('deploy: ./go.sh', { sha: TO, target: 'origin/production' }).cmd, `./go.sh ${TO}`);
 t('DS-1164 AC3 and runs in the directory it names', promotionCommand('deploy: ./go.sh', { sha: TO, target: 'origin/production' }).dir, 'deploy');
 t('an unset command refuses', promotionCommand(null, { sha: TO, target: 'x' }).why, 'config §4 "Promotion command" is unset');
@@ -197,6 +200,15 @@ recordGo({ slug: 'acme__s6', state: S6.state, sha: TO, target: 'origin/release',
 const p6 = promoteApproved({ inputs: inputs({ slug: 'acme__s6' }), state: S6.state, target: 'origin/production', cmd: CMD, exec: standExec(), shell });
 t('DS-1164 AC6 a go recorded for another target is not used', `${p6.ok} ${p6.why}`, 'false no unused go is recorded for acme__s6 to origin/production');
 t('a short SHA is never a go', recordGo({ slug: 'acme__s6', state: S6.state, sha: 'abc1234', target: 'origin/production', by: 'Ben' }).ok, false);
+
+// A go is claimed before its command runs, so a second answer meanwhile does not run it again.
+const S7 = repo('acme__s7');
+const s7In = inputs({ slug: 'acme__s7' });
+recordGo({ slug: 'acme__s7', state: S7.state, sha: TO, target: 'origin/production', by: 'Ben' });
+let inner = null;
+const p7 = promoteApproved({ inputs: s7In, state: S7.state, target: 'origin/production', cmd: CMD, exec: standExec(),
+  shell: () => { inner = promoteApproved({ inputs: s7In, state: S7.state, target: 'origin/production', cmd: CMD, exec: standExec(), shell }); return 'ok'; } });
+t('a go being run is not run again by a second answer', `${p7.ok} ${inner?.ok}`, 'true false');
 
 // With the standing item on, the day's last check-in asks no promotion question for that repo.
 const late = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-23', '17:01'), dir, list, bin: BIN, self: 'acme__a', promote: promoteFake, standingFor: (r) => r.slug === 'acme__a' });

@@ -1734,9 +1734,10 @@ function promotionItems(r) {
 }
 
 // ---- the standing production promotion (promotion.mjs standingPromotion) ---------------------------
-// With config §4 "Promotion: standing item" on, the standing batch lists one `promote:<slug>` item while
-// its pass found the default branch ahead of the Promotion ref and green: go records the person's go for
-// the SHA the item shows and runs §4 Promotion command for exactly that SHA, here and now. A promotion
+// With config §4 "Promotion: standing item" on, the standing batch lists one `promote:<slug>:<sha>` item
+// while its pass found the default branch ahead of the Promotion ref and green: go records the person's go
+// for the SHA and target the item shows and runs §4 Promotion command for exactly that SHA, here and now.
+// The key names the SHA, so a go on an item a later pass has moved on finds nothing. A promotion
 // refused (the SHA left the default branch or went red, or the command failed) is one
 // `promote:<slug>:refused` item saying why, in place of the standing item for that SHA, until done.
 const PROMOTE = 'promote:';
@@ -1750,7 +1751,7 @@ function standingPromotionItems(r) {
       since: timeOf(s.refused.at) } });
   }
   if (st?.sha && !promotedAlready(s, st) && s.refused?.sha !== st.sha) {
-    out.push({ r, t: { key: `${PROMOTE}${r.slug}` }, item: { kind: 'promote', repoLevel: true, standing: st,
+    out.push({ r, t: { key: `${PROMOTE}${r.slug}:${st.sha}` }, item: { kind: 'promote', repoLevel: true, standing: st,
       need: `${standingText(st, def)}. ${def} is green at that commit, and only that commit is promoted`,
       putOffNeed: `Promote ${st.sha} to ${st.target}`,
       actions: [['go', `records your go for ${st.sha.slice(0, 12)} to ${st.target} and runs §4 Promotion command for exactly that commit, in this session`], ['not-now']],
@@ -1765,7 +1766,7 @@ function standingGo(i, say) {
   const inputs = { slug: r.slug, root: repoDirs(r.slug).root, ghRepo: ghRepoOf(r), def: defaultOf(r), ref: repoConfigValue(r.slug, 'promotion-ref') };
   if (!inputs.root) return say(false, 'nothing recorded: config §2 "Primary repo root" is unset, so there is nowhere to run §4 Promotion command.');
   const by = repoConfigValue(r.slug, 'name') || process.env.USER || 'person';
-  const g = goPromote({ inputs, state: r.stateDir, sha: st.sha, cmd: repoConfigValue(r.slug, 'promotion-cmd'), by });
+  const g = goPromote({ inputs, state: r.stateDir, sha: st.sha, target: st.target, cmd: repoConfigValue(r.slug, 'promotion-cmd'), by });
   return say(g.ok, g.line);
 }
 

@@ -5048,18 +5048,24 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   const rec = { standing: { sha: SHA, from: '2'.repeat(40), target: 'origin/production', prs: 3, loose: 0, oldest_at: new Date(Date.now() - 5 * 3600000).toISOString(), at: new Date().toISOString() } };
   const on = standing('promo1164', 7164, 'on', rec);
   t('DS-1164 AC1 one standing item reads Promote: N PRs, oldest X h, with the main SHA', on.map((i) => `${i.t.key} ${i.need}`).join(' | '),
-    `promote:acme__promo1164 Promote: 3 PRs, oldest 5 h, main ${SHA.slice(0, 12)} to origin/production. main is green at that commit, and only that commit is promoted`);
+    `promote:acme__promo1164:${SHA} Promote: 3 PRs, oldest 5 h, main ${SHA.slice(0, 12)} to origin/production. main is green at that commit, and only that commit is promoted`);
   t('DS-1164 AC1 it offers go and not-now', on[0]?.actions.map((a) => a[0]).join(), 'go,not-now');
   t('DS-1164 with the row off there is no item', standing('promooff1164', 7165, 'off', rec).length, 0);
   t('DS-1164 AC7 with no standing record (main red) there is no item', standing('promored1164', 7166, 'on', { standing: null }).length, 0);
   t('DS-1164 a SHA already promoted lists no item', standing('promodone1164', 7167, 'on', { ...rec, approvals: [{ repo: 'acme__promodone1164', sha: SHA, target: 'origin/production', by: 'Ben', at: 'x', promoted_at: 'y' }] }).length, 0);
   // go on a SHA the repo root does not have: the go is recorded, and the promotion refused.
-  const go = N.record({ word: 'promo1164', ticket: 'promote:acme__promo1164', action: 'go' });
+  const go = N.record({ word: 'promo1164', ticket: `promote:acme__promo1164:${SHA}`, action: 'go' });
   t('DS-1164 AC5 go on a SHA not on main is recorded and refused', `${go.ok} ${/go recorded for 111111111111 to origin\/production by .*, and the promotion was refused: 111111111111 is no longer on origin\/main/.test(go.line)}`, 'false true');
   const after = N.collect({ word: 'promo1164' }).items.filter((i) => ['promote', 'promotion-refused'].includes(i.kind));
   t('DS-1164 AC5 one item says why, in place of the standing item', after.map((i) => i.t.key).join(), 'promote:acme__promo1164:refused');
   const done = N.record({ word: 'promo1164', ticket: 'promote:acme__promo1164:refused', action: 'done' });
   t('DS-1164 done clears the refusal', `${done.ok} ${N.collect({ word: 'promo1164' }).items.filter((i) => i.kind === 'promotion-refused').length}`, 'true 0');
+  // A pass moved the item on to a newer SHA between the list and the go: the go finds nothing to promote.
+  const NEWER = '3'.repeat(40);
+  standing('promomoved1164', 7168, 'on', { standing: { ...rec.standing, sha: NEWER } });
+  const stale = N.record({ word: 'promomoved1164', ticket: `promote:acme__promomoved1164:${SHA}`, action: 'go' });
+  const kept = JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__promomoved1164', 'promotion.json'), 'utf8'));
+  t('DS-1164 AC2 a go on the SHA shown, after a pass moved the item on, records and promotes nothing', `${stale.ok} ${(kept.approvals ?? []).length}`, 'false 0');
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

@@ -229,13 +229,16 @@ node ~/.claude/desk/bin/digest.mjs promote <slug> <from>..<to> go
   last slot, and carries it on every pass until the evening question or a "go". A PR whose body or
   range could not be read is read again on the next pass.
 - **Promotion as a standing item.** With config §4 "Promotion: standing item" `on`, the window above
-  asks nothing for that repo. Instead each pass of its standing batch checks whether §0 Default
-  branch is ahead of the Promotion ref and green at its tip: every latest check run on that SHA
-  passed, and its combined commit status (where it has one) is success, read with `gh`. While both
-  hold, needs-you lists one `promote:<slug>` item, "Promote: N PRs, oldest X h, main <sha>". A red
-  default branch raises no item. `go` on it records the repo, the SHA it showed, the Promotion ref
-  as the target, who and when (`promotion.json` `approvals`), and then runs §4 Promotion command in
-  that session for exactly that SHA and target, even if the default branch has moved on since. The
-  newer commits get the next item. A go is used once, and never for another target. If its SHA is no
+  and the urgent production-broken question ask nothing for that repo. Instead each pass of its
+  standing batch checks whether §0 Default branch is ahead of the Promotion ref and green at its tip:
+  every latest check run on that SHA passed (a skipped one passing, as branch protection counts it),
+  and its combined commit status (where it has one) is success, read with `gh`. While both hold,
+  needs-you lists one `promote:<slug>:<sha>` item, "Promote: N PRs, oldest X h, main <sha>". A red
+  default branch raises no item. The key names the SHA, so a go given after a pass moved the item on
+  finds nothing and promotes nothing. `go` on it records the repo, the SHA it showed, the target it
+  showed (the Promotion ref, refused if that row has changed since), who and when (`promotion.json`
+  `approvals`), and then runs §4 Promotion command in that session for exactly that SHA and target,
+  even if the default branch has moved on since. The newer commits get the next item. A go is used
+  once, and never for another target. If its SHA is no
   longer on the default branch, no longer green, or the command fails, nothing is promoted and one
   `promote:<slug>:refused` item says why until done.

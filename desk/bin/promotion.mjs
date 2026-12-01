@@ -11,6 +11,8 @@ import { execFileSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
 import { execGit } from './remote-git.mjs';
 import { parseCommandItem } from './config-schema.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { firstLine } from './ship-times.mjs';
 
 // A PR title or body line that starts this way is a fix for a live production breakage.
 export const PRODUCTION_BROKEN = /^\s*production broken\b/i;
@@ -101,7 +103,6 @@ export function renderStagingPage({ slug, ref, range, prs, loose = [], staging }
 }
 
 const run = (cmd, args) => execGit(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const firstLine = (e) => String(e?.stderr || e?.message || e || '').trim().split('\n')[0];
 
 // The range from the Promotion ref to the default branch, fetched first: {ref, from, to, log, fetched},
 // or {why} when the ref is unset or either end does not resolve.
@@ -150,9 +151,14 @@ export function promotionInputs(slug) {
 
 const stateFile = (state) => join(state, 'promotion.json');
 export const readPromotionState = (state) => { try { return JSON.parse(readFileSync(stateFile(state), 'utf8')); } catch { return {}; } };
+// Under a lock and written whole, as the pass and a person's go both write it. `change` is the fields to
+// set, or a function of the state as read under the lock that returns them.
 const updatePromotionState = (state, change) => {
   mkdirSync(state, { recursive: true });
-  writeFileSync(stateFile(state), `${JSON.stringify({ ...readPromotionState(state), ...change }, null, 2)}\n`);
+  return withDirLock(join(state, 'promotion.lock'), () => {
+    const s = readPromotionState(state);
+    writeJsonAtomic(stateFile(state), { ...s, ...(typeof change === 'function' ? change(s) : change) });
+  });
 };
 
 // Writes a promotion's page beside the digest's and returns its question.
@@ -281,37 +287,47 @@ export function recordGo({ slug, state, sha, target, by, now = new Date() }) {
   if (!FULL_SHA.test(String(sha ?? ''))) return { ok: false, why: `'${sha}' is not a full commit SHA` };
   if (!String(target ?? '').trim()) return { ok: false, why: 'a go needs the target it promotes to' };
   const go = { repo: slug, sha, target, by, at: now.toISOString() };
-  updatePromotionState(state, { approvals: [...(readPromotionState(state).approvals ?? []), go], refused: null });
+  updatePromotionState(state, (s) => ({ approvals: [...(s.approvals ?? []), go], refused: null }));
   return { ok: true, go };
 }
 
 // A command item with `{sha}` and `{target}` filled; with no `{sha}` the SHA goes last, as an argument.
-// -> {dir, cmd} or {why}.
-const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+// Both go in as written, so they read the same inside the command's own quotes or outside them: the SHA is
+// hex, and a target with anything but letters, digits, `.`, `_`, `/` or `-` is refused. -> {dir, cmd} or {why}.
+const PLAIN_TARGET = /^[A-Za-z0-9._/-]+$/;
 export function promotionCommand(raw, { sha, target }) {
   if (raw == null || /^TODO\b/.test(String(raw).trim())) return { why: 'config §4 "Promotion command" is unset' };
   if (E.isNone(raw)) return { why: 'config §4 "Promotion command" is none' };
+  if (!FULL_SHA.test(String(sha ?? ''))) return { why: `'${sha}' is not a full commit SHA` };
+  if (!PLAIN_TARGET.test(String(target ?? ''))) return { why: `the target '${target}' holds a character a command could read as shell syntax` };
   const { dir, cmd } = parseCommandItem(raw);
-  const filled = cmd.replaceAll('{sha}', sha).replaceAll('{target}', shellQuote(target));
+  const filled = cmd.replaceAll('{sha}', sha).replaceAll('{target}', target);
   return { dir, cmd: cmd.includes('{sha}') ? filled : `${filled} ${sha}` };
 }
 
 const runShell = (cmd, cwd) => execFileSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30 * 60 * 1000 });
 
-// Runs the newest unused go for `target`: refused, with `refused` recorded and the go spent, where its SHA
-// is no longer on the default branch or no longer green, or the command fails. Another target's go is
-// never used. -> {ok, sha, out} or {ok: false, why}.
-export function promoteApproved({ inputs, state, target, cmd: raw, now = new Date(), exec = run, shell = runShell }) {
-  const s = readPromotionState(state);
-  const approvals = s.approvals ?? [];
-  const i = approvals.findLastIndex((a) => a.repo === inputs.slug && a.target === target && !a.promoted_at && !a.refused_at);
-  if (i < 0) return { ok: false, why: `no unused go is recorded for ${inputs.slug} to ${target}` };
-  const go = approvals[i];
-  const spend = (mark) => {
-    const after = readPromotionState(state);
-    const list = (after.approvals ?? []).map((a) => (a.sha === go.sha && a.at === go.at && a.target === go.target ? { ...a, ...mark } : a));
-    updatePromotionState(state, { approvals: list, ...(mark.refused_at ? { refused: { sha: go.sha, target, why: mark.why, at: mark.refused_at } } : {}) });
-  };
+// Runs one unused go for `target`: `go` where the caller names the one it recorded, else the newest. The
+// go is claimed (`started_at`) under the state's lock before anything runs, so two answers never run one
+// go twice. Refused, with `refused` recorded and the go spent, where its SHA is no longer on the default
+// branch or no longer green, or the command fails. Another target's go is never used.
+// -> {ok, sha, out} or {ok: false, why}.
+const sameGo = (x) => (a) => a.sha === x.sha && a.at === x.at && a.target === x.target && a.by === x.by;
+export function promoteApproved({ inputs, state, target, go: want = null, cmd: raw, now = new Date(), exec = run, shell = runShell }) {
+  const unused = (a) => a.repo === inputs.slug && a.target === target && !a.promoted_at && !a.refused_at && !a.started_at;
+  let go = null;
+  updatePromotionState(state, (s) => {
+    const list = s.approvals ?? [];
+    const i = want ? list.findIndex(sameGo(want)) : list.findLastIndex(unused);
+    if (i < 0 || !unused(list[i])) return {};
+    go = list[i];
+    return { approvals: list.map((a, j) => (j === i ? { ...a, started_at: now.toISOString() } : a)) };
+  });
+  if (!go) return { ok: false, why: `no unused go is recorded for ${inputs.slug} to ${target}` };
+  const spend = (mark) => updatePromotionState(state, (s) => ({
+    approvals: (s.approvals ?? []).map((a) => (sameGo(go)(a) ? { ...a, ...mark } : a)),
+    ...(mark.refused_at ? { refused: { sha: go.sha, target, why: mark.why, at: mark.refused_at } } : {}),
+  }));
   const refuse = (why) => { spend({ refused_at: now.toISOString(), why }); return { ok: false, why }; };
   const at = go.sha.slice(0, 12);
   const git = (...a) => exec('git', ['-C', inputs.root, ...a]);
@@ -332,15 +348,17 @@ export function promoteApproved({ inputs, state, target, cmd: raw, now = new Dat
 }
 
 // A go on the standing item, as the session the person answered in runs it: the go recorded for the
-// SHA the item showed and the Promotion ref as its target, then promoted. -> {ok, line}.
-export function goPromote({ inputs, state, sha, cmd, by, now = new Date(), exec = run, shell = runShell }) {
+// SHA and target the item showed, then that go promoted. Nothing is recorded where the Promotion ref
+// is no longer the target the item showed. -> {ok, line}.
+export function goPromote({ inputs, state, sha, target, cmd, by, now = new Date(), exec = run, shell = runShell }) {
   const r = promotionRef(inputs.ref);
   if (r.why) return { ok: false, line: `nothing recorded: ${r.why}` };
+  if (target != null && target !== r.ref) return { ok: false, line: `nothing recorded: the item showed ${target} as the target, and config §4 "Promotion ref" is now ${r.ref}. The next pass lists the item again for ${r.ref}.` };
   const g = recordGo({ slug: inputs.slug, state, sha, target: r.ref, by, now });
   if (!g.ok) return { ok: false, line: `nothing recorded: ${g.why}` };
-  const p = promoteApproved({ inputs, state, target: r.ref, cmd, now, exec, shell });
+  const p = promoteApproved({ inputs, state, target: r.ref, go: g.go, cmd, now, exec, shell });
   if (!p.ok) return { ok: false, line: `go recorded for ${sha.slice(0, 12)} to ${r.ref} by ${by}, and the promotion was refused: ${p.why}` };
-  return { ok: true, line: `go recorded for ${sha.slice(0, 12)} to ${r.ref} by ${by}, and §4 Promotion command promoted exactly that commit.${p.out ? ` It printed: ${p.out.split('\n').slice(-3).join(' / ')}` : ''}` };
+  return { ok: true, line: `go recorded for ${p.sha.slice(0, 12)} to ${r.ref} by ${by}, and §4 Promotion command promoted exactly that commit.${p.out ? ` It printed: ${p.out.split('\n').slice(-3).join(' / ')}` : ''}` };
 }
 
 // Clears a refusal once the person has read it.
