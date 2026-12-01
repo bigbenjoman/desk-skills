@@ -908,6 +908,29 @@ check "DS-947 AC2 before the base syncs main the blocker has not landed on it" '
 git -C "$T/repo" push -q origin "$SQSHA:refs/heads/feat/b"
 check "DS-947 AC2 once the base holds the promotion it has" '[ "$(landedvia L-3)" = true ]'
 git -C "$T/repo" push -q origin --delete feat/b
+# DS-1107: blockers read by git against a feature base, feat/x, cut from main. H-1's PR merged into
+# feat/x; H-2's merged into main after feat/x was cut; H-3 has no PR; H-4's merged into epic/H4, and
+# its change was squashed onto feat/x by hand, so feat/x holds it with no ancestry; H-5's PR is open.
+# The commits are made in a clone and pushed to branches of their own, so main does not move.
+git clone -q "$T/origin.git" "$T/h"
+hg(){ git -C "$T/h" -c user.name=t -c user.email=t@t "$@"; }
+hg checkout -q -b h2; printf 'h2\n' > "$T/h/h2.txt"; hg add h2.txt; hg commit -q -m 'H-2 work'; H2SHA=$(hg rev-parse HEAD)
+hg checkout -q -b epic/H4 origin/main; printf 'h4\n' > "$T/h/h4.txt"; hg add h4.txt; hg commit -q -m 'H-4 work'; H4SHA=$(hg rev-parse HEAD)
+hg checkout -q -b feat/x origin/main; printf 'h4\n' > "$T/h/h4.txt"; hg add h4.txt; hg commit -q -m 'H-4 squashed by hand'
+hg push -q origin h2 epic/H4 feat/x
+hpr(){ printf '{"number":%s,"state":"%s","title":"fix: %s x","headRefName":"fix/%s-x","baseRefName":"%s","mergeCommit":%s,"mergedAt":%s}' "$1" "$2" "$3" "$3" "$4" "$5" "$6"; }
+printf '[%s,%s,%s,%s]\n' "$(hpr 101 MERGED H-1 feat/x null '"2026-11-20T10:00:00Z"')" "$(hpr 102 MERGED H-2 main "{\"oid\":\"$H2SHA\"}" '"2026-11-20T10:00:00Z"')" \
+  "$(hpr 104 MERGED H-4 epic/H4 "{\"oid\":\"$H4SHA\"}" '"2026-11-20T10:00:00Z"')" "$(hpr 105 OPEN H-5 feat/x null null)" > "$T/prs.json"
+rm -f "$T/promos.json"
+truth(){ (cd "$T/repo" && git fetch -q origin && node -e 'import(process.argv[2]).then((m) => console.log(JSON.stringify(m.blockerTruth(process.argv[1], "feat/x", "main"))))' "$1" "$T/bin/intake.mjs"); }
+check "DS-1107 AC1 a blocker whose PR merged into the held ticket's feature base has landed" '[ "$(truth H-1)" = "{\"landed\":true,\"onBase\":true,\"open\":[]}" ]'
+check "DS-1107 AC1 so has one whose change the base holds with no ancestry (a squash by hand)" '[ "$(truth H-4)" = "{\"landed\":true,\"onBase\":true,\"open\":[]}" ]'
+check "DS-1107 AC2 one merged into main but not into the feature base has not" '[ "$(truth H-2)" = "{\"landed\":false,\"onBase\":false,\"open\":[]}" ]'
+check "DS-1107 AC3 one with no PR has landed, with nothing of it on the base" '[ "$(truth H-3)" = "{\"landed\":true,\"onBase\":false,\"open\":[]}" ]'
+check "DS-1107 AC4 one whose PR is still open has not, and names that PR" '[ "$(truth H-5)" = "{\"landed\":false,\"onBase\":false,\"open\":[105]}" ]'
+landedx(){ (cd "$T/repo" && node -e 'const a = process.argv.slice(1); import(a.pop()).then((m) => console.log(a.map((k) => m.landedOn(k, "feat/x", "main")).join()))' "$@" "$T/bin/intake.mjs"); }
+check "DS-1107 landedOn reads the same" '[ "$(landedx H-1 H-2 H-3 H-4 H-5)" = "true,false,true,true,false" ]'
+hg push -q origin --delete h2 epic/H4 feat/x
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"
 check "DS-811 one merged only into main is not elsewhere" '[ "$(unpromoted M-1)" = null ]'
 rm -f "$T/prs.json" "$T/promos.json"
