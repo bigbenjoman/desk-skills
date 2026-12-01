@@ -100,9 +100,10 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
-//   node gate.mjs offline-record <state dir> <seen file>  write <state>/offline-runners.json from the
-//     driver's loop: <seen file> holds one gate.offline entry per line, each with its `pr`; none
-//     removes the record
+//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--drop <pr>]  write
+//     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
+//     line, each with its `pr`; none removes the record. --keep, for a loop that read only some PRs: its
+//     entries are added to the record's runs, which stay. --drop: a PR that merged, whose runs go
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -1024,10 +1025,18 @@ if (isMain) {
       if (why) console.log(why.slice(0, 300));
     } else if (cmd === 'offline-record') {
       const [state, file] = rest;
-      if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file>');
+      if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file> [--keep]');
       let seen = [];
       try { seen = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { seen = []; }
-      const rec = offlineRecord(seen);
+      if (rest.includes('--keep')) {
+        let was = null;
+        try { was = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { /* none kept */ }
+        for (const r of Array.isArray(was?.runners) ? was.runners : []) {
+          for (const u of r.runs ?? []) seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', ') });
+        }
+      }
+      const drop = optOf(rest, '--drop');
+      const rec = offlineRecord(drop ? seen.filter((o) => String(o.pr) !== drop) : seen);
       if (rec) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, OFFLINE_FILE), `${JSON.stringify(rec)}\n`); }
       else rmSync(join(state, OFFLINE_FILE), { force: true });
     } else {

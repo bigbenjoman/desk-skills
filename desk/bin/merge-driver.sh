@@ -1707,8 +1707,9 @@ if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 
 SWEEP_RC=0
 outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # The self-hosted runners this loop's PRs wait on, kept in <state>/offline-runners.json for needs-you's
-# one item per runner (gate.mjs offline-record); a loop that read none removes it.
-offline_record(){ node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" >/dev/null 2>&1 || true; }
+# one item per runner (gate.mjs offline-record); a loop that read every ready PR and found none removes
+# it. offline_record --keep, for a loop that read only some, adds what it found to what is kept.
+offline_record(){ node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true; }
 pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then exit "${2:-$SWEEP_RC}"; fi
   pause_for "$1"
@@ -1792,8 +1793,10 @@ while true; do
 $ready
 EOF_READY
   # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
-  # either keeps the record as it was.
-  [ -n "$merged" ] || [ -n "$fixkey" ] || offline_record
+  # either adds what it read to the record rather than replacing it.
+  if [ -n "$merged" ]; then offline_record --keep --drop "$n"
+  elif [ -n "$fixkey" ]; then offline_record --keep
+  else offline_record; fi
   if [ -n "$merged" ]; then outcome 10; pause 30
   elif [ -n "$CONFIRM_DUE" ]; then
     # A PR left confirming is looked at again as its hold ends, not after the full idle pause. In a

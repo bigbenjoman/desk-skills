@@ -43,9 +43,13 @@ check "DS-1213 AC1: a check queued 5 minutes on a self-hosted runner still holds
   '[ -z "$(merged)" ] && echo "$all" | grep -qF "#1301 not green yet (pending): \"$VERA\" is queued" && ! echo "$all" | grep -q "offline runner"'
 # Queued 45 minutes: its runner is offline, and the repair merges on its green required check.
 pr_with 1301 fix/base-red-main-20261121090000 "$SHAR" 9302
-dloop; all="$out"; dloop; all="$all$out"
+dloop; all="$out"
+check "DS-1213 AC2: a red base's loop, reading its repair alone, records the repair's run on the offline runner" \
+  'jq -e --arg v "$VERA" ".runners | length == 1 and .[0].labels == \"self-hosted, vera\" and .[0].runs == [{pr: 1301, check: \$v, runId: \"9301\", since: \"$OLD\"}]" "$T/state/offline-runners.json" >/dev/null'
+dloop; all="$all$out"
 check "DS-1213 AC3: the red main's repair, required checks green, merges past a check queued on an offline runner" \
   '[ "$(merged)" = 1301 ] && echo "$all" | grep -qF "#1301 is the red base'"'"'s repair and its required checks are green at 130113011; not held by \"$VERA\" queued on an offline runner since $OLD_MIN"'
+check "DS-1213 AC2: once the repair merges, its run leaves the record" '[ ! -e "$T/state/offline-runners.json" ]'
 
 # ---- AC1/AC3: the same check on an ordinary PR, main green, keeps the hold with the offline reason --
 green_main; rm -f "$T/state/base-red.json"
