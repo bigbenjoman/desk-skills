@@ -21,6 +21,11 @@ or notes page anywhere else), read
 | with Tracker `none`: a GitHub issue URL or `#<n>` | `issue-<n>` | the issue, `gh issue view <n> --repo <repo> --comments` (§3 `read-own-work` / `read-others`) |
 | with Tracker `none`: a plain description | a kebab-case slug of it (two to five words, lowercase ASCII) that you state at Stage 0 | the user's words: anything they leave open is a question |
 
+With Tracker `jira`, an `issue-<n>` or a slug from before the row changed still works as one: one this
+repo's batches already hold, or an `issue-<n>` whose GitHub issue is still open (`desk-env ticket-kind
+<id>` says `issue` or `slug`). It keeps its row above, its PR still closes its issue, and new work
+comes from Jira.
+
 Anything else is not a ticket here: say which patterns it failed and ask. `<TICKET>` goes everywhere
 a key would: the branch, the resume file, the handoff directory, the session name, the comment
 marker. A work id is matched whole: `BUG-119` is not `BUG-119-5`.

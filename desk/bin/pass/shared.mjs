@@ -4,7 +4,9 @@
 import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES } from '../handoff.mjs';
-import { FOLLOW_ON_MAX } from '../harvest.mjs';
+import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
+
+export { UPLOAD_STEP, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
@@ -121,10 +123,14 @@ export const LINKS_MADE = 'links-made';
 export const ownWords = (question) => String(question ?? '').split(`. ${LINKS_HEAD}`)[0];
 // A link the pass could not make, kept as a follow-on step under §3 jira-edit.
 export const LINK_STEP = 'Issue link not made: ';
-export const linkSteps = (steps) => (Array.isArray(steps) ? steps : []).filter((s) => String(s?.step ?? '').startsWith(LINK_STEP));
+// The follow-on steps desk made itself (link and upload steps): a worker's own steps are added to them,
+// never in place of them, and they are not the worker declaring steps of its own.
+export const deskStep = (s) => [LINK_STEP, UPLOAD_STEP].some((p) => String(s?.step ?? '').startsWith(p));
+// Desk's own steps, less any upload step for a PR other than `pr` where it is given.
+export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : []).filter((s) => deskStep(s) && !staleUpload(s, pr));
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
-// any link steps an earlier round kept (`had`, the ticket's follow_on).
-export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...linkSteps(had), { step: park.trim().slice(0, FOLLOW_ON_MAX), row: null }])}`;
+// any steps desk made in an earlier round (`had`, the ticket's follow_on).
+export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: park.trim().slice(0, FOLLOW_ON_MAX), row: null }])}`;
 // What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
 export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
@@ -155,8 +161,11 @@ export function conflictFilesIn(o) {
 // it was read against; a red-checks try the checks it was sent for (and, as `own`, those failing tests
 // of the PR's own where the base is red too), and a feedback try on an outside
 // reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
-// reviewer was down, can be given back (fix-tries.mjs refundsFor).
-export const fixTryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
+// reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
+// keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
+// (fix-tries.mjs budgetSpent).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }

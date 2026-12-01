@@ -28,7 +28,8 @@ import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './di
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, stuckFindings } from './fix-tries.mjs';
+import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
@@ -453,9 +454,12 @@ function openPrRefusal(t, key, pr) {
   const s = t.stuck;
   const head = Number(t.pr_status?.pr) === pr ? t.pr_status.head : null;
   const onReview = s && !Array.isArray(s.checks) && !(s.head && head && s.head !== head) && stuckFindings(s.why).length > 0;
-  const instead = onReview
+  // Review gaps the person settles (a person's call, a measurement) take their answer on the PR.
+  const held = gapsOnOpenPr(t);
+  const gaps = held ? `PR #${pr} is held on review gaps only the person settles (a person's call or a measurement): ${gapsRoute(key, pr, held, { repo: hereRepo() })}` : null;
+  const instead = [gaps, onReview
     ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
-    : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`;
+    : gaps ? null : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`].filter(Boolean).join('. ');
   return `${key} is done on PR #${pr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
     + `${instead}. Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }

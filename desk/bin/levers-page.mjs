@@ -447,6 +447,7 @@ const WHAT = Object.freeze({
   'handoff-threshold': 'Hands a long session to a fresh worker once it reaches a set size.',
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
+  'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
 const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : OFF_STATES.includes(c.state) && c.as_of ? dayMonth(c.as_of, tz) : null);
@@ -563,6 +564,7 @@ const OFF = Object.freeze({
   ledger: 'Queue changes are not logged beside queue.json',
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
+  'progress-budget': 'Fix tries stop at their fixed counts, whether or not each made progress',
 });
 const decideId = (a) => `decide-${idPart(a.lever)}-${idPart(a.repo)}`;
 
