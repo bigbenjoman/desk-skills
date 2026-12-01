@@ -275,6 +275,7 @@ import {
   claudeHelp,
   cloudPushedAfter,
   endCloud,
+  endedAs,
   finishedCloud,
   goneClaims,
   madeHere,
@@ -2127,7 +2128,7 @@ function advanceCloud(t) {
       if (sent.error) flag(`${stuck.why}; its retry follow-up could not be sent (${sent.error})`);
       else {
         q('set', t.key, `cloud=${JSON.stringify({ ...c, retried_at: new Date().toISOString() })}`);
-        report.advanced.push(`${t.key}: cloud session ${where} — no PR, and ${stuck.why}: sent it one retry follow-up, in case it stopped on an error. It is flagged if nothing is pushed within ${wallTime(stuck.margin)}`);
+        report.advanced.push(`${t.key}: cloud session ${where} — no PR, and ${stuck.why}: sent it one retry follow-up${cloudOn(c)}, in case it stopped on an error. It is flagged if nothing is pushed within ${wallTime(stuck.margin)}`);
       }
     }
     return;
@@ -2221,6 +2222,21 @@ function advanceCloud(t) {
 // The environment a follow-up to cloud session `c` is sent from: the login it started on (spawnCloud),
 // whose account owns it. A session recorded before its login was kept is sent from the pass's own.
 const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: 'claude', configDir: c.login.config_dir }) : process.env);
+// The login cloud session `c` runs on: the one its record names, else this pass's own, which cloudEnv
+// sends on for a record that names none.
+const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.login.config_dir) : OWN_LOGIN);
+// " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
+const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
+// Why a fix try is not sent to cloud session `c`, or null (issue-1965): its login is not the one new work
+// starts on (REPO_LOGIN), and its newest reading puts it at or past the switch share (config §3b "Switch
+// to the fallback login at %"; with no fallback login, its limit). A message there would run on a login
+// new work has moved off, at its limit. A login with no reading is not held.
+function cloudLoginPast(c) {
+  const login = cloudLoginOf(c);
+  if (!login || sameLogin(REPO_LOGIN, login)) return null;
+  const full = defaultFull({ reading: loginReading(login), at: SWITCH_AT.pct });
+  return full.full ? `login ${login.name} is ${full.why}` : null;
+}
 
 // The PR of the fix try out to cloud session `c` (`c.fix`), once its head has moved past the one the try
 // was made for: a row as findCloudPr gives one, which advanceCloud reads on as any cloud PR. Null, said
@@ -2389,7 +2405,7 @@ function cloudUnfinished(t, c, pr, view, mark, where) {
     }
     const record = { ...d.record, sent: d.record.sent + 1, sent_at: new Date().toISOString() };
     keep(record);
-    report.advanced.push(`${t.key}: cloud PR #${pr.number} unfinished (${mark}), session ${where} ${idle}: ${d.why}, so it was sent follow-up ${record.sent} of ${CLOUD_IDLE_FOLLOWUPS} with the check results`);
+    report.advanced.push(`${t.key}: cloud PR #${pr.number} unfinished (${mark}), session ${where} ${idle}: ${d.why}, so it was sent follow-up ${record.sent} of ${CLOUD_IDLE_FOLLOWUPS} with the check results,${cloudOn(c)}`);
     return;
   }
   keep(d.record);
@@ -6236,6 +6252,16 @@ function sendCloudFix(t) {
   const f = t.fix;
   const where = c.url ?? c.session;
   if (DRY) { report.spawned.push(`${t.key} (dry run: its ${tryLabel(f)} on PR #${f.pr} not sent to cloud session ${where})`); return; }
+  // A session on a login past its switch share, while new work runs on another, is sent nothing
+  // (issue-1965): it is recorded abandoned, so the try goes to a new writer on the login new work starts
+  // on, once the person archives it, as with any session given up on before a send.
+  const past = cloudLoginPast(c);
+  if (past) {
+    const done = abandonCloud(t, null);
+    report.waiting.push(`${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not sent to its cloud session ${where}, since its ${past} and new work starts on login ${REPO_LOGIN.name}: ${done}. ` +
+      `A new writer on login ${REPO_LOGIN.name} takes the try once that session is archived`);
+    return;
+  }
   // Recorded running before the send, which cannot be taken back: a refused write sends nothing. What
   // the session's first round left (a scrub, an unfinished PR's follow-ups, a retry) does not carry over.
   const head = cloudFixHead(f.pr);
@@ -6284,7 +6310,7 @@ function sendCloudFix(t) {
   // is its writer now, so the local round it would have resumed is not started after it.
   const local = [...(toResume(t) ? ['resume=null'] : []), ...(toHandoff(t) ? ['handoff=null'] : [])];
   if (local.length) q('set', t.key, ...local);
-  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${relayLabel(relay)}`);
+  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${cloudOn(c)}${relayLabel(relay)}`);
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
   actedOn(t);
@@ -7447,7 +7473,7 @@ runSteps({
           continue;
         }
         records.push({ ...e, pushed_at: at, pushed_head: head });
-        report.stalled.push(`${e.key}: cloud session ${e.url} pushed ${e.branch} to ${head.slice(0, 7)} after desk ended it at ${e.at}${DRY ? ' (dry run: nothing recorded)' : ': needs-you asks you to archive it'}`);
+        report.stalled.push(`${e.key}: cloud session ${e.url} pushed ${e.branch} to ${head.slice(0, 7)} after desk ${endedAs(e)} at ${e.at}${DRY ? ' (dry run: nothing recorded)' : ': needs-you asks you to archive it'}`);
       }
       const archive = toEnd.length && !DRY ? archiveListed(claudeHelp()) : false;
       for (const d of toEnd) {
@@ -7460,9 +7486,9 @@ runSteps({
         const live = tickets[d.key]?.cloud;
         const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
         records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
-        const how = got.via === 'archive' ? 'archived with claude archive' : 'sent the closing follow-up';
-        if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (${got.via === 'archive' ? 'claude archive' : 'the closing follow-up'}: ${got.error}): needs-you asks you to archive it`);
-        else report.advanced.push(`${d.key}: cloud session ${d.url} ended, ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);
+        const how = got.via === 'archive' ? 'ended, archived with claude archive' : 'is finished: sent no message, as a session with nothing left to do needs no stop';
+        if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (claude archive: ${got.error}): needs-you asks you to archive it`);
+        else report.advanced.push(`${d.key}: cloud session ${d.url} ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);
       }
       if (!DRY && records.length) {
         try { recordEnded(STATE, records); } catch (e) { report.waiting.push(`cloud sessions: what was ended could not be recorded (${lastLine(String(e?.message ?? e))}); the next pass tries again`); }
