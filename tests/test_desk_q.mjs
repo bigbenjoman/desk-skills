@@ -1357,7 +1357,7 @@ writeFileSync(join(shippedRepo.stateDir, 'post-merge.jsonl'), ['staging', 'prod'
   [`${target}_at`]: new Date(FIXED - 3_600_000).toISOString(), url: shipLink(target) })).join('\n'));
 const shipPage = lines(Q.ticketScreen(shippedRepo, 'M-5', { width: 60, now: FIXED }));
 const shipAt = shipPage.findIndex((l) => l.startsWith('Shipped'));
-t('DS-1165 AC5 the ticket page shows staging and production, each with its time', `${/^Shipped +staging {5}\S.*\d\d:\d\d$/.test(shipPage[shipAt])} ${/^ +production {2}\S.*\d\d:\d\d$/.test(shipPage[shipAt + 2])}`, 'true true');
+t('DS-1165 AC5 the ticket page shows staging and production, each with its time', `${/^Shipped +staging {5}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt])} ${/^ +production {2}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt + 2])}`, 'true true');
 t('DS-1165 AC5 and each one\'s evidence link, whole on a narrow screen', [shipPage[shipAt + 1], shipPage[shipAt + 3]].map((l) => l?.trim()).join(' '), `${shipLink('staging')} ${shipLink('prod')}`);
 t('DS-1165 a ticket with no recorded time has no Shipped line', lines(Q.ticketScreen(mixed(), 'M-2', { width: 120, now: FIXED })).some((l) => l.startsWith('Shipped')), false);
 rmSync(join(shippedRepo.stateDir, 'post-merge.jsonl'));

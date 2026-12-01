@@ -304,17 +304,16 @@ import {
   unpushedIn,
 } from './pass/shared.mjs';
 import {
-  mergedPr,
-  readPostMerge,
-} from './post-merge.mjs';
-import {
   PERSON_OFF,
   modeHolds,
   modeLine as personModeLine,
   personUseRows,
 } from './person-use.mjs';
+import {
+  mergedPr,
+  readPostMerge,
+} from './post-merge.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { shipTimes, TARGETS } from './ship-times.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -329,6 +328,10 @@ import {
   supervisorState as readSupervisorState,
   turnOn,
 } from './run-by.mjs';
+import {
+  TARGETS,
+  shipTimes,
+} from './ship-times.mjs';
 import {
   gainText,
   priorityWaitWords,
