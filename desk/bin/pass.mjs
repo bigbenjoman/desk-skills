@@ -50,8 +50,10 @@ import {
   baseRerun,
   batchLine,
   liveBaseRed,
+  readBaseNow,
   readBaseRed,
   readGreenRec,
+  redNow,
   repairTicket,
   repairTriage,
 } from './base-red.mjs';
@@ -293,6 +295,7 @@ import { ALIAS } from './config-schema.mjs';
 import {
   conflictTimes,
   conflictsPath,
+  importOnly,
   loweredBy,
   readConflicts,
   recentCount,
@@ -764,6 +767,7 @@ import {
   LINKS_HEAD,
   LINKS_MADE,
   LINK_STEP,
+  RESUME_OR_ZERO,
   SPEC_RUN_MS,
   acceptanceSpecsOf,
   bootTime,
@@ -1200,6 +1204,9 @@ const QUEUE_FILE = E.queueFile();
 const askLines = [];
 const GH_REPO = E.ghRepo();
 const DEFAULT_BRANCH = E.defaultBranch();
+// The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
+// phases before the fix tries (Stage 7 conflicts, undraft) call conflictFiles too.
+const CONFLICT_TREES = new Map();
 // --next <+seconds | ISO time>: when the caller plans the pass after this one. The heartbeat records
 // it, so desk-q counts the batch live through a wait longer than LIVE_MS.
 const NEXT_AT = process.argv.indexOf('--next');
@@ -1936,7 +1943,7 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
   const again = Boolean(mid && t.handoff_mid != null && String(t.handoff_mid) === stage);
   let repeats = again ? (Number(t.handoff_repeats) || 0) + 1 : 0;
   // This handoff's place in the run of mid-stage handoffs at this stage, commits or none.
-  const runs = again ? (Number(t.handoff_mid_runs) || repeats) + 1 : 1;
+  let runs = again ? (Number(t.handoff_mid_runs) || repeats) + 1 : 1;
   // A session that started at this stage (the last handoff's) and handed off partway through it with
   // the branch where that handoff left it moved no stage and added no commit. The second such session
   // in a row raises the ticket's threshold once, for the sessions after it, before any repeat parks.
@@ -1967,20 +1974,32 @@ function handedOff(t, said, { log, h, imgs, stopped }) {
     const fields = { state: 'triaged', handoff: null, handoff_stage: null, handoff_mid: null, handoff_repeats: null, handoff_mid_runs: null, handoff_stuck: null, handoff_head: null, handoff_cost: cost, ...(imgs ? { images_dir: imgs } : {}) };
     if (applyFix(t, seven.pr, head, instead, { requeue: false, fields, instead: `resuming Stage ${stage} after ${stuck} empty handoffs` }) === 'requeued') return undefined;
   }
-  const ran = stuck >= STAGELESS_RAISE && t.handoff_pct == null ? sessionThreshold(E.deskHome(), t.session_id) ?? (Number(mid.threshold) || null) : null;
+  // The threshold the session ran on: its hook's stamp, else the one its briefing names.
+  const ranOn = () => sessionThreshold(E.deskHome(), t.session_id) ?? (Number(mid?.threshold) || null);
+  // A run of mid-stage handoffs that would park (a repeat, or the ceiling, commits or none) raises the
+  // ticket's threshold once first, as STAGELESS_RAISE stageless ones do, and starts the run again: it
+  // parks only when the run recurs at the raised threshold.
+  const wouldPark = repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING;
+  const ran = (stuck >= STAGELESS_RAISE || wouldPark) && t.handoff_pct == null ? ranOn() : null;
   const raise = ran && raisedThreshold(ran) > ran ? raisedThreshold(ran) : null;
-  if (raise) repeats = 0;
+  if (raise) { repeats = 0; if (wouldPark) runs = 1; }
   if (repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING) {
     q('set', t.key, 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null');
-    if (repeats < MID_STAGE_REPEATS) return parkIt(`handed off partway through Stage ${stage} ${runs} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions add commits but do not finish Stage ${stage}. ${FROM_ZERO(t)}`);
-    return parkIt(`handed off partway through Stage ${stage} ${repeats + 1} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions leave Stage ${stage} no further. ${FROM_ZERO(t)}`);
+    // Resuming at the stage with a higher threshold is the first option, unless it is at the cap.
+    const cur = Number(t.handoff_pct) || ranOn();
+    const next = cur ? raisedThreshold(cur) : null;
+    const options = RESUME_OR_ZERO(t, stage, next != null && next <= cur ? { cap: cur } : { next });
+    if (repeats < MID_STAGE_REPEATS) return parkIt(`handed off partway through Stage ${stage} ${runs} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions add commits but do not finish Stage ${stage}. ${options}`);
+    return parkIt(`handed off partway through Stage ${stage} ${repeats + 1} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions leave Stage ${stage} no further. ${options}`);
   }
   // The session's cost so far, added to the ticket's when its last session finishes.
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
   q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, `handoff_mid=${mid ? stage : 'null'}`, `handoff_repeats=${mid ? repeats : 'null'}`, `handoff_mid_runs=${mid ? runs : 'null'}`,
     `handoffs=${(Number(t.handoffs) || 0) + 1}`, `handoff_head=${head || 'null'}`, `handoff_stuck=${raise ? 0 : stuck}`, ...(raise ? [`handoff_pct=${raise}`] : []),
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []), ...(imgs ? [`images_dir=${imgs}`] : []));
-  const raised = raise ? `; its last ${stuck} sessions handed off partway through Stage ${stage} without moving a stage or adding a commit, so its handoff threshold is raised from ${ran}% to ${raise}% for the sessions after this` : '';
+  const raised = !raise ? ''
+    : stuck >= STAGELESS_RAISE ? `; its last ${stuck} sessions handed off partway through Stage ${stage} without moving a stage or adding a commit, so its handoff threshold is raised from ${ran}% to ${raise}% for the sessions after this`
+      : `; its run of handoffs partway through Stage ${stage} would have parked it, so its handoff threshold is raised once, from ${ran}% to ${raise}%, and Stage ${stage} resumes instead`;
   report.advanced.push(mid
     ? `${t.key} handed off partway through Stage ${stage} on context (${mid.context}% used; handoff-threshold ${mid.threshold}): queued for a fresh session from Stage ${stage}${raised}${stopped}`
     : `${t.key} handed off at the end of Stage ${HANDOFF_STAGES[stage]}: queued for a fresh session from Stage ${stage}${stopped}`);
@@ -3926,7 +3945,19 @@ const linkLines = [];
 // step, or a timeout) or only on §4 Known flaky checks (base-red.mjs baseRerun) has its failed runs re-run once, under §3 ci-rerun; the ids re-run are
 // kept in BASE_RERAN_FILE, so a rerun that fails again admits the repair on a later pass. So are the jobs
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
-const BASE_RED = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
+// The driver's record is checked against the base's latest completed runs of its checks, read now
+// (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
+// pass. BASE_GREEN_NOW says the read found it not red, so the batch's record is cleared too.
+const BASE_RED_KEPT = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
+const BASE_NOW = BASE_RED_KEPT ? (() => {
+  const cache = openCache(join(STATE, 'merge-driver', 'base-runs.json'));
+  const s = readBaseNow({ repo: GH_REPO, branch: DEFAULT_BRANCH, was: BASE_RED_KEPT, cache });
+  if (!DRY) try { cache.save(); } catch {}
+  return s;
+})() : null;
+const BASE_RED = redNow(BASE_RED_KEPT, BASE_NOW);
+const BASE_GREEN_NOW = !!BASE_RED_KEPT && !BASE_RED;
+if (BASE_GREEN_NOW) report.recovered.push(`${DEFAULT_BRANCH}: RED BASE cleared — it reads ${BASE_NOW.state} on the latest completed runs of its required checks, past the merge driver's red read at ${BASE_RED_KEPT.at}`);
 const BASE_RERAN_FILE = join(STATE, 'base-red-reran.json');
 const baseReranFile = () => { try { return JSON.parse(readFileSync(BASE_RERAN_FILE, 'utf8')) ?? {}; } catch { return {}; } };
 const baseReran = () => { const v = baseReranFile(); return Array.isArray(v.runs) ? v.runs.map(String) : []; };
@@ -4070,6 +4101,11 @@ const REPAIR_HANDLERS = {
     return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }) };
   },
   'pr-close': (a) => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment]),
+  'pr-state': (a) => {
+    const r = shOut('gh', ['pr', 'view', a.pr, '--repo', GH_REPO, '--json', 'state,mergedAt'], { fresh: true });
+    try { const v = r.ok ? JSON.parse(r.out) : null; return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; }
+  },
+  merged: (a) => { const before = report.failed.length; q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', a.pr); return report.failed.length === before; },
   'push-fix': (a, s) => pushRepairFix(s.tickets[a.key]),
   write: CLEARS_HANDLERS.write,
   'drop-worktree': CLEARS_HANDLERS['drop-worktree'],
@@ -4077,7 +4113,7 @@ const REPAIR_HANDLERS = {
 runSteps({
   name: 'red-base repairs done elsewhere',
   snapshot: () => ({ tickets: queue().tickets, isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), base: DEFAULT_BRANCH, dry: DRY,
-    repairKey: liveBaseRed(STATE, { branch: DEFAULT_BRANCH })?.repair_key ?? null }),
+    repairKey: BASE_RED?.repair_key ?? null }),
   decide: decideSupersededRepairs,
   handlers: REPAIR_HANDLERS,
   report,
@@ -4595,11 +4631,13 @@ const conflictRecord = readConflicts(CONFLICTS_FILE);
 const conflictsBy = conflictRecord.bad ? new Map() : conflictTimes(conflictRecord.entries);
 const PASS_MS = Date.parse(PASS_AT);
 // Records a merge-time conflict's files for `what` (a PR, or a base sync) -> a line for the report
-// when nothing could be recorded, else null. A dry run records nothing.
-function noteConflict(what, { files, ...entry }) {
+// when nothing could be recorded, else null. A PR's `branch` marks the files it conflicts on in
+// import lines only, which lower no file's places. A dry run records nothing.
+function noteConflict(what, { files, ...entry }, branch = null) {
   if (DRY) return null;
   if (!files?.length) return `conflicts: ${what} is in conflict, but its files could not be worked out, so none went on the conflict record`;
-  const r = recordConflicts(CONFLICTS_FILE, { files, ...entry, at: PASS_AT });
+  const imports = branch ? importOnlyIn(branch, files) : [];
+  const r = recordConflicts(CONFLICTS_FILE, { files, imports, ...entry, at: PASS_AT });
   return r.error ? `conflicts: ${what}'s conflicting files did not go on the conflict record: ${r.error}` : null;
 }
 const placesFor = (f) => {
@@ -8460,7 +8498,7 @@ runSteps({
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.permission('ci-rerun'),
+    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.permission('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -8742,14 +8780,28 @@ function reviewComments(id) {
 // recorded as stuck and put to the person: pass/fix-tries.mjs decides, and the handlers below read
 // git, gh and the driver's per-head rerun record, and write the queue. A §4 Check builds check gets its
 // build here as a draft's does (startCheckBuild).
-// The files a PR conflicts on, as git works them out against the base; null when it cannot.
+// The files a PR conflicts on, as git works them out against the base; null when it cannot. The
+// merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
+// kept by branch (CONFLICT_TREES) for importOnlyIn.
 function conflictFiles(branch) {
   if (!branch) return null;
   if (!shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', DEFAULT_BRANCH, branch]).ok) return null;
   let o;
-  try { o = execFileSync('git', ['-C', MAIN, 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { o = execFileSync('git', ['-C', MAIN, '-c', 'merge.conflictStyle=diff3', 'merge-tree', '--write-tree', '--name-only', '--no-messages', `origin/${DEFAULT_BRANCH}`, `origin/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch (e) { o = e.status === 1 ? String(e.stdout ?? '') : null; }
-  return conflictFilesIn(o);
+  const files = conflictFilesIn(o);
+  if (files) CONFLICT_TREES.set(branch, o.split('\n')[0].trim());
+  return files;
+}
+// Of `files`, those whose conflicts on `branch`'s merged tree are on import lines only
+// (conflict-record.mjs importOnly). A file git will not show is not.
+function importOnlyIn(branch, files) {
+  const tree = CONFLICT_TREES.get(branch);
+  if (!tree) return [];
+  return files.filter((f) => {
+    const r = shOut('git', ['-C', MAIN, 'cat-file', 'blob', `${tree}:${f}`]);
+    return r.ok && importOnly(r.out);
+  });
 }
 // The files PR status s's head `head` conflicts on merged into its base's head `base` (fix-tries.mjs
 // confirmMergeable), [] where git merges them cleanly, null when it cannot say (a fetch or an object
@@ -8856,7 +8908,7 @@ const externalSeen = [], externalWaits = [];
     handlers: {
       ...OUT_HANDLERS,
       'conflict-files': (a) => conflictFiles(a.branch),
-      'note-conflict': (a) => noteConflict(a.what, a.entry),
+      'note-conflict': (a) => noteConflict(a.what, a.entry, a.branch),
       'gate-hold': (a) => { const { t, s } = fixTicket(a.key); markGateHold(t, s, a.on); },
       'human-seen': (a) => humanSeen(a.pr),
       reads: (a) => { const { t, s } = fixTicket(a.key); return fixReads(t, s, a.dirty, a.dirtyFiles); },
@@ -9757,7 +9809,7 @@ let baseRedNotice = null;
   runPhase({
     name: 'red base',
     snapshot: () => ({
-      recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
+      recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,

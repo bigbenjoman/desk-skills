@@ -54,6 +54,7 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('AC1 it is try 1 of 2 of a conflict fix, for that PR at its head', j([c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.of, c?.fix?.pr, c?.fix?.head === HEAD]), j(['requeue', 'conflict', 1, 2, 704, true]));
   t('AC1 its conflicting files are read and noted first, then who has seen it', j(types(as)), j(['conflict-files', 'note-conflict', 'gate-hold', 'human-seen', 'reads', 'apply']));
   t('AC1 the files noted are the ones git named', j(as.find((a) => a.type === 'note-conflict').entry), j({ files: ['src/a.ts'], ticket: 'T-1', pr: 704, head: HEAD }));
+  t('and on the branch git merged, whose merged tree says which conflicts are import lines only', as.find((a) => a.type === 'note-conflict').branch, 'task/T-1');
   const noted = drive(snap([[tk(), dirtyPr()]]), { 'note-conflict': 'conflicts: PR #704 (T-1) is in conflict, but its files could not be worked out' });
   t('a conflict record that was not written is said', lines(noted)[0], 'conflicts: PR #704 (T-1) is in conflict, but its files could not be worked out');
   // Under a §3 row that is not yes, no worker resolves it.
