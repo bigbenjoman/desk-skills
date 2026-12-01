@@ -2,6 +2,7 @@
 // and the scores joined back to the arms only once they are all in.
 //
 //   node bench-blind.mjs export --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]
+//   node bench-blind.mjs judge  --tasks <file.json> [--out <dir>] [--dest <dir>]
 //   node bench-blind.mjs join   --tasks <file.json> [--out <dir>] [--dest <dir>]
 //
 // <out> is bench.mjs's output folder (bench-out beside the task set by default), and its run.json
@@ -12,17 +13,27 @@
 //   key.json          letter -> arm per task. No sheet names it; open it only to join
 // Names of models, arms and efforts in a diff are replaced with [redacted]. An arm name shorter than
 // three characters is replaced only after "arm", since it would otherwise hit ordinary words.
+// judge has ChatGPT score the sheets, never a Claude judge: each sheet alone, copied into an empty
+// folder, goes to its own `codex exec --sandbox read-only` session, and its reply fills that sheet's
+// rows of scores.csv. A reply that is not one task,letter,score line per letter to score is asked
+// again once, then the sheet's rows are left blank and named. It first checks codex is installed
+// (`codex --version`) and answers a call (`codex login status` proves nothing on a seat out of usage),
+// and writes nothing when either fails, exit 3. It writes judge.json, which names the codex version
+// for bench-report.mjs. Exit 1 when a sheet was left blank.
 // join reads scores.csv through key.json, writes joined.json (each arm's scores) and lists
 // each sheet left out for a missing, out-of-range or unknown score; none of a left-out sheet's
 // scores count.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTasks } from './skill-eval.mjs';
+import { codexExec, execArgs } from './codex-exec.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
-const USAGE = 'usage: bench-blind.mjs export|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
+const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
 export const PLACEHOLDER = '[redacted]';
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const LEVELS = 'low|medium|high|xhigh|max';
@@ -31,7 +42,7 @@ const FAMILY = /(?<![A-Za-z0-9])(?:claude[-_ ]?)?(?:opus|sonnet|haiku|fable)(?:[
 // argv -> { cmd, tasks, out, dest, rubric }. Throws, naming the flag, on anything missing.
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  if (cmd !== 'export' && cmd !== 'join') throw new Error(USAGE);
+  if (!['export', 'judge', 'join'].includes(cmd)) throw new Error(USAGE);
   const names = { '--tasks': 'tasks', '--out': 'out', '--dest': 'dest', ...(cmd === 'export' ? { '--rubric': 'rubric' } : {}) };
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
@@ -135,6 +146,119 @@ export function exportBlind(o) {
   return { dest: o.dest, sheets: runs.length, rows: rows.length - 1 };
 }
 
+// The judge's codex calls: each ended at its timeout, its stdin closed, its final message read from a
+// file (codex-exec.mjs).
+export const JUDGE_TIMEOUT_S = 600;
+const PROBE_TIMEOUT_S = 120;
+const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
+const SHEET_FILE = 'sheet.md';
+export const JUDGE_NAME = 'ChatGPT';
+
+// Thrown when codex cannot judge at all: nothing is written, exit 3.
+class CodexMissing extends Error {}
+
+const lastLine = (s) => s.trim().split('\n').slice(-1)[0] || 'no error text';
+
+// `codex --version` -> its version, e.g. "0.98.0" from "codex-cli 0.98.0". Throws CodexMissing.
+export function codexVersion(env = process.env) {
+  const r = spawnSync('codex', ['--version'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.error || r.status !== 0) throw new CodexMissing(`codex is not installed: \`codex --version\` failed (${r.error?.message ?? lastLine(`${r.stderr}${r.stdout}`)}), so no sheet was scored`);
+  const v = r.stdout.trim().split(/\s+/).pop();
+  if (!v) throw new CodexMissing('codex is not installed: `codex --version` printed nothing, so no sheet was scored');
+  return v;
+}
+
+// One read-only codex session in `cd`, a folder made for it. -> codexExec's result
+async function codexCall(prompt, cd, timeout, env) {
+  const last = join(cd, '..', `${randomInt(1e9)}.last.txt`);
+  return codexExec({ args: execArgs({ sandbox: 'read-only', cd, last, prompt }), last, env, timeout });
+}
+
+// A fresh, empty folder for one session, removed afterwards: holding only what `files` gives it, it
+// gives codex nothing to read but those, and never key.json.
+async function inFreshFolder(files, fn) {
+  const root = mkdtempSync(join(tmpdir(), 'bench-judge-'));
+  const cd = join(root, 'sheet');
+  mkdirSync(cd);
+  try {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(cd, name), text);
+    return await fn(cd);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+// codex answers a real call: signed in, with usage left. Throws CodexMissing.
+export async function codexProbe(env = process.env) {
+  const r = await inFreshFolder({}, (cd) => codexCall(PROBE_PROMPT, cd, PROBE_TIMEOUT_S, env));
+  if (r.code === 0 && r.message.includes('CODEX_OK')) return;
+  const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : 'did not answer CODEX_OK'}: ${lastLine(r.tail)}`;
+  throw new CodexMissing(`codex is not signed in, or its seat has no usage left: a test call failed (${why}), so no sheet was scored`);
+}
+
+export function judgePrompt(task, letters) {
+  return [`Read ${SHEET_FILE} in the current folder, and nothing else. It is the blind scoring sheet for task ${task}.`,
+    'Score each lettered entry on it from 1 to 5 against the rubric it gives, as a careful reviewer would.',
+    `Reply with exactly ${letters.length} line(s) and no other text, each \`${task},<letter>,<score>\`, one for each of the letters ${letters.join(', ')}.`,
+    'An entry the sheet marks as not produced takes no line. A score is one whole number from 1 to 5.'].join('\n');
+}
+
+// A reply for one sheet -> Map(letter -> score), or null when it is not exactly one task,letter,score
+// line for each letter to score. A header line and a code fence around the lines are let through.
+export function parseReply(text, task, letters) {
+  const want = new Set(letters);
+  const got = new Map();
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^`{3,}[\w-]*$/.test(line) || /^task\s*,\s*letter\s*,\s*score$/i.test(line)) continue;
+    const parts = line.split(',').map((x) => x.trim());
+    if (parts.length !== 3) return null;
+    const [t, letter, score] = parts;
+    if (t !== task || !want.has(letter) || got.has(letter) || !/^[1-5]$/.test(score)) return null;
+    got.set(letter, score);
+  }
+  return got.size === want.size ? got : null;
+}
+
+// scores.csv's rows, each [task, letter, score], in order, its header dropped.
+function csvRows(csv) {
+  return csv.split(/\r?\n/).filter((l, n) => l.trim() && !(n === 0 && /^\s*task\s*,/i.test(l)))
+    .map((l) => { const [task = '', letter = '', score = ''] = l.split(',').map((x) => x.trim()); return [task, letter, score]; });
+}
+
+// Scores every sheet with codex, one fresh session each, and writes scores.csv and judge.json.
+// `say` is told of each sheet as it goes. -> { version, scored, left_blank: [{task, why}] }
+export async function judgeBlind(o, { env = process.env, say = () => {}, timeout = JUDGE_TIMEOUT_S, now = () => new Date() } = {}) {
+  const csvFile = join(o.dest, 'scores.csv');
+  let csv;
+  try { csv = readFileSync(csvFile, 'utf8'); } catch (e) { throw new Error(`cannot read the scores ${csvFile}: ${e.message}. Run bench-blind.mjs export first`); }
+  const rows = csvRows(csv);
+  const order = [...new Set(rows.map(([task]) => task))];
+  const sheets = new Map(order.map((task) => {
+    const file = join(o.dest, 'sheets', `${task}.md`);
+    try { return [task, readFileSync(file, 'utf8')]; } catch (e) { throw new Error(`cannot read the sheet ${file}: ${e.message}`); }
+  }));
+  const version = codexVersion(env);
+  await codexProbe(env);
+  const scores = new Map();
+  const leftBlank = [];
+  for (const task of order) {
+    const letters = rows.filter(([t]) => t === task).map(([, l]) => l);
+    let why = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const r = await inFreshFolder({ [SHEET_FILE]: sheets.get(task) }, (cd) => codexCall(judgePrompt(task, letters), cd, timeout, env));
+      const got = r.code === 0 ? parseReply(r.message, task, letters) : null;
+      if (got) { for (const [l, s] of got) scores.set(`${task},${l}`, s); why = null; break; }
+      why = r.error ? `codex did not start: ${r.error}` : r.timedOut ? `codex timed out after ${timeout}s` : r.code ? `codex exited ${r.code}: ${lastLine(r.tail)}`
+        : `the reply was not one ${task},<letter>,<score> line for each of ${letters.join(', ')}`;
+    }
+    if (why) { leftBlank.push({ task, why: `${why} (asked twice)` }); say(`left blank ${task}: ${why} (asked twice)`); }
+    else say(`scored ${task}`);
+  }
+  writeFileSync(csvFile, `${['task,letter,score', ...rows.map(([t, l]) => `${t},${l},${scores.get(`${t},${l}`) ?? ''}`)].join('\n')}\n`);
+  const scored = order.filter((t) => !leftBlank.some((b) => b.task === t));
+  writeFileSync(join(o.dest, 'judge.json'), `${JSON.stringify({ judge: JUDGE_NAME, tool: 'codex', version, sandbox: 'read-only', at: now().toISOString(), scored, left_blank: leftBlank }, null, 2)}\n`);
+  return { version, scored, left_blank: leftBlank };
+}
+
 // key + the scores.csv text -> { arms: {name: {scores: [{task, score}]}}, left_out: [{task, why}], no_change: [{task, arm}] }
 export function joinScores(key, csv) {
   const given = new Map();
@@ -188,8 +312,14 @@ if (isMain) {
     const o = parseArgs(process.argv.slice(2));
     if (o.cmd === 'export') {
       const r = exportBlind(o);
-      console.log(`${r.sheets} sheet(s) in ${join(r.dest, 'sheets')}; score the ${r.rows} row(s) of ${join(r.dest, 'scores.csv')}`);
+      console.log(`${r.sheets} sheet(s) in ${join(r.dest, 'sheets')}; score the ${r.rows} row(s) of ${join(r.dest, 'scores.csv')} with bench-blind.mjs judge`);
       console.log(`key: ${join(r.dest, 'key.json')} (do not open it until every score is in)`);
+    } else if (o.cmd === 'judge') {
+      const r = await judgeBlind(o, { say: (m) => console.log(m) });
+      console.log(`scored blind by ${JUDGE_NAME} (codex ${r.version}): ${r.scored.length} sheet(s) scored, ${r.left_blank.length} left blank`);
+      for (const b of r.left_blank) console.log(`left blank ${b.task}: ${b.why}`);
+      console.log(`scores: ${join(o.dest, 'scores.csv')}; judge: ${join(o.dest, 'judge.json')}`);
+      if (r.left_blank.length) process.exitCode = 1;
     } else {
       const { path, joined } = joinBlind(o);
       for (const [arm, a] of Object.entries(joined.arms)) console.log(`${arm}: ${a.scores.length} score(s)`);
@@ -198,6 +328,6 @@ if (isMain) {
     }
   } catch (e) {
     console.error(e.message);
-    process.exit(2);
+    process.exit(e instanceof CodexMissing ? 3 : 2);
   }
 }

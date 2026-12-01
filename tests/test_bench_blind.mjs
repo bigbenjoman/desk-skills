@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpa
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scrub, joinScores, PLACEHOLDER } from '../desk/bin/bench-blind.mjs';
+import { scrub, joinScores, parseReply, PLACEHOLDER } from '../desk/bin/bench-blind.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -154,6 +154,82 @@ t('a clean sheet counts', JSON.stringify(joinScores(k, 'task,letter,score\r\nx,A
 const proto = { tasks: { x: { A: { arm: 'constructor', change: true } } } };
 t('an arm named like an object property joins', JSON.stringify(joinScores(proto, 'x,A,4\n').arms.constructor), '{"scores":[{"task":"x","score":4}]}');
 t('a task named like an object property is not in the export', joinScores(proto, 'toString,A,4\n').left_out[0].why, 'task toString is not in the export');
+
+// DS-1226: judge scores each sheet with codex, here a stub on PATH that logs every call it gets.
+const stubDir = join(dir, 'stub-bin');
+mkdirSync(stubDir, { recursive: true });
+writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+if (a[0] === '--version') { console.log('codex-cli 9.9.9'); process.exit(0); }
+const at = (f) => a[a.indexOf(f) + 1];
+const prompt = a[a.length - 1];
+const cd = at('--cd');
+const files = fs.readdirSync(cd);
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ sandbox: at('--sandbox'), cd, files, sheet: files.includes('sheet.md') ? fs.readFileSync(cd + '/sheet.md', 'utf8') : null, prompt }) + '\\n');
+if (prompt.includes('CODEX_OK')) {
+  if (process.env.STUB_MODE === 'signed-out') { process.stderr.write('Not logged in\\n'); process.exit(1); }
+  fs.writeFileSync(at('--output-last-message'), 'CODEX_OK\\n'); process.exit(0);
+}
+const task = prompt.match(/for task (.+)\\.\\n/)[1];
+const letters = prompt.match(/the letters ([A-Z, ]+)\\./)[1].split(', ');
+const calls = fs.readFileSync(process.env.STUB_LOG, 'utf8').trim().split('\\n').filter((l) => JSON.parse(l).prompt.includes('for task ' + task + '.')).length;
+const bad = (process.env.STUB_BAD || '').split(',').includes(task) || ((process.env.STUB_BAD_ONCE || '').split(',').includes(task) && calls === 1);
+fs.writeFileSync(at('--output-last-message'), bad ? 'Change A looks best.\\n' : '\\u0060\\u0060\\u0060csv\\ntask,letter,score\\n' + letters.map((l, i) => task + ',' + l + ',' + (i + 2)).join('\\n') + '\\n\\u0060\\u0060\\u0060\\n');
+`, { mode: 0o755 });
+const judged = benchOut('judge', [{ id: 'j1' }, { id: 'j2' }, { id: 'j3', only: 'alpha' }, { id: 'j4' }]);
+const judgeRun = (dest, env) => {
+  const log = join(dir, `${dest}.log`);
+  writeFileSync(log, '');
+  const res = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', join(judged.out, dest)],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${stubDir}:${dirname(process.execPath)}`, STUB_LOG: log, ...env } });
+  const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { ...res, calls };
+};
+const exportTo = (dest) => { run('export', '--tasks', judged.set, '--dest', join(judged.out, dest)); return join(judged.out, dest); };
+
+const ok = exportTo('ok');
+const okBefore = readFileSync(join(ok, 'scores.csv'), 'utf8');
+r = judgeRun('ok', { STUB_BAD_ONCE: 'j2', STUB_BAD: 'j4' });
+const okRows = readFileSync(join(ok, 'scores.csv'), 'utf8').trim().split('\n');
+const sheetCalls = r.calls.filter((c) => !c.prompt.includes('CODEX_OK'));
+t('DS-1226 AC1 every call is codex exec --sandbox read-only', r.calls.every((c) => c.sandbox === 'read-only'), true);
+t('DS-1226 AC1 each sheet is its own session, in its own folder', new Set(sheetCalls.map((c) => c.cd)).size, sheetCalls.length);
+t('DS-1226 AC1 a session is given only its sheet, never key.json', sheetCalls.every((c) => c.files.join() === 'sheet.md'), true);
+t('DS-1226 AC1 the sheet it is given is the exported one', sheetCalls.find((c) => c.prompt.includes('task j1.'))?.sheet, sheetOf({ blind: ok }, 'j1'));
+t('DS-1226 AC1 the scores fill the existing rows', okRows.length === okBefore.trim().split('\n').length && okRows[0] === 'task,letter,score', true);
+const jk = keyOf({ blind: ok });
+const j1Letters = Object.keys(jk.tasks.j1).sort();
+t('DS-1226 AC1 a sheet\'s scores land on its rows', okRows.filter((l) => l.startsWith('j1,')).sort().join('|'), j1Letters.map((l, i) => `j1,${l},${i + 2}`).join('|'));
+t('DS-1226 AC1 only the change made is asked for, "no change produced" takes no row', [okRows.filter((l) => l.startsWith('j3,')).length, /the letters [A-Z]\./.test(sheetCalls.find((c) => c.prompt.includes('task j3.'))?.prompt)].join(), '1,true');
+t('DS-1226 AC2 a malformed reply is asked again once', sheetCalls.filter((c) => c.prompt.includes('task j2.')).length, 2);
+t('DS-1226 AC2 and its second answer counts', okRows.filter((l) => l.startsWith('j2,')).every((l) => /,[2-4]$/.test(l)), true);
+t('DS-1226 AC2 a sheet malformed twice is asked no third time', sheetCalls.filter((c) => c.prompt.includes('task j4.')).length, 2);
+t('DS-1226 AC2 and its rows are left blank, never made up', okRows.filter((l) => l.startsWith('j4,')).every((l) => l.endsWith(',')), true);
+t('DS-1226 AC2 and it is named in the output', /left blank j4: the reply was not one j4,<letter>,<score> line/.test(r.stdout) && r.status === 1, true);
+const jj = JSON.parse(readFileSync(join(ok, 'judge.json'), 'utf8'));
+t('DS-1226 AC4 judge.json names ChatGPT and the codex version', `${jj.judge} ${jj.tool} ${jj.version} ${jj.left_blank.map((b) => b.task)}`, 'ChatGPT codex 9.9.9 j4');
+t('DS-1226 the judged scores join', run('join', '--tasks', judged.set, '--dest', ok).status, 0);
+
+const signedOut = exportTo('signed-out');
+const soBefore = readFileSync(join(signedOut, 'scores.csv'), 'utf8');
+r = judgeRun('signed-out', { STUB_MODE: 'signed-out' });
+t('DS-1226 AC3 not signed in exits non-zero, naming it', r.status === 3 && /codex is not signed in/.test(r.stderr), true);
+t('DS-1226 AC3 and scores no sheet', [r.calls.length, readFileSync(join(signedOut, 'scores.csv'), 'utf8') === soBefore, existsSync(join(signedOut, 'judge.json'))].join(), '1,true,false');
+const missing = exportTo('missing');
+const missBefore = readFileSync(join(missing, 'scores.csv'), 'utf8');
+const emptyBin = join(dir, 'empty-bin');
+mkdirSync(emptyBin, { recursive: true });
+r = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', missing], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: emptyBin } });
+t('DS-1226 AC3 codex not installed exits non-zero, naming it', r.status === 3 && /codex is not installed/.test(r.stderr), true);
+t('DS-1226 AC3 and writes no scores', readFileSync(join(missing, 'scores.csv'), 'utf8') === missBefore && !existsSync(join(missing, 'judge.json')), true);
+
+t('DS-1226 parseReply takes a fenced reply with a header', JSON.stringify([...parseReply('```\ntask,letter,score\nx,A,4\nx,B, 2\n```', 'x', ['A', 'B'])]), '[["A","4"],["B","2"]]');
+t('DS-1226 parseReply refuses a missing letter', parseReply('x,A,4\n', 'x', ['A', 'B']), null);
+t('DS-1226 parseReply refuses a letter not asked for', parseReply('x,A,4\nx,C,3\n', 'x', ['A']), null);
+t('DS-1226 parseReply refuses another task', parseReply('y,A,4\n', 'x', ['A']), null);
+t('DS-1226 parseReply refuses a score out of range', parseReply('x,A,6\n', 'x', ['A']), null);
+t('DS-1226 parseReply refuses prose', parseReply('x,A,4\nA is best\n', 'x', ['A']), null);
 
 t('no --tasks refuses', /--tasks is required/.test(run('export').stderr), true);
 t('an unknown command refuses', run('score', '--tasks', 'x').status, 2);
