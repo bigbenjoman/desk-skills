@@ -409,6 +409,23 @@ export function designParkUrls(question) {
   return q.startsWith(DESIGN_PARK_PREFIX) ? q.slice(DESIGN_PARK_PREFIX.length).split(/:\s/)[0].split(/,\s*/).filter(Boolean) : null;
 }
 
+// The browser step a park's question names, 'read' or 'write', or null. A read (open a page and see
+// what it says, or a design snapshot, a designPark) waits for the next interactive session, which has a
+// browser, and is never pushed; a write (submit, click, post, change a setting) is asked per action, as
+// any park is. Only the sentences naming a browser are read, and a write word in any of them makes it a
+// write: a miss asks the person, where a false read would leave a write unasked.
+const BROWSER = /\b(?:browser|chrome|chromium|claude[- ]in[- ]chrome|signed-in profile)\b/i;
+const BROWSER_WRITE = /\b(?:submit\w*|click\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|chang\w*|edit\w*|updat\w*|toggl\w*|enabl\w*|disabl\w*|fill\w*|enter\w*|approv\w*|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied))\b/i;
+const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|captur\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|confirm\w*|verif\w*|show\w*|render\w*)\b/i;
+export function browserStep(question) {
+  const q = String(question ?? '');
+  if (designParkUrls(q)?.length) return 'read';
+  const said = q.split(/(?<=[.?!;])\s+|\n+/).filter((c) => BROWSER.test(c));
+  if (said.some((c) => BROWSER_WRITE.test(c))) return 'write';
+  return said.some((c) => BROWSER_READ.test(c)) ? 'read' : null;
+}
+export const browserRead = (question) => browserStep(question) === 'read';
+
 // Lane C always needs a person before code; lane D only while its design is not saved where a worker
 // can read it.
 export const needsPersonLane = (r) => r?.lane === 'C' || (r?.lane === 'D' && designGap(r) !== null);

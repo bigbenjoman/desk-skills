@@ -2074,6 +2074,37 @@ const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1,
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
 
+// ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
+// a browser write is asked per action, as today
+const BR_READ = 'No worker has a browser: open the Zendesk ticket SV-2295 in Chrome and read what the customer asked.';
+const BR_WRITE = 'No worker has a browser: click Publish on the help-centre article in Chrome, once you approve.';
+t('DS-1170 a park asking for a page read in a browser is a read; one to click or post is a write; one naming no browser is neither',
+  [BR_READ, BR_WRITE, 'Use the long copy or the short one?', 'The browser profile needs you to sign in to GitHub again', 'Check the page in Chrome, then save the setting'].map((q) => BS.browserStep(q)).join(),
+  'read,write,,write,write');
+t('DS-1170 a design snapshot park is a read', BS.browserStep(artPark([ART1])), 'read');
+put('br', { port: 5500, beat: 1, supervised: true, tickets: {
+  'BR-1': parked('A', 40, BR_READ),
+  'BR-2': parked('A', 30, BR_WRITE),
+  'BR-3': parked('A', 20, artPark([ART1])),
+} });
+const br = () => N.collect({ word: 'br' }).items;
+const brRead = br().find((i) => i.t.key === 'BR-1');
+t('DS-1170 AC1 a browser read is queued for the next interactive session, its need says so, and resume takes it',
+  `${brRead?.queued} ${brRead?.need.startsWith('queued for your next interactive session, a browser read no worker can do: ')} ${brRead?.actions.map((x) => x[0]).join()}`, 'browser-read true resume,drop,not-now');
+const brWrite = br().find((i) => i.t.key === 'BR-2');
+t('DS-1170 AC3 a browser write is an ordinary park, asked as today', `${brWrite?.kind} ${brWrite?.queued} ${brWrite?.need.startsWith('queued')}`, 'parked undefined false');
+t('DS-1170 AC1 the design snapshot park is still the artifacts item, queued too', br().find((i) => i.kind === 'artifacts')?.queued, 'browser-read');
+const { openQuestions: brQuestions } = await import('../desk/bin/digest.mjs');
+const brState = join(env.HOME, '.desk-autopilot', 'acme__br');
+t('DS-1170 AC1 the check-in digest asks only the browser write, so neither read is pushed',
+  brQuestions({ slug: 'acme__br', state: brState, queue: join(env.DESK_HOME, 'repos', 'acme__br', 'queue.json') }).map((q) => q.ticket).join(), 'BR-2');
+const brLeft = N.queuedText({ word: 'br', repos: loadRepos(Date.now(), 'br') });
+t('DS-1170 AC2 the queued items no session took are listed, the write not among them',
+  [brLeft.split('\n')[0], brLeft.includes('- br BR-1: queued for your next interactive session'), brLeft.includes('- br artifacts: A ticket (BR-3)'), brLeft.includes('BR-2')].join('|'),
+  'desk: 2 items queued for an interactive session were not taken in this one, so they wait for the next; /desk-needs-you lists them:|true|true|false');
+t('DS-1170 AC2 the queued command lists them end to end', cli('queued', 'br').out.split('\n')[0].startsWith('desk: 2 items queued'), true);
+t('DS-1170 AC2 with nothing queued it prints nothing', cli('queued', 'beta').out, '');
+
 // ---- DS-577 AC8: the repo's failing reviewer check is one item, naming every PR the pass holds on it
 const rvWhy = 'the review gate counts agent-pullbot; desk posts verdicts as bigbenjoman';
 const gated = (pr) => redPr(pr, { gate_hold: { item: 'health:acme__rv:reviewer', head: `h${pr}`, why: rvWhy, at: minsAgo(30 + pr - 300) } });
@@ -4974,7 +5005,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
 // no gh, git, desk-jira or launchctl process.
 t('DS-929 AC1 no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
-t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,record');
+t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,queued,record');
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
 process.exit(fails ? 1 : 0);
