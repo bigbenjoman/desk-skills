@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { CHECKS, HOLDS_NO_SPAWN, fixOf, readRecord } from './health.mjs';
 import { lockVersion, oldCode, readInstalled, runningDrivers } from './installed.mjs';
-import { releaseState, sourceCheckout } from './maintenance.mjs';
+import { releaseSource, releaseState, sourceCheckout } from './maintenance.mjs';
 import { latestSlot, readDecisions, repoCheckinTimes } from './digest.mjs';
 import { ticketCalls } from './decisions.mjs';
 
@@ -130,18 +130,20 @@ function checksUrl(remote, sha) {
 }
 
 // What the desk row is read from, on this computer: the installed commit, release.json's notice of a
-// failed check, origin/main's head and origin's URL in the source checkout, the running drivers with
-// the version each started at, and the repos whose loaded supervisor runs old code (desk-q-model.mjs
-// stallOf's oldCode, which desk-q reads too).
+// failed check, origin/main's head and origin's URL in the checkout the release fetches (the install
+// clone, else the source checkout: maintenance.mjs releaseSource), the source checkout for the
+// reinstall command, the running drivers with the version each started at, and the repos whose
+// loaded supervisor runs old code (desk-q-model.mjs stallOf's oldCode, which desk-q reads too).
 function deskInputs(loaded) {
   const src = sourceCheckout();
   const here = src && existsSync(src);
-  const { head, failed } = releaseState({ src });
+  const rel = releaseSource();
+  const { head, failed } = releaseState({ src: rel });
   return {
     installed: readInstalled(),
     failed,
     head,
-    remote: here ? git(src, 'remote', 'get-url', 'origin') : null,
+    remote: rel && existsSync(rel) ? git(rel, 'remote', 'get-url', 'origin') : null,
     src: here ? src : null,
     drivers: (() => { try { return runningDrivers().map((d) => ({ ...d, version: lockVersion(d.dir, d.lock) })); } catch { return []; } })(),
     supervisors: [...new Set(loaded.filter((r) => r?.slug && r.stall?.oldCode?.supervisor).map((r) => r.slug))],

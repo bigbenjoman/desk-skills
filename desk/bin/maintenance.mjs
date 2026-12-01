@@ -382,10 +382,10 @@ export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
   return failed ? [{ key: `release-failed-${failed.sha}`, text: failed.text }] : [];
 }
 
-// origin/main's head in the source checkout, and release.json's notice of main's failed check while
-// origin/main is still at the commit it names: { head, failed }, each null where there is none. The
-// Health screen's desk row reads it as releasePush does.
-export function releaseState({ dir = maintDir(), src = sourceCheckout() } = {}) {
+// origin/main's head in the checkout the release fetches (releaseSource), and release.json's notice of
+// main's failed check while origin/main is still at the commit it names: { head, failed }, each null
+// where there is none. The Health screen's desk row reads it as releasePush does.
+export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
   const r = src && existsSync(src) ? run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']) : null;
   const head = r?.ok && r.out ? r.out : null;
   const n = readRelease(dir).notified;

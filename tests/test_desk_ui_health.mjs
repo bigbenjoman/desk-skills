@@ -4,7 +4,7 @@
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over fixture health
 // records, decision logs, an install record, release.json and a merge driver lock, with a source
 // checkout made here, so nothing reads your real state, git checkout or GitHub.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
@@ -144,6 +144,22 @@ h = await read('/api/health');
 t('AC4 the desk row says main failed and what you stay on', [row(h, 'desk').state, row(h, 'desk').text],
   ['failed', `main's tests check failed on ${HEAD.slice(0, 8)}, so it wasn't installed. You stay on c47f43ab.`]);
 t('AC4 See the check links the commit\'s checks', row(h, 'desk').link, `https://github.com/bigbenjoman/desk-skills/commit/${HEAD}/checks`);
+
+// ---- AC4 from the install clone: the release fetches main into <desk home>/src, never the source
+// checkout, so a failure on a commit only the clone has fetched still shows.
+const CLONE = join(process.env.DESK_HOME, 'src');
+const cgit = (...a) => spawnSync('git', ['-C', CLONE, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+mkdirSync(CLONE, { recursive: true });
+cgit('init', '-q');
+cgit('commit', '-q', '--allow-empty', '-m', 'two');
+const NEXT = cgit('rev-parse', 'HEAD').stdout.trim();
+cgit('update-ref', 'refs/remotes/origin/main', NEXT);
+cgit('remote', 'add', 'origin', 'git@github.com:bigbenjoman/desk-skills.git');
+release({ sha: NEXT, by: SKILLS, text: 'x' });
+h = await read('/api/health');
+t('AC4 a failure only the install clone has fetched shows, with its check', [row(h, 'desk').state, row(h, 'desk').text, row(h, 'desk').link],
+  ['failed', `main's tests check failed on ${NEXT.slice(0, 8)}, so it wasn't installed. You stay on c47f43ab.`, `https://github.com/bigbenjoman/desk-skills/commit/${NEXT}/checks`]);
+rmSync(CLONE, { recursive: true, force: true });
 
 // ---- AC3: studia-web's merge driver on old desk code
 release(null);
