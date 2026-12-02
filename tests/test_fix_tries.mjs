@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -1005,6 +1005,31 @@ t('DS-558 two review tries per head: tried twice here, it is the person\'s', ver
   + ' ' + verdictTry(tk({ fix_tries: [{ ...vt.fix }, { ...vt.fix }] }), stateRed, { required: ['tests'], stateChecks: STATE })?.call, 'requeue stuck');
 t('DS-422 AC4 a red approval check alone sends no worker', verdictTry(tk(), pr([ok('tests'), red('🔐 Review gate', '7')]), { required: ['tests'], stateChecks: STATE }), null);
 t('DS-422 a draft is undraft.mjs\'s, not this', verdictTry(tk(), { ...stateRed, isDraft: true }, { required: ['tests'], stateChecks: STATE }), null);
+// DS-1318 AC1: a ready PR whose only missing required check is a review gate that never reported, with no
+// desk-review verdict at its head, goes to a review worker; anything else about it is as before.
+{
+  const REQ = ['tests', '🔐 Review gate'];
+  const none = { head: HEAD, clean: false, why: 'no desk-review verdict at aaaaaaaaaaaa', settle: false, person: false };
+  const gateless = pr([ok('tests')]);
+  const vt1318 = (s, o = {}) => verdictTry(tk(o.t), s, { required: REQ, stateChecks: STATE, verdict: () => none, ...o.ctx });
+  const c = vt1318(gateless);
+  t('DS-1318 AC1 the review gate missing alone, no verdict at the head: a review worker, out of draft', `${c?.call} ${c?.fix?.kind} ${c?.fix?.ready} ${c?.fix?.head === HEAD}`, 'requeue rereview true true');
+  t('DS-1318 AC1 its try says why', c?.fix?.what, 'review its head: its required "🔐 Review gate" check has not reported at its head, and no desk-review verdict is there: no desk-review verdict at aaaaaaaaaaaa');
+  t('DS-1318 a clean verdict at the head sends no review', vt1318(gateless, { ctx: { verdict: () => ({ ...none, clean: true, why: null }) } }), null);
+  t('DS-1318 an unclean review at the head is the review fix\'s, not this', vt1318(gateless, { ctx: { settled: true } }), null);
+  t('DS-1318 a verdict that could not be read sends no review', vt1318(gateless, { ctx: { verdict: () => null } }), null);
+  t('DS-1318 nor one only the person can set', vt1318(gateless, { ctx: { verdict: () => ({ ...none, person: true }) } }), null);
+  t('DS-1318 nor with no verdict reader at all', verdictTry(tk(), gateless, { required: REQ, stateChecks: STATE }), null);
+  t('DS-1318 a missing code check beside it sends no review', vt1318(pr([]), { ctx: { required: REQ } }), null);
+  t('DS-1318 nor a missing bare state check', vt1318(gateless, { ctx: { required: ['tests', '🏁 CI gate'] } }), null);
+  t('DS-1318 nor an external reviewer\'s gate', vt1318(gateless, { ctx: { stateChecks: [{ name: '🔐 Review gate', kind: 'external', login: 'agent-pullbot' }] } }), null);
+  t('DS-1318 nor one the base\'s workflow never runs', vt1318({ ...gateless, untriggered: { '🔐 Review gate': 'never runs on PRs into feat/x' } }), null);
+  t('DS-1318 nor one waiting on a base sync or reopen', `${vt1318({ ...gateless, behind: { '🔐 Review gate': 'x' } })} ${vt1318({ ...gateless, reopen: { '🔐 Review gate': 'x' } })}`, 'null null');
+  t('DS-1318 nor while a check still runs', vt1318(pr([ok('tests'), { name: 'e2e', status: 'in_progress', conclusion: null }])), null);
+  t('DS-1318 tried twice at the head, it is the person\'s', vt1318(gateless, { t: { fix_tries: [{ ...c.fix }, { ...c.fix }] } })?.call, 'stuck');
+  t('DS-1318 absentReviewGates names the gate', JSON.stringify(absentReviewGates(gateless, { required: REQ, stateChecks: STATE })), '["🔐 Review gate"]');
+  t('DS-1318 and none where the gate reported', JSON.stringify(absentReviewGates(pr([ok('tests'), red('🔐 Review gate', '7')]), { required: REQ, stateChecks: STATE })), '[]');
+}
 
 // #737: a gate reading an outside reviewer's review (kind external) gets no desk review: it waits for that
 // reviewer at the head, then sends the reviewer's findings to a fix worker.

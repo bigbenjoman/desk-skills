@@ -234,6 +234,16 @@ t('DS-410 AC1 the person is told the repo change, not a re-run', `${u410?.call} 
 t('DS-410 the workflows are read for the PR\'s base at its head, with its branch', read410[0], `${FEAT}@aaa from feature/VPL-627`);
 const fixed410 = basePr(FEAT, "[main, 'feat/**']");
 t('DS-410 negative control: a trigger that takes the base keeps today\'s call and words', `${fixed410?.call} | ${fixed410?.why} | ${fixed410?.action}`, 'checks | its checks are not green: required check "tests" has not reported | fix or re-run the checks on #770');
+// DS-1318: a draft held only by a review gate that never reported, with no verdict at its head, goes to a
+// review worker; with a clean verdict there it is still the person's check that is not green.
+{
+  const GATE = '🔐 Review gate';
+  const cfg1318 = { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests', GATE], stateChecks: [{ name: GATE, kind: 'approval' }] };
+  const draft1318 = (reviews, cfg = cfg1318) => undraftCall(tk, { number: 771, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks: green }, cfg);
+  t('DS-1318 AC1 a draft held only by a review gate that never reported, no verdict: a review worker', draft1318([])?.call, 'review');
+  t('DS-1318 with a clean verdict at the head it is the person\'s as before', `${draft1318([review(marker(ALL_ZERO))])?.call} ${draft1318([review(marker(ALL_ZERO))])?.why}`, `checks its checks are not green: required check "${GATE}" has not reported`);
+  t('DS-1318 a bare state check missing is the person\'s as before', draft1318([], { ...cfg1318, stateChecks: [{ name: GATE, kind: null }] })?.call, 'checks');
+}
 read410.length = 0;
 const green410 = undraftCall(tk, { number: 770, head: HEAD, base: FEAT, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [review(marker(ALL_ZERO))], checks: green },
   { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], untriggered: () => { read410.push('read'); return {}; } });

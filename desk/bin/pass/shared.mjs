@@ -340,6 +340,31 @@ export function cloudArchiveWait(t, archived) {
   if (f.kind === 'conflict' && t.cloud.abandoned_at && t.cloud.abandoned_after_send) return null;
   return t.cloud.url ?? s;
 }
+// How long a fix try waits on that archive before it runs on this computer anyway (DS-1296): archiving
+// has no API, so only the person can do it, and an away person would otherwise stall the try for good.
+export const ARCHIVE_WAIT_LOCAL_MS = 30 * 60 * 1000;
+// When ticket `t`'s archive wait began, in ms, or null where nothing says: the later of its session's
+// recorded abandon (the wait abandons a live session on its first pass, pass.mjs abandonCloud; queue.mjs
+// stopCloud abandons one too) and its fix try's queueing (`fix.at`), since a session abandoned long
+// before this try was queued held nothing until then.
+export function archiveWaitSince(t) {
+  const at = [t?.cloud?.abandoned_at, t?.fix?.at].map((x) => (typeof x === 'string' ? Date.parse(x) : NaN)).filter(Number.isFinite);
+  return at.length && Number.isFinite(Date.parse(t?.cloud?.abandoned_at ?? '')) ? Math.max(...at) : null;
+}
+// Whether ticket `t`'s archive wait has lasted longer than `ms` at `now` (an ISO string or ms). A wait
+// whose start is not recorded never lapses: it waits on the archive as before.
+export function archiveWaitLapsed(t, now, ms = ARCHIVE_WAIT_LOCAL_MS) {
+  const since = archiveWaitSince(t);
+  const n = typeof now === 'number' ? now : Date.parse(now ?? '');
+  return since != null && Number.isFinite(n) && n - since > ms;
+}
+// Whether ticket `t`'s archive-held fix try runs on this computer now (DS-1296): its wait has lapsed
+// (archiveWaitLapsed at `now`), and it may run here. One whose try is placed as a cloud-able ticket
+// (`cloudFix` 'new') while the person is using this computer (`personUse`) may go only to the cloud
+// (placeAtStart), which the archive still bars, so it keeps waiting on the archive as before. The
+// session stays on needs-you's archive list either way.
+export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } = {}) =>
+  archiveWaitLapsed(t, now) && !(cloudFix === 'new' && personUse);
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
