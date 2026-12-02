@@ -55,14 +55,14 @@ and desk-q marks each ticket the re-sort moved ahead with `^` and why (`gates 4`
 desk-checkout chain`, `fills an idle slot`, `higher priority`). Config §3b "Queue order: priority"
 bounds both the re-sort and which ticket starts by the tracker priority (each triage record's
 `priority`, ranked by §4 Priority): at `strict` a lower priority never starts while a higher one waits
-to start; at `soft` (unset or invalid reads as `soft`) higher priorities sort first, and a lower one
+to start; at `soft` higher priorities sort first, and a lower one
 starts first only into a slot that would otherwise sit idle, past a higher one held anyway (the test
 lock, a busy worktree) that it shares no file with, or past one that cannot start soon (an unmerged
 blocker, a park, an open question, a collision with a running ticket); a hold for a shared file is
 recorded on the held ticket (`priority_holds`) and lapses once it has held without a break for §3b
 "Queue order: priority hold limit (hours)" (unset 2, `0` never; a hold that ends, or a pass that leaves
 the held ticket out of the spawn loop, restarts the clock), said once naming the higher ticket and the hours held, and that one holds
-it no more until it starts or the held ticket is requeued; at `off` priority is not read. A
+it no more until it starts or the held ticket is requeued; at `off` (unset or invalid reads as `off`) priority is not read. A
 ticket that blocks a higher one is never held by it, nor is a ticket placed at the front that goes first
 for a file ahead of a handoff by a higher one waiting behind that handoff. A ticket priority holds waits on
 the higher one, not on you: the report lists it under "waiting, nothing for you to do", naming the higher
@@ -178,6 +178,16 @@ A label whose date cannot be read holds it too, and comes to the user under `wai
 desk-needs-you) naming the label: they fix it or let it start. A date-held ticket that `queue.mjs
 hold` puts behind blockers waits on them first; once they release it, the pass reads its label again.
 The merge driver never releases a date hold: only its day, or the person, does.
+
+**To hold a ticket back on purpose, hold it on a condition, never park it.** `queue.mjs hold <TICKET>
+--until "<condition>" --reason "<why>"` holds a triaged ticket until `<owner/name> has <N> running`
+(that repo's running tickets across its live batches) or `after <ISO time with its zone>`. The pass
+shows it under `HELD: <TICKET> (held: <why> · starts once <condition>)` and releases it, in its usual
+order, on the first pass that finds the condition met. desk-q shows it waiting, `held: <why>`, and
+never counts it as needing the person. A park, `queue.mjs park`, would put every such ticket on their
+list. Holding it again replaces the condition and reason. To let it start, `queue.mjs set <TICKET>
+state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
+held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
 
 **A link to the ticket's own epic never holds it.** An epic is Done only once its children are, so a
 ticket linked "is blocked by" its Jira parent epic, or by the epic its batch runs, would wait for ever.

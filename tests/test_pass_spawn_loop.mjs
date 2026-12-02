@@ -31,7 +31,9 @@ const handlersFor = (answers = {}, extra = {}) => Object.fromEntries([...Object.
 function step(s, answers) {
   const report = { failed: [] };
   const actions = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn, handlers: handlersFor(answers), report });
-  return { actions, verdict: actions.at(-1), failed: report.failed };
+  // A skip's `why` (what held it, issue-1975) is checked on its own, as `why`.
+  const { why, ...verdict } = actions.at(-1);
+  return { actions, verdict, why, failed: report.failed };
 }
 const types = (as) => as.map((a) => a.type);
 const lines = (as) => as.filter((a) => a.type === 'report').map((a) => a.line);
@@ -72,6 +74,8 @@ const { threw, calls } = withNoIo(() => {
     const { actions } = step(snap(ticket('B'), { stop: true }));
     t('AC1 a stopped loop reads nothing for the candidate', j(types(actions)), j(['skip']));
     t('AC1 with no slot left, it is skipped as full, so a cloud ticket after it may still start', j(step(snap(ticket('B'), { attempts: 2, slots: 2 })).verdict), j({ type: 'skip', key: 'B', full: true }));
+    t('issue-1975 AC2 its skip says what held it, for the line naming a fronted start passed over', step(snap(ticket('B'), { attempts: 2, slots: 2 })).why, 'waits for a local slot');
+    t('issue-1975 AC2 so does a busy worktree', step(snap(ticket('B')), { busy: { why: 'pushing', cause: 'step' } }).why, 'its worktree is in use (pushing)');
   }
 
   // AC2: two free slots, three candidates, the first shipped outside its worker.

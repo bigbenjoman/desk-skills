@@ -32,7 +32,7 @@
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   out {line}                          a line of the pass's report
 //   conflict-files {key, branch}        -> the files the PR conflicts on against the base, or null
-//   note-conflict {key, what, entry}    -> a line for the report where the conflict record was not written, or null
+//   note-conflict {key, what, branch, entry} -> a line for the report where the conflict record was not written, or null
 //   gate-hold {key, on}                 mark, or clear, the PR's hold on the reviewer check
 //   human-seen {key, pr}                -> whether anyone but the user's handle, and not a bot, reviewed or commented on it
 //   reads {key, dirty, dirtyFiles}      -> the reads fix-tries.mjs's calls make, each run only when called: fixCall's
@@ -322,7 +322,7 @@ function* fixTry(t, p, s) {
   // Each file a ready PR conflicts on goes on the conflict record, whoever then resolves it.
   const dirtyFiles = dirty ? yield { type: 'conflict-files', key: t.key, branch: t.branch } : null;
   if (dirty) {
-    const noted = yield { type: 'note-conflict', key: t.key, what: `PR #${n} (${t.key})`, entry: { files: dirtyFiles, ticket: t.key, pr: n, head: p.head } };
+    const noted = yield { type: 'note-conflict', key: t.key, what: `PR #${n} (${t.key})`, branch: t.branch, entry: { files: dirtyFiles, ticket: t.key, pr: n, head: p.head } };
     if (noted) yield out(noted);
   }
   // Held by the reviewer check: no review, checks or feedback fix try, as on a draft. A fix's new head
