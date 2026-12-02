@@ -2208,6 +2208,15 @@ t('DS-1170 AC3 "say" or "tell us" naming a place is a post there, never a read; 
   'Read the Zendesk ticket in Chrome and describe on the ticket what it shows.',
   'Read the Zendesk ticket in Chrome and tell us what the customer asked.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,read');
+t('DS-1170 AC3 any read verb sending its object to a place writes it there, never a read; moving to a page still reads', [
+  'Read the Zendesk ticket in Chrome and screenshot it to the Slack thread.',
+  'Snapshot the Figma board in Chrome to the Notion page.',
+  'Render the Storybook story in Chrome to the Figma board.',
+  'Find the Stripe invoice in Chrome to the customer.',
+  'Screenshot the Zendesk ticket in Chrome onto the Jira ticket.',
+  'Navigate to the Stripe dashboard in Chrome and read the last charge.',
+  'Screenshot the Zendesk ticket in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read,read');
 t('DS-1170 AC3 a request in another script is a word, never trimmed away into a statement', [
   'Read the Stripe dashboard in Chrome and 返金して。',
   'No worker has a browser: 返金して in Chrome.',

@@ -550,13 +550,20 @@ function objectOnly(rest) {
 // there, and no read.
 const REPORT_VERB = /^(?:say|tell (?:me|us|desk)|show (?:me|us)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing))\b/i;
 const PLACE = /\b(?:in|on|at|of|from|with|via|inside|about|to|across|through|within|into|onto|over|under)\b/i;
+// Any read verb sending its object somewhere ("screenshot it to the Slack thread", "render the board
+// to the Figma file") writes it there, so a destination after the verb is no read. Only a moving verb
+// ("navigate to", "scroll to") may open its object with "to", which names where the read happens.
+const DESTINATION = /\b(?:to|into|onto|towards?)\b/i;
+const MOVING_TO = /^(?:navigat\w*|scroll\w*)\s*$/i;
 const readRequest = (s) => {
   if (!READ_VERB.test(s)) {
     const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
     return !(/\p{L}/u.test(s) && !words.length) && words.every(statementWord);
   }
+  const verb = s.match(READ_VERB)[0];
   const rest = s.replace(READ_VERB, '');
-  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
+  const sent = DESTINATION.test(MOVING_TO.test(verb) ? rest.replace(/^\s*to\b/i, '') : rest);
+  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !sent && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
 };
 // A request ends at a stop or a conjunction in any case ("AND refund it"), and at "to" before anything
 // but a determiner or pronoun ("in Chrome to look at", "to Void it"; not "go to the dashboard"). So
