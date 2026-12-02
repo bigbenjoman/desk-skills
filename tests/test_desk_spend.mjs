@@ -126,6 +126,19 @@ t('spend-ceiling-usd refuses a $ sign', /`spend-ceiling-usd` is "\$10"/.test(ben
   t('AC10 last month\'s rows are not shown', j(digestLines(readLedger(ledgerFile(dir)), Date.parse('2027-01-05T00:00:00Z'))), '[]');
 }
 
+// Fractional settlements add up exactly: twenty 0.8-cent calls are 16 cents, so 9 more meets forewatt's
+// 25-cent brake exactly, and 10 more passes it.
+{
+  const dir = fresh();
+  for (let i = 0; i < 20; i++) {
+    const r = reserve({ repo: 'forewatt', ticket: 'F-1', cents: 1, dir, now: clock(NOW), ceiling: '10' });
+    settle({ id: r.id, cents: 0.8, dir, now: clock(NOW) });
+  }
+  t('fractional settlements total exactly', totals(readLedger(ledgerFile(dir)), NOW).repos.forewatt.today, 16);
+  t('a reservation over the exact remainder is refused', /would pass forewatt's daily brake/.test(reserve({ repo: 'forewatt', ticket: 'F-2', cents: 10, dir, now: clock(NOW), ceiling: '10' }).refused), true);
+  t('a reservation meeting the brake exactly is granted', !!reserve({ repo: 'forewatt', ticket: 'F-2', cents: 9, dir, now: clock(NOW), ceiling: '10' }).id, true);
+}
+
 // The CLI, and AC4: parallel reservers under one lock.
 const run = (args, env) => new Promise((done) => {
   const p = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });

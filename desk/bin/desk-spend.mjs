@@ -88,22 +88,30 @@ export function reservations(events, now = Date.now()) {
 export const frozenToday = (events, repo, now = Date.now()) =>
   events.some((e) => e.kind === 'freeze' && e.repo === repoName(repo) && e.day === utcDay(now));
 
+// A settled cost may be a fraction of a cent, so totals are summed as whole UNITS_PER_CENT units, never
+// as floating cents: a float sum drifts past a limit the true sum meets exactly.
+const UNITS_PER_CENT = 10_000;
+const units = (cents) => Math.round(cents * UNITS_PER_CENT);
+
 // What each repo has spent, in cents, this UTC month and today: { [repo]: { month, today, rows } }, and
 // the machine's month total.
 export function totals(events, now = Date.now()) {
   const month = utcMonth(now);
   const day = utcDay(now);
-  const repos = {};
+  const sums = {};
   let machine = 0;
   for (const r of reservations(events, now)) {
     if (utcMonth(r.at) !== month) continue;
-    const t = (repos[r.repo] ??= { month: 0, today: 0, rows: 0 });
-    t.month += r.counts;
+    const t = (sums[r.repo] ??= { month: 0, today: 0, rows: 0 });
+    const u = units(r.counts);
+    t.month += u;
     t.rows += 1;
-    if (utcDay(r.at) === day) t.today += r.counts;
-    machine += r.counts;
+    if (utcDay(r.at) === day) t.today += u;
+    machine += u;
   }
-  return { repos, machine };
+  const repos = Object.fromEntries(Object.entries(sums).map(([name, t]) =>
+    [name, { month: t.month / UNITS_PER_CENT, today: t.today / UNITS_PER_CENT, rows: t.rows }]));
+  return { repos, machine: machine / UNITS_PER_CENT };
 }
 
 // This computer's monthly ceiling in cents from the profile value `raw`, or { why } when it is unset or
