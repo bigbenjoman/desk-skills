@@ -8,17 +8,18 @@
 // unattended at all, and un-parking here once sent exactly such a ticket to a headless worker.
 // Exits 0 once the answer is recorded, or 11 (show the person) on any refusal or error: EXIT in
 // batch-state.mjs.
-import { writeFileSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, readFileSync, utimesSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, SAFE_ID } from './desk-env.mjs';
+import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, permission, SAFE_ID } from './desk-env.mjs';
 import { isHeld, bareHold, bareHoldText, EXIT, crashShowsPerson, readQueue, readTriage, unknownsOf, openUnknowns, refusedStep, neverStep, grantFor, workerRefusedStep, approvesStep } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { NOT_NOW, putOffEntry, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
 import { useTicketBatch } from './batches.mjs';
 import { readRegistry } from './claude-logins.mjs';
 import { parseDecision } from './decisions.mjs';
-import { answerEntry, criteriaNamed, withDecisions } from './decisions-change.mjs';
+import { criteriaNamed, settlesScope } from './decisions-change.mjs';
+import { recordRuling, trackerRow } from './ruling-decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
 import { ANSWER_VIA_ENV, gapsRoute } from './accept-gaps.mjs';
@@ -322,43 +323,47 @@ function parkedQuestion(t) {
   return t?.state === 'parked' && !!t.park && !isHeld(t);
 }
 
-// An answer naming a criterion (AC3) settles it, so it goes into the ticket file's Decisions section as
-// a dated entry naming who decided, where desk-review reads it as settling that criterion
-// (phase-5-requirements.md) and the pass restarts the worker for it (decisions-change.mjs). Only a
-// ruling is written: an answer to a parked or triage question, or a note sent with --decision. Any
-// other note, such as a fix or conflict try's hint, stays in the briefing, whatever criteria it names.
-// Only a ticket file desk keeps ($DESK_STATE/tickets/<KEY>.md) is written: a tracker ticket's text is
-// the tracker's. A "not now" settles nothing, and nor does the decider's or a default's take: settling
-// a criterion is the person's ruling, and a recommendation that accepts a gap is never taken for them.
+// An answer settling scope (it names a criterion such as AC3, or says out of scope or a scope ruling:
+// decisions-change.mjs settlesScope) goes into the ticket's Decisions section as a dated entry naming who
+// decided, where desk-review reads it as settling that criterion (phase-5-requirements.md) and the pass
+// restarts the worker for it (decisions-change.mjs). Only a ruling is written: an answer to a parked or
+// triage question, or a note sent with --decision. Any other note, such as a fix or conflict try's hint,
+// stays in the briefing, whatever criteria it names. It goes into the ticket file desk keeps
+// ($DESK_STATE/tickets/<KEY>.md), and into the tracker's copy where config §3 lets desk edit it (a GitHub
+// issue under gh-issue-edit, a Jira ticket under jira-edit), read back after (ruling-decisions.mjs), so a
+// worker never parks to ask for it (DS-1238). A "not now" settles nothing, and nor does the decider's or
+// a default's take: settling scope is the person's ruling, and a recommendation that accepts a gap is
+// never taken for them. The ruling is kept on a queued ticket (`ruling`), so the pass can write it for a
+// worker whose park asks only for that entry (pass.mjs settleDecisionsAsk).
 function recordDecision(ticket, STATE, { text, by, stamp, ruling }) {
+  if (NOT_NOW.test(text) || !settlesScope(text)) return;
   const named = criteriaNamed(text);
-  if (NOT_NOW.test(text) || !named.length) return;
+  const what = named.length ? `it names ${named.join(', ')}` : 'it rules on its scope';
   if (by !== 'person') {
-    console.log(`${ticket}: it names ${named.join(', ')}, but it is the ${by}'s take, not the person's ruling, so it is not written into its ticket file's Decisions.`);
+    console.log(`${ticket}: ${what}, but it is the ${by}'s take, not the person's ruling, so it is not written into its Decisions.`);
     return;
   }
   if (!ruling) {
-    console.log(`${ticket}: it names ${named.join(', ')}, but it answers no parked or triage question and was not sent with --decision, so it is in the briefing only, not its ticket file's Decisions.`);
+    console.log(`${ticket}: ${what}, but it answers no parked or triage question and was not sent with --decision, so it is in the briefing only, not its Decisions.`);
     return;
   }
   let who = null;
   try { who = configValue('name') ?? null; } catch { /* outside a repo */ }
-  const entry = answerEntry({ text, who, today: stamp.slice(0, 10) });
-  const file = join(STATE, 'tickets', `${ticket}.md`);
-  if (!existsSync(file)) {
-    console.log(`${ticket}: it names ${named.join(', ')}, but desk keeps no ticket file for it, so it is not in a Decisions section: record it on the ticket itself for desk-review to read it as settled.`);
-    return;
-  }
+  let row = null, repo = null;
+  try { row = trackerRow(ticketKind(ticket).kind, configValue('tracker')); } catch { /* no config: the ticket file alone */ }
+  try { repo = ghRepo(); } catch { /* no repo config: an issue is not written */ }
+  const r = recordRuling({ ticket, state: STATE, text, stamp, who, row, perm: permission, repo, keepRead: (file, before) => keepIssueRead(ticket, file, before) });
+  const settles = named.length ? `, which desk-review reads as settling ${named.length === 1 ? 'it' : 'them'}` : '';
+  if (r.file === 'written' || r.file === 'already') console.log(`${ticket}: ${what}, so it is in its ticket file's Decisions (${r.path})${settles}.`);
+  else if (r.file === 'failed') console.error(`${ticket}: answer recorded in the briefing, but not in its ticket file's Decisions: ${r.fileWhy}`);
+  if (r.tracker?.done) console.log(`${ticket}: ${what}, so it is in ${r.tracker.target}'s Decisions too, read back after the write${r.tracker.already ? ' (it was there already)' : ''}.`);
+  else if (r.tracker) console.log(`${ticket}: ${what}, but it is not in the tracker's Decisions: ${r.tracker.why}. Add it there by hand if the ticket needs it.`);
+  if (r.file === 'missing' && !r.tracker?.done) console.log(`${ticket}: ${what}, but desk keeps no ticket file for it, so it is not in a Decisions section: record it on the ticket itself for desk-review to read it as settled.`);
   try {
-    const old = readFileSync(file, 'utf8');
-    if (!old.includes(entry.slice(2))) {
-      const before = statSync(file);
-      writeFileSync(file, `${withDecisions(old.trimEnd(), [entry])}\n`);
-      keepIssueRead(ticket, file, before);
-    }
-    console.log(`${ticket}: it names ${named.join(', ')}, so it is in its ticket file's Decisions (${file}), which desk-review reads as settling ${named.length === 1 ? 'it' : 'them'}.`);
+    const t = existsSync(queueFile()) ? readQueue(queueFile()).tickets?.[ticket] : null;
+    if (t) execFileSync('node', [QUEUE, 'set', ticket, `ruling=${JSON.stringify({ text, at: stamp })}`], { stdio: 'ignore' });
   } catch (e) {
-    console.error(`${ticket}: answer recorded in the briefing, but not in its ticket file's Decisions: ${e.message}`);
+    console.error(`${ticket}: its ruling is in its Decisions, but not kept on the ticket for the pass: ${e.message}`);
   }
 }
 

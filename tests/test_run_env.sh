@@ -22,6 +22,7 @@ check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1";
 # The scratch repo: both runners, a stub attribution hook, and one probe suite.
 R="$T/repo"; mkdir -p "$R/tests" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"; cat "$S/related.sh" > "$R/tests/related.sh"
+mkdir -p "$R/tests/lib"; cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"
 printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 cat > "$R/tests/test_probe.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -74,8 +75,8 @@ check "a suite related.sh runs sees no DESK_GH_REPO" '[ "$out" = "$CI_ENV" ]'
 out=$(TMPDIR="$LIN" bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 check "run.sh with the probe suite and an unlinked TMPDIR passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_TMP")
-check "the suite's TMPDIR is a symlink to the real temporary directory" \
-  'printf "%s\n" "$out" | grep -qx link && printf "%s\n" "$out" | grep -qxF "real $LIN"'
+check "the suite's TMPDIR is a symlink to a real directory of its own in the real temporary directory" \
+  'printf "%s\n" "$out" | grep -qx link && printf "%s\n" "$out" | grep -q "^real $LIN/."'
 check "a path the suite makes with mktemp is not its resolved form" \
   'printf "%s\n" "$out" | grep -qx "mktemp path is not its resolved form"'
 

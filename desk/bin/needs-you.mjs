@@ -176,6 +176,7 @@ import {
 } from './base-red.mjs';
 import {
   EXIT,
+  capacityText,
   designParkUrls,
   epicBatch,
   gitHeld,
@@ -263,6 +264,7 @@ import {
 import {
   PERMISSION_KEYS,
   SAFE_ID,
+  createLabelled,
   deskHome,
   expandHome,
   fullMatch,
@@ -283,6 +285,8 @@ import {
   repoVerdictLogins,
   slugOf,
   subscriptionsPath,
+  ticketlessTitle,
+  ticketlessWaiver,
   untrustedByLogin,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
@@ -355,6 +359,7 @@ import {
   personGapLines,
   personGapsIn,
   personReviewFix,
+  reviewFix,
   reviewGaps as reviewGapLines,
   reviewGapsHeld,
   stuckFindings,
@@ -461,6 +466,7 @@ import {
   RUNNER_FIX,
   UPLOAD_CRASHED,
   cellPlan,
+  parseVerdict,
   reviewStep,
 } from './undraft.mjs';
 import {
@@ -551,15 +557,20 @@ const STEP_WHY = "a worker can't run the step you approved, so it needs you: run
 const STEP_DONE = ['done', null, 'once you have run the step, done sends the ticket back to a worker with it recorded as done'];
 const STEP_ANSWER = ['answer', null, 'if you did not mean to approve running it, answer again: an answer approving no step makes it an ordinary park you can resume'];
 const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stateDir, queue: r.queuePath }];
-// The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps), read from GitHub: the latest
-// of desk's own reviews whose verdict is the one its undraft record names (`verdict at <sha>`). null
-// when the PR, that review, or a gap under its gaps heading cannot be read.
-function draftGapsOf(r, t, reads) {
+// A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
+// undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
+// cannot be read.
+function draftReviewOf(r, t, reads) {
   const at = /\bverdict at ([0-9a-f]{7,40})\b/.exec(String(t.undraft?.why ?? ''))?.[1];
   const logins = repoVerdictLogins(r.slug);
-  if (!at || !logins) return null;
+  if (!reads || t?.result?.pr == null || !at || !logins) return null;
   const { v } = reads.pr(r, t.result.pr, ',reviews');
-  const review = verdictReviewAt(v?.reviews, logins, at);
+  return verdictReviewAt(v?.reviews, logins, at);
+}
+// The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps). null when the review, or a
+// gap under its gaps heading, cannot be read.
+function draftGapsOf(r, t, reads) {
+  const review = draftReviewOf(r, t, reads);
   const gaps = review ? reviewGapLines(review.body) : [];
   // A measurement asks for its command's number, and one the ticket file's Decisions settle is not asked again.
   const settled = () => { try { return settledCriteria(readFileSync(join(r.stateDir, 'tickets', `${t.key}.md`), 'utf8')); } catch { return []; } };
@@ -946,9 +957,23 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     const answered = gapLines?.length && gapLines.every((g) => g.endsWith(ANSWERED_ITEM));
     if (gaps && gapLines?.length) return `${n} is a draft, and its code review left ${what}: ${gapLines.map((g) => one(g).replace(/[.;]$/, '')).join('; ')}.${answered ? '' : ` ${settle}`}`;
     if (gaps) return `${n} is a draft, and its code review left ${what}. Desk could not read the review to quote ${gaps === 1 ? 'the gap' : 'the gaps'}, so read ${gaps === 1 ? 'it' : 'them'} on the PR. ${settle}`;
-    // No fix try ran on these: one that did and ran out is stuck (stuckPlain), so the reason is the review's.
+    // No stuck record is on these, so the review's own findings say why: read as the pass reads them
+    // (fix-tries.mjs reviewFix, on the review's body), with a try left they go to a fix worker, and with
+    // none left they are stuck (stuckPlain). Only a review read and found to list none at a file:line
+    // is said to.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
-    const unsent = kv.some(([k]) => k === 'deferred') ? `which it marks deferred, so desk sends no worker to ${it}` : `which it does not list with a file:line a worker can fix, so desk sends no worker to ${it}`;
+    const review = found.length ? draftReviewOf(r, t, reads) : null;
+    const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: null }) : null;
+    if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
+    if (rf?.call === 'requeue') {
+      const named = rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ');
+      const left = rf.fix.of ? `${rf.fix.of - rf.fix.try + 1} of its ${rf.fix.of} repairs` : 'a repair';
+      return `${n} is a draft, and its code review found ${what}, which it lists with a file:line: ${named}. Desk still has ${left} left for ${it}, so nothing is needed from you yet; the next pass sends ${it} to a worker on its branch, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone.`;
+    }
+    const p01 = found.some((f) => /P[01]$/.test(f));
+    const unsent = kv.some(([k]) => k === 'deferred') && !p01 ? `which it marks deferred, so desk sends no worker to ${it}`
+      : review ? `which it does not list with a file:line a worker can fix, so desk sends no worker to ${it}`
+        : `but desk could not read the review to see where it lists ${it}, so read ${it} on the PR`;
     if (what) return `${n} is a draft, and its code review found ${what}, ${unsent}. Fix ${it} on its branch and post a fresh review; the next pass then takes it out of draft.`;
   }
   // A check the runner ended (undraft.mjs rerunCall): no change on its branch clears it.
@@ -2005,16 +2030,21 @@ function promoteBase(i, say) {
   let open;
   try { open = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']) || '[]'); }
   catch (e) { return say(false, `could not read ${u.branch}'s promotion PR from GitHub (${one(e.stderr || e.message)}), so nothing was opened.`); }
-  let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how;
+  let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how, labelNote = '';
   if (n == null) {
     const key = /[A-Z][A-Z0-9]+-\d+/.exec(u.branch)?.[0] ?? null;
     const body = `Promotes ${u.branch} into ${def}: ${i.waitsOn} merged into ${u.branch}, and ${i.ticket} is held until its code reaches ${def}.`;
-    let out;
-    try { out = gh(['pr', 'create', '--repo', repo, '--base', def, '--head', u.branch, '--title', promotionTitle(key, u.branch, def), '--body', body]); }
-    catch (e) { return say(false, `gh pr create failed (${one(e.stderr || e.message)}), so nothing was opened.`); }
+    // A branch with no key carries §4 Ticketless PR label (desk-env ticketlessWaiver), as a repair's PR does.
+    const waiver = key ? null : ticketlessWaiver(i.r.slug);
+    const run = (a) => { try { return { ok: true, out: gh(a) }; } catch (e) { return { ok: false, out: String(e.stderr || e.message) }; } };
+    const { made, note } = createLabelled(run, ['pr', 'create', '--repo', repo, '--base', def, '--head', u.branch, '--title', key ? promotionTitle(key, u.branch, def) : ticketlessTitle(`promote ${u.branch} to ${def}`, { type: 'feat', slug: i.r.slug }), '--body', body],
+      waiver, () => run(['pr', 'list', '--repo', repo, '--head', u.branch, '--base', def, '--state', 'open', '--json', 'url', '--jq', '.[0].url']));
+    if (!made.ok) return say(false, `gh pr create failed (${one(made.out)}), so nothing was opened.`);
+    const out = made.out;
+    if (note) labelNote = `; ${note}`;
     n = Number(/\/pull\/(\d+)/.exec(out)?.[1]);
     if (!n) return say(false, `gh pr create printed no PR link (${one(out) || 'no output'}), so nothing was recorded.`);
-    how = `opened promotion PR #${n} (${u.branch} into ${def}), ready for review`;
+    how = `opened promotion PR #${n} (${u.branch} into ${def}), ready for review${labelNote}`;
   } else how = `promotion PR #${n} (${u.branch} into ${def}) is already open${state === 'draft' ? ', as a draft' : ['conflicting', 'red'].includes(state) ? `, and ${promotionState({ state, failing })}` : ''}`;
   const at = `unpromoted.${i.waitsOn}`;
   const m = queueCmd(i.r, ['set', i.ticket, `${at}.pr=${n}`, `${at}.state=${state}`, `${at}.failing=${failing ? JSON.stringify(failing) : 'null'}`, `${at}.promote=${n}`]);
@@ -2967,7 +2997,9 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
   // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items.
   const moving = scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m })));
-  return { repos, scope, items, named, putOff, off, moving, checking };
+  // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
+  const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
+  return { repos, scope, items, named, putOff, off, moving, checking, held };
 }
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
@@ -2982,7 +3014,8 @@ const runLine = (r) => {
 const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
 const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('');
+  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('')
+  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('');
 
 // A parked write awaiting approval, as listText prints it under its item: a header naming its kind and
 // target, the body line for line as the worker wrote it, and an end line, so the body is never cut or
@@ -3086,7 +3119,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i)).length, for_session: c.items.filter(forSession).length, put_off: c.putOff, items: c.items.map(json),
-    moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })) };
+    moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
+    held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
