@@ -2492,6 +2492,37 @@ put('kappa687', { port: 5687, beat: 1, supervised: true, tickets: { 'K-7': { ...
     'K-8': gate687('K-8', { key: 'OPS-8', category: 'new', type: 'Task', summary: 'Apply the billing migration' }),
     'K-9': gate687('K-9', { key: 'OPS-9', category: 'new', type: 'Task', summary: 'Apply the search migration' }, 'build') } });
 t('DS-687 a merge-only gate triage called is no step item; a step called merge or build still is', N.collect({ word: 'kappa687' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key).sort().join(), 'step:OPS-8,step:OPS-9');
+// DS-1221: a merge_after key that is a ticket in any of the repo's batches is merge order, built by a
+// worker, so it is no step item; one parked there on a Person-step label no worker builds still is.
+{
+  const { labelPark } = BSs;
+  const stepPark = { question: labelPark({ labels: ['ben-step'] }, ['ben-step']) };
+  put('sigma1221', { port: 5221, beat: 1, supervised: true, stepLabels: 'ben-step', tickets: {
+    'SV-4163': { state: 'triaged', lane: 'A' },
+    'SV-4172': { state: 'triaged', lane: 'A', merge_after: 'SV-4163' },
+    'SV-4180': { state: 'triaged', lane: 'A', merge_after: 'SV-4190' },
+    'SV-4185': { state: 'triaged', lane: 'A', merge_after: 'SV-4170' },
+    'SV-4170': { state: 'parked', lane: 'A', park: stepPark },
+    'SV-4195': { state: 'triaged', lane: 'A', merge_after: 'SV-4199' } },
+    triage: { 'SV-4195': { blockers: [{ key: 'SV-4199', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } } });
+  const sq = join(env.DESK_HOME, 'repos', 'acme__sigma1221', 'batches', 'SB', 'queue.json');
+  const ss = join(env.HOME, '.desk-autopilot', 'acme__sigma1221', 'batches', 'SB');
+  mkdirSync(dirname(sq), { recursive: true });
+  mkdirSync(join(ss, 'orchestrators'), { recursive: true });
+  writeFileSync(sq, JSON.stringify({ version: 1, batch: 'sb-batch', base: 'feat/s', concurrency: 1, supervised: true, tickets: { 'SV-4190': { key: 'SV-4190', added_at: minsAgo(600), state: 'triaged', lane: 'A' } } }));
+  writeFileSync(join(ss, 'orchestrators', 'q.json'), JSON.stringify({ queue: sq, batch: 'sb-batch', pid: 1, at: minsAgo(1) }));
+  const steps = N.collect({ word: 'sigma1221' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key);
+  t('DS-1221 AC1+AC3 a ticket merging after a queued ticket of its batch lists no step item for it', steps.includes('step:SV-4163'), false);
+  t('DS-1221 AC1 nor after a ticket queued in another of the repo\'s batches', steps.includes('step:SV-4190'), false);
+  t('DS-1221 AC2 a ticket parked in the batch on a Person-step label is still a step item', steps.filter((k) => k !== 'step:SV-4199').join(), 'step:SV-4170');
+  // AC2: a merge_after key in no batch that is no step of the person's (a dropped code ticket) is offered as admit.
+  const adm = N.collect({ word: 'sigma1221' }).items.find((i) => i.t.key === 'step:SV-4199');
+  t('DS-1221 AC2 a code ticket in no batch is offered as admit, not as a step only you can take',
+    `${adm?.admit} ${adm?.actions.map((a) => a[0]).join()} ${/is in no batch, so nothing builds it, and one ticket waits to merge on it: SV-4195 \(not built yet\)\. Admit it with \/desk-admit SV-4199 in /.test(adm?.need)} ${/step only you can take/.test(adm?.need)}`,
+    'true admit,not-now true false');
+  const admAns = N.record({ word: 'sigma1221', ticket: 'step:SV-4199', action: 'admit' });
+  t('DS-1221 AC2 admit records nothing and names /desk-admit', `${admAns.ok} ${/Run \/desk-admit SV-4199 in /.test(admAns.line)}`, 'true true');
+}
 // A step two of the repo's batches wait on is still one item, naming the PRs in both.
 const kfq = join(env.DESK_HOME, 'repos', 'acme__kappa407', 'batches', 'KF', 'queue.json');
 const kfs = join(env.HOME, '.desk-autopilot', 'acme__kappa407', 'batches', 'KF');

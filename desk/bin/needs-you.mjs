@@ -217,7 +217,6 @@ import {
   shippedSet,
   spinePark,
   targetsText,
-  triageGate,
   triagePark as parkedAtTriage,
   unpromotedHolds,
 } from './batch-state.mjs';
@@ -227,8 +226,10 @@ import {
   copyWhere,
   finishedOnRecord,
   listBatches,
+  mergeAfterKinds,
   otherRunningBatches,
   queuedCopies,
+  repoBatchKeys,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -1394,23 +1395,24 @@ const waitingOn = (slug, key, at) => listBatches(slug)
     return Object.values(q.tickets ?? {}).filter((t) => keysOf(t.merge_after).includes(key) || startSteps(q, t, stepOf).includes(key));
   })
   .filter((t) => !t.merged_at && t.state !== 'failed').map((t) => t.key).sort();
-// Whether ticket `t`'s merge_after key `k` is no step of the person's but a blocker triage called needed
-// only to merge (batch-state.mjs triageGate): another ticket's code, which the pass lifts once it is Done
-// and landed, with nothing for the person to do.
-const mergeGate = (b, t, k) => {
-  const rec = triageOf(b, t.key);
-  const bl = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === k);
-  return triageGate(bl, rec, personStepLabels(b.slug), personInputLabels(b.slug));
-};
 function stepItems(batches) {
   const waits = new Map();
   const add = (k, w) => waits.set(k, [...(waits.get(k) ?? []), w]);
+  // Each merge_after key by what holds it (batches.mjs mergeAfterKinds): one a worker builds in one of
+  // the repo's batches orders the merge, and a triage merge gate is another ticket's code, so neither is
+  // an item; the person's step is one, and a ticket in no batch nothing builds is one offered as admit.
+  let keys;
+  const kinds = (b, t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(batches[0]?.slug, batches.map((x) => x.q))),
+    rec: triageOf(b, t.key), stepLabels: personStepLabels(b.slug), inputLabels: personInputLabels(b.slug) });
   for (const b of batches) {
     for (const t of Object.values(b.q?.tickets ?? {})) {
       if (t.merged_at || t.state === 'failed') continue;
       const starts = startSteps(b.q, t, b.ctx?.stepOf);
       for (const k of starts) add(k, { b, t, start: true });
-      for (const k of keysOf(t.merge_after)) if (!starts.includes(k) && !mergeGate(b, t, k)) add(k, { b, t });
+      if (!keysOf(t.merge_after).length) continue;
+      const m = kinds(b, t);
+      for (const k of m.steps) if (!starts.includes(k)) add(k, { b, t, step: true });
+      for (const k of m.admit) if (!starts.includes(k)) add(k, { b, t, step: false });
     }
   }
   const standing = batches.find((b) => b.batch == null);
@@ -1438,6 +1440,14 @@ function stepItem(key, ws) {
   const said = [starts.length && `${waits(starts.length, 'start', true)}: ${andList(starts)}`,
     n && `${waits(n, 'merge', !starts.length)}: ${andList(mw.map(what))}`].filter(Boolean).join(', and ');
   const after = [starts.length && `${andList(starts)} can start`, n && merger].filter(Boolean).join(', and ');
+  // A key no wait reads as the person's step is a ticket in no batch, which nothing builds: admit it.
+  if (!ws.some((w) => w.start || w.step)) {
+    const root = rootOf(ws[0].b);
+    return { kind: 'step', step: key, admit: true,
+      need: `${key}${summary ? ` ("${one(summary)}")` : ''} is in no batch, so nothing builds it, and ${said}. Admit it with /desk-admit ${key} in ${root}; once it is built and Done, the next pass lifts the hold, and ${merger}`,
+      actions: [['admit', `nothing is recorded: run /desk-admit ${key} in ${root}, which queues it for a worker`], ['not-now']],
+      since: finite(Math.min(...ws.map(({ t }) => timeOf(t.added_at) ?? Infinity))) };
+  }
   return { kind: 'step', step: key,
     need: `${key}${summary ? ` ("${one(summary)}")` : ''} is a step only you can take, and ${said}. Do it and move ${key} to Done in Jira; the next pass that reads it lifts the hold, and ${after}`,
     actions: [['done', `once ${key} is Done in Jira, the next pass that reads it lifts the hold`], ['not-now']],
@@ -3760,6 +3770,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
+  if (i.kind === 'step' && verb === 'admit') return say(true, `nothing recorded. Run /desk-admit ${i.step} in ${rootOf(i.r)}; what waits on it stays held until it is Done.`);
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
   if (i.kind === ARTIFACTS) return artifactsDone(i, say);
   if (i.gap) return gapAnswer(i, verb, now, say);

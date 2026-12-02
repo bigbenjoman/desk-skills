@@ -1415,13 +1415,13 @@ const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/a
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 // LD-1 landing; LD-2 held by it alone; LD-3 by it and the running LD-4; LD-0 merged, LD-9 done unread.
 // Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself.
-function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {} } = {}) {
+function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {}, tri1 = {} } = {}) {
   put(I.T, I.env, 'land', { port: 4900, conc: '2 / 3', beat, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'land', concurrency: 2, supervised: true, tickets: {
     'LD-1': { state: 'done', result: { pr: 164 }, pr_status: ps, ...ld1 },
     'LD-2': heldBy('LD-1'), 'LD-3': heldBy('LD-1|LD-4'), 'LD-4': { state: 'running', stage: '3/9' },
     'LD-0': { state: 'done', result: { pr: 160 }, pr_status: { pr: 160, state: 'MERGED', url: null, checks: [], at: ago194(30) } },
     'LD-9': { state: 'done', result: { pr: 161 } },
-  } }, triage: { 'LD-1': { summary: 'resume from the last round' }, 'LD-2': { summary: 'separate models' } } });
+  } }, triage: { 'LD-1': { summary: 'resume from the last round', ...tri1 }, 'LD-2': { summary: 'separate models' } } });
   return Q.loadRepos(NOW).find((r) => r.name === 'land');
 }
 const landQueue = (r) => lines(Q.repoScreen(r, { now: NOW }));
@@ -1452,6 +1452,18 @@ const ordered1031 = landRow(landQueue(landRepo([build], { ld1: { merge_order: 'L
 landRepo([ubuntu, macos]);
 t('DS-1031 a green PR merge-ordered behind another ticket\'s PR reads held by the merge order, not merges at the next pass',
   `${ordered1031.includes('#164 · merges after the PR of LD-4')} ${ordered1031.includes('merges at the next pass')}`, 'true false');
+// DS-1221 AC1: a merge_after key that is a ticket of the batch is merge order, not the person's step; one
+// in no batch still reads as their step.
+const after1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'LD-4' } })), 'LD-1');
+const step1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' } })), 'LD-1');
+// AC2: a blocker in no batch the triage record lists, no step by its label or wording, is to admit.
+const admit1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' },
+  tri1: { blockers: [{ key: 'OPS-9', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } })), 'LD-1');
+landRepo([ubuntu, macos]);
+t('DS-1221 AC1 a PR merging after a ticket of its batch reads merge order, not your step',
+  `${after1221.includes('#164 · merges after LD-4')} ${after1221.includes('your step')} ${step1221.includes('#164 · waits on your step OPS-9')}`, 'true false true');
+t('DS-1221 AC2 a PR merging after a code ticket in no batch reads admit it, not your step',
+  `${admit1221.includes('#164 · merges after OPS-9, in no batch')} ${admit1221.includes('your step')}`, 'true false');
 // AC5: the header counts the merging PR, in cyan.
 t('DS-194 AC5 (DS-215, DS-279) the counts line counts the PRs merging and the merged tickets', lq[1], '◆ nothing needs you  ● 1 running  ▸ 1 merging  · 2 waiting │ ✓ 2 done today, not shown');
 t('DS-194 AC5 the merging count is cyan', coloured(raw194.head).includes('38;5;73:▸ 1 merging'), true);
