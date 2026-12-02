@@ -290,6 +290,8 @@ t('DS-303 shell --batch with no name is refused', sh(['T-1', '--batch']).code, 4
 // AC3, the merge driver: `--batch X-1` writes its log in X-1's state folder, not the standing one.
 const mdConfig = join(T, 'config-md.md');
 writeFileSync(mdConfig, '## 0. Repo\n\n| Field | Value |\n|---|---|\n| Default branch | `main` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `X-[0-9]+` |\n');
+// Whatever the driver leaves running stops with the suite, pass or fail (tests/lib/stray_drivers.sh).
+process.on('exit', () => spawnSync('bash', ['-c', '. "$1" && stop_drivers "$2"', 'stop', join(dirname(fileURLToPath(import.meta.url)), 'lib', 'stray_drivers.sh'), T]));
 const md = spawnSync('bash', [join(BIN, 'merge-driver.sh'), '--tickets', 'X-2', '--batch', 'X-1', '--log'], { encoding: 'utf8', env: { ...base, DESK_CONFIG: mdConfig, DESK_REPO_ROOT: T } });
 const mdLog = (dir) => { try { return readFileSync(join(dir, 'merge-driver.log'), 'utf8'); } catch { return null; } };
 t('DS-303 AC3 merge-driver.sh --batch X-1 logs to X-1 state', /merge driver exited/.test(mdLog(namedS('X-1')) ?? ''), true);
