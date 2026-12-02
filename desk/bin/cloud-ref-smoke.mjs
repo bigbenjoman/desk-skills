@@ -112,29 +112,15 @@ function fetchHere(remote, ref, tree) {
   } finally { rmSync(D, { recursive: true, force: true }); }
 }
 
-// Starts a cloud session that fetches `ref` and pushes its report to a scratch branch, which is read and
-// deleted. -> { ok, detail, inconclusive } (inconclusive where no report came back)
-async function fetchInCloud({ root, ref, tree, stamp, minutes, log }) {
-  const { repoContext, loginEnv } = await import('./cloud-env.mjs');
-  const W = await import('./cloud-worker.mjs');
-  const { E, ghRepo } = await repoContext();
-  const { env, who } = await loginEnv(E);
-  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+// Starts a cloud session that fetches `ref` and reports on a scratch branch (cloud-env.mjs's
+// cloudRoundTrip). -> { ok, detail, inconclusive } (inconclusive where no report came back)
+async function fetchInCloud({ ref, tree, stamp, minutes, log }) {
+  const { cloudRoundTrip } = await import('./cloud-env.mjs');
   const branch = `desk/cloud-ref-smoke-${stamp}`;
-  const got = W.startCloud(refSmokePrompt({ repo: ghRepo, base, branch, ref }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-ref-smoke`, mode: W.CLOUD_AUTO_MODE });
-  if (got.error) return { ok: false, inconclusive: true, detail: `the cloud session did not start: ${got.error}` };
-  log(`cloud session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
-  const until = Date.now() + minutes * 60_000;
-  while (!git(root, ['ls-remote', '--heads', 'origin', branch]).stdout) {
-    if (Date.now() > until) return { ok: false, inconclusive: true, detail: `no ${branch} on origin after ${minutes} min: see ${got.url}` };
-    spawnSync('sleep', ['20']);
-  }
-  const fetched = git(root, ['fetch', '--quiet', '--no-tags', 'origin', branch]);
-  const text = fetched.ok ? git(root, ['show', `FETCH_HEAD:${REF_SMOKE_FILE}`]).stdout : '';
-  const del = git(root, ['push', '--quiet', 'origin', '--delete', branch]);
-  if (!del.ok) log(`could not delete ${branch} on origin: ${lastLine(del.out)}`);
+  const got = await cloudRoundTrip({ label: 'ref-smoke', branch, file: REF_SMOKE_FILE, minutes, log, prompt: (base, repo) => refSmokePrompt({ repo, base, branch, ref }) });
+  if (got.error) return { ok: false, inconclusive: true, detail: got.error };
   let report;
-  try { report = JSON.parse(text); } catch (e) { return { ok: false, inconclusive: true, detail: `${REF_SMOKE_FILE} on ${branch} is not JSON (${e.message}): see ${got.url}` }; }
+  try { report = JSON.parse(got.text); } catch (e) { return { ok: false, inconclusive: true, detail: `${REF_SMOKE_FILE} on ${branch} is not JSON (${e.message}): see ${got.url}` }; }
   return refFetchVerdict(report, tree, 'the cloud session');
 }
 
@@ -178,7 +164,7 @@ export async function runRefSmoke(args = [], { log = console.log, cwd = process.
     }
 
     const f = !p.ok ? { ok: false, detail: `not run, since ${ref} was not pushed` }
-      : local ? fetchHere(remote, ref, small.tree) : await fetchInCloud({ root, ref, tree: small.tree, stamp, minutes, log });
+      : local ? fetchHere(remote, ref, small.tree) : await fetchInCloud({ ref, tree: small.tree, stamp, minutes, log });
     say(f.ok, 'ref-fetch', f.detail, f.ok || f.inconclusive ? [] : [FALLBACK]);
   } finally {
     // In `finally`, so a session that fails to start or a thrown error still leaves no ref on origin.
