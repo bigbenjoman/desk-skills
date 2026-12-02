@@ -82,6 +82,7 @@ import {
   batchConcurrency,
   batchSettled,
   blockerThrough,
+  capacityHold,
   childDone,
   coverageBrief,
   crashShowsPerson,
@@ -9394,8 +9395,11 @@ const parksOf = new Map(heldNow.map((t) => [t, waitingOnPark(qNow, t, prState)])
 const onPark = [...parksOf.keys()];
 // Held behind no blocker, for no other reason (bareHold): released below, never STUCK.
 const bareNow = heldNow.filter(bareHold);
-const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
+// Held back for capacity (queue.mjs hold --for): only its release starts it, and it is nobody's to act on.
+const onCapacity = heldNow.filter(capacityHold);
+const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !capacityHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
 if (onDate.length) out.push(`HELD: ${onDate.map((t) => `${t.key} (until ${dateHeld(t).until})`).join(', ')}`);
+if (onCapacity.length) out.push(`HELD FOR CAPACITY: ${onCapacity.map((t) => `${t.key} (${t.park?.held_for || '?'})`).join(', ')}: queue.mjs release <KEY> starts one`);
 for (const t of onBadLabel) sayWait('step', `${t.key}: HELD — ${badLabelText(dateHeld(t).label)} (${E.releaseCommand(t.key)})`);
 if (onPark.length) out.push(`WAITING ON A PARK: ${onPark.map((t) => `${t.key} (${parksOf.get(t).join(', ')})`).join(', ')}: answered there, not asked again`);
 if (onApproval.length) out.push(`WAITING ON APPROVAL: ${onApproval.map((t) => `${t.key} (spine ${spinesOf(t).join(', ')})`).join(', ')}`);

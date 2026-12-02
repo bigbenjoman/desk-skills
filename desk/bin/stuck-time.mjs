@@ -278,9 +278,9 @@ const weekName = (start) => {
   return `${y}-W${String(Math.floor((thu - Date.UTC(y, 0, 1)) / WEEK_MS) + 1).padStart(2, '0')}`;
 };
 
-// A deliberate hold (`park: hold`, with or without its class, a merge hold, a question put off) rather
-// than a stall someone can act on.
-export const isHold = (cause) => cause === parkCause('hold') || String(cause).startsWith(`${parkCause('hold')} (`)
+// A deliberate hold (`park: hold` or `park: capacity`, with or without its class, a merge hold, a
+// question put off) rather than a stall someone can act on.
+export const isHold = (cause) => ['hold', 'capacity'].some((k) => cause === parkCause(k) || String(cause).startsWith(`${parkCause(k)} (`))
   || cause === MERGE_HELD || cause === PUT_OFF;
 
 // Repo state `state`'s time stuck in the ISO week `weeksAgo` before the one holding `now`: each cause with

@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
+import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
 import { notReached } from './park-words.mjs';
@@ -38,7 +38,7 @@ import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
 import { closeTicket, stuckEvent } from './stuck-time.mjs';
-import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, LOCK_WAIT_MS } from './queue-writer.mjs';
+import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
 import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
@@ -80,7 +80,7 @@ const requeueFresh = freshAt >= 0 && process.argv.splice(freshAt, 1).length === 
 
 // A command about one ticket already in a batch acts on the batch holding it (useTicketBatch). add and
 // admit put a ticket in this batch, so they are not looked up.
-const TICKET_CMDS = ['hold', 'set', 'local', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'merged', 'drop', 'drop-worktree', 'get', 'transfer', 'stop', 'finish', 'withdraw'];
+const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'merged', 'drop', 'drop-worktree', 'get', 'transfer', 'stop', 'finish', 'withdraw'];
 {
   const [, , c, ...a] = process.argv;
   const at = a.indexOf('--claimed-by');
@@ -521,6 +521,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // unpinned (location=auto) placement at start decides: only stopCloud writes cloud.abandoned_at.
   const cloudStopped = t.cloud?.abandoned_at && stoppedHold(t);
   if (bareHold(t)) throw new Error(`${key} is ${bareHoldText(key)}, rather than requeue it`);
+  if (capacityHold(t)) throw new Error(`${key} is ${capacityText(t)}, rather than requeue it`);
   if (isHeld(t) && !cloudStopped) throw new Error(`${key} is held behind ${blockersOf(t).join(', ') || '?'}: release it rather than requeue it`);
   refuseLeft(t, key, 'requeued');
   // pass.mjs spawns any triaged ticket with no open questions and never reads the lane, so this is
@@ -1361,11 +1362,24 @@ switch (cmd) {
 
   // Hold a ticket behind blockers (a dependency added mid-batch, or a collision chain), recorded so
   // pass.mjs keeps the batch alive and the merge driver releases it once every blocker has merged.
+  // --for <reason> [--by <who>]: a capacity hold behind no blocker (queue-writer.mjs holdForCapacity),
+  // which only `release` ends.
   case 'hold': {
+    if (args.includes('--for')) {
+      const flag = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : null);
+      const at = new Set(['--for', '--by'].flatMap((f) => (args.includes(f) ? [args.indexOf(f), args.indexOf(f) + 1] : [])));
+      const [key, ...extra] = args.filter((_, i) => !at.has(i));
+      if (!key || extra.length || (args.includes('--by') && !String(flag('--by') ?? '').trim())) throw new Error('usage: queue.mjs hold <TICKET> --for "<why, and until when>" [--by <who>]');
+      const said = holdForCapacity(ticket(q, key), flag('--for'), flag('--by'));
+      save(q);
+      console.log(said);
+      break;
+    }
     const [key, ...blockers] = args;
     const preds = blockers.flatMap((b) => b.split(/[,|]/)).filter(Boolean);
     if (!key || !preds.length) throw new Error('usage: queue.mjs hold <TICKET> <BLOCKER> [<BLOCKER> ...]');
     const t = ticket(q, key);
+    if (capacityHold(t)) throw new Error(`${key} is ${capacityText(t)}: release it before holding it behind a blocker. Nothing written`);
     // An archived blocker is found as done, and the merge driver releases a hold on it as on any merged one.
     for (const p of preds) { found(q, p); if (p === key) throw new Error(`${key} cannot be held behind itself`); }
     // One already waiting behind it, to start (held_by) or to merge (merge_order), would wait for it while it
@@ -1389,6 +1403,16 @@ switch (cmd) {
     t.updated_at = new Date().toISOString();
     save(q);
     console.log(keeps ? `${key} held behind ${all.join(', ')}, beside its own park (${t.park.question})` : `${key} held behind ${all.join(', ')}`);
+    break;
+  }
+
+  // Ends a capacity hold (hold --for), back to the state it was held from.
+  case 'release': {
+    const [key, ...extra] = args;
+    if (!key || extra.length) throw new Error('usage: queue.mjs release <TICKET>   (ends a hold --for)');
+    const said = releaseCapacity(ticket(q, key));
+    save(q);
+    console.log(said);
     break;
   }
 
@@ -2009,7 +2033,8 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     const day = dateHeld(t);
     // A bare hold (bareHold) is released by the next pass, so it is held, not stuck.
     const bare = bareHold(t);
-    const stuck = !day && !bare && isHeld(t) && !parks && !waitingOnMerge(q, t);
+    const cap = capacityHold(t);
+    const stuck = !day && !bare && !cap && isHeld(t) && !parks && !waitingOnMerge(q, t);
     const label = stuck ? 'STUCK' : isHeld(t) ? 'HELD' : t.state === 'done' ? doneLabel(t) : handingOff(t) ? 'HANDOFF' : t.state.toUpperCase();
     const by = blockersOf(t);
     const byText = by.join(', ') || '?';
@@ -2017,6 +2042,7 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     const tail = day?.bad ? badLabelText(day.label)
       : day ? `until ${day.until} (label ${day.label})`
       : bare ? bareHoldText(t.key)
+      : cap ? capacityText(t)
       : stuck && stoppedHold(t) ? 'its worker was stopped (queue.mjs stop): it starts once you let it (needs-you: start)'
       : stuck ? `held behind ${byText}, which will not merge on its own (no PR, a closed PR, or not in the batch): decide what happens to it`
       : parks ? `waiting on the answer to ${parks.join(', ')} (failed or parked), then until ${byText} merge`
@@ -2035,6 +2061,6 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     const followNote = t.follow_on_unreadable ? `  ${unreadableFollowOn(t.follow_on_unreadable.raw)}` : '';
     out.push({ key: t.key, label, tail: `${tail}${modelNote}${followNote}` });
   }
-  const parked = rows.filter((t) => t.state === 'parked' && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t)))).length;
+  const parked = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t)))).length;
   return { head, rows: out, parked };
 }
