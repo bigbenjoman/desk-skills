@@ -16,7 +16,7 @@ import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
 import { claudeTools, followGrants } from './follow-tools.mjs';
 import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
-import { findingEntry, addFindings } from './desk-findings.mjs';
+import { findingEntry, addFindings } from './findings-log.mjs';
 import { sameStep, followOnPending } from './harvest.mjs';
 
 export const FOLLOW_RESULT_MARK = 'FOLLOW_RESULT:';
