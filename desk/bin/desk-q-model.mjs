@@ -18,6 +18,8 @@ import {
   bareHoldText,
   batchConcurrency,
   blockerThrough,
+  capacityHold,
+  capacityText,
   checksRerun,
   dateHeld,
   describeCrash,
@@ -438,12 +440,13 @@ export { LIVE_MS };
 // ready, and one held outside the batch or whose worker stopped needs the user.
 // `finishing`: a running ticket whose worker said it finished, holding no worker until a pass records it.
 // `checks`: a draft whose red checks name no file it changes, waiting on their one rerun (checksRerun).
-const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging' };
+// `held`: held back by the orchestrator to free capacity (queue.mjs hold --for), listed apart from Waiting.
+const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
 const groupOf = (k) => GROUP_OF[k] ?? k;
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
-const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks' });
+const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
 // The five shown states, in the order the Queue groups them.
 const SHOWN = ['running', 'ready', 'merging', 'waiting', 'needs'];
 const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
@@ -658,6 +661,7 @@ function holdContext(r) {
 // own step (`step`) or a blocker that finished with no PR (`finished`) only when no other needs them:
 // needs-you lists each of those apart, once for every ticket behind it, so it must not hide another ask.
 export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
+  if (capacityHold(t)) return { k: 'held', text: capacityText(t) };
   const day = dateHeld(t);
   if (day?.bad) return { k: 'needs', text: `held: ${badLabelText(day.label)}`, act: releaseCmd(t.key) };
   if (day) return { k: 'waiting', text: `held until ${day.until}, by its label ${day.label}` };
@@ -4502,8 +4506,12 @@ function countsLine(r, now = Date.now()) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
-  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${count(r, k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${count(r, k)} ${k}`);
-  for (const k of SHOWN.filter((g) => g !== 'needs')) if (count(r, k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  // A capacity hold is counted apart from Waiting, as the Queue lists it.
+  const held = [...r.rows, ...(r.prs ?? [])].filter((x) => x.k === 'held').length;
+  const n = (k) => count(r, k) - (k === 'waiting' ? held : 0);
+  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${n(k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${n(k)} ${k}`);
+  for (const k of SHOWN.filter((g) => g !== 'needs')) if (n(k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  if (held) segs.push(['  ', null], [`${LABEL.held[0]} ${held} held`, STATE_SGR.held]);
   const drivers = (r.batches ?? [r]).map((b) => driverUp(b, now)).filter(Boolean).flatMap(({ b, up, last }) => [BAR,
     [`▸ ${r.batches && b.batch ? `${b.batch} ` : ''}merge driver up`, STATE_SGR.merging], ...(up == null ? [] : [[` ${since(up)}`, BOLD]]),
     [' · last: ', GREY], [last == null ? 'nothing logged yet' : cut(last, DRIVER_LAST_W), null]]);
@@ -4953,7 +4961,9 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   ], width), null);
   return { ...row, item: t.key, word: b?.word ?? r.word };
 };
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+// A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -5101,7 +5111,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
   const extraOf = { needs: items, [AFTER]: after, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
-    const g = list.filter((x) => groupOf(gk(x)) === k);
+    const g = list.filter((x) => queueGroup(gk(x)) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
     return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
@@ -5118,6 +5128,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
+  held: 'held by the orchestrator to free capacity, never yours: its release starts it',
   needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
@@ -5219,6 +5230,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (h) {
     if (h.k === 'waiting') return { text: `Moves without you: ${h.text}.` };
+    if (h.k === 'held') return { text: `Not yours: ${capital(h.text)}.` };
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
