@@ -321,6 +321,7 @@ import {
 import {
   FRESH_LOG_MS,
   SLOT_FRONT_MS,
+  archiveRunsHere,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
@@ -4501,13 +4502,17 @@ export function startHold(r, t) {
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
   try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
 } });
-export function archiveSession(r, t) {
+export function archiveSession(r, t, now = Date.now()) {
   let effort = false;
   try { effort = leverOnFor('effort', t, repoLevers(r.slug)); } catch { /* an unreadable pin reads as off */ }
-  if (cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) }) === 'send') return null;
+  const route = cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) });
+  if (route === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
-  return cloudArchiveWait(t, archived);
+  const session = cloudArchiveWait(t, archived);
+  // Past the pass's bound it waits on a local slot instead (pass/shared.mjs archiveRunsHere, DS-1296),
+  // the person-use mode read as the pass reads it (personMode).
+  return session && archiveRunsHere(t, { now, cloudFix: route, personUse: !!personMode(r) }) ? null : session;
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
