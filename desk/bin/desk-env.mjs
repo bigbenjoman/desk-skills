@@ -264,7 +264,7 @@ import {
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf, sentryRuleOf,
+  signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -2771,7 +2771,7 @@ export async function appPermissionGaps(parsed, root, dir, { fetch = globalThis.
   if (!named || isNone(named)) return [];
   const need = [...new Set(named.map(signinPermissionsOf).filter((x) => x && appDirOf(x.dir) === app).flatMap((x) => x.perms))];
   const signin = configValuesIn(parsed, 'test-signin');
-  const email = !need.length || !signin || isNone(signin) ? null : signin.map((x) => parseCommandItem(x)).find((x) => appDirOf(x.dir) === app)?.cmd;
+  const email = !need.length || !signin || isNone(signin) ? null : signin.map(testSigninOf).find((x) => x && appDirOf(x.dir) === app)?.email;
   if (!email) return [];
   const gap = (more) => [{ row: 'Test sign-in permissions', dir: app, email, need, ...more }];
   const env = configValuesIn(parsed, 'env-files');

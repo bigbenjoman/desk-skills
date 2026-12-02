@@ -329,6 +329,10 @@ export const dbVarNames = () => [...new Set(rowItems('db-url-var').map((v) => pa
 const envCheck = (env) => (env ? [`Before anything else, check you are in the \`${env.name}\` cloud environment: run \`printenv ${CLOUD_ENV_VAR}\`. ` +
   `If it does not print exactly \`${env.name}\`, stop there: change nothing, push nothing, open no PR, and end with the line \`wrong cloud environment: <what it printed, or none>\`.`, ''] : []);
 
+// issue-1974: a cloud session that ends its turn pauses, and nothing wakes it when a background command
+// it left running ends, so it never ends a turn waiting on one.
+export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, in the foreground with a Bash timeout long enough for them, and never end your turn while a background command is still running: nothing wakes this session when it ends. If a command will outlast that, push what you have as WIP first.';
+
 // The cloud session's whole brief: it reads nothing from this computer. `review` is set where the session
 // has desk-review (deskReviewEnabled), and adds reviewSteps; null leaves the brief as it was. `env` is
 // config §3b "Cloud environment" (parseCloudEnv), or null; with one, the session first checks it runs
@@ -339,7 +343,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
     '',
     ...envCheck(env),
-    `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run}`,
+    `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
     `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
@@ -465,6 +469,11 @@ export const ranInCloud = (t) => t?.location === 'cloud' || t?.cloud?.moved_loca
 export const CLOUD_COST_UNKNOWN = 'cost unknown (cloud)';
 export const CLOUD_COST_WHY = 'Claude Code reports no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one, so its cost is unknown: its session URL is beside it.';
 
+// Why a cloud session's token record (worker-cost.mjs noTokens) has every figure and the model null:
+// desk passes a session no model, and nothing reports its tokens.
+export const CLOUD_USAGE_WHY = 'Claude Code reports no tokens, cost or model for a cloud session, and no OpenTelemetry collector is set up for one';
+export const CLOUD_TOKENS_UNKNOWN = 'unknown (cloud)';
+
 // A cloud ticket's ETA, as time from its session's start: its saved first estimate's span from start
 // to ship (desk-q-eta.mjs eta.jsonl), or with none, `typicalH`, the forecast's typical slot time for
 // its size (desk-q-eta.mjs typicalSlotHours). The estimate's span is used, not its `ships` time, so a
@@ -510,6 +519,52 @@ export function cloudStall({ started, eta, lastPush = null, retried = null, now 
 // The one follow-up a quiet cloud session is sent before it is flagged: it restarts a session that
 // stopped on an error, and a session still working reads it after its turn.
 export const CLOUD_RETRY_MSG = 'desk has seen no push or PR from this session past its expected time. If you stopped on an error, retry the step that failed and carry on with the ticket from where you were; if you are still working, carry on. Either way, push and open the draft PR as your brief says. But if you stopped because you are not in the cloud environment your brief names, stay stopped: change nothing, push nothing, and end with the wrong cloud environment line again.';
+
+// ---- an idle cloud session with nothing pushed (issue-1974) -----------------------------------------
+// A session that ends its turn waiting on a background command (its test suite, say) pauses, and nothing
+// wakes it until it is messaged. Nothing here reads a cloud session's state, so the orchestrator names
+// the sessions its session list (ListAgents) shows idle: `pass.mjs --cloud-idle <id or name>,...`. A
+// ticket whose session is named there (sessionIdle), with no branch on origin, is sent one nudge
+// (CLOUD_NUDGE_MSG) once config §3b "Nudge an idle cloud session after (minutes)" has passed since its
+// start; still idle with nothing pushed a window after the nudge, it is parked for the person as a stuck
+// cloud start. A session not named idle is left alone, nudged or not.
+//   `started` the session's start, `nudged` when its nudge was sent (null before), `pushed` whether its
+//   branch is on origin (a caller reads it only once this says something without it), `windowMs` the
+//   row's window. Called only for a session named idle.
+//   -> null (leave it alone), or 'nudge' | 'wait' | 'park'
+export function cloudIdleNudge({ started, nudged = null, pushed = false, windowMs, now = Date.now() }) {
+  if (pushed || !(windowMs > 0)) return null;
+  const sent = Date.parse(nudged ?? '');
+  if (Number.isFinite(sent)) return now - sent > windowMs ? 'park' : 'wait';
+  const from = Date.parse(started ?? '');
+  return Number.isFinite(from) && now - from > windowMs ? 'nudge' : null;
+}
+// §3b "Nudge an idle cloud session after (minutes)" (`raw`, row label `row`) as { ms, bad }: unset or
+// TODO is CLOUD_NUDGE_MINUTES, `0` or `none` turns it off, and anything but a whole number reads as the
+// default, with `bad` saying so.
+export const CLOUD_NUDGE_MINUTES = 20;
+export function cloudNudgeWindow(raw, row) {
+  const s = String(raw ?? '').trim().replace(/^`|`$/g, '');
+  if (!s || /^todo\b/i.test(s)) return { ms: CLOUD_NUDGE_MINUTES * 60_000, bad: null };
+  if (isNone(s)) return { ms: 0, bad: null };
+  if (/^\d+$/.test(s)) return { ms: Number(s) * 60_000, bad: null };
+  return { ms: CLOUD_NUDGE_MINUTES * 60_000, bad: `config §3b "${row}" is "${s}": want a whole number of minutes, so it reads as ${CLOUD_NUDGE_MINUTES}` };
+}
+// The names and ids `--cloud-idle` gives (comma or space separated), as a Set; empty with none.
+export const idleSessions = (raw) => new Set(String(raw ?? '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean));
+// Whether cloud record `c`'s session is one of `idle` (idleSessions): by its session id, or by its name
+// while no other session of that name waits on the archive list (`others`, finishedCloud-shaped rows of
+// sessions given up on and not yet archived: readPending's and readEnded's). Every session of a ticket
+// has its name (cloudName), so an abandoned one still listed idle would otherwise name the new one idle.
+export function sessionIdle(idle, c, others = []) {
+  if (!c) return false;
+  if (c.session && idle.has(c.session)) return true;
+  return !!c.name && idle.has(c.name) && !others.some((d) => d?.name === c.name && d.session !== c.session);
+}
+// The nudge: the next step, carry on or push what it has as a draft PR saying what blocks it.
+export const CLOUD_NUDGE_MSG = 'desk sees this session idle with nothing pushed to origin yet. If you ended your turn waiting on a command, run it again in the foreground and carry on with the ticket. ' +
+  'If something blocks you, push what you have now and open the draft PR as your brief says, with WIP in its title and the blocker in its body. ' +
+  'But if you stopped because you are not in the cloud environment your brief names, stay stopped and end with the wrong cloud environment line again.';
 
 // What `claude -p "<msg>" --cloud <session> --output-format json` printed (tests/fixtures/cloud/
 // send-json.json): it queues the message and returns without waiting for a reply.
@@ -829,7 +884,7 @@ export const readArchived = (stateDir) => { const f = readFile(stateDir); return
 // The finished sessions an archived named batch handed here, as finishedCloud rows.
 export const readPending = (stateDir) => { const f = readFile(stateDir); return Array.isArray(f.pending) ? f.pending.filter((d) => d?.session && d.url) : []; };
 // The sessions the pass has tried to end (recordEnded), keyed by session id.
-//   -> Map(session -> { key, session, name, url, branch, head, at, via, error?, pushed_at?, pushed_head? })
+//   -> Map(session -> { key, session, name, url, branch, head, at, via, usage?, error?, pushed_at?, pushed_head? })
 export const readEnded = (stateDir) => { const f = readFile(stateDir); return new Map((Array.isArray(f.ended) ? f.ended : []).filter((e) => e?.session).map((e) => [e.session, e])); };
 
 // Changes the file under its lock: `change(f)` mutates { sessions, pending, ended, kept }.
