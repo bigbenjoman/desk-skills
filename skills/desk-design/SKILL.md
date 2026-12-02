@@ -76,8 +76,8 @@ a board needs that are not among the published files (each `/_blob/<id>` asset, 
 `artifact-type/dc-runtime.js` for `support.js`). A deck is `project/deck.json` and <!-- prose-ok: a design artifact's files, not desk's -->
 `project/slides/<id>.html`. Note the artifact's version from the files listing, and its sharing
 setting from the Artifact tool: `yes` when it is shared with the user's organisation, `no` when it
-is not, `unknown` when the tool does not say. The ticket is how a design reaches another developer,
-and they can open the link only when it is shared.
+is not, `unknown` when the tool does not say or there was no Artifact read. The ticket is how a
+design reaches another developer, and they can open the link only when it is shared.
 
 **An artifact that returns a summary or an error, not its files,** is not one this account can read.
 Never save a summary. Ask, in one `AskUserQuestion`: the design's HTML export by its path
@@ -100,12 +100,14 @@ read: tell the user, with the way to share it that the line names.
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs write $DESK_STATE/designs/<TICKET> --url <artifact URL> \
   --version <v> --key <TICKET> [--epic <EPIC>]
-node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<TICKET>
+node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<TICKET> --shared <yes|no|unknown>
 ```
 
-`saved: … no PR needed` means the base already holds it. `committed: <path> on <branch> in
-<worktree>`: render it there (step 5), commit the screens in that worktree, and open the PR with
-`desk-pr`, titled `docs(design): <FOLDER> design canvas`. It goes through the normal review.
+`saved: <path> … no PR needed` means the base already holds it: run step 5's `attach` on that
+folder in the main checkout. `committed: <path> on <branch> in <worktree>`: render it there (step
+5, `attach` included), commit the screens in that worktree, and open the PR with `desk-pr`, titled
+`docs(design): <FOLDER> design canvas`. It goes through the normal review. An `unshared:` or
+`check:` line is told to the user as above.
 
 `save` refuses, saving nothing, on `missing: <file>` (read that file too; `missing: asset <id>` is a
 `/_blob/<id>` still to read). A `remote:` line is a file loaded from the network that will not render
@@ -149,10 +151,11 @@ Then put the ticket's screens on its Jira ticket, where a developer picking it u
 node ~/.claude/desk/bin/desk-design.mjs attach <saved folder> --key <TICKET>
 ```
 
-It attaches each screen of the ticket's boards as `design-<board>@<width>.png` and deletes the ones
-an earlier `attach` left, so a re-save replaces them rather than adding to them. `not attached:`
-names why nothing went: config §3 `jira-edit` is not `yes` (tell the user, and where the screens
-are), or nothing is rendered yet.
+It attaches each screen of the ticket's boards as `design-<folder>+<board>@<width>.png` and deletes
+the ones an earlier `attach` of the same folder left, so a re-save replaces them rather than adding
+to them, and another saved design's screens on the ticket stay. `not attached:` names why nothing
+went: config §3 `jira-edit` is not `yes` or there is no config (tell the user, and where the
+screens are), or nothing is rendered yet.
 
 ## 6. Compare the build with each board
 

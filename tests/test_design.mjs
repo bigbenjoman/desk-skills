@@ -433,6 +433,10 @@ t('AC3 propose: again with nothing new commits nothing', propose(imp.path, { roo
 git(proposed.worktree, 'push', '-q', 'origin', 'docs/design-KAN-727:main');
 git(pRoot, 'fetch', '-q', 'origin');
 t('AC3 propose: once the base holds that version, nothing to do', propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS }).state, 'saved');
+{
+  const pCli = spawnSync('node', [BIN, 'propose', imp.path, '--shared', 'no'], { cwd: pRoot, env: { ...baseEnv, DESK_WORKTREES_DIR: WTS }, encoding: 'utf8' });
+  t('AC3 sharing: cli propose --shared no: the no-branch save names how to share the artifact too', `${pCli.status} ${pCli.stdout.includes('no PR needed')} ${pCli.stdout.includes(`\nunshared: ${imp.source.url} is not shared`)} ${pCli.stderr.trim()}`, '0 true true ');
+}
 t('AC3: a later ticket on the canvas reads the committed copy', checkTicket({ key: 'KAN-750', text: `## Design\n${XURL} · docs/design/KAN-727/\n` }, { root: pRoot, dir: DIR, ref: 'origin/main', state: IST }).length, 0);
 t('propose: no snapshot record is refused', throws(() => propose(join(T, 'downloads'), { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS })).startsWith('2:no snapshot at'), true);
 
@@ -831,11 +835,18 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   };
   const f1 = fake();
   const r1 = attachScreens(ad, { key: 'ABC-1', perm: 'yes', jira: f1.jira });
-  t('AC1 attach: each of the ticket\'s board screens goes on the ticket, named by board and breakpoint', f1.calls.find((c) => c[0] === 'attach')?.join(' '),
-    'attach ABC-1 design-admin-390@390.png=PNG admin-390 390 design-admin-390@1280.png=PNG admin-390 1280');
-  t('AC2 attach: an earlier attach\'s screens are deleted once the new ones are on, a file someone else attached is kept', f1.calls.slice(1).map((c) => c.join(' ')).join(' | '),
-    'attach ABC-1 design-admin-390@390.png=PNG admin-390 390 design-admin-390@1280.png=PNG admin-390 1280 | rest DELETE api/3/attachment/10037 | rest DELETE api/3/attachment/10038');
-  t('AC2 attach: says what it replaced', `${r1.state} ${r1.replaced.join(',')}`, 'attached design-admin-390@390.png,design-old-board@768.png');
+  t('AC1 attach: each of the ticket\'s board screens goes on the ticket, named by its folder, board and breakpoint', f1.calls.find((c) => c[0] === 'attach')?.join(' '),
+    'attach ABC-1 design-attach-saved+admin-390@390.png=PNG admin-390 390 design-attach-saved+admin-390@1280.png=PNG admin-390 1280');
+  t('AC2 attach: an earlier attach\'s screens are deleted once the new ones are on; another folder\'s screens and a file someone else attached are kept', f1.calls.slice(1).map((c) => c.join(' ')).join(' | '),
+    'attach ABC-1 design-attach-saved+admin-390@390.png=PNG admin-390 390 design-attach-saved+admin-390@1280.png=PNG admin-390 1280 | rest DELETE api/3/attachment/10037 | rest DELETE api/3/attachment/10038');
+  t('AC2 attach: says what it replaced', `${r1.state} ${r1.replaced.join(',')}`, 'attached design-attach-saved+admin-390@390.png,design-attach-saved+old-board@768.png');
+  {
+    const bad = join(T, 'attach-escape');
+    put(join(bad, 'secret.png'), 'not a screen');
+    put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/../secret.png' }] } }));
+    const f = fake();
+    t('attach: a recorded screen outside screens/ is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
+  }
   t('AC1 attach: a ticket naming no boards attaches every board\'s screens', (() => { const f = fake(); attachScreens(ad, { key: 'ABC-2', perm: 'yes', jira: f.jira }); return f.calls.find((c) => c[0] === 'attach').length - 2; })(), 4);
   for (const perm of ['ask', 'no']) {
     const f = fake();
@@ -853,11 +864,13 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   const attachCli = (v) => spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: permCfg(v) }, encoding: 'utf8' });
   const yes = attachCli('yes');
   t('AC1 cli attach: exit 0, naming each screen attached and each one replaced', `${yes.status} ${yes.stdout.trim().split('\n').join(' | ')}`,
-    '0 attached: design-admin-390@390.png to ABC-1 | attached: design-admin-390@1280.png to ABC-1 | replaced: design-admin-390@390.png | replaced: design-old-board@768.png');
+    '0 attached: design-attach-saved+admin-390@390.png to ABC-1 | attached: design-attach-saved+admin-390@1280.png to ABC-1 | replaced: design-attach-saved+admin-390@390.png | replaced: design-attach-saved+old-board@768.png');
   t('AC1 cli attach: the staged files existed when desk-jira sent them', read(log).trim().split('\n').length, 4);
   const no = attachCli('ask');
   t('AC4 cli attach: jira-edit ask attaches nothing and says why', `${no.status} ${no.stdout.startsWith('not attached: config §3 jira-edit is "ask", so no screens go on ABC-1')}`, '0 true');
   t('AC4 cli attach: desk-jira is not called', read(log).trim().split('\n').length, 4);
+  const noCfg = spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: join(T, 'attach-no-such-config.md') }, encoding: 'utf8' });
+  t('AC4 cli attach: with no config it attaches nothing and says the config is missing', `${noCfg.status} ${noCfg.stdout.startsWith('not attached: there is no desk config for this repo')} ${read(log).trim().split('\n').length}`, '0 true 4');
 }
 
 // save says when the artifact is not shared with the organisation, from the sharing the skill read.

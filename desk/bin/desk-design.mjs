@@ -22,10 +22,10 @@
 //       <state>/designs/<EPIC or KEY>/ (or the folder already holding the artifact): source.json
 //       records from: export, the file's name and sha256, and its modified time as the version. Exit 4,
 //       recording nothing, when the page loads a file from anything but a data: or blob: URL
-//   node desk-design.mjs propose <snapshot dir>
+//   node desk-design.mjs propose <snapshot dir> [--shared yes|no|unknown]
 //       commits the snapshot into <design dir>/ on docs/design-<EPIC or KEY>, a branch off the batch's
 //       base in its own worktree, for the PR that puts it in the repo; nothing when the base already
-//       holds that version
+//       holds that version. --shared prints the same unshared: or check: line save does
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -45,9 +45,10 @@
 //       written) when a board fails to load a file, asks claude.ai for one, or renders blank, 6 when
 //       Playwright is missing
 //   node desk-design.mjs attach <saved dir> --key <K>
-//       attaches the screens of <K>'s boards to the Jira ticket <K> as design-<board>@<width>.png,
-//       then deletes the design-*@*.png attachments an earlier attach left there; attaches nothing,
-//       saying why, when config §3 jira-edit is not yes or no screens are rendered
+//       attaches the screens of <K>'s boards to the Jira ticket <K> as
+//       design-<folder>+<board>@<width>.png, then deletes the ones an earlier attach of the same folder
+//       left there; attaches nothing, saying why, when config §3 jira-edit is not yes (or there is no
+//       config) or no screens are rendered
 //   node desk-design.mjs compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>]
 //       shoots each board beside the story whose id or title matches its name, at config §5
 //       Breakpoints (as render) and the board's own width, into <out> as canvas-<board>-<w>.png and
@@ -1233,10 +1234,23 @@ export function estimateLines(e, { key = null } = {}) {
 
 // ---- attach (a ticket's board screens on its Jira ticket) ------------------------------------
 
-// A screen's name on the ticket: its board and width, behind the prefix that marks what a later
-// attach replaces.
-const ATTACHED = /^design-.+@\d+\.png$/;
-export const attachName = (s) => `design-${s.screen}@${s.width}.png`;
+// A screen's name on the ticket: the saved folder, then its board and width. A later attach of the
+// same folder replaces only names under its own prefix, so another folder's screens on the ticket
+// stay. `+` cannot occur in a folder name (SAFE_ID), so one folder's prefix never matches another's.
+const attachPrefix = (folder) => `design-${folder}+`;
+export const attachName = (folder, s) => `${attachPrefix(folder)}${s.screen}@${s.width}.png`;
+const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@\d+\.png$/.test(name);
+
+// A screen render recorded, checked before it is sent: a PNG under the folder's screens/, with a
+// safe board name and a whole width, so a hand-edited source.json cannot send another file.
+function screenFile(dir, s) {
+  const p = normalize(join(dir, s.file ?? ''));
+  if (!p.startsWith(join(dir, 'screens') + sep) || extname(p) !== '.png' || !safeId(s.screen) || !Number.isInteger(s.width)) {
+    fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
+  }
+  if (!existsSync(p)) fail(`missing: ${s.file}: render the canvas again (desk-design render)`);
+  return p;
+}
 
 // The images render drew of one ticket's boards, or of every board when it names none.
 export function ticketScreens(source, key) {
@@ -1249,22 +1263,31 @@ export function ticketScreens(source, key) {
 // Attaches the ticket's screens to its Jira ticket, then removes those an earlier attach put there.
 // `perm` is config §3 jira-edit: anything but yes attaches nothing. `jira(args)` runs desk-jira and
 // returns its stdout.
-export function attachScreens(dir, { key, perm, jira, tmp = tmpdir() }) {
+export function attachScreens(dir, { key, perm, jira }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source) fail(`no source.json in ${dir}: save the canvas first (desk-design save)`);
   if (perm !== 'yes') return { state: 'refused', perm };
+  const folder = basename(resolve(dir));
+  if (!safeId(folder)) fail(`not a folder name for a design: ${folder}`);
   const shots = ticketScreens(source, key);
   if (!shots.length) return { state: 'none' };
-  for (const s of shots) if (!existsSync(join(dir, s.file))) fail(`missing: ${s.file}: render the canvas again (desk-design render)`);
-  const earlier = (JSON.parse(jira(['get', key, '--json'])).fields?.attachment ?? []).filter((a) => ATTACHED.test(a.filename));
+  const sources = shots.map((s) => screenFile(dir, s));
+  const earlier = (JSON.parse(jira(['get', key, '--json'])).fields?.attachment ?? []).filter((a) => attachedBy(folder, a.filename));
   // Staged under the names the ticket shows, in a temp dir desk-jira will send from.
-  const stage = mkdtempSync(join(tmp, 'desk-design-attach-'));
+  const stage = mkdtempSync(join(tmpdir(), 'desk-design-attach-'));
   try {
-    const files = shots.map((s) => { const p = join(stage, attachName(s)); copyFileSync(join(dir, s.file), p); return p; });
+    const files = shots.map((s, i) => { const p = join(stage, attachName(folder, s)); copyFileSync(sources[i], p); return p; });
     jira(['attach', key, ...files]);
   } finally { rmSync(stage, { recursive: true, force: true }); }
   for (const a of earlier) jira(['rest', 'DELETE', `api/3/attachment/${a.id}`]);
-  return { state: 'attached', attached: shots.map(attachName), replaced: earlier.map((a) => a.filename) };
+  return { state: 'attached', attached: shots.map((s) => attachName(folder, s)), replaced: earlier.map((a) => a.filename) };
+}
+
+// The --shared a command was given: yes, no or unknown, or undefined when left out.
+function sharedOpt(rest) {
+  const shared = opt(rest, '--shared');
+  if (shared !== undefined && !['yes', 'no', 'unknown'].includes(shared)) fail(`--shared is yes, no or unknown, not ${shared}`);
+  return shared;
 }
 
 // What save says about who can open the artifact, from the sharing setting the skill read.
@@ -1312,8 +1335,7 @@ if (isMain) {
       if (!target) fail('usage: desk-design save <src> --key <K> [--epic <E>] [--url <u> --version <v>]');
       const tickets = ticketsFromArgs(rest);
       if (!tickets.length) fail('save needs --key');
-      const shared = opt(rest, '--shared');
-      if (shared !== undefined && !['yes', 'no', 'unknown'].includes(shared)) fail(`--shared is yes, no or unknown, not ${shared}`);
+      const shared = sharedOpt(rest);
       const root = toplevel(); const dir = designDir();
       const r = save(resolve(target), {
         root, dir, tickets, epic: opt(rest, '--epic'), url: opt(rest, '--url'), version: opt(rest, '--version'),
@@ -1328,13 +1350,14 @@ if (isMain) {
     } else if (cmd === 'attach') {
       const key = opt(rest, '--key');
       if (!target || !key) fail('usage: desk-design attach <saved dir> --key <K>');
-      let perm = 'no';
-      try { perm = E.permission('jira-edit'); } catch { /* no config reads as no */ }
+      let perm = null;
+      try { perm = E.permission('jira-edit'); } catch (e) { if (!(e instanceof E.NoRepoConfigError)) throw e; }
       const jira = (args) => execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       let r;
       try { r = attachScreens(resolve(target), { key, perm, jira }); }
       catch (e) { if (e.stderr !== undefined) fail(`desk-jira ${e.spawnargs?.slice(1, 3).join(' ') ?? ''} failed: ${String(e.stderr || e.message).trim()}`); throw e; }
-      if (r.state === 'refused') console.log(`not attached: config §3 ${E.permissionKey('jira-edit')} is "${r.perm}", so no screens go on ${key}; attach them by hand from ${join(target, 'screens')}/`);
+      const why = r.perm === null ? 'there is no desk config for this repo to grant it (/desk-setup)' : `config §3 ${E.permissionKey('jira-edit')} is "${r.perm}"`;
+      if (r.state === 'refused') console.log(`not attached: ${why}, so no screens go on ${key}; attach them by hand from ${join(target, 'screens')}/`);
       else if (r.state === 'none') console.log(`not attached: no screens of ${key}'s boards in ${target}: render it first (desk-design render)`);
       else {
         for (const n of r.attached) console.log(`attached: ${n} to ${key}`);
@@ -1346,7 +1369,8 @@ if (isMain) {
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`imported: ${r.path} (version ${r.source.version}${was}; sha256 ${r.source.sha256}; tickets ${r.source.tickets.map((t) => t.key).join(' ')})`);
     } else if (cmd === 'propose') {
-      if (!target) fail('usage: desk-design propose <snapshot dir>');
+      if (!target) fail('usage: desk-design propose <snapshot dir> [--shared yes|no|unknown]');
+      const shared = sharedOpt(rest);
       const root = toplevel(); const ref = baseRef(root);
       const r = propose(resolve(target), { root, dir: designDir(), ref, worktrees: E.worktreesDir() });
       const base = ref.replace(/^origin\//, '');
@@ -1356,6 +1380,8 @@ if (isMain) {
         console.log(`committed: ${r.path} on ${r.branch} in ${r.worktree} (${r.sha.slice(0, 7)}, base ${base}${r.pushed ? ', updating the branch already on origin' : ''})`);
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
+      const share = sharingLine(shared, readJson(join(resolve(target), 'source.json'))?.url);
+      if (share) console.log(share);
     } else if (cmd === 'status') {
       const version = opt(rest, '--version');
       if (!target || !version) fail('usage: desk-design status <saved dir | artifact URL> --version <v>');
