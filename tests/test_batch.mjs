@@ -963,6 +963,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   p = { code: r.code, here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
   t('DS-1142 a ticket that stays never blocks the move of one it is held behind',
     `${p.code} ${'SE-11' in p.there} ${'SE-11' in p.here} ${p.here['SE-15']?.held_by} ${p.here['SE-15']?.held_outside}`, '0 true false SE-13|SE-11 SE-11');
+  // The Measure: a dependant that stays behind one that moves is named in the plan with why.
+  t('DS-1142 a dependant that stays behind a mover says why it stays',
+    String(p.here['SE-15']?.park?.question).includes('SE-11 joins batch SE-2 with this plan, which reaches this base only through the default branch, and SE-15 stays in this batch: it is held behind SE-13, which stays in this batch'), true);
+  // One that cannot move (a PR here) says that too.
+  p = sePlan('yes', ['SE-11', 'SE-12'], { 'SE-12': { key: 'SE-12', state: 'parked', lane: 'A', result: { pr: 79 } } });
+  t('DS-1142 a dependant that cannot move behind a mover says why it stays',
+    `${'SE-11' in p.there} ${'SE-12' in p.there} ${p.here['SE-12']?.held_outside} ${String(p.here['SE-12']?.park?.question).includes('SE-12 stays in this batch: it has PR #79 against this batch\'s base')}`, 'true false SE-11 true');
 
   // A ticket the plan asks a question about stays, held as at no, so the question is not lost in the move.
   p = sePlan('yes', ['SE-16']);

@@ -504,15 +504,26 @@ for (const [t, list] of Object.entries(siblings)) {
 // held (merge_after). A link it inherits from its container story is asked, as for any blocker outside.
 // Each change is kept (leftBehind), so a move refused when the queue is seeded can give the hold back.
 const leftBehind = {};  // ticket -> [{ p, why, merge, asked }]: a hold it had on p, changed because p moves
+// Why `t` stays while a ticket it is held behind (or merges after) moves, for its hold line and note.
+function stayReason(t) {
+  if (stayWhy[t]) return stayWhy[t];
+  const cant = byKey[t] ? cannotMove(byKey[t]) : null;
+  if (cant) return cant;
+  const to = [...new Set((preds[t] ?? []).filter((p) => moves[p]).map((p) => moves[p]))];
+  if (to.length > 1) return `the tickets it is held behind join ${to.length} batches (${to.join(', ')})`;
+  return 'it is not held behind them to start, only merged after them, so it is built here';
+}
 function leaveBehind(t) {
   const lb = (leftBehind[t] ??= []);
+  const hasMover = [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])].some((x) => moves[x]);
+  const stays = hasMover ? `, and ${t} stays in this batch: ${stayReason(t)}` : '';
   for (const p of (preds[t] ?? []).filter((x) => moves[x])) {
     preds[t] = preds[t].filter((x) => x !== p);
     const why = holdWhy[t][p];
-    const also = `; ${p} joins batch ${moves[p]} with this plan, which reaches this base only through the default branch`;
+    const also = `; ${p} joins batch ${moves[p]} with this plan, which reaches this base only through the default branch${stays}`;
     if (ownLinkTo(t, p)) { (outsideHolds[t] ??= []).push(p); holdWhy[t][p] = `${why}${also}`; lb.push({ p, why }); }
     else {
-      const asked = `${t} is blocked by ${p}, which joins batch ${moves[p]} with this plan: finish ${p} first, or confirm ${t} can start without it`;
+      const asked = `${t} is blocked by ${p}, which joins batch ${moves[p]} with this plan${stays}: finish ${p} first, or confirm ${t} can start without it`;
       delete holdWhy[t][p]; ask(t, asked); lb.push({ p, why, asked });
     }
   }
@@ -520,7 +531,7 @@ function leaveBehind(t) {
     mergeOrder[t] = mergeOrder[t].filter((x) => x !== p);
     (mergeAfter[t] ??= []).push(p);
     lb.push({ p, why: holdWhy[t][p], merge: true });
-    note(t, `built now, merged only once ${p} is Done and on this base (${holdWhy[t][p]}; ${p} joins batch ${moves[p]} with this plan)`);
+    note(t, `built now, merged only once ${p} is Done and on this base (${holdWhy[t][p]}; ${p} joins batch ${moves[p]} with this plan${stays})`);
   }
   if (preds[t] && !preds[t].length) delete preds[t];
   if (mergeOrder[t] && !mergeOrder[t].length) delete mergeOrder[t];
