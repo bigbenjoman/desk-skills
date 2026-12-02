@@ -368,6 +368,7 @@ import {
   andList,
   groupsNow,
   keysOf,
+  prWhy,
 } from './desk-q-model.mjs';
 import { diagnose } from './diagnose.mjs';
 import {
@@ -780,6 +781,7 @@ import {
   decideVerdict,
   decideVerdictLines,
   driftCandidates,
+  heldRoots,
   heldText,
   holdOf,
   ledgerLine,
@@ -1151,6 +1153,11 @@ import {
   usageDir,
 } from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
+import {
+  buildGraph,
+  compareLine,
+  loadBatches,
+} from './wait-graph.mjs';
 import {
   capValue,
   changeLine,
@@ -10540,7 +10547,7 @@ const verdictSnap = {
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
-const { waiting, parked, idle, status } = verdictOf(verdictSnap);
+const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
 const lines = [];
 const LINE_HANDLERS = { ...PHASE_HANDLERS, line: (a) => lines.push(a.line) };
 // What is pushed now, as against shown in the session: the check-in digest once a slot has passed (one
@@ -10554,6 +10561,14 @@ runPhase({
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
 });
+// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line.
+try {
+  const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
+  let person = null;
+  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
+  const l = compareLine(buildGraph(graphBatches, { person, prWhy }), heldRoots(qEnd, needsYou), STATE);
+  if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
+} catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
 // only raised.
