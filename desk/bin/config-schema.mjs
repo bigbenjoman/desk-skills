@@ -284,15 +284,16 @@ export function parseWorkerEffort(items) {
 
 // Config §3b "Codex review": `<role>=<model>:<effort>` pairs for the codex finder and refuter, and
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
-// the row leaves out keeps its default; one desk does not know is refused, naming it.
-//   -> { finder: { model, effort }, refuter: { model, effort }, timeout }, or throws DeskConfigError
+// the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
+// is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+//   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds>\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
-  const out = { finder: { ...CODEX_DEFAULTS.finder }, refuter: { ...CODEX_DEFAULTS.refuter }, timeout: CODEX_DEFAULTS.timeout };
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
+  const out = { finder: { ...CODEX_DEFAULTS.finder }, refuter: { ...CODEX_DEFAULTS.refuter }, timeout: CODEX_DEFAULTS.timeout, risky: null };
   const seen = new Set();
   for (const pair of row.split(/[\s,]+/).filter((p) => p && !isNone(p))) {
     const [key, value, ...rest] = pair.split('=');
@@ -304,13 +305,35 @@ export function parseCodexReview(items) {
       out.timeout = Number(value);
       continue;
     }
+    if (key === 'risky') {
+      if (!CODEX_EFFORTS.includes(value)) throw bad(`unknown effort \`${value}\`; `);
+      out.risky = value;
+      continue;
+    }
     if (!CODEX_ROLES.includes(key)) throw bad(`unknown role \`${key}\`; `);
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
     out[key] = { model, effort };
   }
+  out.risky ??= out.finder.effort;
   return out;
+}
+
+// The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
+// a `..` segment. Shared by §4 Append-only paths and §3b Codex risky paths, which match globs alike.
+export const notRepoGlobs = (globs) => globs.filter((g) => !g || /\s/.test(g) || g.startsWith('/') || g.split('/').includes('..'));
+
+// Config §3b "Codex risky paths": path globs, one per span, a diff touching any of which runs the
+// codex finder at the Codex review row's `risky` effort. Unset or `none` names none. An item with a
+// space, an absolute path or a `..` is refused, naming it.
+//   -> [glob], or throws DeskConfigError
+export function parseCodexRiskyPaths(items) {
+  if (items == null || isNone(items)) return [];
+  const globs = items.map((s) => String(s).trim());
+  const wrong = notRepoGlobs(globs);
+  if (wrong.length) throw new DeskConfigError(`desk: config §3b "Codex risky paths" has ${wrong.map((g) => `\`${g}\``).join(', ')}, which is not a repo path glob — want \`none\`, or one glob per span, e.g. \`src/billing/**\`. Refusing to guess.`);
+  return globs;
 }
 
 // §3b "Spawn gate (available memory)", e.g. `start work > 8 GiB · hold 4–8 · drop to 1 below 4`:
@@ -583,6 +606,7 @@ export const TYPES = Object.freeze({
   'worker-location': refusing(parseWorkerLocation),
   'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
+  'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -733,6 +757,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
   v('batch-priority', '3b', 'Batch priority', 'batch-priority', 'normal', dflt('normal')),
@@ -756,6 +781,7 @@ export const ROWS = Object.freeze([
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('sentry-anomaly-rule', '3b', 'Sentry anomaly rule', 'sentry-rule', 'is:unresolved level:error; events >= 20; users >= 3', dflt('none')),
   v('investigations-per-day', '3b', 'Investigations per day', 'whole', '3', dflt('0')),

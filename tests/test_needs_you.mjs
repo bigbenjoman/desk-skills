@@ -2515,20 +2515,46 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-509 AC5 DS-788 AC2 AC4 AC6 it says the code is on the default branch since the merge, and names the step and its §3 row and value once',
     `${/^F-1 is on main since \d{4}-\d\d-\d\d\. Check: run provision-telnyx-assistant\.ts --env staging \(§3 staging-write is "[a-z]+"\)\. Then say done\.$/.test(f1[0]?.need ?? '')} ${(f1[0]?.need ?? '').split('§3').length - 1}`, 'true 1');
   const nc509 = N.needsCount(loadRepos().find((r) => r.slug === 'acme__upsilon509'));
-  t('DS-509 AC5 issue-1687 AC1 desk-q counts it as a check after merge, not as needing the person', `${nc509.shown} ${nc509.follows.map((f) => f.t.key).join()} ${nc509.checking.length}`, '0 follow:F-1 0');
+  t('DS-509 AC5 issue-1936 AC1 a step naming a §3 row is the person\'s: desk-q counts it as needing them, not as a check for a session',
+    `${f1[0]?.who} ${nc509.shown} ${nc509.items.map((f) => f.t.key).join()} ${nc509.follows.length} ${nc509.checking.length}`, 'person 1 follow:F-1 0 0');
   const done509 = N.record({ word: 'upsilon509', ticket: 'follow:F-1', action: 'done' });
   t('DS-509 AC5 done records it run and takes it off the list', `${done509.ok} ${typeof queueOf('upsilon509').tickets['F-1'].follow_on_done} ${fi().length}`, 'true string 0');
+}
+
+// issue-1936 AC1 AC3: needs-you list puts the person's follow item first, then a For a session line and
+// the item a session can do; with only a session's item it says Nothing needs you, then For a session.
+{
+  const merged = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  put('split1936', { port: 4936, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'S-1': merged(81, 'check `node desk/bin/export.mjs` writes the export'),
+    'S-2': merged(82, 'check the invoice totals look right'),
+  } });
+  const c = N.collect({ word: 'split1936' });
+  t('issue-1936 AC1 each follow item records who can do it',
+    c.items.filter((i) => i.kind === 'follow').map((i) => `${i.t.key} ${i.who}`).sort().join(), 'follow:S-1 agent,follow:S-2 person');
+  const ls = N.listText(c).split('\n');
+  const personAt = ls.findIndex((l) => /follow:S-2 .*invoice totals/.test(l)), sessionAt = ls.findIndex((l) => l.startsWith('For a session: 1 check ')),
+    agentAt = ls.findIndex((l) => /follow:S-1 .*export\.mjs/.test(l)), countAt = ls.findIndex((l) => /^1 item in 1 repo\./.test(l));
+  t('issue-1936 AC1 the person\'s item, its count, then the For a session line and the session\'s item',
+    `${personAt >= 0} ${countAt > personAt} ${sessionAt > countAt} ${agentAt > sessionAt}`, 'true true true true');
+  const json = N.listItems({ word: 'split1936', reads: null });
+  t('issue-1936 AC1 AC2 list --json counts only the person\'s item, and gives who and the for_session count',
+    `${json.count} ${json.for_session} ${json.items.filter((i) => i.kind === 'follow').map((i) => `${i.key} ${i.who}`).sort().join()}`, '1 1 follow:S-1 agent,follow:S-2 person');
+  put('solo1936', { port: 4937, beat: 1, supervised: true, merge: 'yes', tickets: { 'S-1': merged(81, 'check `node desk/bin/export.mjs` writes the export') } });
+  const solo = N.listText(N.collect({ word: 'solo1936' })).split('\n');
+  t('issue-1936 AC1 only a session\'s item: Nothing needs you, then For a session and the item',
+    `${solo[0]} | ${solo[1]?.startsWith('For a session: 1 check after merge a session can run or read;')} ${/follow:S-1 /.test(solo[2] ?? '')}`, 'Nothing needs you in solo1936. | true true');
 }
 
 // Every item desk-q counts has a Queue row, even when every ticket is done.
 {
   const merged = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, ...more });
   put('phi934', { port: 4410, beat: 1, supervised: true, merge: 'yes', tickets: {
-    'P-1': merged(71, { follow_on: [{ step: 'check the invoice totals look right', row: null }] }),
+    'P-1': merged(71, { follow_on: [{ step: 'check `node desk/bin/totals.mjs` prints the invoice totals', row: null }] }),
   } });
   const scr = () => strip(repoScreen(loadRepos().find((r) => r.slug === 'acme__phi934')));
-  t('DS-934 issue-1687 AC1 every ticket done: the follow item is a Checks after merge row, not counted as needing you, and the Queue does not say there is nothing',
-    `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__phi934')).shown} ${/Checks after merge · 1\b/.test(scr())} ${/Needs you ·/.test(scr())} ${/P-1 +▹ check +(\d+[dhm]( \d+[hm])? +)?Check: check the invoice totals look right/.test(scr())} ${scr().includes('No unfinished tickets')}`, '0 true false true false');
+  t('DS-934 issue-1687 AC1 every ticket done: the follow item is a For a session row, not counted as needing you, and the Queue does not say there is nothing',
+    `${N.needsCount(loadRepos().find((r) => r.slug === 'acme__phi934')).shown} ${/For a session · 1\b/.test(scr())} ${/Needs you ·/.test(scr())} ${/P-1 +▹ check +(\d+[dhm]( \d+[hm])? +)?Check: check `?node desk\/bin\/totals/.test(scr())} ${scr().includes('No unfinished tickets')}`, '0 true false true false');
   N.record({ word: 'phi934', ticket: 'follow:P-1', action: 'not-now' });
   t('DS-934 put off, it is a grey Put off row, and the Queue still does not say there is nothing',
     `${/Put off · 1\b/.test(scr())} ${/P-1 +◇ put off/.test(scr())} ${/Needs you ·/.test(scr())} ${scr().includes('No unfinished tickets')}`, 'true true false false');
@@ -2537,10 +2563,10 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1419 AC3 a put-off follow check drops by the ticket key its Put off row shows',
     `${dropP1.ok} ${/^\S+ follow:P-1: dropped \(.*not-now\.jsonl\)/.test(dropP1.line)} ${/Put off/.test(scr())} ${phiCount().offItems.length} ${phiCount().shown}`, 'true true false 0 0');
   put('phi934', { port: 4410, beat: 1, supervised: true, merge: 'yes', tickets: {
-    'P-1': merged(71, { follow_on: [{ step: 'check the refund totals look right', row: null }] }),
+    'P-1': merged(71, { follow_on: [{ step: 'check `node desk/bin/refunds.mjs` prints the refund totals', row: null }] }),
   } });
   t('issue-1419 a dropped item comes back once what it keys to changes, as a put-off one does',
-    `${phiCount().follows.length} ${/P-1 +▹ check .*Check: check the refund totals/.test(scr())}`, '1 true');
+    `${phiCount().follows.length} ${/P-1 +▹ check .*Check: check `?node desk\/bin\/refunds/.test(scr())}`, '1 true');
   // issue-1687 AC2: a session takes the check on (claim <item> --by <session>): it shows as checking
   // (<session>), counted in `checking`, not `follows`; it lapses once the session's transcript is gone or
   // idle past §3b Release idle claims after (12 hours unset), and done clears it.
@@ -2559,8 +2585,8 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     `${claimed.code} ${/follow:P-1: claimed by session sess-1687\. desk-q shows it as checking \(sess-1687\) and leaves it out of your count until it is done, or session sess-1687 has been idle past §3b Release idle claims after \(12 hours\)\.$/.test(claimed.out.trim())}`, '0 true');
   t('issue-1687 AC2 claimed, it is in checking, not follows, and not shown',
     `${phiCount().shown} ${phiCount().follows.length} ${phiCount().checking.map((f) => `${f.t.key} ${f.item.claim.session}`).join()}`, '0 0 follow:P-1 sess-1687');
-  t('issue-1687 AC2 its Queue row says checking (<session>), still under Checks after merge',
-    `${/Checks after merge · 1\b/.test(scr())} ${/P-1 +▹ check .*checking \(sess-1687\) · Check: /.test(scr())}`, 'true true');
+  t('issue-1687 AC2 its Queue row says checking (<session>), still under For a session',
+    `${/For a session · 1\b/.test(scr())} ${/P-1 +▹ check .*checking \(sess-1687\) · Check: /.test(scr())}`, 'true true');
   const listed1687 = here('list', 'phi934');
   t('issue-1687 AC2 needs-you list leaves a claimed check out of the items and names who is checking it',
     `${N.collect({ word: 'phi934' }).items.some((i) => i.t.key === 'follow:P-1')} ${/Checking \(sess-1687\): follow:P-1/.test(listed1687.out)}`, 'false true');
@@ -2877,7 +2903,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const gateDirs = new Set();
   N.collect({ word: 'prod785', reads: { ...STUB, git: (dir) => { gateDirs.add(dir); return null; } } });
   t('DS-929 AC1 a collect reads the gates through the git read it is given, in the repo root', [...gateDirs].join(), c.root);
-  t('DS-785 issue-1687 desk-q counts only the listed items, as checks after merge', ((n) => `${n.shown} ${n.follows.length}`)(N.needsCount(loadRepos().find((r) => r.slug === 'acme__prod785'))), '0 2');
+  t('DS-785 issue-1936 desk-q counts only the listed items, staging steps as needing the person', ((n) => `${n.shown} ${n.follows.length}`)(N.needsCount(loadRepos().find((r) => r.slug === 'acme__prod785'))), '2 0');
   const done785 = N.record({ word: 'prod785', ticket: 'follow:G-1', action: 'done' });
   const g1 = queueOf('prod785').tickets['G-1'];
   t('DS-785 done on the merge item records its step run and keeps the main and production ones',
@@ -3059,7 +3085,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const feature = (word, port, promotion, tickets) => put(word, { port, beat: 1, supervised: true,
     batch: { base: 'feat/P-1-portal', feature: true, epic: 'P-1', promotion }, tickets });
   const follows = (word) => N.collect({ word }).items.filter((i) => i.kind === 'follow');
-  // A follow item counts as a check after merge (issue-1687), never in `shown`.
+  // A follow item counts in `shown` where it needs a person, else as a check for a session (issue-1936).
   const count = (word) => ((n) => n.shown + n.follows.length)(N.needsCount(loadRepos().find((r) => r.slug === `acme__${word}`)));
 
   feature('psi784', 4784, { pr: 101, slice: 1, at: minsAgo(1300) }, { 'P-2': child(97, 1200), 'P-3': child(100, 1000) });
@@ -4039,6 +4065,19 @@ put('ds742', { port: 5742, beat: 1, tickets: {
   t('DS-742 AC3 start makes it triaged with its branch and stage kept, so the next pass starts it there', `${st.ok} ${p1.state} ${p1.park} ${p1.branch} ${p1.last_round?.stage}`, 'true triaged null fix/P-1 5/9');
 }
 
+// ---- issue-1955: a park names the stage a requeue resumes at, past the stage its handoff began.
+put('i1955', { port: 5955, beat: 1, tickets: {
+  'V-1': { state: 'parked', lane: 'A', held_by: null, branch: 'fix/V-1', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which colour does the badge take?', at: minsAgo(5) },
+    park: { question: 'which colour does the badge take?', since: minsAgo(5) } },
+} });
+{
+  const now = Date.now();
+  const it = N.collect({ word: 'i1955', now }).items.find((i) => i.t.key === 'V-1');
+  t('issue-1955 AC2 a park handed off at 4b and parked at 5 names Stage 5 as where a requeue resumes', `${it?.kind} ${it?.note}`, 'parked A requeue resumes it at Stage 5.');
+  const line = N.listText(N.collect({ word: 'i1955', now }), now).split('\n').find((l) => l.startsWith('i1955 V-1 '));
+  t('issue-1955 AC2 the needs-you line carries it', /A requeue resumes it at Stage 5\./.test(line ?? ''), true);
+}
+
 // A batch held as a chain of 30, each ticket behind every one before it as plan-batch holds tickets
 // sharing a file, lists in under a second more than the same 30 tickets unheld. What `needs-you list` runs, in
 // this process, timed against the unheld batch so the many fixture repos above are not counted.
@@ -4542,6 +4581,27 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     [noCi('noci1184b', 4185, { ...rec, at: minsAgo(40) }), noCi('noci1184c', 4186, { ...rec, branch: 'feat/y' }), noCi('noci1184d', 4187, null)].map((x) => x.length).join(), '0,0,0');
   const done = N.record({ word: 'noci1184', ticket: 'base-no-ci:feat/x', action: 'done' });
   t('DS-1184 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once its head has a run')} ${noCi('noci1184', 4184, rec).length}`, 'true true 1');
+}
+
+// ---- DS-1213 AC2: a self-hosted runner that takes no job is one item, with the runs queued on it
+{
+  const offline = (word, port, rec) => {
+    put(word, { port, beat: 1, tickets: { 'V-1': { state: 'running', lane: 'A', stage: '3/9' } } });
+    if (rec) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'offline-runners.json'), JSON.stringify(rec));
+    return N.collect({ word }).items.filter((i) => i.kind === 'offline-runner');
+  };
+  const a = minsAgo(80), b = minsAgo(50);
+  const rec = { at: minsAgo(1), runners: [{ labels: 'self-hosted, vera', since: a, runs: [
+    { pr: 3968, check: 'VERA walks the preview', runId: '77', since: a }, { pr: 3970, check: 'VERA walks the preview', runId: null, since: b }] }] };
+  const s = offline('vera1213', 4213, rec);
+  t('DS-1213 AC2 one item for the runner, keyed by its labels', s.map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  const m = (x) => `${x.slice(0, 16).replace('T', ' ')}Z`;
+  t('DS-1213 AC2 its need names the runner once, with the runs queued on it', s[0]?.need,
+    `the self-hosted runner labelled self-hosted, vera has started none of the jobs queued on it since ${m(a)}: "VERA walks the preview" on #3968 (run 77), queued since ${m(a)} and "VERA walks the preview" on #3970, queued since ${m(b)}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. Then say done`);
+  t('DS-1213 AC2 it is aged from the earliest run queued there', s[0]?.since, Date.parse(a));
+  t('DS-1213 a stale record, or none, is no item', [offline('vera1213b', 4214, { ...rec, at: minsAgo(40) }), offline('vera1213c', 4215, null)].map((x) => x.length).join(), '0,0');
+  const done = N.record({ word: 'vera1213', ticket: 'offline-runner:self-hosted, vera', action: 'done' });
+  t('DS-1213 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once none waits on that runner')} ${offline('vera1213', 4213, rec).length}`, 'true true 1');
 }
 
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
