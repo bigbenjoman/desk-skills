@@ -204,6 +204,12 @@ How to turn what you find into rows:
   exactly as GitHub shows it; desk-gate.yml's `desk-review verdict: verdict` and `protected-path
   approval: approval` are the default when the user writes nothing. Say that the merge driver never
   reruns one: a red verdict check goes to a review worker, a red approval check to the user.
+- **Ticketless PR label.** Look for the label a PR-title check takes in place of a ticket key: in
+  the repo's `CLAUDE.md` (or §5 Repo instructions) and in the workflow that checks the title (a skip
+  on `contains(github.event.pull_request.labels.*.name, 'no-jira')`, or an error such as "No Jira key
+  found. Add one, or apply the 'no-jira' label"). Propose it with where it was found; with nothing
+  found, or with Tracker `none`, write `none`. Say that a PR desk opens with no ticket key, such as a
+  red-base repair, carries it from creation under §3 `pr-edit`.
 - **Gate reviewers.** Where a verdict check counts only some accounts' reviews, read the logins from
   its workflow: an env list on the verdict job, such as `PULLBOT_REVIEWERS: "agent-pullbot"`, or a
   list the job's script compares the reviewer's login with. Propose them for §4 Gate reviewers, one
