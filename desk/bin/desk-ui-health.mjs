@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { CHECKS, HOLDS_NO_SPAWN, fixOf, readRecord } from './health.mjs';
 import { lockVersion, oldCode, readInstalled, runningDrivers } from './installed.mjs';
-import { releaseSource, releaseState, sourceCheckout } from './maintenance.mjs';
+import { releaseSource, releaseState } from './maintenance.mjs';
 import { latestSlot, readDecisions, repoCheckinTimes } from './digest.mjs';
 import { ticketCalls } from './decisions.mjs';
 
@@ -135,7 +135,7 @@ function checksUrl(remote, sha) {
 // reinstall command, the running drivers with the version each started at, and the repos whose
 // loaded supervisor runs old code (desk-q-model.mjs stallOf's oldCode, which desk-q reads too).
 function deskInputs(loaded) {
-  const src = sourceCheckout();
+  const src = E.sourceCheckout();
   const here = src && existsSync(src);
   const rel = releaseSource();
   const { head, failed } = releaseState({ src: rel });
