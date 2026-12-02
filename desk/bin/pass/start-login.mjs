@@ -125,13 +125,14 @@ export function preflightHitLimit(ctx, t, cost, login) {
   report.stalled.push(`${t.key}: its preflight was refused at ${limitName(ctx.usageHold.type)} — not failed, and nothing else spawns until the limit lifts`);
   return false;
 }
-// The preflight of a review worker (a blind audit, a shadow review) on the login new work starts on,
-// as a ticket's start runs it: refused at the usage limit on the default, with new work moved to the
-// fallback (preflightHitLimit), it runs again there, so a default at its limit does not stall it.
-// `run(vars)` runs the preflight with a login's spawn variables. -> { pre, pick, wait }: the last
-// preflight and the login it ran on, and why the review waits (null unless the usage limit refused
-// it on every login tried, or the fallback had no login to start on), naming each login that holds it.
-export function reviewPreflight(ctx, key, pick, run) {
+// A new session's preflight on the login new work starts on, for a ticket's start, a handoff and a
+// review worker (a blind audit, a shadow review) alike: refused at the usage limit on the default, with
+// new work moved to the fallback (preflightHitLimit), it runs again there, so a default at its limit
+// stalls none of them. `run(vars)` runs the preflight with a login's spawn variables.
+// -> { pre, pick, wait, noLogin }: the last preflight and the login it ran on, and why the session
+// waits (null unless the usage limit refused it on every login tried, or the fallback had no login to
+// start on), naming each login that holds it; `noLogin` when it was the fallback had no login.
+export function limitPreflight(ctx, key, pick, run) {
   const tried = [];
   const say = (p) => `${p.fallback ? 'fallback ' : ''}login ${p.login.name}`;
   let pre = run(pick.vars);
@@ -146,7 +147,7 @@ export function reviewPreflight(ctx, key, pick, run) {
       return { pre, pick, wait: `its preflight was refused at the usage limit on ${tried.join(' and then on ')}${why}` };
     }
     const next = repoLogin(ctx);
-    if (!next) return { pre, pick, wait: `its preflight was refused at the usage limit on ${tried.join(', ')}, and new work moved to the fallback, which has no login to start on${ctx.noLoginWhy ? ` (${ctx.noLoginWhy})` : ''}` };
+    if (!next) return { pre, pick, noLogin: true, wait: `its preflight was refused at the usage limit on ${tried.join(', ')}, and new work moved to the fallback, which has no login to start on${ctx.noLoginWhy ? ` (${ctx.noLoginWhy})` : ''}` };
     pick = next;
     pre = run(pick.vars);
   }

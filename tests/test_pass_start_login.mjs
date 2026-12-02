@@ -5,7 +5,7 @@ import {
   preflight,
   preflightHitLimit,
   repoLogin,
-  reviewPreflight,
+  limitPreflight,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
 import { limitName } from '../desk/bin/usage-limit.mjs';
@@ -125,7 +125,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
 // AC1: the default at its limit, the fallback under its switch: the review runs on the fallback.
 {
   const { ctx, runs, run } = reviewCtx(['/work']);
-  const r = reviewPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
+  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
   t('DS-1302 AC1 refused on the default, the preflight runs again on the fallback', j(runs), j(['/work', '/spare']));
   t('DS-1302 AC1 the review starts on the fallback login', r.pick.login, fb);
   t('DS-1302 AC1 with the fallback\'s spawn variables', j(r.pick.vars), j({ AUTOPILOT_LOGIN_DIR: '/spare' }));
@@ -135,33 +135,33 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
 // AC1: a pass already on the fallback runs the review there first, and never on the default.
 {
   const { ctx, runs, run } = reviewCtx(['/work'], { onFallback: true });
-  const r = reviewPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
+  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
   t('DS-1302 AC1 on the fallback, only the fallback is tried', j(runs), j(['/spare']));
   t('DS-1302 AC1 and the review runs there', `${r.pick.login.name} ${r.wait}`, 'spare null');
 }
 // AC2: both logins held: it waits, and says which logins hold it.
 {
   const { ctx, runs, run } = reviewCtx(['/work', '/spare']);
-  const r = reviewPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
+  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
   t('DS-1302 AC2 both refused: each tried once', j(runs), j(['/work', '/spare']));
   t('DS-1302 AC2 it waits, naming both logins', r.wait, 'its preflight was refused at the usage limit on login work and then on fallback login spare');
   t('DS-1302 AC2 and the batch holds on the fallback', `${ctx.usageHold?.login?.name} ${ctx.usageStop}`, 'spare true');
 }
 {
   const { ctx, runs, run } = reviewCtx(['/work', '/spare'], { onFallback: true });
-  const r = reviewPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
+  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
   t('DS-1302 AC2 a pass on the fallback, held: it waits after one try', j(runs), j(['/spare']));
   t('DS-1302 AC2 naming the fallback and the full default', r.wait, 'its preflight was refused at the usage limit on fallback login spare, where new work runs while default login work is full');
 }
 {
   const { ctx, runs, run } = reviewCtx(['/work'], { movable: false });
-  const r = reviewPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
+  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
   t('DS-1302 AC2 a fallback new work cannot move to: it waits on the default', j(runs), j(['/work']));
   t('DS-1302 AC2 naming the default and the fallback it could not move to', r.wait, 'its preflight was refused at the usage limit on login work, and new work could not move to fallback login spare');
 }
 {
   const { ctx, runs, run } = reviewCtx([]);
-  const r = reviewPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
+  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
   t('DS-1302 the default with room: the review runs once, on the default', `${j(runs)} ${r.pick.login.name} ${r.wait}`, '["/work"] work null');
 }
 

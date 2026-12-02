@@ -857,11 +857,11 @@ import {
 import {
   loginVars,
   preflight,
+  limitPreflight,
   preflightHitLimit,
   preflightNote,
   refusedOf,
   repoLogin,
-  reviewPreflight,
   signedOut,
 } from './pass/start-login.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
@@ -6781,17 +6781,18 @@ async function spawnHandoff(t, pick) {
   const tier = tierFor(t);
   const text = stage === '7' && models.text;
   const base = text ? models.text : models.off ? '' : models[tier];
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...pick.vars, ...handoffPctEnv(t) };
+  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base) };
+  let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
-  const pre = preflightStart(t, t.worktree, workerEnv, base);
+  // Refused on the default, with new work moved to the fallback: the handoff starts there instead
+  // (limitPreflight); refused on every login it tried, it waits.
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base));
+  if (started.wait) return undefined;
+  ({ pick } = started);
+  const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
-  if (pre.limit) {
-    // Refused on the default, with new work moved to the fallback: the handoff starts there instead.
-    const again = preflightHitLimit(CTX,t, pre.cost, pick.login) ? repoLogin(CTX) : null;
-    return again ? spawnHandoff(t, again) : undefined;
-  }
   if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(t.key);
   if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
@@ -7605,21 +7606,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     : null;
   const briefPath = writeBrief(t, wt, resumed.brief, { notes: true, migrateFailed });
 
-  let pre = preflightStart(t, wt, workerEnv, base);
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
-  // default, with new work moved to the fallback, this ticket starts there instead; otherwise the batch
-  // holds.
-  if (pre.limit) {
-    if (!preflightHitLimit(CTX,t, pre.cost, pick.login)) break;
-    pick = repoLogin(CTX);
-    if (!pick) continue;
-    workerEnv = { ...baseEnv, ...pick.vars };
-    pre = preflightStart(t, wt, workerEnv, base);
-    if (pre.limit) {
-      preflightHitLimit(CTX,t, pre.cost, pick.login);
-      break;
-    }
-  }
+  // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
+  // otherwise the batch holds.
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
+  if (started.noLogin) continue;
+  if (started.wait) break;
+  ({ pick } = started);
+  const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
   if (pre.failure) {
@@ -9664,9 +9658,9 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
   // On the login new work starts on: refused on the default with new work moved to the fallback, it
-  // runs there instead, as a ticket's start does (reviewPreflight). Refused on every login it tried, it
+  // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
   // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
-  const { pre, pick, wait } = reviewPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
