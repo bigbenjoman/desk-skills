@@ -1029,12 +1029,10 @@ holds_done(){
     && [ "$(node "$DESK_ENV_MJS" ticket-kind "$1" 2>/dev/null)" = tracker ] \
     && case "$DONE_STATE" in ''|TODO*|none) false ;; *) true ;; esac
 }
-# jira_move <key> <state>: moves <key> by the one transition that leads to <state>, as desk-jira
-# transitions lists them, else by <state> as a transition's name.
+# jira_move <key> <state>: moves <key> by the transition that leads to <state>, as desk-jira transitions
+# lists them, else by <state> as a transition's name: the pass's pick (adopted-move.mjs --move-to).
 jira_move(){
-  local id
-  id=$(desk-jira transitions "$1" 2>/dev/null | awk -F'\t' -v s="$2" '{ t = $3; sub(/^-> /, "", t); if (tolower(t) == tolower(s)) { n++; id = $1 } } END { if (n == 1) print id }')
-  desk-jira transition "$1" "${id:-$2}"
+  node "$DESK_RUN_BIN/adopted-move.mjs" "$1" --move-to "$2"
 }
 # adopted_move <n> <key>: an adopted PR's ticket (queue.mjs adopt or takeover, with its ticket) never had
 # a worker's Stage 8 move it to §4 Review state, so once #n has merged it is moved there from To Do or
