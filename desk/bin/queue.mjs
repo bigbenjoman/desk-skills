@@ -1390,15 +1390,15 @@ switch (cmd) {
     let original = null;
     if (theirs) {
       if (!/^[0-9a-f]{40}$/.test(String(pr.headRefOid ?? ''))) throw new Error(`gh gave no head commit for PR #${prArg}: ${nothing}`);
-      const gh = (a) => execFileSync('gh', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const ghOpts = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
       const why = (e) => String(e.stderr ?? e.message).trim().split('\n').pop();
       // The branch is made on GitHub at the PR's head, so no local clone needs the commit.
-      try { gh(['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${pr.headRefOid}`]); } catch (e) { throw new Error(`gh could not make branch ${branch} at PR #${prArg}'s head ${pr.headRefOid.slice(0, 12)} on ${repo} (${why(e)}): ${nothing}`); }
+      try { execFileSync('gh', ['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${pr.headRefOid}`], ghOpts); } catch (e) { throw new Error(`gh could not make branch ${branch} at PR #${prArg}'s head ${pr.headRefOid.slice(0, 12)} on ${repo} (${why(e)}): ${nothing}`); }
       const body = `${String(pr.body ?? '').trimEnd()}${pr.body ? '\n\n' : ''}Takes over #${pr.number}${login ? ` (by ${login})` : ''}.`;
       let url;
-      try { url = gh(['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--draft', '--title', pr.title, '--body', body]).trim(); } catch (e) {
+      try { url = execFileSync('gh', ['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--draft', '--title', pr.title, '--body', body], ghOpts).trim(); } catch (e) {
         let left = `, and branch ${branch} is left on GitHub: delete it before trying again`;
-        try { gh(['api', '-X', 'DELETE', `repos/${repo}/git/refs/heads/${branch}`]); left = `, and branch ${branch} was deleted again`; } catch { /* kept: said so */ }
+        try { execFileSync('gh', ['api', '-X', 'DELETE', `repos/${repo}/git/refs/heads/${branch}`], ghOpts); left = `, and branch ${branch} was deleted again`; } catch { /* kept: said so */ }
         throw new Error(`gh could not open a draft PR from ${branch} on ${repo} (${why(e)})${left}: ${nothing}`);
       }
       const n = url.match(/\/pull\/([1-9][0-9]*)\s*$/)?.[1];
