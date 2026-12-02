@@ -783,6 +783,7 @@ import {
   RESUME_OR_ZERO,
   SPEC_RUN_MS,
   acceptanceSpecsOf,
+  archiveRunsHere,
   bootTime,
   cloudArchiveWait,
   cloudFixRoute,
@@ -840,6 +841,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  limitPreflight,
   loginVars,
   preflight,
   preflightHitLimit,
@@ -5300,8 +5302,12 @@ if (spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) sayCloud
 // session to be among them (pass/shared.mjs cloudArchiveWait), and takes no slot of either kind meanwhile.
 const ARCHIVED = readArchived(STATE);
 const archiveWaitOf = (t) => (cloudFixOf(t) === 'send' ? null : cloudArchiveWait(t, ARCHIVED));
+// Past ARCHIVE_WAIT_LOCAL_MS a held try that may run here takes a local slot instead (DS-1296,
+// pass/shared.mjs archiveRunsHere): it is held, and slotless, only until then.
+const archiveHereOf = (t) => !!archiveWaitOf(t) && archiveRunsHere(t, { now: PASS_AT, cloudFix: cloudFixOf(t), personUse: PERSON.on });
+const archiveHeld = (t) => !!archiveWaitOf(t) && !archiveHereOf(t);
 const spawnableCloud = spawnable.filter((t) => cloudStartable(t) && !archiveWaitOf(t));
-const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveWaitOf(t) && (!cloudStartable(t) || LOCAL_SPARE));
+const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveHeld(t) && (!cloudStartable(t) || LOCAL_SPARE || archiveHereOf(t)));
 // §3b "Cloud sessions at once" (read here, counted below): with this batch's own cloud sessions alone
 // the cloud cannot take every cloud-able ticket, so the rest want local room counted, and the lock that
 // borrowing and a sibling batch's shared cap count it under (cloudOverflow).
@@ -5914,7 +5920,7 @@ const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLi
 // Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
-const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x) });
+const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || archiveHeld(x) });
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots, localSlots, attempts });
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
@@ -7043,6 +7049,19 @@ const SPAWN_HANDLERS = {
     if (DRY) return live ? 'its session would be recorded abandoned (dry run: nothing recorded)' : 'its session is recorded abandoned (dry run: needs-you\'s archive list not checked)';
     return live ? abandonCloud(s.t, null) : listForArchive(s.t);
   },
+  // A try whose archive wait lapsed runs here (DS-1296): the session it no longer waits on is given its
+  // PR's head now (abandoned_head), so setUpWorktree reads the branch against it and lateCloudPush
+  // reports a push from it, or puts it on watch from the head the local writer starts at.
+  'archive-watch': (a, s) => {
+    const c = s.t.cloud ?? {};
+    if (c.abandoned_head || DRY) return { ok: true };
+    const got = cloudFixHead(s.t.fix.pr);
+    if (!got.head) return { ok: false, why: got.why };
+    const cloud = { ...c, abandoned_head: got.head };
+    q('set', s.t.key, `cloud=${JSON.stringify(cloud)}`);
+    s.t.cloud = cloud;
+    return { ok: true };
+  },
   start: () => {},
 };
 // Where in `spawnable` the loop stopped for want of a slot, or null; and the slots taken and workers
@@ -7051,7 +7070,7 @@ let slotStopAt = null;
 // The local-only tickets the loop has still to read (`ahead`, deferringOrder's, priority's deferred
 // retries included): the local slots a cloud-able ticket leaves them. A fix try sent to its cloud
 // session, or waiting on that session's archive, takes no slot of either kind.
-const slotless = (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x);
+const slotless = (x) => cloudFixOf(x) === 'send' || archiveHeld(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
 // For the why-idle line: the tickets placed in the cloud and held there this pass (its cloud starts full
@@ -7217,21 +7236,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     : null;
   const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, migrateFailed });
 
-  let pre = preflightStart(t, wt, workerEnv, base);
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
-  // default, with new work moved to the fallback, this ticket starts there instead; otherwise the batch
-  // holds.
-  if (pre.limit) {
-    if (!preflightHitLimit(CTX,t, pre.cost, pick.login)) break;
-    pick = repoLogin(CTX);
-    if (!pick) continue;
-    workerEnv = { ...baseEnv, ...pick.vars };
-    pre = preflightStart(t, wt, workerEnv, base);
-    if (pre.limit) {
-      preflightHitLimit(CTX,t, pre.cost, pick.login);
-      break;
-    }
-  }
+  // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
+  // otherwise the batch holds.
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
+  if (started.noLogin) continue;
+  if (started.wait) break;
+  ({ pick } = started);
+  const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
   if (pre.failure) {
@@ -7282,7 +7294,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
   if (!recorded) continue;
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
-  // (decideSpawn's archiveWait hold), so the two never both push to it.
+  // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
+  // late push (lateCloudPush below).
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
   // it is what still rules out resuming that round on the next pass (resumeCheck).
   // A worker starting at Stage 0 writes its own handoff briefing; an earlier round's must not stand in for it.
@@ -9262,23 +9275,26 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const pick = repoLogin(CTX);
-  if (!pick) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
+  const first = repoLogin(CTX);
+  if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
     if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${sha}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', ...(fetch ? [fetch] : [])], { tolerant: true });
     const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', wt, sha]);
     if (!add.ok) return { error: `git worktree add at ${sha.slice(0, 12)} failed: ${add.out.split('\n').pop()}` };
   }
-  const workerEnv = { AUTOPILOT_BRANCH: '', AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model === 'default' ? '' : model, ...pick.vars };
+  const baseEnv = { AUTOPILOT_BRANCH: '', AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model === 'default' ? '' : model };
   // Its own briefing, with no sibling notes or triage: nothing in it may name the lever or the arm.
   mkdirSync(join(STATE, 'briefings'), { recursive: true });
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
-  const pre = preflight(CTX,key, wt, workerEnv);
+  // On the login new work starts on: refused on the default with new work moved to the fallback, it
+  // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
+  // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
+  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
-  // Refused at the usage limit, it holds the batch as a ticket's would, and the audit waits untried.
-  if (pre.limit) { preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return { wait: 'window_tight', why: 'its preflight was refused at the usage limit', preflight_usd }; }
+  if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
   if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
@@ -10124,7 +10140,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
     hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
-    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
+    archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
@@ -10203,7 +10219,7 @@ if (!DRY) {
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),

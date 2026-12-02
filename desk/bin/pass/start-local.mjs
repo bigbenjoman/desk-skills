@@ -54,11 +54,11 @@ import {
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
 import {
+  limitPreflight,
   loginVars,
   preflight,
   preflightHitLimit,
   preflightNote,
-  repoLogin,
   signedOut,
 } from './start-login.mjs';
 import {
@@ -377,17 +377,18 @@ export async function spawnHandoff(ctx, t, pick) {
   const tier = tierFor(t);
   const text = stage === '7' && models.text;
   const base = text ? models.text : models.off ? '' : models[tier];
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...pick.vars, ...handoffPctEnv(t) };
+  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base) };
+  let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
-  const pre = preflightStart(t, t.worktree, workerEnv, base);
+  // Refused on the default, with new work moved to the fallback: the handoff starts there instead
+  // (limitPreflight); refused on every login it tried, it waits.
+  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base));
+  if (started.wait) return undefined;
+  ({ pick } = started);
+  const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
-  if (pre.limit) {
-    // Refused on the default, with new work moved to the fallback: the handoff starts there instead.
-    const again = preflightHitLimit(ctx,t, pre.cost, pick.login) ? repoLogin(ctx) : null;
-    return again ? spawnHandoff(ctx, t, again) : undefined;
-  }
   if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(t.key);
   if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
