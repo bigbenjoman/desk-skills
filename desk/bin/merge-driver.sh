@@ -618,8 +618,9 @@ for (const [k, t] of Object.entries(q)) if (held(t)) add(k, blockersOf(t));
 // No apostrophes in this heredoc: bash 3.2 matches quotes inside a heredoc within a command substitution.
 const unapproved = (p) => p === spine && q[p]?.approved !== true;
 // A blocker in no batch (held_outside) waits on Jira as well as a merge: pass.mjs lifts it, not this.
-// So does a ticket held on its blocked-until label (held_label with no held_by, batch-state.mjs dateHeld).
-const onDate = (t) => !!t.held_label && !blockersOf(t).length;
+// So does a ticket held on its blocked-until label (held_label with no held_by, batch-state.mjs dateHeld),
+// or on a condition (held_until, queue.mjs hold --until).
+const onDate = (t) => (!!t.held_label || !!t.held_until) && !blockersOf(t).length;
 // A ticket queue.mjs stop held starts only when the person lets it, and one held for capacity only on
 // queue.mjs release, even where --deps still names it as a successor whose predecessors have merged.
 for (const [s, ps] of Object.entries(m)) if (held(q[s]) && !stoppedHold(q[s]) && !capacityHold(q[s]) && !q[s].held_outside && !onDate(q[s]) && ps.size && ![...ps].some(unapproved)) console.log(`${s} ${[...ps].join(',')}`);

@@ -2,8 +2,9 @@
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds,
-  decideMergeHolds, decideMergeOrder } from '../desk/bin/pass/parks.mjs';
-import { HELD_PREFIX, STOPPED_PREFIX, badLabelText, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
+  decideMergeHolds, decideMergeOrder, decideUntilHolds } from '../desk/bin/pass/parks.mjs';
+import { HELD_PREFIX, STOPPED_PREFIX, UNTIL_PREFIX, badLabelText, dateHeld, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
+import { parseUntil } from '../desk/bin/hold-until.mjs';
 import { newPark, applySet } from '../desk/bin/queue-writer.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
 import { foreignQuestion } from '../desk/bin/pass/shared.mjs';
@@ -231,6 +232,53 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('a held ticket whose date has come is released', j([sets(as), lines(as, 'date-line')]), j([['state=triaged', 'park=null', 'held_label=null'], ['date hold: A: 2026-11-10 has come; RELEASED']]));
   t('an unread record keeps the label it was held on', j(dates(dateSnap(byKey({ ...h, held_label: 'blocked-until-2026-12-10' }), { A: { facts_error: 'jira down' } }))), '[]');
   t('a dry run only says what it would do', j(dates(dateSnap(byKey(h), { A: { labels: [] } }, { dry: true }))), j([{ type: 'date-line', line: 'date hold (dry run): A: would release it' }]));
+}
+
+// ---- condition holds (#1940) ----
+const untilT = (key, cond, fields = {}) => ({ key, state: 'parked', held_until: cond, held_reason: 'held for web',
+  park: { kind: 'until', question: `${UNTIL_PREFIX}held for web — starts by itself once ${cond}` }, ...fields });
+const untils = (tickets, more = {}) => drive(decideUntilHolds, { tickets, now: NOW, runningOf: () => 0, dry: false, ...more }, {}, false);
+const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=null'];
+// AC1: the hold is released by itself once its condition is met, and needs no person.
+{
+  const running = untilT('A', 'acme/web has 2 running');
+  const asked = [];
+  const runningOf = (n) => (slug) => { asked.push(slug); return n; };
+  t('#1940 AC1 a ticket held until another repo has N running stays held below N', j(untils(byKey(running), { runningOf: runningOf(1) })), '[]');
+  const as = untils(byKey(running), { runningOf: runningOf(2) });
+  t('#1940 AC1 it is released once that repo has N running, asking for that repo', j([sets(as), lines(as, 'date-line'), [...new Set(asked)]]),
+    j([RELEASE, ['until hold: A: acme/web has 2 running; RELEASED'], ['acme__web']]));
+  t('#1940 AC1 more than N releases it too', j(sets(untils(byKey(running), { runningOf: () => 5 }))), j(RELEASE));
+  const timed = untilT('B', 'after 2026-11-18T13:00:00Z');
+  t('#1940 AC1 a ticket held until a time stays held before it', j(untils(byKey(timed))), '[]');
+  t('#1940 AC1 and is released once it has passed', j(lines(untils(byKey(timed), { now: Date.parse('2026-11-18T13:00:00Z') }), 'date-line')), j(['until hold: B: 2026-11-18T13:00:00.000Z has passed; RELEASED']));
+  t('#1940 a condition desk cannot read is never released by the pass', j(untils(byKey(untilT('C', 'whenever')), { runningOf: () => 9 })), '[]');
+  t('#1940 a ticket a blocker hold took over is not released on its condition', j(untils(byKey(held('D', 'X-1', { held_until: 'after 2026-01-01T00:00:00Z' })))), '[]');
+  // Its blockers released it, triaged with its condition still on it: held on that again.
+  const back = { key: 'E', state: 'triaged', held_until: 'after 2026-11-18T13:00:00Z', held_reason: 'held for web' };
+  t('#1940 a ticket released from blockers that took over its hold is held on its condition again', j(untils(byKey(back))),
+    j([{ type: 'park', key: 'E', kind: 'until', question: `${UNTIL_PREFIX}held for web — starts by itself once 2026-11-18T13:00:00.000Z has passed` },
+      { type: 'date-line', line: 'until hold: E: released from its blockers, held again until 2026-11-18T13:00:00.000Z has passed' }]));
+  t('#1940 one whose condition was met, or cannot be read, meanwhile only drops it',
+    j([sets(untils(byKey(back), { now: Date.parse('2026-11-18T13:00:00Z') })), sets(untils(byKey({ ...back, held_until: 'whenever' })))]),
+    j([['held_until=null', 'held_reason=null'], ['held_until=null', 'held_reason=null']]));
+  t('#1940 one already started is not held again', j(untils(byKey({ ...back, worktree: '/wt/E' }))), '[]');
+  t('#1940 a dry run only says what it would do', j(untils(byKey(timed), { now: Date.parse('2027-01-01T00:00:00Z'), dry: true })), j([{ type: 'date-line', line: 'until hold (dry run): B: would release it' }]));
+}
+{
+  const p = (s) => j(parseUntil(s));
+  t('#1940 AC1 the conditions: another repo has N running, or a time with its zone',
+    [p('acme/web has 2 running'), p('acme__web  has 1 running'), p('after 2026-12-01T18:00:00+01:00'), p('2026-12-01T18:00Z')].join(' '),
+    [j({ ok: true, cond: { kind: 'running', repo: 'acme/web', slug: 'acme__web', n: 2 } }), j({ ok: true, cond: { kind: 'running', repo: 'acme/web', slug: 'acme__web', n: 1 } }),
+      j({ ok: true, cond: { kind: 'after', at: '2026-12-01T17:00:00.000Z' } }), j({ ok: true, cond: { kind: 'after', at: '2026-12-01T18:00:00.000Z' } })].join(' '));
+  t('#1940 a repo named in any case is read by its lower-case slug, as its folders are named',
+    j(parseUntil('BigBen/Desk-Skills has 1 running').cond), j({ kind: 'running', repo: 'BigBen/Desk-Skills', slug: 'bigben__desk-skills', n: 1 }));
+  t('#1940 a condition with no repo, a zero, a time with no zone or a day no calendar has is refused',
+    ['another repo has 2 running', 'acme/web has 0 running', 'after 2026-12-01T18:00', 'after 2026-02-30T10:00:00Z'].map((s) => parseUntil(s).ok).join(' '), 'false false false false');
+  t('#1940 a condition hold is a hold of its own kind, read from its question too',
+    j([parkKind(untilT('A', 'x')), parkKind({ park: { question: `${UNTIL_PREFIX}x` } }), isHeld(untilT('A', 'x'))]), '["until","until",true]');
+  t('#1940 a blocked-until label left on a condition hold never reads it as a date hold',
+    j(dateHeld(untilT('A', 'after 2027-01-01T00:00:00Z', { held_label: 'blocked-until-2026-11-20' }))), 'null');
 }
 
 // ---- person-step holds ----

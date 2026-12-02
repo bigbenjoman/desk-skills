@@ -38,7 +38,8 @@ node ~/.claude/desk/bin/ask-ledger.mjs                                # ledger l
 node ~/.claude/desk/bin/queue.mjs front ABC-123                       # move a released ticket to the front of the spawn order (one the user placed stays put); with --placed, marks it placed, as /desk-admit --front does
 node ~/.claude/desk/bin/queue.mjs move ABC-123 2                      # the user's order: position among unfinished tickets, or `last`; marks it placed
 node ~/.claude/desk/bin/queue.mjs hold ABC-124 ABC-123               # hold a ticket behind a blocker (recorded; released on its merge)
-node ~/.claude/desk/bin/queue.mjs hold ABC-125 --for "<why, and until when>"   # hold a queued or triaged ticket back to free capacity for other work: listed as held, never as the person's; run again to update the reason
+node ~/.claude/desk/bin/queue.mjs hold ABC-126 --until "acme/web has 2 running" --reason "held for web"   # hold it on purpose until another repo has N running, or `after <ISO time>`: the pass releases it, nobody is asked
+node ~/.claude/desk/bin/queue.mjs hold ABC-125 --for "<why, and until when>"   # hold a queued or triaged ticket back to free capacity for other work, released only by hand: listed as held, never as the person's; run again to update the reason
 node ~/.claude/desk/bin/queue.mjs release ABC-125                     # end that capacity hold: back to the state it was held from, so the next pass starts it
 node ~/.claude/desk/bin/queue.mjs backfill-holds --dry-run           # once, by hand: lane, size and design parks with no held_by gain their blockers' holds (drop --dry-run to write)
 node ~/.claude/desk/bin/queue.mjs admit ABC-125                      # add one triaged ticket mid-batch (never re-run plan-batch to do it)

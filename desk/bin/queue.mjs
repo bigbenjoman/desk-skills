@@ -9,7 +9,8 @@
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent } from './batch-state.mjs';
+import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
+import { parseUntil, describeUntil, UNTIL_FORMS } from './hold-until.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
 import { notReached } from './park-words.mjs';
@@ -22,7 +23,7 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -89,6 +90,37 @@ const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', '
 const QUEUE = queueFile();
 // The park a hold writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
 const heldPark = (blockers) => newPark(`held by orchestrator: blocked by ${blockers.join(', ')} — starts once their PRs merge`, undefined, 'hold');
+
+// queue.mjs hold <TICKET> --until "<condition>" --reason "<why>": hold a triaged ticket on purpose
+// until a condition the pass reads is met (hold-until.mjs), when the pass releases it by itself
+// (pass/parks.mjs decideUntilHolds). Nobody is asked: desk-q shows it waiting, `held: <reason>`. A ticket
+// already held this way is held again on the new condition and reason. A repo with no batch folder here
+// would never be counted, so it is refused.
+const HOLD_UNTIL_USAGE = `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>", the condition ${UNTIL_FORMS}`;
+function holdUntil(q, args) {
+  const flag = (f) => { const i = args.indexOf(f); return i >= 0 ? String(args[i + 1] ?? '').trim() : ''; };
+  const rest = args.filter((a, i) => !['--until', '--reason'].includes(a) && !['--until', '--reason'].includes(args[i - 1]));
+  const [key] = rest, until = flag('--until'), reason = flag('--reason').replace(/\s+/g, ' ');
+  if (!key || rest.length !== 1 || !until || !reason) throw new Error(`usage: ${HOLD_UNTIL_USAGE}`);
+  const p = parseUntil(until);
+  if (!p.ok) throw new Error(`hold --until: ${p.why}. Nothing was changed`);
+  const repoDir = p.cond.kind === 'running' ? join(deskHome(), 'repos', p.cond.slug) : null;
+  if (repoDir && !existsSync(repoDir)) throw new Error(`hold --until: ${p.cond.repo} has never run a batch on this computer (no ${repoDir}), so its running tickets could not be counted. Nothing was changed`);
+  const t = ticket(q, key);
+  const again = isHeld(t) && t.park?.kind === 'until';
+  if (t.state === 'queued') throw new Error(`${key} has not been triaged: triage it and \`queue.mjs admit\` it before holding it`);
+  if (['running', 'done', 'failed'].includes(t.state)) throw new Error(`${key} is ${t.state}: too late to hold it`);
+  if (t.state !== 'triaged' && !again) throw new Error(`${key} is parked (${t.park?.question ?? '?'}): a hold on a condition would start it once that is met, before what parks it is settled. Nothing was changed`);
+  t.state = 'parked';
+  t.park = newPark(`${UNTIL_PREFIX}${reason} — starts by itself once ${describeUntil(p.cond)}`, undefined, 'until');
+  t.held_until = until;
+  t.held_reason = reason;
+  // A label a date hold left behind would read this hold as that date hold (batch-state.mjs dateHeld).
+  t.held_label = null;
+  t.updated_at = new Date().toISOString();
+  save(q);
+  console.log(`${key} held: ${reason}; it starts by itself once ${describeUntil(p.cond)}, and needs nobody`);
+}
 // A ticket's levers pin as it enters the queue (levers-auto.mjs), saying why when its repo could not
 // be assigned trial arms.
 const admissionPin = (key, size) => {
@@ -1365,6 +1397,7 @@ switch (cmd) {
   // --for <reason> [--by <who>]: a capacity hold behind no blocker (queue-writer.mjs holdForCapacity),
   // which only `release` ends.
   case 'hold': {
+    if (args.includes('--for') && (args.includes('--until') || args.includes('--reason'))) throw new Error(`hold --for (released by queue.mjs release) and hold --until (released by the pass) are two holds: give one. ${CAPACITY_USAGE}, or ${HOLD_UNTIL_USAGE}`);
     if (args.includes('--for')) {
       const flag = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : null);
       const at = new Set(['--for', '--by'].flatMap((f) => (args.includes(f) ? [args.indexOf(f), args.indexOf(f) + 1] : [])));
@@ -1375,11 +1408,13 @@ switch (cmd) {
       console.log(said);
       break;
     }
+    if (args.includes('--until') || args.includes('--reason')) { holdUntil(q, args); break; }
     const [key, ...blockers] = args;
     const preds = blockers.flatMap((b) => b.split(/[,|]/)).filter(Boolean);
-    if (!key || !preds.length) throw new Error('usage: queue.mjs hold <TICKET> <BLOCKER> [<BLOCKER> ...]');
+    if (!key || !preds.length) throw new Error(`usage: queue.mjs hold <TICKET> <BLOCKER> [<BLOCKER> ...], or ${HOLD_UNTIL_USAGE}, or ${CAPACITY_USAGE}`);
     const t = ticket(q, key);
     if (capacityHold(t)) throw new Error(`${key} is ${capacityText(t)}: release it before holding it behind a blocker. Nothing written`);
+    if (untilHeld(t)) throw new Error(`${key} is ${untilWords(untilHeld(t))}: let it start (queue.mjs set ${key} state=triaged park=null held_until=null held_reason=null) before holding it behind a blocker`);
     // An archived blocker is found as done, and the merge driver releases a hold on it as on any merged one.
     for (const p of preds) { found(q, p); if (p === key) throw new Error(`${key} cannot be held behind itself`); }
     // One already waiting behind it, to start (held_by) or to merge (merge_order), would wait for it while it
@@ -2031,16 +2066,18 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
   for (const t of rows) {
     const parks = isHeld(t) ? waitingOnPark(q, t) : null;
     const day = dateHeld(t);
+    const until = untilHeld(t);
     // A bare hold (bareHold) is released by the next pass, so it is held, not stuck.
     const bare = bareHold(t);
     const cap = capacityHold(t);
-    const stuck = !day && !bare && !cap && isHeld(t) && !parks && !waitingOnMerge(q, t);
+    const stuck = !day && !until && !bare && !cap && isHeld(t) && !parks && !waitingOnMerge(q, t);
     const label = stuck ? 'STUCK' : isHeld(t) ? 'HELD' : t.state === 'done' ? doneLabel(t) : handingOff(t) ? 'HANDOFF' : t.state.toUpperCase();
     const by = blockersOf(t);
     const byText = by.join(', ') || '?';
     const spines = by.filter((p) => spinePark(q.tickets[p]));
     const tail = day?.bad ? badLabelText(day.label)
       : day ? `until ${day.until} (label ${day.label})`
+      : until ? untilWords(until)
       : bare ? bareHoldText(t.key)
       : cap ? capacityText(t)
       : stuck && stoppedHold(t) ? 'its worker was stopped (queue.mjs stop): it starts once you let it (needs-you: start)'
