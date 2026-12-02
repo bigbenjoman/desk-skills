@@ -192,6 +192,7 @@ import {
   openQuestion,
   ownPr,
   personOnlyStep,
+  personStepPark,
   planFirst,
   planFirstPutOff,
   planFirstWaits,
@@ -1378,15 +1379,31 @@ const mergeGate = (b, t, k) => {
   const bl = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === k);
   return triageGate(bl, rec, personStepLabels(b.slug), personInputLabels(b.slug));
 };
+// The keys of the tickets in any of the repo's batches, read from the queues on disk and from `batches`,
+// that a worker builds: a merge_after key among them is another ticket's code (a batch ticket the plan
+// or a move ordered it behind), which the pass lifts as that ticket is done (pass/parks.mjs
+// decideMergeHolds), so it is no step of the person's. One parked there as the person's step
+// (labelPark: a Person-step or Person-input label) no worker builds, so it stays one.
+function builtInBatches(slug, batches) {
+  const qs = batches.map((b) => b.q);
+  try {
+    for (const b of slug ? listBatches(slug) : []) { try { qs.push(readQueue(b.queue)); } catch { /* no queue there */ } }
+  } catch { /* no batches listed: the ones passed */ }
+  const out = new Set();
+  for (const q of qs) for (const [k, t] of Object.entries(q?.tickets ?? {})) if (!personStepPark(t)) out.add(k);
+  return out;
+}
 function stepItems(batches) {
   const waits = new Map();
   const add = (k, w) => waits.set(k, [...(waits.get(k) ?? []), w]);
+  let built;
+  const inBatch = (k) => (built ??= builtInBatches(batches[0]?.slug, batches)).has(k);
   for (const b of batches) {
     for (const t of Object.values(b.q?.tickets ?? {})) {
       if (t.merged_at || t.state === 'failed') continue;
       const starts = startSteps(b.q, t, b.ctx?.stepOf);
       for (const k of starts) add(k, { b, t, start: true });
-      for (const k of keysOf(t.merge_after)) if (!starts.includes(k) && !mergeGate(b, t, k)) add(k, { b, t });
+      for (const k of keysOf(t.merge_after)) if (!starts.includes(k) && !mergeGate(b, t, k) && !inBatch(k)) add(k, { b, t });
     }
   }
   const standing = batches.find((b) => b.batch == null);
