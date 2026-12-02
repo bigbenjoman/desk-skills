@@ -19,6 +19,8 @@ const drops = (actions) => actions.find((a) => a.type === 'drop-requests')?.drop
 
 t('DS-1178 AC4 a request whose ticket is done, failed, dropped from every batch or parked on something else is dropped', drops(decideLockRequests(snap())), ['DS-1', 'DS-2', 'DS-5', 'DS-9']);
 t('DS-1178 AC4 one parked on the lock, running or pending is kept', ['DS-3', 'DS-4', 'DS-6'].map((k) => endedWhy(k, tickets.get(k))), [null, null, null]);
+t('DS-1178 one whose ticket now runs in a cloud session (pushed-cloud) is dropped, as no local resume comes',
+  endedWhy('DS-7', { state: 'running', location: 'cloud' }), 'DS-7 runs in a cloud session');
 t('DS-1178 each drop says why, and the report names it', decideLockRequests(snap()).filter((a) => a.type === 'out').map((a) => a.line).slice(0, 2),
   ['DS-1 lock request: DS-1 is done, so its lock request is dropped', 'DS-2 lock request: DS-2 is parked on something other than the lock, so its lock request is dropped']);
 t('DS-1178 the queue is moved on after the drops while a request waits away', decideLockRequests(snap()).at(-1), { type: 'advance-requests' });

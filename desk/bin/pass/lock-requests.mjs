@@ -20,6 +20,8 @@ export function endedWhy(key, t) {
   if (!t) return `${key} is in none of this repo's batches`;
   if (t.state === 'done' || t.state === 'failed') return `${key} is ${t.state}`;
   if (t.state === 'parked' && t.park?.clears_when?.kind !== LOCK_PARK_KIND) return `${key} is parked on something other than the lock`;
+  // A handoff or fix try moved to a cloud session (pass.mjs spawnCloud, pushed-cloud) never resumes here.
+  if (t.location === 'cloud') return `${key} runs in a cloud session`;
   return null;
 }
 
