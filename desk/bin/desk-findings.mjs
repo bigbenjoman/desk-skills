@@ -475,7 +475,7 @@ function filerFor(posts, { gh, jira }) {
       fields: (ref) => ({ tracker: 'jira', key: ref, url: null }),
       comment: (g) => jira.comment(g.key, g.body),
       create: (g) => { const r = jira.create(g.title, g.body, g.size ?? 'S', g.label); return r.ok ? { ok: true, ref: r.out } : r; },
-      admit: (key) => jira.admit(key),
+      ...(typeof jira?.admit === 'function' ? { admit: (key) => jira.admit(key) } : {}),
     };
   }
   const { repo } = posts;
