@@ -919,6 +919,9 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-51': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-52', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-52': { needs: 'merge', why: 'it only edits the same file' } } },
     // A merge_after on the person's step queued here lifts once the step is Done in Jira, so it keeps no move here.
     'SE-53': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], blocker_needs: needsBuild('SE-21'), ben_steps: [{ step: 'SE-54' }] },
+    // One triage also called 'merge' is gated on landing once Done, so it keeps the move here.
+    'SE-55': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-56', category: 'new' }], ben_steps: [{ step: 'SE-56' }],
+      blocker_needs: { ...needsBuild('SE-21'), 'SE-56': { needs: 'merge', why: 'it only edits the same file' } } },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -1006,6 +1009,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1142 a ticket merging only after the person\'s step queued here still moves, its step hold with it',
     `${p.code} ${'SE-53' in p.here} ${p.there['SE-53']?.held_by} ${p.there['SE-53']?.merge_after}`,
     '0 false SE-21 SE-54');
+
+  p = sePlan('yes', ['SE-55'], { 'SE-56': { key: 'SE-56', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
+  t('DS-1142 a ticket merging only after the person\'s step triage also called merge does not move',
+    `${p.code} ${'SE-55' in p.there} ${p.here['SE-55']?.merge_after} ${String(p.here['SE-55']?.park?.question).includes('it stays here: it merges only after SE-56, which stays in this batch')}`,
+    '0 false SE-56 true');
 
   // A pin to this computer goes with a ticket that moves.
   p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'triaged', lane: 'A', location: 'local', pinned: 'needs the local GPU' } });

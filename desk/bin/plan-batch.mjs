@@ -15,7 +15,7 @@
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, blockerCall, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
@@ -234,7 +234,7 @@ let otherLinks = 0;
 // release it while it is still open.
 const outsideHolds = {};  // ticket -> blockers in no batch it is held behind
 const mergeAfter = {};    // ticket -> the person's steps it merges after (merge_after), built meanwhile
-const stepAfter = {};     // ticket -> Set of its merge_after keys that are the person's steps, lifted once Done in Jira
+const stepAfter = {};     // ticket -> Set of its merge_after keys that are the person's steps lifted once Done in Jira
 const taken = [];         // {ticket, decision}: calls plan-batch takes on triage's judgement
 const judgement = permission('autopilot-judgement') === 'yes';
 // Config §3b "Epic sibling sync": an open blocker queued in another epic's live batch (batches.mjs
@@ -256,7 +256,9 @@ function outsideBlocker(t, r, b, k, also = '') {
     (holdWhy[t] ??= {})[k] = `${status}, not in this batch; ${said}${also}`;
   } else if (hold?.needs === 'merge') {
     (mergeAfter[t] ??= []).push(k);
-    if (hold.by === 'step') (stepAfter[t] ??= new Set()).add(k);
+    // Lifted on Done alone only where triage did not also call it 'merge': the step wins that tie while
+    // open, but once Done its labels are no longer read, and the triage call gates it on landing.
+    if (hold.by === 'step' && blockerCall(r, k)?.needs !== 'merge') (stepAfter[t] ??= new Set()).add(k);
     note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
   } else if (hold && judgement) {
     note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})${also}`);
