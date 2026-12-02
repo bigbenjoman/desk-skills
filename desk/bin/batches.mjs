@@ -386,6 +386,23 @@ export function promotedEpicBatch(rec) {
   return q && promoted(q) ? { batch: epic, pr: q.promotion.pr } : null;
 }
 
+// The sibling epic batch holding `key`: another named batch of the repo than the one whose queue is
+// `own`, whose queue names an epic, that is not finished and not past its last promotion, and that has
+// `key` as a row of its own. A ticket there merges to that epic's base, so it reaches any other base only
+// through the default branch. -> { name, epic, base }, or null. Never throws: one unreadable queue is
+// no sibling, and outside a repo there are none.
+export function siblingEpicBatch(key, own = E.queueFile()) {
+  let batches;
+  try { batches = listBatches().filter((b) => b.name && resolve(b.queue) !== resolve(own) && existsSync(b.queue)); } catch { return null; }
+  for (const b of batches) {
+    const { q } = peek(b);
+    if (!q?.epic || !q.tickets || !Object.hasOwn(q.tickets, key) || 'carried_from' in q.tickets[key]) continue;
+    if (finished(q) || promoted(q)) continue;
+    return { name: b.name, epic: String(q.epic), base: q.base ?? null };
+  }
+  return null;
+}
+
 // Why `key` may not join the batch whose queue is `own`, or null: another unfinished batch holds it
 // (`held` then names that batch, its state directory and the ticket's state there), a batch of another
 // configured repo has it queued (`repo` then names that repo), or its triage record `rec` names an epic whose feature batch is unfinished and not past its last
@@ -415,6 +432,9 @@ export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
     return { batch: `${there.ghRepo}:${label(there)}`, repo: there.ghRepo,
       why: `${key} is already queued in ${copyWhere(there)} (${there.t.state}): a ticket is queued in one repo at most; if it belongs here, drop it there first (queue.mjs drop ${key}, in ${there.ghRepo}'s checkout)` };
   }
+  // A child of another epic moved into this queue to sit behind its blocker (queue.mjs transfer
+  // --sibling) belongs here, while its own epic's batch still runs.
+  if (existsSync(own) && peek({ queue: own }).q?.tickets?.[key]?.moved_from?.sibling) return null;
   const epic = rec?.epic?.key;
   const feature = epic && live.find((x) => x.b.name === epic && !promoted(x.q));
   if (feature) return { batch: epic, epic, why: `${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another` };

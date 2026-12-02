@@ -62,7 +62,7 @@ function parity(text, list) {
   return out;
 }
 
-t('the switch handles every listed command (36)', Object.keys(QUEUE_COMMANDS).length, 36);
+t('the switch handles every listed command (37)', Object.keys(QUEUE_COMMANDS).length, 37);
 t('the switch and its flags equal QUEUE_COMMANDS', parity(source, QUEUE_COMMANDS), []);
 
 // A branch that adds a command, or a flag read, without the list fails naming it.

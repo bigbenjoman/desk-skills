@@ -1181,6 +1181,16 @@ t('DS-410 AC1 a ready PR whose required check never runs on its base names the t
   `PR #111 is not green: required check "${LINT}" ${why410}. Re-running cannot help, as no run exists: add feat/E-1 (or a pattern such as feat/**) to the pull_request branches of the workflow that runs "${LINT}", a change to the repo; its next push then runs the check, and desk then merges it once its checks are green. | false`);
 t('DS-410 negative control: with no untriggered record it still says the check has not reported',
   u410['U-2']?.need, `PR #112 is not green: required check "${LINT}" has not reported. Fix that check, or §4 Required checks if it should not be required; desk then merges it once its checks are green.`);
+// DS-1318 AC1: a ready PR whose only missing required check is the review gate, which the pass sent to a
+// review try (applyFix and queue.mjs requeue leave it triaged, then running), is no item for the person.
+const GATE1318 = '🔐 Review gate';
+const ready1318 = (pr, more = {}) => ({ ...ready410(pr, null), pr_status: { ...ready410(pr, null).pr_status, base: 'main' }, ...more });
+const review1318 = (pr) => ({ try: 1, of: 2, pr, head: `h${pr}`, kind: 'rereview', ready: true, what: `review its head: its required "${GATE1318}" check has not reported at its head, and no desk-review verdict is there`, at: minsAgo(1) });
+put('tau1318', { port: 4720, beat: 1, supervised: true, merge: 'yes', required: [GATE1318],
+  tickets: { 'U-1': ready1318(116), 'U-2': ready1318(117, { state: 'triaged', fix: review1318(117) }), 'U-3': ready1318(118, { state: 'running', fix: review1318(118) }) } });
+const u1318 = Object.fromEntries(N.collect({ word: 'tau1318' }).items.map((i) => [i.t.key, i]));
+t('DS-1318 AC1 negative control: before the pass reads it, the missing gate is an item', u1318['U-1']?.need?.startsWith(`PR #116 is not green: required check "${GATE1318}" has not reported.`), true);
+t('DS-1318 AC1 once the pass sent it to a review worker, no person item while it waits to spawn or runs', 'U-2' in u1318 || 'U-3' in u1318, false);
 // DS-701: a check no workflow triggers on a base is settled per base, so PRs into two bases are two causes.
 const onBase701 = (pr, base) => ((x) => ({ ...x, pr_status: { ...x.pr_status, base } }))(ready410(pr, { [LINT]: why410 }));
 put('tau701', { port: 4710, beat: 1, supervised: true, merge: 'yes', required: [LINT], tickets: { 'U-1': onBase701(113, 'feat/E-1'), 'U-2': onBase701(114, 'feat/E-1'), 'U-3': onBase701(115, 'feat/E-2') } });
