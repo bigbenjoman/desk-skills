@@ -786,6 +786,7 @@ import {
   LINKS_HEAD,
   LINKS_MADE,
   LINK_STEP,
+  PUSHED_CLOUD_ROW,
   RESUME_OR_ZERO,
   SPEC_RUN_MS,
   acceptanceSpecsOf,
@@ -812,6 +813,7 @@ import {
   placeTicket,
   placedFront,
   priorityPool,
+  pushedCloud,
   readyToStart,
   rebootReady as rebootReadyOf,
   registryView,
@@ -1894,6 +1896,15 @@ function refuseUnnamedLease(t, question) {
 // or names no criteria parks it, naming which, and spawns nothing. One that is not JSON is kept aside
 // and replaced by a briefing that has the session read the criteria from the ticket, and the report
 // names it: parking it would only park again on every requeue.
+// The stage ticket `t` was handed off to, and why no session may start there, or null where one may:
+// -> { stage, refused }. Both handoff starts read it (spawnHandoff, and spawnCloud's cloud-handoff).
+function handoffStart(t) {
+  // queue.mjs stores a stage of 7 as a number.
+  const stage = t.handoff_stage == null ? '' : String(t.handoff_stage);
+  if (!HANDOFF_STAGES[stage]) return { stage, refused: `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}` };
+  // The worktree may have gone while it waited for a slot.
+  return { stage, refused: handoffRefusal(t, stage) };
+}
 function handoffRefusal(t, stage) {
   const missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
   if (missing) return `handoff to Stage ${stage}: ${missing}, so no session was spawned. ${FROM_ZERO(t)}`;
@@ -5137,6 +5148,19 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
 const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
 const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
+// §3b "Cloud for pushed handoffs and fix tries": on, a handoff or fix try of a ticket
+// worked here may run in a new cloud session from its pushed branch while no local slot is free and a
+// cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.
+const PUSHED_CLOUD = (() => { try { return /^on$/i.test(String(E.configValue(PUSHED_CLOUD_ROW) ?? '').trim().replace(/^`|`$/g, '')); } catch { return false; } })();
+// A handoff with an answer saved for it stays here, where writeBrief carries it (pass/shared.mjs pushedCloud).
+const answeredHere = (t) => {
+  // A file that is there but cannot be read counts as holding one: the handoff then stays here.
+  const read = (f) => { try { return existsSync(f) ? readFileSync(f, 'utf8') : ''; } catch { return null; } };
+  const answers = read(join(STATE, 'answers', `${t.key}.txt`));
+  const brief = read(join(STATE, 'briefings', `${t.key}.md`));
+  return answers == null || brief == null || answers.trim() !== '' || brief.includes(ANSWER_HEAD);
+};
+const pushedOf = (t) => pushedCloud(t, { on: PUSHED_CLOUD, route: cloudFixOf(t), effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t), pr: () => handoffPr(t), answered: () => answeredHere(t) });
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
 function worktreeUnpushed(t) {
@@ -6292,7 +6316,9 @@ function fallbackCloudLocal(t, login, why) {
     `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
   report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
 }
-function spawnCloud(t, pick) {
+// With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
+// out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.
+function spawnCloud(t, pick, { handoff = false } = {}) {
   // Its first words are what the cloud cap reads as a failed start (cloud-cap.mjs START_FAILED).
   const park = (why) => {
     const line = `cloud worker did not start — ${why}. It is not run here instead: requeue it to try the cloud again (queue.mjs requeue ${t.key}), ` +
@@ -6305,6 +6331,14 @@ function spawnCloud(t, pick) {
   if (leverFor('effort', t)) {
     try { E.parseWorkerEffort(E.configValues('worker-effort')); } catch (e) { park(e.message); return; }
     park(CLOUD_NO_EFFORT); return;
+  }
+  // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
+  let handedOn = null;
+  if (handoff) {
+    const { stage, refused } = handoffStart(t);
+    if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
+    handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
+      commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
   }
   const refreshed = refreshTicketFile(t);
   let text;
@@ -6348,6 +6382,7 @@ function spawnCloud(t, pick) {
   // (fetchCloudShots), so what an earlier round recorded of its upload is cleared, as a local spawn
   // clears it. A fix try keeps its PR's: it is done on its push, with no screenshots fetched.
   if (!recordRunning(t.key, ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
+    ...(handoff ? ['handoff=null'] : []),
     ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])],
     'no cloud session was started')) return;
   const name = cloudName(GH_REPO, t.key);
@@ -6357,13 +6392,15 @@ function spawnCloud(t, pick) {
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
-      env: cloudEnvRow, needs, setup, shots });
+      env: cloudEnvRow, needs, setup, shots, handoff: handedOn });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
-    if (pick.fallback && !f) { fallbackCloudLocal(t, login, why); return; }
+    // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
+    // fallback's local start would begin the ticket afresh from Stage 0.
+    if (pick.fallback && !f && !handoff) { fallbackCloudLocal(t, login, why); return; }
     park(why);
     return;
   }
@@ -6379,7 +6416,9 @@ function spawnCloud(t, pick) {
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${f ? ` (${tryLabel(f)} on PR #${f.pr}, its own session gone${relayLabel(relay)})` : ''}${refreshed.line}`);
+  const what = f ? ` (${tryLabel(f)} on PR #${f.pr}, ${t.cloud?.local_pr ? 'from its pushed branch' : 'its own session gone'}${relayLabel(relay)})`
+    : handoff ? ` (its handoff, from its pushed branch ${t.branch})` : '';
+  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${what}${refreshed.line}`);
   cloudSpawned += 1;
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
@@ -6613,12 +6652,8 @@ function sendCloudFix(t) {
 }
 
 async function spawnHandoff(t, pick) {
-  // queue.mjs stores a stage of 7 as a number.
-  const handedTo = t.handoff_stage == null ? '' : String(t.handoff_stage);
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
-  if (!HANDOFF_STAGES[handedTo]) return parkIt(`handed off to "${handedTo}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}`);
-  // The worktree may have gone while it waited for a slot.
-  const refused = handoffRefusal(t, handedTo);
+  const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.
@@ -7253,7 +7288,7 @@ const SPAWN_HANDLERS = {
   // Its place at start: location says where it runs from here on (cloud_ok keeps that it could run in
   // the cloud, for a requeue), and start_place what desk-q shows, with why.
   place: (a, s) => {
-    const fields = placeTicket(s.t, { where: a.where, why: a.why, cloudFix: s.cloudFix, at: PASS_AT });
+    const fields = placeTicket(s.t, { where: a.where, why: a.why, cloudFix: a.cloudFix ?? s.cloudFix, at: PASS_AT, pushed: !!a.pushed });
     if (!DRY) q('set', a.key, ...fields);
   },
   setup: (a, s) => setUpWorktree(s.t),
@@ -7386,7 +7421,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts, cloudSlots, cloudRunning: cloudRunning + cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
-      rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t),
+      rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
     decide: decideSpawn,
     handlers: SPAWN_HANDLERS,
@@ -7421,6 +7456,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict.how === 'cloud') {
     spawnCloud(t, verdict.pick);
+    continue;
+  }
+  // A handoff in a new cloud session from its pushed branch.
+  if (verdict.how === 'cloud-handoff') {
+    spawnCloud(t, verdict.pick, { handoff: true });
     continue;
   }
   const { setup: { wt, kept, renamed, out: setup } } = verdict;
