@@ -451,12 +451,16 @@ const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` 
 // ---- one interval ----------------------------------------------------------------------------
 // launchd or systemd runs `tick`, which starts the interval's work detached and returns at once: neither
 // starts a tick while one runs, so a pass still going at the next interval could not otherwise be logged.
-// Everything the tick starts runs gh through the GitHub call log's wrapper, unless the machine profile
-// turns it off (gh-calls.mjs).
 function tick() {
-  const env = { ...process.env, PATH: ghCallPath(process.env.PATH, E.machineBehaviour) };
-  const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env, detached: true, stdio: 'inherit' });
+  const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
+}
+// A foreground tick, however it was started, runs gh through the GitHub call log's wrapper where the
+// machine profile turns it on, and so does everything it starts (passes, the merge driver), each
+// logged with the background role unless it sets its own (gh-calls.mjs).
+function backgroundGh() {
+  process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+  process.env.DESK_GH_ROLE ||= 'background';
 }
 
 // The supervisor's own run, held in <state>/supervisor.lock from the pass to the last log line.
@@ -1487,6 +1491,6 @@ try {
     install(n, rest.includes('--reload'));
   } else if (cmd === 'uninstall') uninstall();
   else if (cmd === 'status') status();
-  else if (cmd === 'tick') { if (rest.includes('--foreground')) interval(); else tick(); }
+  else if (cmd === 'tick') { if (rest.includes('--foreground')) { backgroundGh(); interval(); } else tick(); }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
 } catch (e) { die(describeCrash(e)); }

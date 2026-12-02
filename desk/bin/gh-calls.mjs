@@ -4,20 +4,26 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, cmd, api, exit, counted[, status] }
+//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
-// one making no API call; `status` is the HTTP status where gh printed it (`gh api -i`). A log that
-// cannot be written is skipped in silence: the gh call's own result never depends on it.
+// one making no API call; `status` is the HTTP status where gh printed it (`gh api -i`, which is how
+// desk's conditional reads ask: base-red.mjs condGet). `role` is DESK_GH_ROLE (background, worker or
+// mirror), else interactive; `identity` names whose token gh used, never the token (identityOf). A log
+// that cannot be written is skipped in silence: the gh call's own result never depends on it.
 //
-// The machine profile's `gh-call-log` behaviour (on unless set off) decides whether desk puts the
-// wrapper on PATH at all (shimmedPath). The report is `desk-gh calls` (desk-gh.mjs).
-import { spawn, spawnSync } from 'node:child_process';
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
-import { homedir } from 'node:os';
+// The machine profile's `gh-call-log` behaviour (off unless set on) decides whether desk puts the
+// wrapper on PATH at all (shimmedPath), and the wrapper reads it again after each call, so a process
+// started while it was on stops logging once it is set off. The report is `desk-gh calls` (desk-gh.mjs).
+import { spawn } from 'node:child_process';
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isClaudeProcess } from './leases.mjs';
+import { localDay } from './machine.mjs';
+import { psRows } from './ps-rows.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SHIM_NAME = 'gh-shim';
@@ -41,7 +47,7 @@ export function ghCallPath(path, behaviour) {
   try { return shimmedPath(path, behaviour(BEHAVIOUR).value === 'on'); } catch { return path; }
 }
 
-const executable = (f) => { try { accessSync(f, constants.X_OK); return statSync(f).isFile(); } catch { return false; } };
+const executable = (f) => { try { accessSync(f, fsConstants.X_OK); return statSync(f).isFile(); } catch { return false; } };
 // The real gh: DESK_REAL_GH where set, else the first executable gh on PATH outside any wrapper folder.
 // -> its absolute path, or null.
 export function realGh(env = process.env) {
@@ -107,10 +113,9 @@ export function apiOf(args) {
   return GRAPHQL_CMDS.has(cmd) ? 'graphql' : 'rest';
 }
 
-const repoFromUrl = (u) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(String(u ?? '').trim())?.[1] ?? null;
-// The owner/name a call is about: its --repo, its api path or GraphQL repository, GH_REPO, else the
-// origin of the git checkout it ran in. '' when none says.
-export function repoOf(args, env = process.env, cwd = process.cwd(), gitRemote = originOf) {
+// The owner/name a call is about: its --repo, its api path or GraphQL repository, GH_REPO, else
+// `gitRemote(cwd)`, the repo the process works in (wrap passes desk-env.mjs currentRepo). '' when none says.
+export function repoOf(args, env = process.env, cwd = process.cwd(), gitRemote = () => null) {
   for (let i = 0; i < args.length; i++) {
     if ((args[i] === '-R' || args[i] === '--repo') && args[i + 1]) return args[i + 1];
     if (args[i].startsWith('--repo=')) return args[i].slice(7);
@@ -125,67 +130,68 @@ export function repoOf(args, env = process.env, cwd = process.cwd(), gitRemote =
   if (env.GH_REPO) return env.GH_REPO;
   return gitRemote(cwd) ?? '';
 }
-function originOf(cwd) {
-  const r = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-  return r.status === 0 ? repoFromUrl(r.stdout) : null;
-}
 
 // What runs a command without being the caller: shells, interpreters and launchers.
 const LAUNCHERS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'node', 'python', 'python3', 'timeout', 'gtimeout',
   'setsid', 'nohup', 'xargs', 'sudo', 'exec', 'login', 'flock', 'caffeinate', 'with-lock.sh']);
 const SCRIPT = /\.(mjs|cjs|js|sh|py)$/;
-// The caller named by one process's command line: the script it runs (`node pass.mjs`, `bash
-// merge-driver.sh`) or the program itself (`claude`), or null for a shell or launcher running
-// something else (`zsh -c …`, `node -e …`), which defers to its parent.
+// The caller named by one process's command line: the script a launcher runs (`node pass.mjs`, `bash
+// merge-driver.sh`), or the program itself (`claude`), or null for a launcher running no script
+// (`zsh -c gh …`, `node -e …`), which defers to its parent. ps joins argv with spaces, so a script is
+// found as the first word ending in a script's name: a folder holding a space splits its path, not its
+// name.
 export function callerIn(cmdline) {
-  const words = String(cmdline ?? '').trim().split(/\s+/).filter(Boolean);
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (i > 0 && (w.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w))) continue;
-    const name = basename(w).replace(/^-/, '');
-    if (/\/claude-code\//.test(w)) return 'claude';
+  const line = String(cmdline ?? '').trim();
+  if (!line) return null;
+  if (isClaudeProcess(line)) return 'claude';
+  const words = line.split(/\s+/);
+  const first = basename(words[0]).replace(/^-/, '');
+  if (!LAUNCHERS.has(first)) return first;
+  for (const w of words.slice(1)) {
+    const name = basename(w);
     if (SCRIPT.test(name) && !LAUNCHERS.has(name)) return name;
-    if (LAUNCHERS.has(name)) continue;
-    return i === 0 ? name : null;
   }
   return null;
 }
-// The calling script: DESK_GH_CALLER where set, else the nearest ancestor of this wrapper that names
-// one (callerIn). `ps` reads the process table: (pids, columns) -> ps's stdout for those pids, or all.
-export function callerOf(env = process.env, ppid = process.ppid, ps = runPs) {
-  if (env.DESK_GH_CALLER) return env.DESK_GH_CALLER;
+// The calling script: the nearest ancestor of this wrapper that names one (callerIn), from one read of
+// the process table (`rows`: ps-rows.mjs psRows for pid, ppid and args).
+export function callerOf(ppid = process.ppid, rows = () => psRows('pid=,ppid=,args=')) {
   try {
-    const parents = new Map();
-    for (const l of String(ps(null, 'pid=,ppid=')).split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)/.exec(l);
-      if (m) parents.set(Number(m[1]), Number(m[2]));
-    }
-    const chain = [];
-    for (let p = ppid; p > 1 && chain.length < 8 && !chain.includes(p); p = parents.get(p)) chain.push(p);
-    if (!chain.length) return 'unknown';
-    const lines = new Map();
-    for (const l of String(ps(chain, 'pid=,args=')).split('\n')) {
-      const m = /^\s*(\d+)\s+(.*)$/.exec(l);
-      if (m) lines.set(Number(m[1]), m[2]);
-    }
-    for (const p of chain) {
-      const c = callerIn(lines.get(p));
+    const by = new Map(rows().map((r) => [r.pid, r]));
+    const seen = new Set();
+    for (let p = ppid; p > 1 && seen.size < 8 && !seen.has(p) && by.has(p); p = by.get(p).ppid) {
+      seen.add(p);
+      const c = callerIn(by.get(p).args);
       if (c) return c;
     }
   } catch { /* unknown below */ }
   return 'unknown';
 }
-function runPs(pids, columns) {
-  const r = spawnSync('ps', ['-ww', ...(pids ? ['-p', pids.join(',')] : ['-ax']), '-o', columns], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
-  return r.stdout ?? '';
+
+// Whose token gh uses, never the token: DESK_GH_IDENTITY where set (the mirror names its App
+// installation so); a token in GH_TOKEN or GITHUB_TOKEN, which gh takes before its own login, as
+// `app installation` for an installation token (ghs_) or `token in <VAR>`; else gh's own login for
+// github.com, read from its hosts.yml (GH_CONFIG_DIR, else $XDG_CONFIG_HOME/gh, else ~/.config/gh), as
+// `login <user>`; else unknown. Never an API call.
+export function identityOf(env = process.env) {
+  if (env.DESK_GH_IDENTITY) return env.DESK_GH_IDENTITY;
+  for (const v of ['GH_TOKEN', 'GITHUB_TOKEN']) {
+    if (env[v]) return env[v].startsWith('ghs_') ? 'app installation' : `token in ${v}`;
+  }
+  const dir = env.GH_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'gh');
+  try {
+    const block = /^github\.com:[ \t]*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(readFileSync(join(dir, 'hosts.yml'), 'utf8'))?.[1] ?? '';
+    const user = /^[ \t]+user:[ \t]*["']?([^"'\s]+)/m.exec(block)?.[1];
+    if (user) return `login ${user}`;
+  } catch { /* unknown below */ }
+  return 'unknown';
 }
 
-const pad = (n) => String(n).padStart(2, '0');
-export const dayOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 // A log record for one call.
-export function record({ args, exit, status = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = originOf }) {
+export function record({ args, exit, status = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
-  const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(env), cmd: commandOf(args), api, exit };
+  const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
+    role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), cmd: commandOf(args), api, exit };
   if (status != null) rec.status = status;
   rec.counted = api !== 'none' && status !== 304;
   return rec;
@@ -194,7 +200,7 @@ export function record({ args, exit, status = null, at = new Date(), env = proce
 export function appendRecord(rec, dir = logDir(), now = new Date()) {
   try {
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${dayOf(now)}.jsonl`);
+    const file = join(dir, `${localDay(now)}.jsonl`);
     const fresh = !existsSync(file);
     appendFileSync(file, `${JSON.stringify(rec)}\n`);
     if (fresh) prune(dir, now);
@@ -202,18 +208,29 @@ export function appendRecord(rec, dir = logDir(), now = new Date()) {
   } catch { return false; }
 }
 function prune(dir, now) {
-  const cut = dayOf(new Date(now.getTime() - KEEP_DAYS * 86400000));
+  const cut = localDay(new Date(now.getTime() - KEEP_DAYS * 86400000));
   for (const f of readdirSync(dir)) {
     const m = DAY_FILE.exec(f);
     if (m && m[1] < cut) try { unlinkSync(join(dir, f)); } catch { /* the next day tries again */ }
   }
 }
 
-// The HTTP status at the head of what `gh api -i` printed, or null.
-export const statusIn = (head) => Number(/^HTTP\/[\d.]+ (\d{3})/.exec(String(head ?? ''))?.[1]) || null;
+// Adds one call's line, unless the machine profile has turned the log off since this process started
+// (one it cannot read leaves it on, as ghCallPath does). desk-env.mjs, for that and for the repo a call
+// names nowhere, and base-red.mjs, for the status `gh api -i` printed, load only now, after gh has run.
+async function logCall(args, { exit, head, env }) {
+  const E = await import('./desk-env.mjs');
+  let on = true;
+  try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
+  if (!on) return;
+  const status = head == null ? null : (await import('./base-red.mjs')).parseHttp(head).status;
+  const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
+  appendRecord(record({ args, exit, status, env, gitRemote }));
+}
 
-// Runs the real gh with `args` as gh-shim/gh's process, then logs it. -> resolves when gh is done; the
-// exit code is set on process.exitCode, and a gh ended by a signal ends this process with it.
+// Runs the real gh with `args` as gh-shim/gh's process, then logs it (logCall). -> resolves when gh is
+// done, with process.exitCode gh's exit code, or for a gh ended by a signal the shell's 128 + its
+// number, the signal raised on this process too where Node would not ignore it.
 export function wrap(args, env = process.env) {
   const gh = realGh(env);
   if (!gh) {
@@ -230,7 +247,9 @@ export function wrap(args, env = process.env) {
     for (const s of SIGNALS) process.on(s, forward);
     let head = '';
     if (include) {
-      process.stdout.on('error', () => {});
+      // A reader that closes early ends gh as the closed pipe would have, rather than leaving it
+      // blocked on a pipe nobody drains.
+      process.stdout.on('error', () => { child.stdout.unpipe(process.stdout); child.stdout.resume(); forward('SIGPIPE'); });
       child.stdout.on('data', (c) => { if (head.length < 512) head += c.toString('latin1'); });
       child.stdout.pipe(process.stdout);
     }
@@ -243,12 +262,14 @@ export function wrap(args, env = process.env) {
       process.exitCode = 127;
       done();
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
       if (over) return;
       finish();
-      try { appendRecord(record({ args, exit: code ?? `signal ${signal}`, status: include ? statusIn(head) : null, env })); } catch { /* the call stands */ }
-      if (signal) { process.kill(process.pid, signal); return; }
-      process.exitCode = code ?? 1;
+      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, env }); } catch { /* the call stands */ }
+      if (signal) {
+        process.exitCode = 128 + (osConstants.signals[signal] ?? 0);
+        if (signal !== 'SIGPIPE') try { process.kill(process.pid, signal); } catch { /* the exit code says it */ }
+      } else process.exitCode = code ?? 1;
       done();
     });
   });
@@ -259,7 +280,7 @@ export function wrap(args, env = process.env) {
 // Every record in `dir` with `from` <= at < `to`, reading the day files those times fall on.
 export function readCalls(dir, from, to) {
   const days = new Set();
-  for (let t = from.getTime() - 86400000; t <= to.getTime() + 86400000; t += 86400000) days.add(dayOf(new Date(t)));
+  for (let t = from.getTime() - 86400000; t <= to.getTime() + 86400000; t += 86400000) days.add(localDay(new Date(t)));
   const out = [];
   for (const day of [...days].sort()) {
     let text;
@@ -285,11 +306,12 @@ export function windowOf(hour, now = new Date()) {
   return { from, to: new Date(from.getTime() + 3600000) };
 }
 
-const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 // The report's lines: the top `top` callers by count for REST and for GraphQL, each with how many of its
-// calls GitHub answered 304 and so did not count.
+// calls GitHub answered 304 and so did not count; then the API calls by role and by token identity (a
+// line from before those fields reads as unknown).
 export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
-  const lines = [`GitHub calls from ${dayOf(from)} ${hm(from)} to ${dayOf(to) === dayOf(from) ? '' : `${dayOf(to)} `}${hm(to)} (local time)${dir ? `, from ${dir}` : ''}`];
+  const lines = [`GitHub calls from ${localDay(from)} ${hm(from)} to ${localDay(to) === localDay(from) ? '' : `${localDay(to)} `}${hm(to)} (local time)${dir ? `, from ${dir}` : ''}`];
   for (const [api, label] of [['rest', 'REST'], ['graphql', 'GraphQL']]) {
     const rows = records.filter((r) => r.api === api);
     const free = rows.filter((r) => r.counted === false).length;
@@ -305,6 +327,21 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
     const w = String(ranked[0][1].n).length;
     for (const [caller, c] of ranked) lines.push(`  ${String(c.n).padStart(w)}  ${caller}${c.free ? `  (${c.free} not counted)` : ''}`);
     if (by.size > top) lines.push(`  … and ${by.size - top} more caller${by.size - top === 1 ? '' : 's'}`);
+  }
+  const api = records.filter((r) => r.api === 'rest' || r.api === 'graphql');
+  for (const [field, label] of [['role', 'By role'], ['identity', 'By token identity']]) {
+    if (!api.length) break;
+    const by = new Map();
+    for (const r of api) {
+      const k = r[field] || 'unknown';
+      const c = by.get(k) ?? { rest: 0, graphql: 0 };
+      c[r.api]++;
+      by.set(k, c);
+    }
+    const ranked = [...by].sort((a, b) => (b[1].rest + b[1].graphql) - (a[1].rest + a[1].graphql) || a[0].localeCompare(b[0]));
+    const w = String(ranked[0][1].rest + ranked[0][1].graphql).length;
+    lines.push('', `${label}:`);
+    for (const [k, c] of ranked) lines.push(`  ${String(c.rest + c.graphql).padStart(w)}  ${k}  (${c.rest} REST, ${c.graphql} GraphQL)`);
   }
   const none = records.filter((r) => r.api === 'none').length;
   if (none) lines.push('', `No API call: ${none} (gh commands that only run locally)`);

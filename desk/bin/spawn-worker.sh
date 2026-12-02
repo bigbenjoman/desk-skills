@@ -126,7 +126,8 @@ if [ -n "${AUTOPILOT_LOGIN_DIR+set}" ]; then
   if [ -n "$AUTOPILOT_LOGIN_DIR" ]; then export CLAUDE_CONFIG_DIR="$AUTOPILOT_LOGIN_DIR"; else unset CLAUDE_CONFIG_DIR; fi
 fi
 # Where pass.mjs put the GitHub call log's wrapper on PATH (gh-calls.mjs), it stays first in the
-# worker's own shell too, which its login profile may have reordered.
+# worker's own shell too, which its login profile may have reordered; its calls are logged as a worker's.
+export DESK_GH_ROLE=worker
 case ":$PATH:" in
   *"/gh-shim:"*)
     DESK_GH_SHIM=":$PATH:"; DESK_GH_SHIM="${DESK_GH_SHIM%%/gh-shim:*}"; DESK_GH_SHIM="${DESK_GH_SHIM##*:}/gh-shim"
