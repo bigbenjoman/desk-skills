@@ -31,6 +31,7 @@ function modelAnswered(line) {
 export function usageLimit(text) {
   const limits = [];
   const unrecognised = [];
+  /** @type {{ kind: 'limit', type: string, resetsAt: number | null, resumed: boolean } | { kind: 'unrecognised' } | null} */
   let last = null;
   const reached = (type, resetsAt) => {
     last = { kind: 'limit', type: type || 'unknown', resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt : null, resumed: false };
