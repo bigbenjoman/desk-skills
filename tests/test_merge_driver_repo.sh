@@ -219,6 +219,13 @@ cp "$YQ" "$YQ.kept"; printf '{ not json' > "$YQ"
 rvsweep; rvsweep
 check "DS-1154: an unreadable batch queue keeps the light loop from merging, saying why" '! grep -q "^211 " "$T/merges.log" && echo "$out" | grep -q "cannot be read, so which PRs its tickets own is unknown"'
 mv "$YQ.kept" "$YQ"; cp "$T/prs.json" "$T/prs.211"; jq '.["211"].state = "closed"' "$T/prs.211" > "$T/prs.json"
+# A light loop keeps only the offline-runner runs of loops the sweep still runs: with no standing batch
+# loop, a base whose last PR closed (feat/gone) and the standing batch's own run are not kept fresh.
+printf '%s\n' '{"at":"X","runners":[{"labels":"self-hosted, vera","since":"2026-12-01T01:10:00.000Z","runs":[{"pr":998,"check":"c","runId":"1","since":"2026-12-01T01:10:00.000Z"},{"pr":999,"check":"c","runId":"2","since":"2026-12-01T01:10:00.000Z","base":"feat/gone"}]}]}' > "$SS/offline-runners.json"
+for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+rvsweep
+check "DS-1154: with no standing loop, a light loop drops a gone base's offline runs and the standing batch's" 'echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop" && { [ ! -s "$SS/offline-runners.json" ] || ! grep -q -e "feat/gone" -e "\"pr\":998" "$SS/offline-runners.json"; }'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; rm -f "$SS/offline-runners.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"

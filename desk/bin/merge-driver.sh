@@ -1961,10 +1961,11 @@ outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # light base's, and the standing batch's own (no base) while the sweep runs its loop
 # (MERGE_DRIVER_STANDING_LOOP), so a base whose last PR closed, or a batch gone idle, is not kept fresh.
 offline_record(){
-  local b bases=()
-  # The sweep writes it with no final newline, so the last base is read too.
-  if [ -s "$SD/light-bases" ]; then
-    while IFS= read -r b || [ -n "$b" ]; do [ -z "$b" ] || bases+=(--keep-base "$b"); done < "$SD/light-bases"
+  local b bases=() lb="$DESK_STATE/merge-driver/light-bases"
+  # The sweep's file, beside the standing batch's state, never a light loop's own base directory ($SD).
+  # It is written with no final newline, so the last base is read too.
+  if [ -s "$lb" ]; then
+    while IFS= read -r b || [ -n "$b" ]; do [ -z "$b" ] || bases+=(--keep-base "$b"); done < "$lb"
   fi
   if [ -n "$BASE_ONLY" ]; then
     if [ "${1:-}" != "--keep" ]; then
