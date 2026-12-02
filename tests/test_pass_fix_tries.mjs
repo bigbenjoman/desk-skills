@@ -31,7 +31,7 @@ const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what a quiet pass reads.
 const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null };
-const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait'];
+const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait', 'judge'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -54,6 +54,7 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('AC1 it is try 1 of 2 of a conflict fix, for that PR at its head', j([c?.call, c?.fix?.kind, c?.fix?.try, c?.fix?.of, c?.fix?.pr, c?.fix?.head === HEAD]), j(['requeue', 'conflict', 1, 2, 704, true]));
   t('AC1 its conflicting files are read and noted first, then who has seen it', j(types(as)), j(['conflict-files', 'note-conflict', 'gate-hold', 'human-seen', 'reads', 'apply']));
   t('AC1 the files noted are the ones git named', j(as.find((a) => a.type === 'note-conflict').entry), j({ files: ['src/a.ts'], ticket: 'T-1', pr: 704, head: HEAD }));
+  t('and on the branch git merged, whose merged tree says which conflicts are import lines only', as.find((a) => a.type === 'note-conflict').branch, 'task/T-1');
   const noted = drive(snap([[tk(), dirtyPr()]]), { 'note-conflict': 'conflicts: PR #704 (T-1) is in conflict, but its files could not be worked out' });
   t('a conflict record that was not written is said', lines(noted)[0], 'conflicts: PR #704 (T-1) is in conflict, but its files could not be worked out');
   // Under a §3 row that is not yes, no worker resolves it.
@@ -797,7 +798,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('DS-1210 a thread the commit did not touch gets no reply and stays the person\'s', j([other.find((a) => a.type === 'answer-addressed')?.threads.length, applied(other)[0]?.call.call]), j([0, 'stuck']));
 }
 
-// issue-1945: an adopted PR's review finding. Adopted with its ticket (--filed), a P2 at its head goes to a
+// An adopted PR's review finding: adopted with its ticket (--filed), a P2 at its head goes to a
 // review fix try on its own branch as any batch PR's does; adopted with none, it stays with the person,
 // the finding named (adoptedCall, as pass.mjs applyFix applies it).
 {
@@ -812,6 +813,75 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1945 AC2 with no ticket it is stuck, not tried', none?.call, 'stuck');
   t('issue-1945 AC2 it says plainly it needs the person, naming the finding', none?.why, 'PR #697 was adopted with no ticket, so no worker takes its fix try and it needs you: review not clean: 1 P2 — P2: src/a.ts:4 the docblock narrates the incident. Fix it on the PR itself, and the merge driver merges it once it is green');
   t('issue-1945 any other call of a ticketless adopted PR is kept', adoptedCall(697, { call: 'held', why: 'x' }, true).call, 'held');
+}
+
+// issue-1923: a finding the last review fix try disputed, which the review still lists, goes to a judge
+// before the next try: an uphold rides on that try, and an escalation (or a dismissal, which no judge
+// may give) goes to the person with both sides. Each ruling is recorded on the ticket.
+{
+  const OLD = 'b'.repeat(40);
+  const green = pr([ok('tests')]);
+  const fb = { head: HEAD, left: [], decision: null, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- src/a.ts:12 the loop never ends' }, payload: {} };
+  const dispute = { try: 1, pr: 697, head: OLD, finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'the loop breaks at src/a.ts:15 once the cursor is empty' };
+  const disputed = tk({ fix_tries: [{ try: 1, head: OLD, kind: 'review', what: 'review not clean: 1 P1' }], disputes: [dispute] });
+  const ruling = (outcome, answered, reasoning) => ({ dispute, sev: 'P1', finding: 'src/a.ts:12 the loop never ends', pr: 697, head: HEAD, raised_by: 'claude', judge: 'codex', outcome, answered, reasoning, at: '2026-11-30T12:00:00.000Z' });
+  const run = (r) => drive(snap([[disputed, green]]), { feedback: fb, judge: r });
+  const up = run(ruling('uphold', 'uphold', 'src/a.ts:15 breaks only when the cursor is null, never when it is empty'));
+  const asked = up.find((a) => a.type === 'judge');
+  t('issue-1923 AC1 a disputed finding the review still lists goes to the judge, with the finding and the dispute', j([asked?.pr, asked?.head === HEAD, asked?.finding, asked?.dispute?.reasoning]), j([697, true, { sev: 'P1', text: 'src/a.ts:12 the loop never ends' }, dispute.reasoning]));
+  const upCall = applied(up)[0]?.call;
+  t('issue-1923 AC2 an uphold sends the next try, which carries the judge\'s reasoning', j([upCall?.call, upCall?.fix?.upheld]), j(['requeue', [{ finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'src/a.ts:15 breaks only when the cursor is null, never when it is empty', judge: 'codex' }]]));
+  const rec = (as) => { const s = as.find((a) => a.type === 'set' && a.fields[0].startsWith('rulings=')); return s ? JSON.parse(s.fields[0].slice('rulings='.length)) : null; };
+  t('issue-1923 AC3 the ruling is recorded on the ticket with the finding, the dispute, the outcome and the reasoning', j(rec(up)?.map((r) => [r.finding, r.dispute.reasoning, r.outcome, r.reasoning])), j([['src/a.ts:12 the loop never ends', dispute.reasoning, 'uphold', 'src/a.ts:15 breaks only when the cursor is null, never when it is empty']]));
+  const esc = applied(run(ruling('escalate', 'escalate', 'the break at src/a.ts:15 may well end it')))[0]?.call;
+  t('issue-1923 AC2 an escalation goes to the person, with both sides', j([esc?.call, /^DISPUTED — /.test(esc?.why ?? ''), (esc?.why ?? '').includes(dispute.reasoning), (esc?.why ?? '').includes('the break at src/a.ts:15 may well end it')]), j(['stuck', true, true, true]));
+  const dismissed = applied(run(ruling('escalate', 'dismiss', 'the finding is wrong')))[0]?.call;
+  t('issue-1923 AC2 an attempted dismissal is treated as an escalation', j([dismissed?.call, /answered "dismiss", which it may not, so it is escalated/.test(dismissed?.why ?? '')]), j(['stuck', true]));
+  const ruled = tk({ ...disputed, rulings: [ruling('uphold', 'uphold', 'x')] });
+  const again = drive(snap([[ruled, green]]), { feedback: fb, judge: () => { throw new Error('judged twice'); } });
+  t('issue-1923 a dispute already ruled on is not judged again, and its uphold still rides on the next try', j([again.some((a) => a.type === 'judge'), applied(again)[0]?.call?.call, applied(again)[0]?.call?.fix?.upheld?.[0]?.reasoning]), j([false, 'requeue', 'x']));
+  const escalated = tk({ ...disputed, rulings: [ruling('escalate', 'escalate', 'the break may end it')] });
+  const later = drive(snap([[escalated, green]]), { feedback: fb, judge: () => { throw new Error('judged twice'); } });
+  t('issue-1923 AC2 an escalation stays with the person on the next pass, not sent back to a fix try', j([later.some((a) => a.type === 'judge'), applied(later)[0]?.call?.call, /^DISPUTED — /.test(applied(later)[0]?.call?.why ?? '')]), j([false, 'stuck', true]));
+  const redisputed = tk({ ...ruled, disputes: [dispute, { ...dispute, try: 2, reasoning: 'still wrong' }] });
+  const re = drive(snap([[redisputed, green]]), { feedback: fb, judge: () => { throw new Error('judged an upheld finding again'); } });
+  t('issue-1923 a later try disputing an upheld finding again asks no judge, and the uphold stands', j([re.some((a) => a.type === 'judge'), applied(re)[0]?.call?.fix?.upheld?.length]), j([false, 1]));
+  const gone = drive(snap([[disputed, green]]), { feedback: { ...fb, review: { ...fb.review, body: '### P1 (1)\n- src/b.ts:3 another finding' } }, judge: () => { throw new Error('judged a finding no longer listed'); } });
+  t('issue-1923 a disputed finding the review no longer lists asks no judge', gone.some((a) => a.type === 'judge'), false);
+  const dry = drive(snap([[disputed, green]], { dry: true }), { feedback: fb, judge: () => { throw new Error('judged on a dry run'); } });
+  t('issue-1923 a dry run asks no judge', dry.some((a) => a.type === 'judge'), false);
+  // A try that disputed every finding pushed nothing: the review is still at its own head.
+  const sameDispute = { ...dispute, head: HEAD };
+  const sameHead = tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'review', what: 'review not clean: 1 P1', findings: [{ sev: 'P1', text: 'src/a.ts:12 the loop never ends' }] }], disputes: [sameDispute] });
+  const sameRuling = (outcome) => ({ ...ruling(outcome, outcome, 'it loops'), dispute: sameDispute });
+  const upSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('uphold') }))[0]?.call;
+  t('issue-1923 AC2 an uphold on a try that pushed nothing sends the next try, not the person', j([upSame?.call, upSame?.fix?.upheld?.[0]?.reasoning]), j(['requeue', 'it loops']));
+  const nextPass = applied(drive(snap([[tk({ ...sameHead, rulings: [sameRuling('uphold')] }), green]]), { feedback: fb, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
+  t('issue-1923 and on the next pass, the uphold recorded, it still does', j([nextPass?.call, nextPass?.fix?.upheld?.length]), j(['requeue', 1]));
+  // Under the progress budget, with the Fable step still left: the answer read before the ruling takes the
+  // disputing try for a stall and carries that step, so the uphold must read it again.
+  const budgeted = tk({ ...sameHead, levers: { set: ['progress-budget'] } });
+  const upBudget = applied(drive(snap([[budgeted, green]]), { feedback: fb, judge: sameRuling('uphold') }))[0]?.call;
+  t('issue-1923 under the budget, the try an uphold sends carries the uphold and no escalation step', j([upBudget?.call, upBudget?.fix?.upheld?.length, 'escalate' in (upBudget?.fix ?? {}), upBudget?.fix?.model]), j(['requeue', 1, false, undefined]));
+  const stallBudget = applied(drive(snap([[tk({ ...budgeted, disputes: [] }), green]]), { feedback: fb }))[0]?.call;
+  t('issue-1923 the budget control: with no dispute, the try that pushed nothing takes its Fable step', stallBudget?.fix?.escalate, 'fable');
+  const escSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('escalate') }))[0]?.call;
+  t('issue-1923 an escalation on a try that pushed nothing goes to the person', j([escSame?.call, /^DISPUTED — /.test(escSame?.why ?? '')]), j(['stuck', true]));
+  // The same, for a finding the review posted only inline: the body lists none of it.
+  const inlineFb = { ...fb, review: { ...fb.review, body: '### P1 (1)\n' } };
+  const inlineReads = () => reads({ reads: { comments: () => [{ path: 'src/a.ts', line: 12, body: 'P1: the loop never ends' }] } });
+  const inlineTicket = tk({ ...sameHead, fix_tries: [{ ...sameHead.fix_tries[0], findings: [{ sev: 'P1', text: 'src/a.ts:12 the loop never ends', at: 'src/a.ts:12' }] }] });
+  const upInline = drive(snap([[inlineTicket, green]]), { feedback: inlineFb, reads: inlineReads, judge: sameRuling('uphold') });
+  t('issue-1923 AC2 an inline-only finding disputed on a try that pushed nothing goes to the judge, and an uphold sends the next try', j([upInline.some((a) => a.type === 'judge'), applied(upInline)[0]?.call?.call, applied(upInline)[0]?.call?.fix?.upheld?.length]), j([true, 'requeue', 1]));
+  // The same, made by the last review fix try the PR may make: no try is left, so the answer is stuck.
+  const older = ['c', 'd', 'e'].map((h, i) => ({ try: i + 1, head: h.repeat(40), kind: 'review', what: 'review not clean: 1 P1', findings: [{ sev: 'P1', text: `src/z.ts:${i + 1} an older finding` }] }));
+  const lastTry = tk({ ...inlineTicket, fix_tries: [...older, { ...inlineTicket.fix_tries[0], try: 4 }] });
+  const lastEsc = drive(snap([[lastTry, green]]), { feedback: inlineFb, reads: inlineReads, judge: sameRuling('escalate') });
+  const lastCall = applied(lastEsc)[0]?.call;
+  t('issue-1923 AC1 an inline-only finding disputed by the last allowed try still goes to the judge', lastEsc.some((a) => a.type === 'judge'), true);
+  t('issue-1923 AC2 and its escalation goes to the person with both sides', j([lastCall?.call, /^DISPUTED — /.test(lastCall?.why ?? ''), (lastCall?.why ?? '').includes(sameDispute.reasoning), (lastCall?.why ?? '').includes('it loops')]), j(['stuck', true, true, true]));
+  const lastLater = applied(drive(snap([[tk({ ...lastTry, rulings: [sameRuling('escalate')] }), green]]), { feedback: inlineFb, reads: inlineReads, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
+  t('issue-1923 AC2 on the next pass that escalation keeps its two sides in the stuck reason', j([lastLater?.call, /^DISPUTED — /.test(lastLater?.why ?? ''), (lastLater?.why ?? '').includes(sameDispute.reasoning)]), j(['stuck', true, true]));
 }
 
 if (fails) { console.log(`${fails} failure(s)`); process.exit(1); }
