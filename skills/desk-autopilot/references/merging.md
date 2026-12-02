@@ -30,10 +30,28 @@ it with the rest and the pass and desk-q show it. Its key is an id from §4 Othe
 (with no tracker, `issue-<n>` or a slug). Never make one up in the tracker's pattern: the driver
 moves that ticket to Done when the PR merges, so a tracker key goes in only as the ticket filed for
 this PR, with `--filed`. The PR must be yours (§1 GitHub handle) and open into the batch's base.
+A PR by another author is taken over instead, `queue.mjs takeover <KEY> <PR>`: its head commit goes
+to a new branch `<its branch>-takeover`, a draft PR of yours opens from it with the same title and
+body and a line naming the PR it takes over, and that PR is adopted. Closing the original is the
+person's to approve, so needs-you asks them, naming both PRs.
 Adopted with its ticket (`--filed`, a tracker key or `issue-<n>`), it gets the pass's fix and review
 tries on its own branch for review findings, red checks and conflicts, within the same caps as any
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
 PR itself, and the pass says so, naming what it found.
+
+**A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
+merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
+bump; at `minor`, a patch or minor bump; at `none`, or unset, none. A major bump, a grouped update, a
+pre-release or a title with no plain versions is never merged (under 0.x each part counts one level
+up, as a caret range reads it). The rest is the gate of a desk PR no ticket owns: out of draft, green, a
+clean review at its head (a person runs it: no review worker takes one), outside §4 Merge holds,
+under §3's own grant, and the title read again at the gate, so one Dependabot retitles to a major
+bump stops there. Only the standing batch's driver lists them, after the batch's own PRs. Into §0
+Default branch where §4 Main deploys production is not `no`, it raises one needs-you ask per PR,
+merge or leave, never applied by default: on merge the driver merges it once the rest of the gate
+passes, on leave it holds it for a person, and the ask goes once the PR is closed, or the row goes back
+to `none`. A known limit, shared with a desk PR no ticket owns: the driver runs only for a supervised
+batch with at least one ticket on its queue, so an empty standing queue lists no Dependabot PR.
 
 **This section applies as written where config §3 `autopilot-merge` and `pr-merge-green` are both
 `yes`, or where the user approved merging this batch at Stage 3 (the queue's `approved.merge` is

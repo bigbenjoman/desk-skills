@@ -6,7 +6,7 @@
 // exited park requeue harvests. Each row is also appended to <key>.stops.jsonl beside it, since the next
 // session's spawn deletes the exit file. Kept apart from worker-stop.mjs, whose `exit` command the spawn's
 // wrapper runs, so that command loads none of the queue modules this one reads. A base conflict fix's
-// session writes none: it is the queue's base_fix, not a ticket, so it has no ticket row to read.
+// session has no ticket row: the pass writes its row through recordBaseStop, from what became of its try.
 //
 //   class                done, parked, failed, handoff or killed. What the session's last end marker says
 //                        (logMarkers): done, parked, handoff (a stop for a planned reboot is one: its
@@ -24,6 +24,7 @@
 //   owner                who acts next: desk (the merge driver, a resume, a clears_when a script settles,
 //                        batch-state.mjs settlesByScript) or person
 //   clears_when          a parked ticket's clears_when as recorded, else null
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settlesByScript } from './batch-state.mjs';
 import { handoffPath } from './handoff.mjs';
@@ -80,5 +81,44 @@ export function recordSessionStop(state, key, sid, { actions, markers, after, li
   const row = stopRowOf({ actions, markers, after, live,
     handoffWritten: writtenSince(handoffPath(state, key), join(workers, `${key}.settings.json`)) });
   if (row) writeStopRow(join(workers, `${key}.exit.json`), sid, row);
+  return row;
+}
+
+// ---- a base conflict fix's session -------------------------------------------
+// A base fix try (the queue's base_fix) is no ticket, so its row reads the ticket state its try's end
+// stands for: a try that finished or whose push landed is record-done, one that parked is park, one
+// that died, was wedged, ended with no marker or could not be resumed is mark-failed, and one stopped
+// for the maintenance window or exited at a usage limit it waits on is resume-<why>.
+// `outcome` is the try's outcome as pass.mjs endTry records it, `extra` its extra fields.
+function baseStopAfter({ outcome = null, extra = {}, resume = null }) {
+  if (resume) return { state: 'triaged', resume };
+  if (extra?.landed || /^finished:/.test(String(outcome))) return { state: 'done' };
+  if (/^parked:/.test(String(outcome))) return { state: 'parked' };
+  return { state: 'failed' };
+}
+
+// The stop row of base fix session `sid`: stopRowOf over baseStopAfter, its markers read from its log's
+// whole text `log` as a ticket's are (logMarkersOf). `reaped` the pass ended its processes, `killed` it
+// was ended or died rather than exiting on its own (a maintenance stop, a resume refused). A park made
+// only to wait on the test lock, and a try ended because new work moved off its login, are the pass's to
+// follow with the next try, so owned by desk.
+export function baseStopRowOf({ outcome = null, extra = {}, resume = null, log = '', reaped = false, killed = false, live = false, at = new Date().toISOString() }) {
+  const actions = [...(reaped ? [{ type: 'kill' }] : []), ...(killed ? [{ type: 'stop', killed: true }] : [])];
+  const row = stopRowOf({ actions, markers: logMarkersOf(log, {}), after: baseStopAfter({ outcome, extra, resume }), live, at });
+  return extra?.lock_wait || extra?.usage_moved ? { ...row, owner: 'desk' } : row;
+}
+
+// Writes base fix session `sid`'s stop row (baseStopRowOf, from `o`) into exit file <key>.exit.json under
+// state folder `state`. A row the exit file already holds for that session with the same host action is
+// not written again, so a pass that reads the same wait each time (a usage limit not yet lifted) appends
+// it to the stop history once. Returns the row written, or null.
+export function recordBaseStop(state, key, sid, o) {
+  if (!sid) return null;
+  const file = join(state, 'workers', `${key}.exit.json`);
+  const row = baseStopRowOf(o);
+  let e = null;
+  try { e = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  if (e?.session === sid && e.stop?.host_action === row.host_action) return null;
+  writeStopRow(file, sid, row);
   return row;
 }
