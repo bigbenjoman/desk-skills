@@ -3,7 +3,8 @@
 # is asked for the open PRs once per sweep however many batches there are. Each sweep:
 #   - lists the repo's batches (batches.mjs runBatches: every batch, or only the one an explicit
 #     DESK_BATCH, DESK_QUEUE or DESK_AUTOPILOT_STATE names) and covers each that is handed over, has
-#     tickets and a merge grant, and has no driver of its own running; a batch the archive told its
+#     tickets (the standing batch is covered with none) and a merge grant, and has no driver of its own
+#     running; a batch the archive told its
 #     driver to stop for (batch.mjs archiveCheck) is left to be archived;
 #   - reads the author's open PRs on every base in one `gh pr list`, into <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
@@ -74,7 +75,9 @@ point(){
 }
 unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$1/merge-driver.lock.d"; fi; }
 
-# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`.
+# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`. A named
+# batch with no tickets has nothing to merge; the standing batch is covered with none, as its loop still
+# merges the PRs it takes in beside its tickets (the desk PRs no ticket owns).
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
 import { existsSync } from 'node:fs';
@@ -89,7 +92,7 @@ for (const b of runBatches()) {
   let q;
   try { q = readQueue(b.queue); } catch { continue; }
   const keys = Object.keys(q.tickets ?? {});
-  if (q.supervised !== true || !keys.length || existsSync(join(b.state, 'archive-driver-stopped.json')) || !E.mergeGrant(q).by) continue;
+  if (q.supervised !== true || (!keys.length && b.name) || existsSync(join(b.state, 'archive-driver-stopped.json')) || !E.mergeGrant(q).by) continue;
   console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
 }
 NODE

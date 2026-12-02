@@ -8,7 +8,8 @@
 #            a §4 Ticket key pattern key, a §4 Other work id patterns id, or with §4 Tracker `none`
 #            `issue-<n>` or a lower-case kebab slug. Case-sensitive as written. These are the starting
 #            set: every loop also takes in each ticket in the queue (`queue.mjs admit`, a requeue), so a
-#            ticket that joins the batch mid-run is merged with no restart.
+#            ticket that joins the batch mid-run is merged with no restart. Only the standing batch's
+#            loop in an --all-batches sweep may pass it empty, for an empty standing queue.
 # --deps     space-separated succ:pred[,pred] — succ is released (state=triaged, moved to the front of
 #            the spawn order) once EVERY pred's PR has merged. Chain only real file collisions.
 # --log      append stdout and stderr to <state>/merge-driver.log (no value: the file is fixed).
@@ -281,7 +282,12 @@ for t in $(printf '%s' "$TICKETS" | tr ',\n\t' '   '); do
   is_key "$t" || { echo "FAIL: --tickets entry: $(key_error "$t")" >&2; exit 2; }
   KEY_LIST+=("$t")
 done
-[ "${#KEY_LIST[@]}" -gt 0 ] || { echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2; }
+# The one loop with no ticket is the standing batch's in a sweep (merge-driver-repo.sh covers an empty
+# standing queue): it still merges the PRs a loop takes in beside its tickets, such as the desk PRs no
+# ticket owns, and every loop takes in tickets that join the queue later.
+if [ "${#KEY_LIST[@]}" -eq 0 ] && { [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "${DESK_BATCH:-}" ]; }; then
+  echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2
+fi
 DEP_LIST=()
 for pair in $(printf '%s' "$DEPS" | tr '\n\t' '  '); do
   succ=${pair%%:*}; preds=${pair#*:}
@@ -507,7 +513,7 @@ prs(){
   local st="$1"; shift
   local base="${PRS_BASE-$BASE_BRANCH}" any="${PRS_ANY:-}" author="$AUTHOR"
   [ -n "$any" ] && author=""
-  local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map "${KEY_LIST[@]}")"; fi || return 1
+  local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map ${KEY_LIST[@]+"${KEY_LIST[@]}"})"; fi || return 1
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
   else
@@ -585,7 +591,7 @@ approval_clear(){ blocked_clear "$1" "approval:"; }
 # KEY_LIST, checked as a --tickets entry is. A refused id is logged once and never retried.
 REFUSED_KEYS=" "
 join_queue_tickets(){
-  local k keys known=" ${KEY_LIST[*]} "
+  local k keys known=" ${KEY_LIST[*]:-} "
   keys=$(node - "$DESK_QUEUE" <<'NODE'
 const fs = require('fs');
 try { for (const k of Object.keys(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).tickets || {})) console.log(k); }
@@ -1881,7 +1887,7 @@ EOF_RESOLVE
   return 1
 }
 
-[ -n "${MERGE_DRIVER_SWEEP:-}" ] && [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"
+[ -n "${MERGE_DRIVER_SWEEP:-}" ] && [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]:-}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"
 # One release pass and out: for tests, and for checking by hand what would be released now.
 if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 0; fi
 # pause <secs> [<one-loop exit code>]: the wait between loops (merge-driver-lib.sh pause_for), or the

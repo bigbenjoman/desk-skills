@@ -159,6 +159,28 @@ check "with every batch left to a driver of its own, it waits with no idle mark"
 kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
 for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
 
+# ---- DS-1228: an empty standing queue is still swept; an empty named batch is not ------------------
+# The standing queue has no ticket, only a fenced desk PR no ticket owns, green and clean-reviewed; both
+# named batches have no ticket either. Two sweeps: the first confirms the green head, the second merges.
+write_rv_config; echo '| Main deploys production | `no` |' >> "$T/config-rv.md"
+SHA301=e301111111111111111111111111111111111111
+cp "$T/prs.json" "$T/prs.kept"; for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; done
+jq '.tickets = {} | .ticketless_prs = [{ pr: 301, title: "fix: stray 301", branch: "fix/stray-301", since: "2026-11-29T10:00:00Z" }]' "$SQ.kept" > "$SQ"
+for q in "$XQ" "$YQ"; do jq '.tickets = {}' "$q.kept" > "$q"; done
+vp 301 "$SHA301" "$CLEAN"
+jq -n --arg sha "$SHA301" --arg pl "$T/vp-301.json" \
+  '{ "301": { head: "fix/stray-301", base: "main", sha: $sha, state: "open", draft: false, title: "fix: stray 301", payload: $pl, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
+: > "$T/merges.log"; rm -f "$SS/merge-driver"/green-*; echo 1 > "$T/sleep.pass"
+DESK_CONFIG="$T/config-rv.md" sweep; rm -f "$T/sleep.pass"
+check "DS-1228 AC2: an empty standing queue is swept, and a desk PR no ticket owns, green and clean-reviewed, merges pinned to its head" 'grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED (a desk PR no ticket owns)" && echo "$out" | grep -q "merge driver up: .*base=main .*tickets=\[\]"'
+check "DS-1228 AC3: a named batch with an empty queue is still skipped" '! echo "$out" | grep -q "merge driver up: .*base=feat/x" && ! echo "$out" | grep -q "merge driver up: .*base=feat/y" && echo "$out" | grep -q "batches: standing$"'
+# Outside a sweep, and for a named batch inside one, a driver still needs a ticket.
+out=$(bash "$B/merge-driver.sh" --tickets "" 2>&1); rc=$?
+check "DS-1228: outside a sweep, --tickets still must name a ticket" '[ $rc -eq 2 ] && echo "$out" | grep -q "must name at least one ticket"'
+out=$(MERGE_DRIVER_SWEEP=1 MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --batch X-1 --tickets "" 2>&1); rc=$?
+check "DS-1228: a named batch's loop in a sweep still must name a ticket" '[ $rc -eq 2 ] && echo "$out" | grep -q "must name at least one ticket"'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
+
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
 sweep

@@ -23,7 +23,9 @@ no review feedback outstanding, outside §4 Merge holds, pinned to its head. Str
 only under §3's own grant, never a batch's Stage 3 approval. No ticket means no fix or review worker,
 so a red check, a conflict or a missing review waits for a person. Into §0 Default branch it merges
 only where §4 Main deploys production is `no`: at `yes`, or unset, the driver holds it and its
-needs-you item says a person merges it. A PR without the fence is only listed. Better still,
+needs-you item says a person merges it. The supervisor's driver sweeps the standing batch even with
+no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
+skipped. A PR without the fence is only listed. Better still,
 adopt it as you open it,
 `queue.mjs adopt <KEY> <PR>`: it is taken in as done on that PR, by its branch, so the driver merges
 it with the rest and the pass and desk-q show it. Its key is an id from §4 Other work id patterns
