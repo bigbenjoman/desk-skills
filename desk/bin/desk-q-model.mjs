@@ -4511,8 +4511,8 @@ export function archiveSession(r, t, now = Date.now()) {
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
   const session = cloudArchiveWait(t, archived);
   // Past the pass's bound it waits on a local slot instead (pass/shared.mjs archiveRunsHere, DS-1296),
-  // the person-use mode read as the pass's last record of it.
-  return session && archiveRunsHere(t, { now, cloudFix: route, personUse: !!r.q?.person_use?.on }) ? null : session;
+  // the person-use mode read as the pass reads it (personMode).
+  return session && archiveRunsHere(t, { now, cloudFix: route, personUse: !!personMode(r) }) ? null : session;
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live

@@ -20,7 +20,7 @@ const SET_UP = { wt: '/wt/A', kept: false, renamed: '', ok: true, exitOk: true, 
 // What each read answers when a case gives nothing: the ticket spawns as nothing holds it.
 const READS = {
   'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: true, placement: null, 'rows-needed': null, busy: null, 'lock-queue': false,
-  'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned',
+  'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned', 'archive-watch': { ok: true },
 };
 const WRITES = ['set', 'report', 'busy-held', 'lock-queue-held', 'place', 'take-slot', 'take-cloud-slot', 'remote-hung', 'db-down', 'skip', 'record-done', 'park', 'park-ask', 'hand-away', 'start'];
 const handlersFor = (answers = {}, extra = {}) => Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -242,7 +242,7 @@ const { threw, calls } = withNoIo(() => {
       for (const [what, more] of [['a local-only try', { cloudFix: null }], ['a try placed as cloud-able', { cloudFix: 'new' }]]) {
         const late = step(snap(finished(31), { ...more, ...held, cloudSlots: 4 }));
         t(`DS-1296 AC1 ${what} held past 30 minutes with a local slot free runs locally, set up on a local slot`,
-          j([late.verdict.how, types(late.actions).filter((x) => /archive|slot|setup/.test(x))]), j(['local', ['cloud-archive-wait', 'take-slot', 'setup']]));
+          j([late.verdict.how, types(late.actions).filter((x) => /archive|slot|setup/.test(x))]), j(['local', ['cloud-archive-wait', 'archive-watch', 'take-slot', 'setup']]));
         const said = late.actions.filter((a) => a.type === 'report' && /archived/.test(a.line));
         t(`DS-1296 AC1 and ${what} says so in one line, not as the person's step`, j(said.map((a) => [a.list, a.line])),
           j([['advanced', 'A: its fix try on PR #31 has waited over 30 min for cloud session https://claude.ai/code/session_x to be archived, so it runs on this computer (its session is recorded abandoned; it stays on needs-you\'s archive list)']]));
@@ -255,6 +255,9 @@ const { threw, calls } = withNoIo(() => {
           j([full.verdict, full.why, full.actions.filter((a) => a.type === 'report').map((a) => a.cause), types(full.actions).includes('take-cloud-slot')]),
           j([{ type: 'skip', key: 'A', full: true }, 'waits for a local slot', ['slot'], false]));
       }
+      const blind = step(snap(finished(31), { cloudFix: null, ...held }), { 'archive-watch': { ok: false, why: 'gh failed' } });
+      t('DS-1296 AC1 with its PR head unreadable it does not start here unwatched, and says why',
+        j([blind.verdict.type, types(blind.actions).some((x) => /slot|setup/.test(x)), blind.actions.filter((a) => a.type === 'report').map((a) => a.cause)]), j(['skip', false, ['rerun']]));
       const recent = step(snap(finished(120, ago(10)), { cloudFix: null, ...held }));
       t('DS-1296 the bound counts from the try queued after the abandon, the later of the two', recent.verdict.type, 'skip');
       const noStart = step(snap({ ...onPr, cloud: { ...onPr.cloud } }, { cloudFix: null, ...held }));

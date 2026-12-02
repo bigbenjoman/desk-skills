@@ -7435,6 +7435,19 @@ const SPAWN_HANDLERS = {
     if (DRY) return live ? 'its session would be recorded abandoned (dry run: nothing recorded)' : 'its session is recorded abandoned (dry run: needs-you\'s archive list not checked)';
     return live ? abandonCloud(s.t, null) : listForArchive(s.t);
   },
+  // A try whose archive wait lapsed runs here (DS-1296): the session it no longer waits on is given its
+  // PR's head now (abandoned_head), so setUpWorktree reads the branch against it and lateCloudPush
+  // reports a push from it, or puts it on watch from the head the local writer starts at.
+  'archive-watch': (a, s) => {
+    const c = s.t.cloud ?? {};
+    if (c.abandoned_head || DRY) return { ok: true };
+    const got = cloudFixHead(s.t.fix.pr);
+    if (!got.head) return { ok: false, why: got.why };
+    const cloud = { ...c, abandoned_head: got.head };
+    q('set', s.t.key, `cloud=${JSON.stringify(cloud)}`);
+    s.t.cloud = cloud;
+    return { ok: true };
+  },
   start: () => {},
 };
 // Where in `spawnable` the loop stopped for want of a slot, or null; and the slots taken and workers
@@ -7674,7 +7687,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
   if (!recorded) continue;
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
-  // (decideSpawn's archiveWait hold), so the two never both push to it.
+  // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
+  // late push (lateCloudPush below).
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
   // it is what still rules out resuming that round on the next pass (resumeCheck).
   // A worker starting at Stage 0 writes its own handoff briefing; an earlier round's must not stand in for it.

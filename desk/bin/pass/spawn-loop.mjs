@@ -67,6 +67,8 @@
 //   park {key, line}                          park it
 //   park-ask {key, line}                      park it with a question for the person, no slot taken
 //   hand-away {key, placement}                admit it in the repo its code is in
+//   archive-watch {key} -> { ok: true } once its abandoned session's PR head is recorded (cloud.abandoned_head,
+//                        kept where already set), or { ok: false, why } where that head could not be read
 //   cloud-archive-wait {key} -> what was recorded: its cloud PR's session recorded abandoned and on
 //                        needs-you's archive list, where it is not already
 //   start {key, how, pick?, setup?, place?}   start it: `how` is resume, handoff, cloud-handoff (a handoff
@@ -107,8 +109,9 @@ export function* decideSpawn(s) {
   // reported too (pass.mjs abandonedPushed), never overwritten (a new session leases its pushes; a
   // local worker never forces one).
   // Past ARCHIVE_WAIT_LOCAL_MS (DS-1296), a try that may run here takes a local slot instead: the
-  // session stays on needs-you's archive list, but no longer holds the try, and its late push is
-  // guarded against as any abandoned session's is (pass.mjs lateCloudPush).
+  // session stays on needs-you's archive list, but no longer holds the try. Its PR's head is recorded
+  // as the head it was given up at first (`archive-watch`, cloud.abandoned_head), so its late push is
+  // reported and watched for as any abandoned session's is (pass.mjs lateCloudPush, abandonedPushed).
   let archiveHere = null;
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield { ...skip, why: STALE_WHY };
@@ -122,8 +125,12 @@ export function* decideSpawn(s) {
       yield waitOn(key, 'slot', `${key}: ${waited}, so it runs on this computer once a local slot is free. The next pass looks again`);
       return yield { ...skip, full: true, why: 'waits for a local slot' };
     }
-    archiveHere = { where: 'local', why: `${waited}, so it runs on this computer` };
-    yield say(key, 'advanced', `${key}: ${archiveHere.why} (${done}; it stays on needs-you's archive list)`);
+    const watch = yield { type: 'archive-watch', key };
+    if (!watch.ok) {
+      yield wait('rerun', `${waited}, but PR #${t.fix.pr}'s head could not be read to watch that session for a late push (${watch.why}), so it does not start here this pass. The next pass tries again`);
+      return yield { ...skip, why: `PR #${t.fix.pr}'s head could not be read` };
+    }
+    archiveHere = { where: 'local', why: `${waited}, so it runs on this computer`, done };
   }
   // Where it starts is decided now, not at admission (pass/shared.mjs placeAtStart): a cloud-able ticket
   // goes to the cloud while §3b "Cloud sessions at once" has room, and takes a local slot only as that
@@ -138,7 +145,7 @@ export function* decideSpawn(s) {
   const cloudRoom = (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0);
   const localRoom = s.attempts < s.slots;
   const counted = s.cloudLimit != null && !s.cloudHeld;
-  let place = archiveHere ?? placeAtStart({
+  let place = archiveHere ? { where: 'local', why: archiveHere.why } : placeAtStart({
     able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom, localRoom,
     localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
     ...(counted ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
@@ -238,6 +245,7 @@ export function* decideSpawn(s) {
   // conflict try's 'new' route does (pass/shared.mjs placeTicket).
   const pushedFix = cloud && pushed?.kind === 'fix' ? { cloudFix: 'new', pushed: true } : {};
   if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
+  if (archiveHere) yield say(key, 'advanced', `${key}: ${archiveHere.why} (${archiveHere.done}; it stays on needs-you's archive list)`);
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
   if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };
