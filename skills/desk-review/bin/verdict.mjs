@@ -260,8 +260,9 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky'], 'codex')
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
+    if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
@@ -519,7 +520,8 @@ const how = (t) => `${t.vendor === 'codex-cross'
   ? 'codex read the diff cold · refuted cross-vendor'
   : `same-vendor${t.codexRead ? '' : ' · codex did not read the diff'}`}${codexRuns(t)}`
 const codexRuns = (t) => {
-  const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}`)
+  const risky = (role) => (role === 'finder' && t.codex.risky && t.codex.risky !== 'no' ? ` for risky path ${t.codex.risky}` : '')
+  const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
   const on = t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : ''
   return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
 }

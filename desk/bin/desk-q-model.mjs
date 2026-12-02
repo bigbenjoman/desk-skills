@@ -39,6 +39,8 @@ import {
   stoppedHold,
   triagePark,
   unpromotedHolds,
+  untilHeld,
+  untilWords,
   waitingOnRead,
 } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
@@ -642,6 +644,10 @@ export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
   const day = dateHeld(t);
   if (day?.bad) return { k: 'needs', text: `held: ${badLabelText(day.label)}`, act: releaseCmd(t.key) };
   if (day) return { k: 'waiting', text: `held until ${day.until}, by its label ${day.label}` };
+  // Held on purpose until a condition the pass reads (queue.mjs hold --until): it waits on nobody, unless
+  // its condition cannot be read.
+  const until = untilHeld(t);
+  if (until) return until.bad ? { k: 'needs', text: untilWords(until), act: releaseCmd(t.key) } : { k: 'waiting', text: untilWords(until) };
   // Neither the pass nor the merge driver lets a ticket start whose hold names no blocker.
   if (stoppedHold(t)) return { k: 'needs', text: 'its worker was stopped: let it start', act: releaseCmd(t.key) };
   // A bare hold the next pass releases (pass.mjs) waits on it while passes run.
@@ -1550,7 +1556,7 @@ export function probesDue(repos, { now } = {}) {
 export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'needs');
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
-// A check after merge nobody has taken on is something for the user too, though not counted as needing them.
+// A check for a session nobody has taken on is something for the user too, though not counted as needing them.
 const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows?.length ?? 0) : 0; };
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
 const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length > 0;
@@ -2833,11 +2839,12 @@ const joined = (s) => [...s.head, ...s.rows, ...s.foot].map(textOf).join('\n');
 
 // Header segments are split by a grey bar.
 const BAR = [' │ ', GREY];
-// "◆ 3 tickets need you", bold magenta, or grey when none do, then "· 6 checks after merge" where any
-// follow steps wait (needsCount's follows and checking), which never count as needing the user.
+// "◆ 3 tickets need you", bold magenta, or grey when none do, then "· 6 checks for a session" where any
+// follow items a session can do wait (needsCount's follows and checking), which never count as needing
+// the user. A follow item that needs a person is in the count.
 // -> a list of runs
 const needsYou = (you, checks = 0) => [you ? [`◆ ${you} ticket${you === 1 ? ' needs' : 's need'} you`, YOU_BOLD] : ['◆ nothing needs you', GREY],
-  ...(checks ? [[' · ', GREY], [`${checks} check${checks === 1 ? '' : 's'} after merge`, STATE_SGR[AFTER]]] : [])];
+  ...(checks ? [[' · ', GREY], [`${checks} check${checks === 1 ? '' : 's'} for a session`, STATE_SGR[AFTER]]] : [])];
 const checksOf = (c) => (c.follows?.length ?? 0) + (c.checking?.length ?? 0);
 
 // The overview's first line: how many tickets need the user, then each repo's share, most first;
@@ -4786,8 +4793,9 @@ const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([` 
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
 // every count, so Needs you lists exactly what the counts and /desk-needs-you do.
 const PUT_OFF = 'putoff';
-// A follow step (a check after a merge) goes under Checks after merge, after Needs you: counted apart,
-// never as needing the user. One a session claimed (needs-you.mjs claim) says so in WHAT IT NEEDS.
+// A follow item a session can do (needs-you.mjs forSession) goes under For a session, after Needs you:
+// counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
+// claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 const AFTER = 'follow';
 // TITLE for a Needs you item that is not a ticket row, by its kind; any other kind shows as itself.
 const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
@@ -4810,7 +4818,7 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   ], width), null);
   return { ...row, item: t.key, word: b?.word ?? r.word };
 };
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['Checks after merge', AFTER], ['Put off', PUT_OFF]];
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -4947,7 +4955,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge: say done once it has run, or a session claims it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
 // line, it breaks between labels, each further line indented under the first.
@@ -5734,7 +5742,7 @@ function repoFigures(r, needs, now, checkin) {
   if (r.error) return { ...id, error: r.error };
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
-    needs_you: needs.shown, put_off: needs.putOff, after_merge: checksOf(needs), done: r.done,
+    needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
     workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null };
 }
@@ -5761,7 +5769,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
   const none = repos.filter((r) => !repos.some((x) => x.slug === r.slug && hasBatch(x)));
   const parts = overviewParts(repos, { all, now, avail, cap, gate, perWorker, checkin, count });
   return envelope('home', now, { queues: queueAges(list, now), usage: inputAge(usage.reading?.at, now), levers: inputAge(levers.builtAt, now), memory: inputAge(now, now) }, {
-    needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), after_merge: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
+    needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
       const mem = machineMemory(repos, { cap });
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);

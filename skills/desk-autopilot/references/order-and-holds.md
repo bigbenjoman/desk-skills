@@ -191,6 +191,16 @@ desk-needs-you) naming the label: they fix it or let it start. A date-held ticke
 hold` puts behind blockers waits on them first; once they release it, the pass reads its label again.
 The merge driver never releases a date hold: only its day, or the person, does.
 
+**To hold a ticket back on purpose, hold it on a condition, never park it.** `queue.mjs hold <TICKET>
+--until "<condition>" --reason "<why>"` holds a triaged ticket until `<owner/name> has <N> running`
+(that repo's running tickets across its live batches) or `after <ISO time with its zone>`. The pass
+shows it under `HELD: <TICKET> (held: <why> · starts once <condition>)` and releases it, in its usual
+order, on the first pass that finds the condition met. desk-q shows it waiting, `held: <why>`, and
+never counts it as needing the person. A park, `queue.mjs park`, would put every such ticket on their
+list. Holding it again replaces the condition and reason. To let it start, `queue.mjs set <TICKET>
+state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
+held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
+
 **A link to the ticket's own epic never holds it.** An epic is Done only once its children are, so a
 ticket linked "is blocked by" its Jira parent epic, or by the epic its batch runs, would wait for ever.
 Triage leaves that link out of the ticket's blockers, the pass lifts any hold already on it and prints
