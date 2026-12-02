@@ -465,12 +465,10 @@ export const ranInCloud = (t) => t?.location === 'cloud' || t?.cloud?.moved_loca
 export const CLOUD_COST_UNKNOWN = 'cost unknown (cloud)';
 export const CLOUD_COST_WHY = 'Claude Code reports no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one, so its cost is unknown: its session URL is beside it.';
 
-// A cloud session's token use, in the shape a local worker's is recorded in (worker-cost.mjs
-// tokenRecord): no figure can be read, so each is null with the reason beside them, never 0. desk passes
-// a session no model, and nothing reports the one it ran on, so that is null too. The pass records one
-// on each session it ends (`usage` on its `ended` record).
+// Why a cloud session's token record (worker-cost.mjs noTokens) has every figure and the model null:
+// desk passes a session no model, and nothing reports its tokens.
 export const CLOUD_USAGE_WHY = 'Claude Code reports no tokens, cost or model for a cloud session, and no OpenTelemetry collector is set up for one';
-export const cloudUsage = () => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why: CLOUD_USAGE_WHY });
+export const CLOUD_TOKENS_UNKNOWN = 'unknown (cloud)';
 
 // A cloud ticket's ETA, as time from its session's start: its saved first estimate's span from start
 // to ship (desk-q-eta.mjs eta.jsonl), or with none, `typicalH`, the forecast's typical slot time for

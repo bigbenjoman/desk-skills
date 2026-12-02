@@ -6,7 +6,7 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
-import { cloudUsage, cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN } from './cloud-worker.mjs';
+import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { NO_EFFORT } from './desk-env.mjs';
@@ -229,10 +229,11 @@ export function logTokens(logText) {
 }
 
 // A ticket's token use as its per-ticket row records it (phase0-report.mjs ticketRows `tokens`), and a
-// cloud session's in the same shape (cloud-worker.mjs cloudUsage): fresh input, output, cache reads and
+// cloud session's in the same shape (noTokens(CLOUD_USAGE_WHY)): fresh input, output, cache reads and
 // cache writes, the model that ran most of them, and `why` the figures are null, or null when every one
 // was read. A figure never read is null with its reason, never 0.
 export const TOKEN_KINDS = ['input', 'output', 'cache_read', 'cache_write'];
+export const tokenTotal = (t) => TOKEN_KINDS.reduce((n, k) => n + t[k], 0);
 export const NO_RUN_WHY = 'no worker has run for it';
 export const NO_RESULT_WHY = 'a run left no result event in its log';
 export const noTokens = (why) => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why });
@@ -326,7 +327,7 @@ export function ticketCost(stateDir, ticket) {
   const cloud = { url: ticket.cloud.url ?? null, ms: cloudWall(ticket.cloud) };
   // The session's tokens as recorded when it ended, else as they read now: either way unread, so the
   // ticket's are too, whatever its local runs recorded.
-  const tokens = readEnded(stateDir).get(ticket.cloud.session)?.usage ?? cloudUsage();
+  const tokens = readEnded(stateDir).get(ticket.cloud.session)?.usage ?? noTokens(CLOUD_USAGE_WHY);
   if (!local) {
     return { key: ticket.key, runs: 1, unknown: 0, usage: null, preflight: { n: 0, cost: 0, unknown: 0 }, first: null, stages: null,
       sessions: [session], cloud, tokens };
@@ -395,7 +396,7 @@ export function costTable(rows) {
     : `${usd(p.cost)}${p.unknown ? ` + ${p.unknown} unknown` : ''}`);
   const cells = (r, u, p = r.preflight ?? noPre) => [r.key, String(r.runs), tokens(u.input), tokens(u.output), usd(u.cost + p.cost), preOf(p), wallTime(u.ms), firstOf(r)];
   // Tokens a cloud session never reports, and its cost: unknown (cloud), never $0.
-  const NR = 'unknown (cloud)';
+  const NR = CLOUD_TOKENS_UNKNOWN;
   // A cloud row with nothing local: nothing in it was reported. One with a local run, or a local
   // preflight alone, shows what was.
   const cloudOnly = (r) => Boolean(r.cloud) && !r.usage && !(r.sessions ?? []).some((x) => !x.cloud);

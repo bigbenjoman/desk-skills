@@ -231,8 +231,10 @@ A ticket's per-ticket row (`phase0-report.mjs --per-ticket`) says where it ran (
 its tokens by kind (fresh input, output, cache reads, cache writes) with the model that ran most of
 them; a cloud ticket's are null with the reason beside them, never 0, and the pass records the same
 on each cloud session it ends. `desk-q cloud-vs-local [--days <n>]` compares the two per repo over
-the tickets admitted in the window (7 days): tickets merged, tokens per merged ticket, median hours
-from admission to merge, fix tries per ticket and park rate.
+the tickets admitted in the window (7 days) that a session or worker ran for: tickets merged, tokens
+per merged ticket, median hours from admission to merge, fix tries per ticket and park rate. A cloud
+ticket leaves no worker log, so without the ticket ledger its park rate counts only the tickets
+parked now, marked `(now only)`.
 Its Timeline and By-day views date a cloud ticket with the local ones and put `cloud ·` before its
 title. Nothing reads a cloud session's state back, so a session that stopped on "Claude Code hit an
 error" looks the same as a quiet one: no PR and no push. Past its start plus the ticket's ETA, with
