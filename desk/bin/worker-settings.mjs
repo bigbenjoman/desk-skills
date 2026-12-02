@@ -225,6 +225,7 @@ const STATE = E.stateDir();
 const BIN = E.binDir();
 const BIN_FORMS = [BIN, ...(tilde(BIN) ? [tilde(BIN)] : [])];
 const VERDICT = `${E.skillsDir()}/desk-review/bin/verdict.mjs`;
+const RANGE = `${E.skillsDir()}/desk-review/bin/review-range.mjs`;
 const T = opt.ticket;
 const allow = [];
 const deny = [];
@@ -479,8 +480,9 @@ if (mode === 'triage') {
     // This runs code, like the test command does; `..` is denied so it cannot leave tsx's directory.
     ...withPrefix(`node ${WT}/node_modules/tsx/`).map((c) => `Bash(${c}*)`),
     ...NODE_BIN.flatMap((c) => NODE_BIN_TOOLS.map((t) => rule(`${c}${t}`, ''))),
-    // desk-review's verdict lines, computed from the run's results file rather than written by hand.
-    ...[VERDICT, ...(tilde(VERDICT) ? [tilde(VERDICT)] : [])].map((p) => `Bash(node ${p}:*)`),
+    // desk-review's verdict lines, computed from the run's results file rather than written by hand,
+    // and the range a later round reads, which only reads git.
+    ...[VERDICT, RANGE].flatMap((p) => [p, ...(tilde(p) ? [tilde(p)] : [])]).map((p) => `Bash(node ${p}:*)`),
   );
   deny.push(
     ...READ_DENY,
@@ -914,9 +916,10 @@ if (existsSync(REREAD_HOOK)) {
 }
 // Hands a worker off to a fresh session partway through a stage once its context passes the handoff
 // threshold (the handoff-threshold lever's value, else config §2's rows). It acts only in a worker
-// (DESK_AUTOPILOT_WORKER=1 with DESK_HANDOFF_FILE, which spawn-worker.sh exports).
+// (DESK_AUTOPILOT_WORKER=1 with DESK_HANDOFF_FILE, which spawn-worker.sh exports), and is registered
+// only while the ticket has the lever, so with Phase 0 levers unset a worker hands off at stage ends.
 const HANDOFF_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-handoff.py');
-if (mode === 'worker' && existsSync(HANDOFF_HOOK)) {
+if (mode === 'worker' && (E.leverOn('handoff-threshold') || E.leverValue('handoff-threshold') != null) && existsSync(HANDOFF_HOOK)) {
   const h = () => ({ hooks: [{ type: 'command', command: `python3 "${HANDOFF_HOOK}"`, timeout: 30 }] });
   const hooks = settings.hooks || {};
   settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), h()], Stop: [...(hooks.Stop || []), h()], SessionStart: [...(hooks.SessionStart || []), h()] };

@@ -538,8 +538,10 @@ export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
 //   reviews(n) → {headRefOid, reviews: [{author: {login}, commit: {oid}}]}
 //   file(c) → bool, the file condPath names is there
 //   queued(ticket, repo) → {holds, note?}, queuedIn over this computer's other queues
-//   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion}]}, the latest run of each
-//              check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion, runId, jobId}]}, the latest
+//              run of each check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//   attempt?(jobId) → the run attempt that job belongs to, or null when it cannot be read: a passing
+//              checks-pass note names it beside the run id
 //   commitOn(sha, branch) → {holds, note?, never?}, having fetched origin's branch (commitOnBranch)
 //   row(key) → the repo's config §3 setting for that row, read from the config file now
 //   now?() → ms, the clock an after condition reads (Date.now where none is given)
@@ -579,7 +581,12 @@ export function checkCond(c, read) {
           const bad = runs.find((r) => checkState(r) !== 'success');
           return bad ? [`"${name}" is ${checkState(bad)}`] : [];
         });
-        return behind.length ? { holds: false, note: `${behind.join(', ')} at ${head}` } : { holds: true, note: `at ${head}` };
+        if (behind.length) return { holds: false, note: `${behind.join(', ')} at ${head}` };
+        const by = (c.checks ?? []).flatMap((name) => (p.checks ?? []).filter((r) => sameCheck(r, name) && r.runId).map((r) => {
+          const n = r.jobId ? read.attempt?.(r.jobId) : null;
+          return `"${name}" run ${r.runId}${n ? ` attempt ${n}` : ''}`;
+        }));
+        return { holds: true, note: `at ${head}${by.length ? `, by ${by.join(', ')}` : ''}` };
       }
       case 'commit-on': return read.commitOn(c.sha, c.branch);
       case 'after': {

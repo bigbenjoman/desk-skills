@@ -1355,6 +1355,19 @@ t('DS-187 AC6 (DS-218) the lane rationale, the files in scope and never-runs-wit
   `${at2('Why lane A') < at2('Files in scope · 1')} ${at2('Files in scope · 1') < at2('Never runs with M-5')} ${at2('Never runs with M-5') < at2('Open')}`, 'true true true');
 t('DS-187 AC7 a ticket nothing waits on has no Holding up line', fieldsOf(lines(Q.ticketScreen(mixed(), 'M-5', { width: 120, now: FIXED }))).includes('Holding up'), false);
 
+// DS-1165: a merged ticket's page shows when it shipped, each time with its deployment link whole.
+const shippedRepo = mixed();
+shippedRepo.q.tickets['M-5'] = { ...shippedRepo.q.tickets['M-5'], state: 'done', merged_at: new Date(FIXED - 7_200_000).toISOString(), result: { pr: 9 } };
+const shipLink = (where) => `https://github.com/acme/mixed/actions/runs/1234567890/job/9876543210?deployment=${where}`;
+writeFileSync(join(shippedRepo.stateDir, 'post-merge.jsonl'), ['staging', 'prod'].map((target) => JSON.stringify({ kind: 'shipped', target, ticket: 'M-5', pr: 9,
+  [`${target}_at`]: new Date(FIXED - 3_600_000).toISOString(), url: shipLink(target) })).join('\n'));
+const shipPage = lines(Q.ticketScreen(shippedRepo, 'M-5', { width: 60, now: FIXED }));
+const shipAt = shipPage.findIndex((l) => l.startsWith('Shipped'));
+t('DS-1165 AC5 the ticket page shows staging and production, each with its time', `${/^Shipped +staging {5}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt])} ${/^ +production {2}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt + 2])}`, 'true true');
+t('DS-1165 AC5 and each one\'s evidence link, whole on a narrow screen', [shipPage[shipAt + 1], shipPage[shipAt + 3]].map((l) => l?.trim()).join(' '), `${shipLink('staging')} ${shipLink('prod')}`);
+t('DS-1165 a ticket with no recorded time has no Shipped line', lines(Q.ticketScreen(mixed(), 'M-2', { width: 120, now: FIXED })).some((l) => l.startsWith('Shipped')), false);
+rmSync(join(shippedRepo.stateDir, 'post-merge.jsonl'));
+
 const Gm = screen({ kind: 'repo', slug: 'acme__mixed' }, 140, () => FIXED);
 await sleep(20);
 const selKey = () => /^›\s+\d+\s+(\S+)/.exec(Gm.selected())?.[1] ?? Gm.selected();
@@ -1682,6 +1695,26 @@ t('DS-215 AC16 (DS-279 AC14) at 104 columns home drops DONE and MERGING, no line
 t('DS-215 AC16 (DS-279 AC14) at 120 columns the done column comes back, no line wider; at 160 the row says it has a ready ticket with no free slot',
   `${cols215(f120)} ${wider(f120, 120)} | ${f160.find((l) => l.startsWith('  mixed '))?.endsWith(' of 2 · cap 3 · 1 ready with no free slot')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS 0 | true');
+// DS-1192 AC6: a repo's row counts the lines its last pass listed under WAITING ON YOU (passes.jsonl
+// waiting_on_you), apart from NEEDS YOU, which counts tickets.
+put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'triaged', open_questions: 0 } } } });
+writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3 })}\n`);
+const ov1192 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30 }));
+t('DS-1192 AC6 the repo row gives its last pass\'s WAITING ON YOU count, and NEEDS YOU still counts tickets',
+  (() => {
+    const row = ov1192.find((l) => l.startsWith('  onyou ')) ?? '', at = (ov1192.find((l) => l.startsWith('  REPO ')) ?? '').indexOf('NEEDS YOU');
+    return `${row.includes(' · 3 waiting on you')} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
+  })(), 'true 0');
+{
+  const narrow = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30, width: 96 }));
+  const row = narrow.find((l) => l.startsWith('  onyou ')) ?? '';
+  t('DS-1192 AC6 too narrow for the count, the compact WORKERS cell leaves it out rather than be cut away whole',
+    `${wider(narrow, 96)} ${/cap 3$/.test(row)} ${row.includes('waiting on you')}`, '0 true false');
+}
+t('DS-1192 AC6 a repo\'s batches add up, and a pass line without the count adds nothing',
+  Q.waitingOnYou({ batches: [{ passLine: { waiting_on_you: 2 } }, { passLine: { waiting_on_you: 1 } }, { passLine: { running: 1 } }] }), 3);
+t('DS-1192 AC6 with no pass line recording it there is no count, and the row says nothing of it',
+  `${Q.waitingOnYou({ passLine: null })} ${Q.waitingOnYou({ passLine: { waiting_on_you: 0 } })}`, 'null 0');
 put(I.T, I.env, 'capped', { port: 5300, conc: '12 / 12', beat: 1, queue: { batch: 'capped', concurrency: 12,
   tickets: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`CA-${i + 1}`, { state: 'running', stage: '4/9' }])) } });
 const repos990 = Q.loadRepos(NOW).filter((r) => r.name === 'capped');
@@ -2371,6 +2404,11 @@ t('DS-279 AC9 no row with a failed check leads with a pass count, on PRs red on 
   `${/#801 · e2e failed/.test(fxRow(qGo, 'F-1'))} ${[fxRow(qNo, 'F-1'), fxRow(qRr, 'F-1')].every((l) => /#801 · 1 check failed/.test(l))} ${[...qGo, ...qNo, ...qRr].filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | ')}`, 'true true ');
 t('DS-279 a conflict names the batch\'s base, as its fix try will', rail279('F-4', rGo), 'Moves without you: PR #804, merge conflict with develop · the next pass sends it to a worker, try 1 of 2.');
 t('DS-279 a fix worker that parked needs your answer on its page, as its row says', `${/F-5 +◆ needs you/.test(fxRow(qGo, 'F-5'))} ${rail279('F-5', rGo).startsWith('Needs your answer: which copy?')}`, 'true true');
+// issue-1955: handed off to Stage 4b and parked at Stage 5, its page names Stage 5 as where a requeue resumes.
+put(I.T, I.env, 'i1955', { port: 5955, conc: '3 / 5', beat: 1, queue: { batch: 'i1955', concurrency: 3, supervised: true, tickets: {
+  'V-1': { state: 'parked', lane: 'A', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which sign-in?', at: '2026-11-30T10:00:00Z' }, park: { question: 'which sign-in?' } } } } });
+t('issue-1955 AC2 a park past its handoff\'s stage names the stage a requeue resumes at', rail279('V-1', Q.loadRepos(NOW).find((r) => r.name === 'i1955')),
+  'Needs your answer: which sign-in? Answer, in i1955, and the orchestrator decides whether to requeue it (a requeue resumes it at Stage 5):');
 // DS-1211: an unpinned ticket's progress-budget lever is its own repo's row, not desk-q's process repo's.
 put(I.T, I.env, 'fixpb', { port: 5650, conc: '3 / 5', beat: 1, levers: 'progress-budget', queue: { batch: 'fixpb', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 const reposPb = Q.loadRepos(NOW), rPb = reposPb.find((r) => r.name === 'fixpb'), rNoPb = reposPb.find((r) => r.name === 'fixno');

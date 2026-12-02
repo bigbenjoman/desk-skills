@@ -40,6 +40,7 @@
 import { BASE_RED_MS, baseRedWait } from './deadlines.mjs';
 import { evaluateGate } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
+import { waitOn } from './shared.mjs';
 
 // The promotion PR's red checks, by name: those evaluateGate fails under gate lists `lists`
 // (gateListsOf), less the names in `aside` and, given `only`, among those names alone. Both readers of
@@ -101,7 +102,7 @@ function* gate(s) {
   const lastLines = [];
   if (s.settled) {
     if (stopped.length) {
-      lastLines.push(() => waiting(`BASE GATE: ${g ? 'the last slice is ' : ''}not run, since ${stopped.length} child(ren) did not finish: ${stoppedList}. ` +
+      lastLines.push(() => waiting('step', `BASE GATE: ${g ? 'the last slice is ' : ''}not run, since ${stopped.length} child(ren) did not finish: ${stoppedList}. ` +
         `The base is checked ${g ? 'as a whole ' : ''}once every child has merged into ${BASE}${p.pr && !g?.ready ? `; promotion PR #${p.pr} stays draft` : ''}`));
     } else {
       const state = new Map();
@@ -110,11 +111,11 @@ function* gate(s) {
       const closed = tickets.filter((t) => t.result?.pr != null && state.get(t.key) === 'CLOSED');
       const open = tickets.filter((t) => t.result?.pr != null && !['MERGED', 'CLOSED'].includes(state.get(t.key)));
       const never = [...noPr.map((t) => `${t.key} (finished with no PR)`), ...closed.map((t) => `${t.key} (PR #${t.result.pr} closed without merging)`)];
-      if (never.length) lastLines.push(() => waiting(`BASE GATE: not run, since ${never.join(', ')} cannot merge into ${BASE}: requeue or drop ${never.length > 1 ? 'them' : 'it'}`));
+      if (never.length) lastLines.push(() => waiting('step', `BASE GATE: not run, since ${never.join(', ')} cannot merge into ${BASE}: requeue or drop ${never.length > 1 ? 'them' : 'it'}`));
       if (open.length) {
         const list = open.map((t) => `${t.key} (PR #${t.result.pr})`).join(', ');
         lastLines.push(() => s.driverLive ? out(`BASE GATE: waits on ${list} merging into ${BASE}`)
-          : waiting(`BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them`));
+          : waiting('step', `BASE GATE: waits on ${list} merging into ${BASE}, and no merge driver is running: merge them`));
       }
       complete = !never.length && !open.length;
       waits = open.length > 0 && !never.length;
@@ -141,7 +142,7 @@ function* gate(s) {
       yield setBatch(`gate=${JSON.stringify(g)}`);
     } else {
       undoFailed = true;
-      yield waiting(`BASE GATE: promotion PR #${g.pr} holds ${g.state === 'failed' ? 'a base whose gate failed' : `${uncovered.map((t) => t.key).join(', ')}, which no gate has covered`}, and could not go back to draft (${r.out.split('\n').pop()}): gh pr ready ${g.pr} --repo ${GH_REPO} --undo. The next pass tries again`);
+      yield waiting('rerun', `BASE GATE: promotion PR #${g.pr} holds ${g.state === 'failed' ? 'a base whose gate failed' : `${uncovered.map((t) => t.key).join(', ')}, which no gate has covered`}, and could not go back to draft (${r.out.split('\n').pop()}): gh pr ready ${g.pr} --repo ${GH_REPO} --undo. The next pass tries again`);
     }
   }
   const outside = () => (!complete && stopped.length ? [out(`BASE GATE: not in this slice: ${stoppedList}`)] : []);
@@ -182,13 +183,13 @@ function* gate(s) {
   if (g.state === 'passed') {
     const link = qx.promotion?.url ?? (g.pr != null ? `https://github.com/${GH_REPO}/pull/${g.pr}` : null);
     if (g.pr == null) {
-      yield waiting(`BASE GATE: passed on ${at}, but the batch has no promotion PR to mark ready (${qx.promotion?.why ?? 'none was recorded'}): open one from ${BASE} to ${SOURCE}`);
+      yield waiting('step', `BASE GATE: passed on ${at}, but the batch has no promotion PR to mark ready (${qx.promotion?.why ?? 'none was recorded'}): open one from ${BASE} to ${SOURCE}`);
     } else if (g.ready && !undoFailed) {
       yield out(`BASE GATE: passed on ${at}: every acceptance spec, Typecheck, Lint and Unit tests. Promotion PR #${g.pr} is ready for review: ${link} (merging it is yours)`);
     } else if (g.redrafted) {
       yield out(`BASE GATE: passed on ${at}, and ${uncovered.length} child(ren) no gate has covered merged into ${BASE} since, so promotion PR #${g.pr} is in draft until the next slice's gate passes: ${link}`);
     } else if (!undoFailed) {
-      yield waiting(`BASE GATE: passed on ${at}, but promotion PR #${g.pr} is still draft: ${g.note ?? 'it was not marked ready'}. ${link}`);
+      yield waiting('step', `BASE GATE: passed on ${at}, but promotion PR #${g.pr} is still draft: ${g.note ?? 'it was not marked ready'}. ${link}`);
     }
     // The epic's close-out follows the last slice only.
     if (complete) {
@@ -201,13 +202,13 @@ function* gate(s) {
     // No fix worker may take the conflict, or its tries are spent: put to the person once, by the base
     // sync where it met it too.
     const line = `BASE GATE: failed on ${at}${g.pr != null && !undoFailed ? `, so promotion PR #${g.pr} stays draft` : ''}: ${s.conflict.line}`;
-    yield s.conflict.said ? out(line) : waiting(line);
+    yield s.conflict.said ? out(line) : waiting('step', line);
   } else if (Array.isArray(g.conflict) && s.conflict) {
     yield out(`BASE GATE: failed on ${at}, since ${g.tree_check ? `merging ${SOURCE} fails the merged-tree check on` : `${SOURCE} conflicts with`} ${BASE}: ${s.conflict.line}. The gate runs again once ${BASE} moves`);
     return true;
   } else {
-    for (const f of g.failures ?? []) yield waiting(`BASE GATE: ${f}`);
-    yield waiting(`BASE GATE: failed on ${at}${g.pr != null && !undoFailed ? `, so promotion PR #${g.pr} stays draft` : ''}. Fix it on ${BASE}: the gate runs again once ${BASE} moves, or now with queue.mjs set-batch gate=null`);
+    for (const f of g.failures ?? []) yield waiting('step', `BASE GATE: ${f}`);
+    yield waiting('step', `BASE GATE: failed on ${at}${g.pr != null && !undoFailed ? `, so promotion PR #${g.pr} stays draft` : ''}. Fix it on ${BASE}: the gate runs again once ${BASE} moves, or now with queue.mjs set-batch gate=null`);
   }
   return waits;
 }
@@ -245,13 +246,13 @@ export function decideBaseRed(s) {
     : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline: new Date(Date.parse(s.red.since) + BASE_RED_MS).toISOString(), merges: live.merges };
   if (!same) acts.push({ type: 'notice', line: s.line });
   const { rec: next, line } = baseRedWait(rec, s.at);
-  if (line) acts.push(waiting(line));
+  if (line) acts.push(waiting('step', line));
   // A repair that needs the person is said on every pass after the notice, which already names it.
-  if (same && s.repairWait) acts.push(waiting(s.repairWait));
+  if (same && s.repairWait) acts.push(waiting('step', s.repairWait));
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) acts.unshift(setBatch(`base_red=${JSON.stringify(next)}`));
   return acts;
 }
 
 const out = (line) => ({ type: 'out', line });
-const waiting = (line) => ({ type: 'report', list: 'waiting', line });
+const waiting = (cause, line) => waitOn(null, cause, line);
 const setBatch = (...fields) => ({ type: 'set-batch', fields });

@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -1659,6 +1659,18 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1743 a PR GitHub already calls CONFLICTING is not checked', confirmMergeable({ ...now, mergeable: 'CONFLICTING', mergeState: 'DIRTY' }, was, () => { throw new Error('read'); }).mergeState, 'DIRTY');
 }
 
+
+{
+  // #1996: a pr_status for the ticket's old PR says nothing of its current one.
+  const st = { why: 'review gaps only you can settle: x', head: 'b0b0b0b' };
+  const moved = tk({ state: 'done', result: { pr: 9 }, stuck: st, pr_status: { pr: 8, state: 'OPEN', isDraft: true, head: 'a0a0a0a' }, undraft: { why: 'its review verdict at a0a0a0a is not clean (gaps=1)' } });
+  t('#1996 stuckAtHead reads no head off another PR\'s status', stuckAtHead(moved) === st, true);
+  t('#1996 stuckAtHead still drops a record at another head of its own PR', stuckAtHead({ ...moved, pr_status: { pr: 9, head: 'c0c0c0c' } }), null);
+  t('#1996 stuckAtHead takes the PR asked for', stuckAtHead(moved, 8), null);
+  t('#1996 gapsOnOpenPr ignores a draft status for the old PR', gapsOnOpenPr(moved), null);
+  t('#1996 gapsOnOpenPr ignores a merged status for the old PR', JSON.stringify(gapsOnOpenPr({ ...moved, pr_status: { pr: 8, state: 'MERGED' } })), 'null');
+  t('#1996 gapsOnOpenPr still holds a draft with gaps on its own status', JSON.stringify(gapsOnOpenPr({ ...moved, pr_status: { ...moved.pr_status, pr: 9 } })), JSON.stringify({ route: 'answer', draft: true }));
+}
 
 // ---- issue-1922: the progress budget, behind the progress-budget lever ----
 {

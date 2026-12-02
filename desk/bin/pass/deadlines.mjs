@@ -48,7 +48,7 @@
 // is off), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
 // keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState } }, GitHub's answer read again
 // this pass for each ticket mergeRecheck names; a read that failed is left out) }. The actions are the shared `set` and `report` (pass/shared.mjs), and `requeue`.
-import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
+import { set, say, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
@@ -69,6 +69,9 @@ export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGR
 // How long a held suite wait pauses the progress clock: the suite-wait ceiling, or the stage's progress
 // deadline where that is longer, so a worker that only waits is never flagged within its deadline.
 export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
+
+// Config §3b "Requeue an unstarted handoff" as read: on only where the row says `on`.
+export const handoffRequeueOn = (v) => String(v ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'on';
 
 const MERGE_REF = /^merge ref: (.+)$/;
 
@@ -239,8 +242,9 @@ export function decideDeadlines(snap) {
   for (const t of Object.values(snap.tickets)) {
     const { waits, lines, held, requeues } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
       { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, answer: snap.mergeAnswers?.[t.key] ?? null });
-    for (const line of lines) actions.push(say(t.key, 'waiting', line));
-    for (const line of held) actions.push(say(t.key, 'waits', line));
+    // An escalated wait is made the person's; one held by full slots or a file's budget waits on a slot.
+    for (const line of lines) actions.push(waitOn(t.key, 'step', line));
+    for (const line of held) actions.push(waitOn(t.key, 'slot', line));
     const open = Object.keys(waits).length ? waits : null;
     const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
     // The requeue, its line said and its wait written (`then`) by its handler only once it is made, so a
