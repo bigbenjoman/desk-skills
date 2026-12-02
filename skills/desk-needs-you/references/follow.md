@@ -1,5 +1,10 @@
 # A `follow` item: try it before asking
 
+**Items under the `For a session:` line** (always last, after any `Nothing needs you…`) are checks
+every step of which a session can run or read: they are not the user's, and never asked as they
+stand. Run each as below, claim first, and `record` it `done` when every step ran clean. Only one
+whose step failed, or that you could not run, is asked, saying what you saw.
+
 A `follow` item's need gives one `Check:` per step a merged PR left, naming the §3 row a step needs
 and that row's value; a step with none names no row. Settle each step yourself where you can, before it reaches the user. This is the one
 read beyond the script:
