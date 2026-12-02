@@ -3,7 +3,8 @@
 // acceptance criteria triage drafted from its goal and proposal (its `drafted_criteria`), "No UI." where triage found nothing renders, and, with either, "None." under a
 // missing Out of scope and the repo's test command under a missing Verification. intake.mjs admit
 // writes them (a GitHub issue under config §3 gh-issue-edit, a ticket file always), lints the ticket
-// again and admits it on that.
+// again and admits it on that. A Jira ticket (fillJira) gets "No UI." and its companions the same way,
+// and the size triage judged where §4 Size field is set, under §3 jira-edit; never criteria.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -48,15 +49,16 @@ export function testCommand(read = (id) => E.configValues(id)) {
 // The sections to write into `text` for triage record `rec`: [{name, body}], empty when the record's
 // blocking findings hold neither a missing criteria section triage drafted, nor a missing design on a
 // ticket that renders nothing.
-export function fillSections(rec, text, { test = testCommand() } = {}) {
+// `criteria: false` (a Jira ticket) leaves criteria to the person: only the Design section is drafted.
+export function fillSections(rec, text, { test = testCommand(), criteria = true } = {}) {
   const have = new Set(sections(text).filter((s) => s.lines.some((l) => l.text.trim())).map((s) => s.name.toLowerCase()));
   const has = (re) => [...have].some((n) => re.test(n));
   const out = [];
-  const drafted = draftedCriteria(rec);
+  const drafted = criteria ? draftedCriteria(rec) : null;
   // Where lint refused the ticket for no criteria and its criteria section is still empty, criteria it
   // wrote as Given/When/Then with no AC labels are numbered and moved under that heading, in place of
   // any triage drafted. A ticket with filled criteria is never rewritten for them.
-  const own = blocking(rec, 'criteria') && !has(CRITERIA) ? unlabelledCriteria(text) : [];
+  const own = criteria && blocking(rec, 'criteria') && !has(CRITERIA) ? unlabelledCriteria(text) : [];
   const heading = sections(text).find((s) => CRITERIA.test(s.name))?.name.replace(/:/g, '').trim();
   if (own.length) {
     out.push({ name: heading || 'Acceptance criteria', body: own.map((c, i) => `- AC${i + 1}: ${c.text}`).join('\n'), drop: own.flatMap((c) => c.lines) });
@@ -71,18 +73,25 @@ export function fillSections(rec, text, { test = testCommand() } = {}) {
 }
 
 // `text` with each section written: under its heading where the ticket has it empty, else appended. A
-// section's `drop` lines (source line numbers) are taken out first.
-export function withSections(text, secs) {
+// section's `drop` lines (source line numbers) are taken out first. `wiki` (a Jira description) reads
+// and writes `h2.` headings, as Jira wiki markup has them.
+export function withSections(text, secs, { wiki = false } = {}) {
   const drop = secs.flatMap((s) => s.drop ?? []);
   const lines = (drop.length ? withoutLines(text, drop) : String(text ?? '')).replace(/\s+$/, '').split('\n');
+  const head = wiki ? /^\s*h[1-6]\.\s+/i : /^\s*#{1,6}\s+/;
   const tail = [];
   for (const s of secs) {
-    const at = lines.findIndex((l) => /^\s*#{1,6}\s+/.test(l) && l.replace(/^\s*#{1,6}\s+/, '').replace(/[*_:]/g, '').trim().toLowerCase() === s.name.toLowerCase());
+    const at = lines.findIndex((l) => head.test(l) && l.replace(head, '').replace(/[*_:]/g, '').trim().toLowerCase() === s.name.toLowerCase());
     if (at >= 0) lines.splice(at + 1, 0, s.body);
-    else tail.push('', `## ${s.name}`, s.body);
+    else tail.push('', `${wiki ? 'h2.' : '##'} ${s.name}`, s.body);
   }
   return `${[...lines, ...tail].join('\n')}\n`;
 }
+
+// A section body as Jira wiki markup: a backtick span as {{monospace}}, and every character wiki
+// markup reads as formatting escaped, so a path's hyphens never render as strikethrough.
+const wikiEscape = (s) => s.replace(/[-*_+^~{}[\]|!]/g, '\\$&');
+export const wikiBody = (s) => String(s).split(/(`[^`]*`)/).map((p, i) => (i % 2 ? `{{${wikiEscape(p.slice(1, -1))}}}` : wikiEscape(p))).join('');
 
 // The printed record of the write, as gate 2's block is: what was written, where, verbatim.
 const block = (kind, key, target, said, secs) => [`${kind} ${key} — ${said}`, `target : ${target}`, '---',
@@ -99,10 +108,10 @@ export const issueBody = (n, repo) => {
 // record, its lint replaced by the written ticket's where something was written; otherwise it carries
 // `fill`, {path, why}: the whole new text left in `path` and why it was not written. `lines` is what
 // to say: the write's block, or why it waits.
-// A Jira ticket is left to the session: its record holds no description, and desk-admit writes it with
-// desk-jira from the refusal line (intake.mjs intakeReasons).
+// A Jira ticket goes to fillJira.
 export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } = {}) {
   const kind = E.ticketKind(key);
+  if (kind.ok && kind.kind === 'tracker') return fillJira(key, rec, { state, perm });
   if (!kind.ok || !['issue', 'work-id', 'slug'].includes(kind.kind)) return { rec, lines: [] };
   const file = join(state, 'tickets', `${key}.md`);
   const n = key.replace(/^issue-/, '');
@@ -143,4 +152,72 @@ export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } 
   const path = join(state, 'triage', `${key}.json`);
   try { if (existsSync(path)) writeFileSync(path, `${JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), lint }, null, 2)}\n`); } catch { /* the record in hand is what this admit places */ }
   return { rec: out, lines: [block(kind.kind === 'issue' ? 'ISSUE EDIT' : 'TICKET FILE EDIT', key, written.target, 'posted', secs), `fill: wrote ${names} into ${key} and linted it again`] };
+}
+
+// §4 Size field's custom field id, or null where it is unset.
+export function jiraSizeField(read = (id) => E.configValue(id)) {
+  try { return /customfield_\d+/.exec(String(read('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
+}
+// The size triage judged for a ticket lint refused for an unset Size: one of XS…XL, else null.
+export const triageSize = (rec) => {
+  const s = String(rec?.sized ?? '').trim().toUpperCase();
+  return blocking(rec, 'size') && ['XS', 'S', 'M', 'L', 'XL'].includes(s) ? s : null;
+};
+
+const deskJira = (args) => spawnSync('desk-jira', args, { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+
+// A Jira ticket refused only for what triage settled: "No UI." (with "None." and the test command
+// beside it) where nothing renders, and the size triage judged where §4 Size field is set. Under §3
+// jira-edit `yes` both go in one `desk-jira edit`, whose read-back is printed, and the ticket is linted
+// again; otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. Criteria are
+// never written here: the person writes those.
+export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = jiraSizeField() } = {}) {
+  const size = sizeField ? triageSize(rec) : null;
+  const design = rec.renders === false && blocking(rec, 'design', NO_DESIGN);
+  if (!size && !design) return { rec, lines: [] };
+  let text = '';
+  let secs = [];
+  if (design) {
+    const g = deskJira(['get', key, '--json']);
+    let issue = null;
+    try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
+    if (!issue?.fields || typeof issue.fields !== 'object') return { rec, lines: [`fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written`] };
+    text = String(issue.fields?.description ?? '');
+    secs = fillSections(rec, text, { criteria: false }).map((s) => ({ ...s, body: wikiBody(s.body) }));
+  }
+  if (!secs.length && !size) return { rec, lines: [] };
+  const args = ['edit', key];
+  let draft = null;
+  if (secs.length) {
+    draft = join(state, 'fills', `${key}.wiki`);
+    mkdirSync(join(state, 'fills'), { recursive: true });
+    writeFileSync(draft, withSections(text, secs, { wiki: true }));
+    args.push(`description=@${draft}`);
+  }
+  if (size) args.push(`${sizeField}=${size}`);
+  const names = [...secs.map((s) => s.name), ...(size ? ['Size'] : [])].join(', ');
+  const show = (said) => [`JIRA EDIT ${key} — ${said}`, `target : ${key}`, '---',
+    ...secs.flatMap((s) => [`h2. ${s.name}`, s.body]), ...(size ? [`Size (${sizeField}): ${size}`] : [])].join('\n');
+  const wait = (why) => ({ rec: { ...rec, fill: { why, names, jira: `desk-jira ${args.join(' ')}` } }, lines: [show('awaiting approval')] });
+  const p = perm('jira-edit');
+  if (p !== 'yes') return wait(`config §3 jira-edit is "${p}"`);
+  const w = deskJira(args);
+  const back = `${w.stdout ?? ''}`.trim();
+  if (w.status !== 0) return wait(`desk-jira edit failed (${lastLine(w)})`);
+  if (/did not stick/.test(back)) return { ...wait('desk-jira edit read a field back empty: the write did not stick'), lines: [show('awaiting approval'), back] };
+  const lines = [show('posted'), back];
+  // Exit 1 with findings on stdout is a blocking finding, still a result (ticket-facts.mjs reads it so).
+  const l = deskJira(['lint', key, '--json']);
+  let lint = null;
+  try { if (l.status === 0 || l.status === 1) lint = JSON.parse(l.stdout); } catch { /* said below */ }
+  if (!Array.isArray(lint)) {
+    lines.push(`fill: wrote ${names} into ${key}, but it could not be linted again (${lastLine(l)}): run /desk-admit ${key} again`);
+    return { rec: { ...rec, ...(size ? { size } : {}) }, lines };
+  }
+  const out = { ...rec, lint, ...(size ? { size } : {}) };
+  delete out.fill;
+  const path = join(state, 'triage', `${key}.json`);
+  try { if (existsSync(path)) writeFileSync(path, `${JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), lint, ...(size ? { size } : {}) }, null, 2)}\n`); } catch { /* the record in hand is what this admit places */ }
+  lines.push(`fill: wrote ${names} into ${key}, read it back and linted it again`);
+  return { rec: out, lines };
 }

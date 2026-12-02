@@ -212,8 +212,15 @@ Verification, prints the `ISSUE EDIT` (or `TICKET FILE EDIT`) block marked `post
 ticket again and places it on that: nothing is left to do for it. Where `gh-issue-edit` is not
 `yes`, a `desk drafted … but wrote nothing` line follows the block marked `awaiting approval`: at
 `ask`, show that block, ask, and on yes run the `gh issue edit … --body-file …` it names, then run
-step 1 again; at `no`, hand the person the sections to paste. On Jira, write `None.` under a missing
-Out of scope and the test command under a missing Verification with the rest below.
+step 1 again; at `no`, hand the person the sections to paste. On Jira where §3 `jira-edit` is `yes`,
+admit writes `No UI.` (with `None.` and the test command beside it, as above) where triage found
+nothing renders, and triage's size into the §4 Size field where Size is unset, in one `desk-jira edit`
+whose read-back it prints under the `JIRA EDIT` block marked `posted`, then lints the ticket again and
+places it on that; it never writes criteria there. Where `jira-edit` is not `yes`, the block is marked
+`awaiting approval` and a `desk drafted … but wrote nothing` line names the `desk-jira edit` to run:
+at `ask`, show it, ask, and on yes run it, then run step 1 again; at `no`, hand the person the
+sections. Any other Jira finding, write with the rest below, with `None.` under a missing Out of scope
+and the test command under a missing Verification.
 
 Write each settled finding into the description through `desk-jira` (§3 `jira-edit`; with no
 tracker, a GitHub issue through `gh issue edit` under §3 `gh-issue-edit`, since triage reads the

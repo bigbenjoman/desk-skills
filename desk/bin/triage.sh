@@ -366,6 +366,7 @@ Write ONLY this JSON to $OUT — no prose, no code fence:
   "blocker_needs": {"<KEY of an open blocker>": {"needs": "build|merge|none", "why": "<one line>"}},
   "ben_steps": [{"step": "<a step only the user can take, from the routing file's list>", "blocker": "<the proposed blocker ticket's summary: what the user does, and what it unblocks>"}],
   "renders": <true if the change alters what a user sees, so Stage 5 evidence is required>,
+  "sized": "<XS|S|M|L|XL: the ticket's Size where it has one, else your size of the remaining work, judged from the code on the scale above>",
   "needs_db": <true if verifying it needs a database, seed, or integration test>,
   "needs_services": [<the name of each of this repo's local services ($LOCAL_SERVICES) that verifying it needs running, the name only, without its port>],
   "needs_local": <null, or one clause naming what verifying it needs that only this computer has, beyond the browser and dev server a rendered change's screenshots need, the database and the services the three fields above cover (never name those here): local stub binaries, a clone of another repo to read, anything else. A cloud session has the repo from GitHub, and only what config §3b "Cloud environment" says its environment provides>
@@ -495,6 +496,7 @@ d.decided = taken;
 d.already_met = (Array.isArray(d.already_met) ? d.already_met : []).map(String).filter((s) => s.trim());
 d.verify_only = d.verify_only === true && d.already_met.length > 0;
 d.drafted_criteria = Array.isArray(d.drafted_criteria) ? d.drafted_criteria.map((c) => String(c ?? '').trim()).filter(Boolean) : null;
+d.sized = ['XS', 'S', 'M', 'L', 'XL'].includes(String(d.sized ?? '').trim().toUpperCase()) ? String(d.sized).trim().toUpperCase() : null;
 writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
 if (taken.length) console.log(`[triage] ${d.ticket}  took ${taken.length} call(s) on their recommendation`);
 CALLS_END
