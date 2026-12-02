@@ -408,6 +408,20 @@ check "DS-1092 AC3: once X is done its line is dropped: no session, not handed o
 out=$(node --input-type=module -e "import { deciderItems, presort } from '$B/decider.mjs'; const r = presort(deciderItems({ waiting: [process.argv[1]] }, { tickets: { X: { key: 'X', state: 'done' } } })); console.log(r.drop.length, r.hand.length, r.ask.length);" "$XL")
 check "DS-1092 AC3: presort drops a done ticket's line" '[ "$out" = "1 0 0" ]'
 
+# ---- DS-1241: §3 autopilot-judgement yes (set above), a PR's recommended person's-call gap is taken ----
+mark; rm -f "$T/state/handed.json"; echo "hand" > "$T/claude.mode"
+queue '{"G1":{"key":"G1","state":"running","lane":"A","result":{"pr":2037}},"G2":{"key":"G2","state":"running","lane":"A","result":{"pr":2038}}}'
+GL="G1: DRAFT — PR #2037 stays draft: its code review left 1 requirement gap: PERSON'S CALL · AC3 — two extra routes remain. Recommended: drop them from this ticket as the narrowing comment reads"
+GM="G2: DRAFT — PR #2038 stays draft: its code review left 1 requirement gap: PERSON'S CALL · AC1 — the price shown differs. Recommended: show the lower price"
+verdict "$(waits "[\"$GL\", \"$GM\"]")"
+out=$(tick)
+check "DS-1241 AC1/AC3: a running ticket's recommended gap is taken without a session or the digest" '[ "$(calls)" = 0 ] && ! handed | grep -q "^G1|" && grep -q "^decider: took for the person under autopilot-judgement: G1 PR #2037 review gap, \"drop them from this ticket as the narrowing comment reads\"; kept in its briefing for the next worker on the PR, as G1.s worker is running and is left alone" "$LOG"'
+check "DS-1241 AC1: logged as the decider took it for the person" 'grep -q "\"ticket\":\"G1\".*\"chose\":\"drop them from this ticket as the narrowing comment reads\",\"category\":\"review\".*\"source\":\"decider\"" "$T/state/decisions.jsonl"'
+check "DS-1241 AC3: its running worker is left alone, the answer in its briefing for the next one" '[ "$(stateof G1)" = running ] && grep -q "\"applied\": false" "$T/state/taken-gaps.json" && grep -q "^drop them from this ticket as the narrowing comment reads$" "$T/state/briefings/G1.md"'
+check "DS-1241 AC2: a gap in an ask category is handed on as before" 'handed | grep -q "^G2|G2.s worker is running" && ! grep -q "\"ticket\":\"G2\"" "$T/state/decisions.jsonl"'
+out=$(tick)
+check "DS-1241 AC3: the next tick while it still runs takes it no second time" '[ "$(grep -c "took for the person under autopilot-judgement: G1" "$LOG")" = 1 ] && [ "$(grep -c "\"ticket\":\"G1\"" "$T/state/decisions.jsonl")" = 1 ]'
+
 # ---- DS-334: a park asking again what its last requeue cleared is handed on -------------------------
 # Two of DS-313's real parks, a requeue apart: the same conflict, worded afresh.
 P1='DS-313: rebasing fix/DS-313-restart-driver-inherited-base onto origin/main 6d1deb6 conflicts in desk/bin/installed.mjs and tests/test_installed.sh (upstream DS-306 3bc33a7/a53865c/e2f5c2f). Resolve the conflict (or say how), then a worker re-verifies and opens the draft PR.'

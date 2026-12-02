@@ -602,7 +602,7 @@ release_chain(){
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [mod, states, qf, ...pairs] = process.argv.slice(2);
-const { stoppedHold, isHeld } = await import(pathToFileURL(mod).href);
+const { stoppedHold, capacityHold, isHeld } = await import(pathToFileURL(mod).href);
 const { blockersOf } = await import(pathToFileURL(states).href);
 let q = {}; let spine = null;
 try { const all = JSON.parse(readFileSync(qf, 'utf8')); q = all.tickets || {}; spine = all.feature === true ? all.spine : null; } catch { /* no queue: nothing is held */ }
@@ -621,9 +621,9 @@ const unapproved = (p) => p === spine && q[p]?.approved !== true;
 // So does a ticket held on its blocked-until label (held_label with no held_by, batch-state.mjs dateHeld),
 // or on a condition (held_until, queue.mjs hold --until).
 const onDate = (t) => (!!t.held_label || !!t.held_until) && !blockersOf(t).length;
-// A ticket queue.mjs stop held starts only when the person lets it, even where --deps still names it
-// as a successor whose predecessors have merged.
-for (const [s, ps] of Object.entries(m)) if (held(q[s]) && !stoppedHold(q[s]) && !q[s].held_outside && !onDate(q[s]) && ps.size && ![...ps].some(unapproved)) console.log(`${s} ${[...ps].join(',')}`);
+// A ticket queue.mjs stop held starts only when the person lets it, and one held for capacity only on
+// queue.mjs release, even where --deps still names it as a successor whose predecessors have merged.
+for (const [s, ps] of Object.entries(m)) if (held(q[s]) && !stoppedHold(q[s]) && !capacityHold(q[s]) && !q[s].held_outside && !onDate(q[s]) && ps.size && ![...ps].some(unapproved)) console.log(`${s} ${[...ps].join(',')}`);
 NODE
 ) || return 0
   [ -n "$plan" ] || return 0
@@ -770,13 +770,20 @@ update_branch(){
 }
 
 # queue_holds <key> -> QSTEPS and QFIRSTS set to its ticket's merge_after and merge_order (comma-separated,
-# empty when none); 1 when the queue is there but cannot be read.
+# empty when none); 1 when the queue is there but cannot be read. Its merge_after keys are split as
+# needs-you and the pass read them (queue.mjs merge-after, DS-1221): QSTEPS the person's steps, QADMIT
+# tickets in no batch nothing builds, QORDER another ticket's code. Each holds the merge alike.
 queue_holds(){
-  local m
-  QSTEPS=""; QFIRSTS=""
+  local m a
+  QSTEPS=""; QFIRSTS=""; QADMIT=""; QORDER=""
   [ -f "$DESK_QUEUE" ] || return 0
   m=$(jq -r --arg k "$1" '[.tickets[$k].merge_after, .tickets[$k].merge_order] | map((. // "") | split("|") | map(select(. != "")) | join(", ")) | join("\t")' "$DESK_QUEUE" 2>/dev/null) || return 1
   QSTEPS=${m%%$'\t'*}; QFIRSTS=${m#*$'\t'}
+  # Words only: a split that cannot be read leaves every key the person's step, as before.
+  [ -n "$QSTEPS" ] || return 0
+  a=$(node "$Q" merge-after "$1" 2>/dev/null </dev/null) || return 0
+  case "$a" in *$'\t'*$'\t'*) ;; *) return 0 ;; esac
+  QSTEPS=${a%%$'\t'*}; a=${a#*$'\t'}; QADMIT=${a%%$'\t'*}; QORDER=${a#*$'\t'}
 }
 
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
@@ -793,6 +800,8 @@ next_in_order(){
   [ "$(printf '%s' "$3" | jq -r .reviewDecision)" = REVIEW_REQUIRED ] && { NOT_NEXT="it needs an approving review"; return 1; }
   queue_holds "$2" || { NOT_NEXT="the queue could not be read for its merge holds"; return 1; }
   if [ -n "$QSTEPS" ]; then NOT_NEXT="it waits on the person's step $QSTEPS"; return 1; fi
+  if [ -n "$QADMIT" ]; then NOT_NEXT="it waits on $QADMIT, in no batch, which nothing builds until it is admitted"; return 1; fi
+  if [ -n "$QORDER" ]; then NOT_NEXT="it merges after $QORDER (merge order: another ticket's code)"; return 1; fi
   if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
   update_capped "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   NEXT_PR="$1"
@@ -1581,10 +1590,12 @@ EOF_RESOLVE
     log "#$n could not read the queue for its merge holds — not merging it this loop"; return 1
   fi
   steps=$QSTEPS; firsts=$QFIRSTS
-  if [ -n "$steps$firsts" ]; then
+  if [ -n "$steps$QADMIT$QORDER$firsts" ]; then
     disarm "$n" "$g"
     rm -f "$SD/green-$n"
     if [ -n "$steps" ]; then log "#$n $label at ${sha:0:9}, HELD until the person's step $steps is Done in Jira — the pass lifts the hold then"
+    elif [ -n "$QADMIT" ]; then log "#$n $label at ${sha:0:9}, HELD until $QADMIT is Done: in no batch, so nothing builds it until it is admitted — the pass lifts the hold then"
+    elif [ -n "$QORDER" ]; then log "#$n $label at ${sha:0:9}, HELD until $QORDER is done (merge order: another ticket's code) — the pass lifts the hold then"
     else log "#$n $label at ${sha:0:9}, HELD until the PR of $firsts merges (merge order) — the pass lifts the hold then"; fi
     return 1
   fi

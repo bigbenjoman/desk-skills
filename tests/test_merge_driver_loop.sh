@@ -129,6 +129,11 @@ q park T-17 "$(node --input-type=module -e "import { STOPPED_PREFIX } from '$B/b
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" --deps "T-17:T-11" 2>&1)
 check "DS-742 a ticket queue.mjs stop held is not released by merged --deps blockers" '[ "$(qf T-17 .state)" = parked ] && ! echo "$out" | grep -q "RELEASED T-17"'
 q set T-17 state=done
+# issue-1959: a capacity hold ends only on queue.mjs release, even where --deps names merged blockers.
+q add T-18 Task A; q set T-18 state=triaged branch=fix/T-18; q hold T-18 --for "other work first"
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" --deps "T-18:T-11" 2>&1)
+check "issue-1959 a ticket held for capacity is not released by merged --deps blockers" '[ "$(qf T-18 .state)" = parked ] && [ "$(qf T-18 .park.kind)" = capacity ] && ! echo "$out" | grep -q "RELEASED T-18"'
+q set T-18 state=done
 # A lane C park held behind a blocker that has merged keeps its own park: no release sends it to a worker.
 q add T-16 Task C; q set T-16 state=triaged branch=fix/T-16; q park T-16 "lane C — needs a plan"; q hold T-16 T-11
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" --deps "T-16:T-11" 2>&1)

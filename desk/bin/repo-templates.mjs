@@ -25,7 +25,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { sourceCheckout } from './maintenance.mjs';
 import { readInstalled } from './installed.mjs';
 
 const CHECK_EVERY_MS = 60 * 60 * 1000;
@@ -67,7 +66,7 @@ export function lineDistance(a, b) {
 
 // The template's versions, newest first: the installed copy, then each commit's in the desk-skills
 // checkout (renames followed). -> [{ sha, date, text }], one per distinct text.
-export function templateVersions(rel, { installed, src = sourceCheckout() } = {}) {
+export function templateVersions(rel, { installed, src = E.sourceCheckout() } = {}) {
   const versions = [{ sha: 'installed', date: null, text: installed }];
   versions.history = false;
   if (src && existsSync(src)) {
