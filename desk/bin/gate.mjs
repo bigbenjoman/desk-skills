@@ -13,9 +13,18 @@
 // pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
 //
 // Library:
-//   evaluateGate(checks, { required, advisory, runs, untriggered, extra }) -> { state, reasons, failing, pending, succeeded, untriggered }
+//   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
+//     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
+//     since <time>; repairState: the state with them (and their runs) left out, which a red-base
+//     repair merges on (merge-driver.sh)
+//   offlineQueued(checks, { required, advisory, extra, jobOf, now }) -> [{ name, runId, jobId, labels, since }]
+//     the checks no §4 row names that have sat queued, never started, on a self-hosted runner for
+//     OFFLINE_RUNNER_MS; jobOf(jobId) -> the Actions job ({ status, labels, created_at }) or null
+//   offlineRecord(seen, { at }) the runners those checks wait on, one per label set with the runs
+//     queued on it, as the driver keeps them in <state>/offline-runners.json (OFFLINE_FILE) for
+//     needs-you's one item per runner (base-red.mjs liveOffline reads it back)
 //   untriggeredChecks(required, base, workflows, { branch }) -> { <check>: <why> } the required checks
 //     no workflow runs on a PR into base from branch (its trigger filters), for evaluateGate's `untriggered`
 //   staleTriggers(untriggered, base, { branch, atBase, atDefault, defaultBranch }) -> { untriggered, behind, reopen }
@@ -60,6 +69,7 @@
 //   isHuman(author, self)    one that is neither a bot nor `self` (a login or a list of them)
 //   loginIn(login, logins)   whether a login is one of a login, a comma-separated list or an array
 //   PENDING_LIMIT_MS         how long a check may stay pending before it is taken as stuck
+//   OFFLINE_RUNNER_MS        how long a check may sit queued on a self-hosted runner before its runner is offline
 //   since(ms)                a span as "4m", "3h 24m" or "3d 4h" (desk-q's ages, the pass's stuck-check log)
 //
 // CLI (merge-driver.sh):
@@ -90,8 +100,13 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
+//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--drop <pr>]  write
+//     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
+//     line, each with its `pr`; none removes the record. --keep, for a loop that read only some PRs: its
+//     entries are added to the record's runs, which stay. --drop: a PR that merged, whose runs go
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.mjs';
 import { ASK_TERMS } from './decisions.mjs';
@@ -108,6 +123,13 @@ export const PREVIEW_CHECK = '(^|[^a-zA-Z0-9])(vercel|netlify|preview)([^a-zA-Z0
 // How long a check may stay queued or running before it is taken as stuck: GitHub Actions' default
 // job timeout-minutes (360), past which a job that is still running has lost its runner.
 export const PENDING_LIMIT_MS = 6 * 60 * 60 * 1000;
+// How long a check may sit queued, never started, on a self-hosted runner before that runner is taken
+// as offline: a runner that is up takes a queued job within minutes, and a red base's repair
+// has 60 minutes before its deadline.
+export const OFFLINE_RUNNER_MS = 20 * 60 * 1000;
+export const OFFLINE_FILE = 'offline-runners.json';
+// A time as "2026-12-01 01:10Z", the minute in UTC.
+export const utcMinute = (t) => { const d = new Date(t); return Number.isNaN(d.getTime()) ? String(t) : `${d.toISOString().slice(0, 16).replace('T', ' ')}Z`; };
 // A span as "4m", "3h 24m" or, from a day, "3d 4h": a check's age as desk-q shows it and the pass logs it.
 export const since = (ms) => {
   const m = Math.floor(ms / 60000);
@@ -159,19 +181,22 @@ export const normaliseRollup = (nodes) => (nodes || []).filter((n) => n && (n.na
   ...(n.description ? { description: String(n.description) } : {}),
 }));
 
-// The latest run of each check, as GitHub's own `gh pr checks` and branch protection read it.
+// The latest run of each check. GitHub's merge box may still show a re-run attempt of an older run as
+// the check's state; desk judges by the run created last.
 // statusCheckRollup keeps EVERY check run on the head commit, so a check that failed and then passed
 // in a later workflow run (a PR closed and reopened, a new pull_request event) appears twice. Counting
 // the old failure kept a green PR red, and listed the superseded run for a rerun, which replays the
-// old event payload and fails again. Grouped by workflow and name; the newest start wins, and a
-// check not yet started (queued) is newer than any that has; ties go to the higher run id. Checks
+// old event payload and fails again. Grouped by workflow and name; the run created last wins, by its
+// run id, which GitHub gives in creation order: a re-run attempt of an older run replays that run's
+// event and finishes later, but never outranks a run created after it. Within one run the latest
+// attempt wins: the newest start, a check not yet started (queued) newer than any that has. Checks
 // with no run id (status contexts, external apps) are kept as they are: GitHub already reports only
 // the latest state of a status context.
 export function latestPerCheck(checks) {
   const keep = [];
   const best = new Map();
   const when = (c) => (c.status === 'queued' && !c.startedAt ? Infinity : Date.parse(c.startedAt ?? '') || 0);
-  const newer = (a, b) => when(a) !== when(b) ? when(a) > when(b) : Number(a.runId) > Number(b.runId);
+  const newer = (a, b) => Number(a.runId) !== Number(b.runId) ? Number(a.runId) > Number(b.runId) : when(a) > when(b);
   for (const c of checks) {
     if (!c.runId) { keep.push(c); continue; }
     const k = `${c.workflow ?? ''}\u0000${c.name}`;
@@ -330,9 +355,14 @@ export function readWorkflows({ repo, ref, run }) {
 // extra: §4 Merge extra checks, which branch protection does not require: each must have reported on
 // the head and its latest run completed with success. Not reported, running or skipped (a draft's run)
 // is pending, since a ready PR's run is still to come; a failed one is red.
-export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [] } = {}) {
+// offline: offlineQueued's checks. Each still holds the PR, pending, under its own reason; nothing runs
+// it, so it is not in `running`, nor is its workflow run pending on its own. repairState is the state
+// with them left out, the one a red base's repair merges on.
+export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [] } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
+  const off = new Map((offline ?? []).filter((o) => !required.includes(o.name) && !extra.includes(o.name) && !adv.has(o.name)).map((o) => [o.name, o]));
+  const offRuns = new Set([...off.values()].map((o) => String(o.runId ?? '')).filter(Boolean));
   const reasons = [];
   const failing = [];
   const pending = [];
@@ -377,10 +407,12 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   const req = new Set(required);
   for (const c of checks) {
     if (req.has(c.name) || ext.has(c.name) || adv.has(c.name)) continue;
-    if (c.status !== 'completed') { pending.push(c.name); running.push({ name: c.name, runId: c.runId ?? null }); reasons.push(`"${c.name}" is ${c.status}`); }
+    if (c.status !== 'completed' && off.has(c.name)) { pending.push(c.name); reasons.push(`"${c.name}" queued on an offline runner since ${utcMinute(off.get(c.name).since)}`); }
+    else if (c.status !== 'completed') { pending.push(c.name); running.push({ name: c.name, runId: c.runId ?? null }); reasons.push(`"${c.name}" is ${c.status}`); }
     else if (FAILED.has(c.conclusion)) { failing.push({ name: c.name, conclusion: c.conclusion, runId: c.runId }); reasons.push(`"${c.name}" ${c.conclusion}`); }
   }
   for (const r of runs) {
+    if (offRuns.has(String(r.databaseId ?? ''))) continue;
     if (lc(r.status) !== 'completed' && !adv.has(r.name) && !adv.has(r.workflowName)) {
       pending.push(`run ${r.name || r.workflowName || r.databaseId}`);
       running.push({ name: `run ${r.name || r.workflowName || r.databaseId}`, runId: r.databaseId ?? null });
@@ -398,8 +430,48 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     : absent || !checks.length ? 'absent'
     : reasons.length ? 'fail'
     : 'pass';
-  return { state, reasons, failing, pending, running, succeeded, untriggered: never };
+  const repairState = off.size
+    ? evaluateGate(allChecks, { required, advisory: [...advisory, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra }).state
+    : state;
+  return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
+
+// The checks no §4 row names (required, advisory, merge extra) whose latest run is queued, never
+// started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
+// jobOf(jobId): the Actions job as `gh api repos/<repo>/actions/jobs/<id>` gives it, or null when it
+// cannot be read, which leaves the check as it was.
+export function offlineQueued(allChecks, { required = [], advisory = [], extra = [], jobOf = () => null, now = Date.now() } = {}) {
+  const named = new Set([...required, ...advisory, ...extra]);
+  const out = [];
+  for (const c of latestPerCheck(allChecks)) {
+    if (named.has(c.name) || c.status !== 'queued' || !c.jobId) continue;
+    const j = jobOf(c.jobId);
+    if (!j || lc(j.status) !== 'queued' || !Array.isArray(j.labels) || !j.labels.some((l) => lc(l) === 'self-hosted')) continue;
+    const at = Date.parse(j.created_at ?? '');
+    if (!Number.isFinite(at) || now - at < OFFLINE_RUNNER_MS) continue;
+    out.push({ name: c.name, runId: c.runId ?? null, jobId: String(c.jobId), labels: j.labels.map(String), since: new Date(at).toISOString() });
+  }
+  return out;
+}
+
+// The driver's loop's offline checks (gate.offline, each with its `pr`) as one entry per runner, keyed
+// by its label set, with the runs queued on it, the earliest first; null for none.
+export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
+  const by = new Map();
+  for (const o of seen ?? []) {
+    if (!o || !Array.isArray(o.labels) || !o.labels.length) continue;
+    const labels = o.labels.join(', ');
+    if (!by.has(labels)) by.set(labels, { labels, runs: [] });
+    const r = by.get(labels);
+    if (!r.runs.some((x) => x.pr === o.pr && x.check === o.name)) r.runs.push({ pr: o.pr ?? null, check: o.name, runId: o.runId ?? null, since: o.since });
+  }
+  const runners = [...by.values()].map((r) => {
+    r.runs.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+    return { ...r, since: r.runs[0].since };
+  });
+  return runners.length ? { at, runners } : null;
+}
+
 
 // The §4 Merge holds grammar (parseHolds, ROUTINE_MARK, NO_REASON) is the config schema's
 // (config-schema.mjs).
@@ -849,7 +921,9 @@ if (isMain) {
       // A hold is for the merge that deploys: one into the repo's default branch (§0, never a batch
       // base). A PR into any other base merges past it, and the hold falls on that base's own PR.
       const defaultBranch = defaultOf(E);
-      let gate = evaluateGate(checks, { required, advisory, runs, extra });
+      const offline = offlineQueued(checks, { required, advisory, extra,
+        jobOf: (id) => { try { return JSON.parse(gh(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; } } });
+      let gate = evaluateGate(checks, { required, advisory, runs, extra, offline });
       // A required check that never reported may be one its workflow never runs on this base, or one a
       // base behind the default branch has not yet been given the trigger for.
       if (gate.state === 'absent') {
@@ -858,7 +932,7 @@ if (isMain) {
         if (Object.keys(atHead).length) {
           const s = staleTriggers(atHead, pr.baseRefName, { branch, defaultBranch,
             atBase: readWorkflows({ repo, ref: pr.baseRefName, run: gh }), atDefault: readWorkflows({ repo, ref: defaultBranch, run: gh }) });
-          gate = evaluateGate(checks, { required, advisory, runs, extra, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
+          gate = evaluateGate(checks, { required, advisory, runs, extra, offline, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
         }
       }
       // A failing §4 State check is never rerun: it reads the PR's state, which a rerun reads again.
@@ -958,8 +1032,24 @@ if (isMain) {
       const why = failureMessage(repo, job);
       if (why === undefined) throw new Error(`job ${job}'s annotations could not be read`);
       if (why) console.log(why.slice(0, 300));
+    } else if (cmd === 'offline-record') {
+      const [state, file] = rest;
+      if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file> [--keep]');
+      let seen = [];
+      try { seen = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { seen = []; }
+      if (rest.includes('--keep')) {
+        let was = null;
+        try { was = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { /* none kept */ }
+        for (const r of Array.isArray(was?.runners) ? was.runners : []) {
+          for (const u of r.runs ?? []) seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', ') });
+        }
+      }
+      const drop = optOf(rest, '--drop');
+      const rec = offlineRecord(drop ? seen.filter((o) => String(o.pr) !== drop) : seen);
+      if (rec) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, OFFLINE_FILE), `${JSON.stringify(rec)}\n`); }
+      else rmSync(join(state, OFFLINE_FILE), { force: true });
     } else {
-      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id>');
+      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs offline-record <state dir> <seen file>');
       process.exit(2);
     }
   } catch (e) {

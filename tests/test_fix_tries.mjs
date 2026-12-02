@@ -1,12 +1,14 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
 import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { diagnose, diagnosisPrompt } from '../desk/bin/diagnose.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
@@ -958,6 +960,20 @@ const noPerm1435 = fixCall(tk(), pr([ok('tests'), readRed()]), readCtx({ rerunPe
 t('#1435 with §3 ci-rerun not granted it is stuck as a read error, saying so', `${noPerm1435?.call} ${/failing on a GitHub read error .*ci-rerun is "ask"/.test(noPerm1435?.why ?? '')}`, 'stuck true');
 const own1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix things"'] })]), readCtx());
 t('#1435 AC3 a state check red on its own condition is stuck as before', `${own1435?.call} ${own1435?.why}`, 'stuck red on "PR title", a §4 State check: it reads the PR\'s state, not its code, so no rerun or fix try turns it green; a person clears what it reads');
+// DS-1212 AC3: a title gate red on a missing ticket key, with §4 Ticketless PR label none, names that cause in one line.
+const KEY_LINE = "No Jira key found. Add one, or apply the 'no-jira' label";
+const keyRed = (label) => fixCall(tk(), pr([ok('tests'), readRed({ errors: [KEY_LINE], log_errors: [] })]), readCtx({ ticketlessLabel: label }));
+const kNone = keyRed(null);
+t('DS-1212 AC3 with the row none, a title gate red on a missing key is stuck naming the cause in one line', `${kNone?.call} ${kNone?.why}`,
+  'stuck red on "PR title", a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none, so desk applies no waiver: set that row to the repo\'s waiver label (/desk-setup), or add the label to the PR by hand');
+t('DS-1212 AC3 the reason is one line', kNone?.why.includes('\n'), false);
+t('DS-1212 AC3 with the row set, it names the label and how to re-trigger the gate', /with §4 Ticketless PR label no-jira: add it to the PR where it is missing .*push a new head or re-trigger the gate/.test(keyRed('no-jira')?.why ?? ''), true);
+t('DS-1212 AC3 a missing-key line after another error line is still read', /§4 Ticketless PR label is none/.test(fixCall(tk(), pr([ok('tests'), readRed({ errors: ['Validating the PR title', KEY_LINE], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.why ?? ''), true);
+const kDraft = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [readRed({ errors: [KEY_LINE], log_errors: [] })], checks: [ok('tests'), readRed({ errors: [KEY_LINE], log_errors: [] })] }, readCtx({ ticketlessLabel: null }));
+t('DS-1212 AC3 a draft red on it says the same', `${kDraft?.call} ${/^PR title · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(kDraft?.why ?? '')}`, 'stuck true');
+t('DS-1212 AC2 a ready PR stuck on a missing key names the check for the pass\'s label backstop', JSON.stringify(kNone?.waiver), '["PR title"]');
+t('DS-1212 AC2 so does a draft', JSON.stringify(kDraft?.waiver), '["PR title"]');
+t('DS-1212 AC2 a title gate red on anything else carries none', fixCall(tk(), pr([ok('tests'), readRed({ errors: ['No release type found in pull request title'], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.waiver, undefined);
 const quoted1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix HTTP 502 on upload"'] })]), readCtx());
 t('#1435 AC3 so is one whose quoted title reads like a read error', `${quoted1435?.call} ${quoted1435?.why}`, `${own1435?.call} ${own1435?.why}`);
 // A draft's: beside a red code check whose tries are spent, the read-error state check is re-run first.
@@ -1650,6 +1666,18 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
 }
 
 
+{
+  // #1996: a pr_status for the ticket's old PR says nothing of its current one.
+  const st = { why: 'review gaps only you can settle: x', head: 'b0b0b0b' };
+  const moved = tk({ state: 'done', result: { pr: 9 }, stuck: st, pr_status: { pr: 8, state: 'OPEN', isDraft: true, head: 'a0a0a0a' }, undraft: { why: 'its review verdict at a0a0a0a is not clean (gaps=1)' } });
+  t('#1996 stuckAtHead reads no head off another PR\'s status', stuckAtHead(moved) === st, true);
+  t('#1996 stuckAtHead still drops a record at another head of its own PR', stuckAtHead({ ...moved, pr_status: { pr: 9, head: 'c0c0c0c' } }), null);
+  t('#1996 stuckAtHead takes the PR asked for', stuckAtHead(moved, 8), null);
+  t('#1996 gapsOnOpenPr ignores a draft status for the old PR', gapsOnOpenPr(moved), null);
+  t('#1996 gapsOnOpenPr ignores a merged status for the old PR', JSON.stringify(gapsOnOpenPr({ ...moved, pr_status: { pr: 8, state: 'MERGED' } })), 'null');
+  t('#1996 gapsOnOpenPr still holds a draft with gaps on its own status', JSON.stringify(gapsOnOpenPr({ ...moved, pr_status: { ...moved.pr_status, pr: 9 } })), JSON.stringify({ route: 'answer', draft: true }));
+}
+
 // ---- issue-1922: the progress budget, behind the progress-budget lever ----
 {
   const ON = { levers: { set: ['progress-budget'] } };
@@ -1689,10 +1717,11 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const progressed = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint', 'e2e']), chk(C, ['tests', 'lint'])] }), red1, cx());
   t('issue-1922 AC2 a third red-checks try while each makes progress, numbered of 6, past FIX_TRIES_MAX', `${progressed?.call} ${progressed?.fix.try}/${progressed?.fix.of}`, 'requeue 3/6');
   t('issue-1922 AC2 the try keeps the failing checks it is sent at', JSON.stringify(progressed?.fix.failing), JSON.stringify(['lint']));
-  const flat = fixCall(tk({ ...ON, fix_tries: [chk(B, ['lint', 'tests'])] }), redSwap, cx());
-  t('issue-1922 AC2 a try with no progress is stuck, saying so', `${flat?.call} ${/progress budget: fix try 1 made no progress, and no escalation step is left/.test(flat?.why)}`, 'stuck true');
-  t('issue-1922 AC2 with a report of each try and what it changed', flat?.why.includes(`[try 1 (checks at ${B.slice(0, 12)}): failing checks 2 → 2; fixed: tests; new: e2e]`), true);
-  t('issue-1922 AC2 the budget\'s reason is in the stuck record\'s lead too, which desk-q and needs-you rebuild the text from', `${flat?.lead.includes('fix try 1 made no progress')} ${stuckWhy({ lead: flat?.lead, checks: flat?.checks }) === flat?.why}`, 'true true');
+  // issue-1924: a stall parks only once its escalation step is spent: here the clean rebuild's own try.
+  const flat = fixCall(tk({ ...ON, fix_tries: [{ ...chk(B, ['lint', 'tests']), escalate: 'clean' }] }), redSwap, cx());
+  t('issue-1922 AC2 a try with no progress is stuck, saying so', `${flat?.call} ${/progress budget: fix try 1 \(escalated: clean rebuild from the ticket\) made no progress, and no escalation step is left/.test(flat?.why)}`, 'stuck true');
+  t('issue-1922 AC2 with a report of each try and what it changed', flat?.why.includes(`[try 1 (checks at ${B.slice(0, 12)}, escalated: clean rebuild from the ticket): failing checks 2 → 2; fixed: tests; new: e2e]`), true);
+  t('issue-1922 AC2 the budget\'s reason is in the stuck record\'s lead too, which desk-q and needs-you rebuild the text from', `${flat?.lead.includes('fix try 1 (escalated: clean rebuild from the ticket) made no progress')} ${stuckWhy({ lead: flat?.lead, checks: flat?.checks }) === flat?.why}`, 'true true');
   t('issue-1922 AC2 a try\'s brief states the budget rule, not the fixed count', fixBrief(tk({ fix: progressed.fix })).includes('This is try 3 of 6 under the progress budget: another try follows only if fewer checks fail at your new head than now'), true);
   const five = [B, C, D, E, F].map((h, i) => chk(h, ['tests', 'lint', 'e2e', 'a', 'b', 'c'].slice(0, 7 - i)));
   const sixth = fixCall(tk({ ...ON, fix_tries: five }), red1, cx());
@@ -1703,7 +1732,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1922 AC2 the report names all six tries', (ceiling?.why.match(/try \d \(checks at/g) ?? []).length, 6);
   const free = [...five, { try: 1, head: G, kind: 'rereview' }, { ...chk(G, ['tests', 'lint']), refunded: true }, { try: 2, head: G, kind: 'rereview', withdrawn: true }];
   t('issue-1922 AC2 reviewer reruns and refunded tries do not count', fixCall(tk({ ...ON, fix_tries: free }), red1, cx())?.fix?.try, 6);
-  t('issue-1922 AC2 a try already made at this head is not made again', budgetSpent([chk(HEAD, ['tests'])], HEAD, { failing: ['tests'] })?.lead, 'progress budget: a fix try was already made at this head');
+  t('issue-1922 AC2 a try already made at this head is not made again', budgetSpent([chk(HEAD, ['tests'])], HEAD, { failing: null })?.lead, 'progress budget: a fix try was already made at this head');
   // AC2: lever off, today's caps unchanged.
   const twoTries = [chk(B, ['tests', 'lint', 'e2e']), chk(C, ['tests', 'lint'])];
   const off = fixCall(tk({ levers: { set: [] }, fix_tries: twoTries }), red1, cx());
@@ -1713,8 +1742,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // AC2: review findings, lever on.
   const at = (head, findings) => ({ try: 1, head, kind: 'review', what: 'review not clean', findings });
   const body = (lines) => reviewBody(`p0=0 p1=${lines.length} p2=0`, lines.map((l) => `- **P1** ${l}`));
-  const moved = reviewFix(tk({ ...ON, fix_tries: [at(B, [total10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
-  t('issue-1922 AC4 a review whose one finding only moved is stuck: no progress', `${moved?.call} ${moved?.why.includes('fix try 1 made no progress')}`, 'stuck true');
+  const moved = reviewFix(tk({ ...ON, fix_tries: [{ ...at(B, [total10]), escalate: 'clean' }] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
+  t('issue-1922 AC4 a review whose one finding only moved is stuck: no progress', `${moved?.call} ${moved?.why.includes('fix try 1 (escalated: clean rebuild from the ticket) made no progress')}`, 'stuck true');
   t('issue-1922 AC4 the stuck reason still names the finding for the person', JSON.stringify(stuckFindings(moved?.why).map((x) => x.sev)), JSON.stringify(['P1']));
   const dropping = [at(B, [total40, other, elsewhere]), at(C, [total40, other])];
   const fewer = reviewFix(tk({ ...ON, fix_tries: dropping }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body(['`src/cart.ts:40` `cartTotal` returns NaN for an empty cart']) });
@@ -1725,8 +1754,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // A draft's red checks take the same budget.
   const dOk = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint', 'e2e']), chk(C, ['lint', 'e2e'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
   t('issue-1922 AC2 a draft\'s third red-checks try while each makes progress', `${dOk?.call} ${dOk?.fix.try}/${dOk?.fix.of} ${dOk?.fix.draft}`, 'requeue 3/6 true');
-  const dFlat = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['lint'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
-  t('issue-1922 AC2 a draft\'s try with no progress is stuck', `${dFlat?.call} ${dFlat?.why.includes('fix try 1 made no progress')}`, 'stuck true');
+  const dFlat = draftChecksFix(tk({ ...ON, fix_tries: [{ ...chk(B, ['lint']), escalate: 'clean' }] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
+  t('issue-1922 AC2 a draft\'s try with no progress is stuck', `${dFlat?.call} ${dFlat?.why.includes('fix try 1 (escalated: clean rebuild from the ticket) made no progress')}`, 'stuck true');
   t('issue-1922 AC2 lever off: the draft keeps FIX_TRIES_MAX', draftChecksFix(tk({ fix_tries: [chk(B, ['tests', 'lint']), chk(C, ['lint', 'e2e'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator })?.call, 'stuck');
   t('issue-1922 a try\'s record keeps the failing checks it was sent at', JSON.stringify(fixTryQuote(progressed.fix).failing), JSON.stringify(['lint']));
   t('issue-1922 and keeps none with the lever off', 'failing' in fixTryQuote(fixCall(tk(), red2, cx()).fix), false);
@@ -1734,7 +1763,128 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const person = [{ try: 3, head: G, kind: 'gaps', what: 'review gaps: your call' }, { try: 3, head: G, kind: 'instruction' }, { try: 3, head: G, kind: 'review', person: true, findings: [total10] }];
   t('issue-1922 AC3 the person\'s tries are not counted', budgetTries([...five, ...person]).length, 5);
   t('issue-1922 AC3 a person\'s try after a try is what that try is judged against, so it is not credited to it',
-    budgetSpent([at(B, [total10]), { try: 2, head: C, kind: 'review', person: true, findings: [total40] }], HEAD, { findings: [] })?.lead, 'progress budget: fix try 1 made no progress, and no escalation step is left');
+    escalationStep([at(B, [total10]), { try: 2, head: C, kind: 'review', person: true, findings: [total40] }], { findings: [] }), 'fable');
+}
+
+// ---- issue-1924: escalate a stuck ticket by kind, under the progress-budget lever ----
+{
+  const ON = { levers: { set: ['progress-budget'] } };
+  const B = 'b'.repeat(40), C = 'c'.repeat(40);
+  const chk = (head, failing, o = {}) => ({ try: 1, head, kind: 'checks', what: `red: ${failing.join(', ')}`, checks: failing, failing, ...o });
+  const f10 = { sev: 'P1', text: '`src/cart.ts:10` `cartTotal` returns NaN for an empty cart' };
+  const rv = (head, findings, o = {}) => ({ try: 1, head, kind: 'review', what: 'review not clean', findings, ...o });
+  const body1 = reviewBody('p0=0 p1=1 p2=0', ['- **P1** `src/cart.ts:40` `cartTotal` returns NaN for an empty cart']);
+  const cx = () => ctx({ required: ['tests', 'lint'] });
+  const stillRed = pr([red('tests', '901'), red('lint', '902')]);
+  // AC1: a conflict try with no progress is followed by a rebuild on the base, once.
+  const cOn = conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: ['src/a.ts'] });
+  t('issue-1924 AC1 a conflict try with no progress is followed by a rebuild on the base', `${cOn?.call} ${cOn?.fix.kind} ${cOn?.fix.escalate} ${cOn?.fix.try}/${cOn?.fix.of}`, 'requeue conflict rebuild 2/6');
+  t('issue-1924 AC1 lever off: the same conflict is stuck as today', conflictFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null })?.call, 'stuck');
+  const moved = { base_sha: '1'.repeat(40), merge_base: '2'.repeat(40) };
+  const worked = conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: B, kind: 'conflict', ...moved }] }), { pr: 702, head: HEAD, base: 'main', files: null, baseAt: { base_sha: '3'.repeat(40), merge_base: '4'.repeat(40) } });
+  t('issue-1924 AC1 a conflict try whose repair worked is no stall: a plain conflict try follows', `${worked?.call} ${worked?.fix.escalate}`, 'requeue undefined');
+  const failed = conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: B, kind: 'conflict', ...moved }] }), { pr: 702, head: HEAD, base: 'main', files: null, baseAt: moved });
+  t('issue-1924 AC1 one whose repair did not move the merge base is a stall', failed?.fix.escalate, 'rebuild');
+  const readyC = fixCall(tk({ ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, ctx());
+  t('issue-1924 AC1 so is a ready PR\'s', `${readyC?.call} ${readyC?.fix.escalate}`, 'requeue rebuild');
+  const reb = conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: B, kind: 'conflict' }, { try: 2, head: HEAD, kind: 'conflict', escalate: 'rebuild' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
+  t('issue-1924 AC1 a rebuild still in conflict parks, naming the step', `${reb?.call} ${reb?.why.includes('fix try 2 (escalated: rebuild on the base) made no progress, and no escalation step is left')}`, 'stuck true');
+  t('issue-1924 AC4 the park report names the step on its try', reb?.why.includes(`try 2 (conflict at ${HEAD.slice(0, 12)}, escalated: rebuild on the base)`), true);
+  const rbBrief = fixBrief(tk({ fix: cOn.fix }));
+  t('issue-1924 AC5 the rebuild brief cuts a fresh branch from the base, and leaves its push to the pass', ['git switch -c rebuild-702-2 origin/main', 'Push nothing, and do not touch the PR\'s own branch', 'the pass force-pushes rebuild-702-2 with lease to the PR\'s head branch', 'Do not open a new PR', 'its rebuild step'].every((x) => rbBrief.includes(x)), true);
+  t('issue-1924 AC1 the worker no longer lands it itself', ['commit-tree', 'merge --ff-only'].some((x) => rbBrief.includes(x)), false);
+  // AC1 as triage settled it: the pass force-pushes the rebuild with lease to the PR's head branch.
+  const landing = rebuildPush(tk({ worktree: '/wt/T-1', branch: 'feat/t-1', fix: cOn.fix }));
+  t('issue-1924 AC1 the pass force-pushes the rebuild branch with lease, leased on the try\'s head', JSON.stringify(landing?.push), JSON.stringify(['push', `--force-with-lease=refs/heads/feat/t-1:${HEAD}`, 'origin', 'refs/heads/rebuild-702-2:refs/heads/feat/t-1']));
+  t('issue-1924 AC1 in the ticket\'s worktree, then moves its branch onto the rebuild', `${landing?.cwd} ${landing?.reset.join(' ')}`, 'checkout -B feat/t-1 refs/heads/rebuild-702-2'.replace(/^/, '/wt/T-1 '));
+  t('issue-1924 AC1 and deletes the rebuild branch once it has landed', landing?.drop.join(' '), 'branch -D rebuild-702-2');
+  t('issue-1924 AC1 a try that is no rebuild, or with no worktree, is not pushed', `${rebuildPush(tk({ worktree: '/wt', branch: 'b', fix: { kind: 'checks', escalate: 'fable', pr: 1, head: HEAD } }))} ${rebuildPush(tk({ branch: 'b', fix: cOn.fix }))}`, 'null null');
+  // Each rebuild try has its own branch, so a clean rebuild after a conflict rebuild never meets the first one's.
+  t('issue-1924 AC1 each rebuild try builds on a branch of its own', `${rebuildPush(tk({ worktree: '/wt', branch: 'b', fix: { ...cOn.fix, try: 2 } }))?.ref} ${rebuildPush(tk({ worktree: '/wt', branch: 'b', fix: { ...cOn.fix, escalate: 'clean', try: 4 } }))?.ref}`, 'refs/heads/rebuild-702-2 refs/heads/rebuild-702-4');
+  const yes = () => 'yes';
+  t('issue-1924 AC1 a rebuild ahead of the try\'s head, with §3 allowing it, is pushed', landingRefusal(cOn.fix, { perm: yes, tip: 'f'.repeat(40), behind: false }), null);
+  t('issue-1924 AC1 §3 git-force-with-lease not yes refuses the push, naming the row', landingRefusal(cOn.fix, { perm: (k) => (k === 'git-force-with-lease' ? 'ask' : 'yes'), tip: 'f'.repeat(40), behind: false }), 'config §3 git-force-with-lease is "ask", so the pass may not force-push it');
+  t('issue-1924 AC1 so does git-push unset', landingRefusal(cOn.fix, { perm: (k) => (k === 'git-push' ? undefined : 'yes'), tip: 'f'.repeat(40), behind: false }), 'config §3 git-push is "unset", so the pass may not force-push it');
+  t('issue-1924 AC1 no rebuild branch: nothing is pushed', landingRefusal(cOn.fix, { perm: yes, tip: null, behind: false }), 'its worker left no rebuild-702-2 branch in its worktree');
+  t('issue-1924 AC1 a rebuild branch at or behind the try\'s head is never pushed over the PR', [landingRefusal(cOn.fix, { perm: yes, tip: HEAD, behind: true }), landingRefusal(cOn.fix, { perm: yes, tip: 'e'.repeat(40), behind: true })].every((x) => /holds nothing past the head the try was made at/.test(x ?? '')), true);
+  // A landing the pass could not make yet keeps the try open for the next pass; any other refusal ends it.
+  t('issue-1924 AC1 a busy preview slot and a 5xx or unreached push leave the landing to the next pass', `${landingRetries('slot')} ${landingRetries('rerun')}`, 'true true');
+  t('issue-1924 AC1 a §3 refusal, a missing or stale rebuild branch, and a refused lease end the try', ['grant', 'step'].map(landingRetries).join(' '), 'false false');
+  const passSrc1924 = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
+  t('issue-1924 AC1 the fix-finished step leaves a try whose landing is left to retry unfinished', /if \(landRebuild\(t\)\) return;\n\s+q\('set', a\.key, `fix\.finished=/.test(passSrc1924), true);
+  t('issue-1924 AC1 landRebuild says whether to retry by the cause of every early return',
+    [/if \(why\) return said\(why\.startsWith\('config §3'\) \? 'grant' : 'step'/, /if \(slot\.wait\) return said\('slot'/, /return said\(cause, /, /const said = \(cause, line\) => \{ sayWait\(cause, line\); return landingRetries\(cause\); \};/].every((r) => r.test(passSrc1924)), true);
+  // AC1: a Stage 7 resume still in conflict at the head its conflict try left gets the rebuild too.
+  const resumed = resumeConflict(tk({ ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, { base: 'main', files: null, notes: '' });
+  t('issue-1924 AC1 a Stage 7 resume whose conflict try stalled is followed by the rebuild', `${resumed?.call} ${resumed?.fix?.escalate} ${resumed?.fix?.try}/${resumed?.fix?.of} ${/conflicts with main/.test(resumed?.why)}`, 'requeue rebuild 2/6 true');
+  const resumedSpent = resumeConflict(tk({ ...ON, fix_tries: [{ try: 1, head: B, kind: 'conflict' }, { try: 2, head: HEAD, kind: 'conflict', escalate: 'rebuild' }] }), dirty, { base: 'main', files: null, notes: '' });
+  t('issue-1924 AC4 and once its rebuild is spent it parks naming the step', `${resumedSpent?.call} ${resumedSpent?.why.includes('(escalated: rebuild on the base) made no progress, and no escalation step is left')}`, 'stuck true');
+  t('issue-1924 AC1 lever off: the resume keeps today\'s answer', resumeConflict(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, { base: 'main', files: null, notes: '' })?.call, 'stuck');
+  t('issue-1924 AC5 and does not merge the base in again', rbBrief.includes('merge origin/main in steps'), false);
+  // AC2: a review-finding or red-check try with no progress is followed by one Fable try.
+  const fCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx());
+  t('issue-1924 AC2 a red-check try with no progress is followed by a Fable try at high effort', `${fCheck?.call} ${fCheck?.fix.escalate} ${fCheck?.fix.model} ${fCheck?.fix.effort} ${fCheck?.fix.try}/${fCheck?.fix.of}`, `requeue fable ${ESCALATE_MODEL} ${ESCALATE_EFFORT} 2/6`);
+  t('issue-1924 AC2 the model is the fable alias, at high effort', `${ESCALATE_MODEL} ${ESCALATE_EFFORT}`, 'fable high');
+  const fSame = fixCall(tk({ ...ON, fix_tries: [chk(HEAD, ['tests', 'lint'])] }), stillRed, cx());
+  t('issue-1924 AC2 even at the head the stalled try left', fSame?.fix.escalate, 'fable');
+  const fReview = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
+  t('issue-1924 AC2 a review-finding try with no progress is followed by a Fable try', `${fReview?.call} ${fReview?.fix.kind} ${fReview?.fix.escalate} ${fReview?.fix.model}`, 'requeue review fable fable');
+  const sameHead = reviewFix(tk({ ...ON, fix_tries: [rv(HEAD, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
+  t('issue-1924 AC2 a review-finding try that pushed nothing is escalated too, not parked on its finding\'s head', `${sameHead?.call} ${sameHead?.fix?.escalate}`, 'requeue fable');
+  const dReview = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['lint'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
+  t('issue-1924 AC2 so is a draft\'s red-check try', dReview?.fix.escalate, 'fable');
+  const progressing = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint', 'e2e'])] }), stillRed, ctx({ required: ['tests', 'lint', 'e2e'] }));
+  t('issue-1924 AC2 a try that made progress is not escalated', `${progressing?.call} ${progressing?.fix.escalate}`, 'requeue undefined');
+  t('issue-1924 AC2 lever off: no step, today\'s cap', fixCall(tk({ fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx())?.fix?.escalate, undefined);
+  // AC2: the Codex diagnosis, diagnose-only, over the finding or failure and the diff, in the brief.
+  const dx = { ...fReview.fix, diagnosis: { text: '`cartTotal` sums before filtering empties.\nFix the reducer, not the caller.' } };
+  const fb = fixBrief(tk({ fix: dx }));
+  t('issue-1924 AC2 the Fable brief carries the Codex diagnosis, quoted', fb.includes('> `cartTotal` sums before filtering empties.\n> Fix the reducer, not the caller.'), true);
+  t('issue-1924 AC2 and names the model, effort and that the run was diagnose-only', ['runs on the fable model at high effort', 'diagnose-only Codex run (read-only, no edits)'].every((x) => fb.includes(x)), true);
+  t('issue-1924 AC2 a diagnosis that failed is said, with why', fixBrief(tk({ fix: { ...fCheck.fix, diagnosis: { why: 'codex did not start' } } })).includes('gave none (codex did not start)'), true);
+  const prompt = diagnosisPrompt({ ...fReview.fix, base: 'epic/x' });
+  t('issue-1924 AC2 the Codex prompt is diagnose-only, over the finding and the diff', ['Diagnose only: change no file', 'git diff $(git merge-base origin/epic/x HEAD) HEAD', 'The review findings an earlier fix try did not clear:\n- P1: ', '`src/cart.ts:40` `cartTotal` returns NaN'].every((x) => prompt.includes(x)), true);
+  t('issue-1924 AC2 over a red check\'s failure too', diagnosisPrompt(fCheck.fix).includes('The checks still red after an earlier fix try:\n- tests'), true);
+  let called;
+  const got = diagnose(fCheck.fix, '/wt', { run: (cmd, args) => { called = args; return { status: 0, stdout: 'root cause\n' }; } });
+  t('issue-1924 AC2 it runs codex-exec.mjs\'s read-only review form in the worktree', `${called[0].endsWith('codex-exec.mjs')} ${called.slice(1, 4).join(' ')} ${got.text}`, 'true review --cd /wt root cause');
+  t('issue-1924 AC2 a failed run gives why', diagnose(fCheck.fix, '/wt', { run: () => ({ status: 124, stdout: '', stderr: 'codex-exec: timed out after 600s\n' }) }).why, 'codex-exec: timed out after 600s');
+  // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
+  const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
+  const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
+  t('issue-1924 AC3 a Fable try with no progress is followed by a clean rebuild', `${clean?.call} ${clean?.fix.escalate} ${clean?.fix.model} ${clean?.fix.try}/${clean?.fix.of}`, 'requeue clean undefined 3/6');
+  const cb = fixBrief(tk({ fix: { ...clean.fix, base: 'epic/x' } }));
+  t('issue-1924 AC3 its brief rebuilds from the ticket on a clean branch from the base, keeping the tests and what earlier tries learned',
+    ['clean rebuild from the ticket', 'git switch -c rebuild-697-3 origin/epic/x', 'git log origin/epic/x..@{-1}', 'Keep the tests', 'what they learned', 'the pass force-pushes rebuild-697-3 with lease'].every((x) => cb.includes(x)), true);
+  const cleanReview = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10]), rv(C, [f10], { escalate: 'fable' })] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
+  t('issue-1924 AC3 so does a review\'s', cleanReview?.fix.escalate, 'clean');
+  const done3 = [...fabled, chk(HEAD, ['tests', 'lint'], { escalate: 'clean' })];
+  const parked = fixCall(tk({ ...ON, fix_tries: done3 }), stillRed, cx());
+  t('issue-1924 AC3 a clean rebuild with no progress parks: no step is left', `${parked?.call} ${parked?.why.includes('fix try 3 (escalated: clean rebuild from the ticket) made no progress, and no escalation step is left')}`, 'stuck true');
+  t('issue-1924 AC4 the park report names every step', ['try 2 (checks at cccccccccccc, escalated: Fable at high effort with a Codex diagnosis)', 'try 3 (checks at ' + HEAD.slice(0, 12) + ', escalated: clean rebuild from the ticket)'].every((x) => parked?.why.includes(x)), true);
+  t('issue-1924 AC3 each step is made once: a later stall after both goes to the person', escalationStep([...done3.slice(0, 2), chk(C, ['tests', 'lint', 'e2e'], { escalate: 'clean' }), chk(HEAD, ['tests', 'lint'])], { findings: null, failing: ['tests', 'lint'] }), null);
+  t('issue-1924 AC3 a later stall after a Fable try that made progress takes the clean rebuild', escalationStep([chk(B, ['tests', 'lint', 'e2e'], { escalate: 'fable' }), chk(C, ['tests', 'lint'])], { findings: null, failing: ['tests', 'lint'] }), 'clean');
+  // AC4: each step counts toward the ceiling of 6, and is named in the pass output.
+  const five = Array.from({ length: 5 }, (_, i) => chk(String(i).repeat(40), ['tests', 'lint', 'a', 'b', 'c', 'd', 'e'].slice(0, 7 - i)));
+  const atFive = [...five.slice(0, 4), chk(B, ['tests', 'lint', 'a'], { escalate: 'fable' }), chk(C, ['tests', 'lint', 'a'])];
+  const ceil = fixCall(tk({ ...ON, fix_tries: atFive }), pr([red('tests', '1'), red('lint', '2'), red('a', '3')]), ctx({ required: ['tests', 'lint', 'a'] }));
+  t('issue-1924 AC4 escalation tries count toward the ceiling: at 6 no step is made', `${ceil?.call} ${ceil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
+  const cCeil = conflictFix(tk({ ...ON, fix_tries: [...five, { try: 6, head: HEAD, kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
+  t('issue-1924 AC4 a conflict at the ceiling gets no rebuild', `${cCeil?.call} ${cCeil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
+  t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Fable at high effort with a Codex diagnosis)');
+  t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Fable at high effort with a Codex diagnosis; red: '), true);
+  t('issue-1924 AC1 the pass lands a finished rebuild try with that push, before it marks the try finished', [/'fix-finished': \(a\) => \{\n\s+const t = qNow\.tickets\[a\.key\];\n[^\n]*\n\s+if \(landRebuild\(t\)\) return;/,/const p = rebuildPush\(t\);/, /landingRefusal\(f, \{ perm: \(k\) => E\.permission\(k\)/, /const slot = previewSlot\(t, t\.branch\);/, /const push = git\(p\.push\);/, /keepSlot\(slot, f\.pr\)/, /freeSlot\(slot\)/, /const git = \(args\) => shOut\('git'/].every((r) => r.test(readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8'))), true);
+  // The pass makes the diagnosis as a Fable try's worker starts: diagnose is imported, and a throw is said as why.
+  const passSrc = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
+  t('issue-1924 AC2 the pass imports diagnose and runs it, guarded, for a Fable try, and stamps the PR\'s base on an escalation try', [/^import \{ diagnose \} from '\.\/diagnose\.mjs';$/m, /diagnosed\(fable, wt\)/, /try \{ return diagnose\(f, wt\); \} catch \(e\) \{ return \{ why: e\.message \}; \}/, /AUTOPILOT_EFFORT: fable\.effort/, /c\.fix\.escalate && !c\.fix\.base \? \{ base: t\.pr_status\?\.base \?\? DEFAULT_BRANCH \}/].every((r) => r.test(passSrc)), true);
+  // AC4: a park the budget does not make itself still names every step made, once one is.
+  const afterSteps = [chk(B, ['tests'], { escalate: 'fable' })];
+  const capPark = conflictFix(tk({ ...ON, fix_tries: [...afterSteps.slice(0, 1), { try: 2, head: C, kind: 'conflict' }, { try: 3, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
+  t('issue-1924 AC4 a conflict parked on its own caps names the earlier Fable try', `${capPark?.call} ${capPark?.why.includes('progress budget: the tries so far [try 1 (checks at bbbbbbbbbbbb, escalated: Fable at high effort with a Codex diagnosis)')}`, 'stuck true');
+  t('issue-1924 AC4 with no step made, the conflict park reads as before', conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: C, kind: 'conflict' }, { try: 2, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null })?.why.includes('progress budget'), false);
+  const itemPark = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10], { escalate: 'fable' }), rv(HEAD, [{ sev: 'P1', text: '- **P1** `src/cart.ts:40` `cartTotal` returns NaN for an empty cart' }], { escalate: 'clean' })] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
+  t('issue-1924 AC4 a review parked under the budget names each step before its findings', `${itemPark?.call} ${/escalated: Fable at high effort.*escalated: clean rebuild from the ticket.* — /.test(itemPark?.why ?? '')} ${JSON.stringify(stuckFindings(itemPark?.why).map((x) => x.sev))}`, 'stuck true ["P1"]');
+  t('issue-1924 the try\'s record keeps its step', `${fixTryQuote(fCheck.fix).escalate} ${fixTryQuote(cOn.fix).escalate} ${'escalate' in fixTryQuote(progressing.fix)}`, 'fable rebuild false');
 }
 
 process.exit(fails ? 1 : 0);
