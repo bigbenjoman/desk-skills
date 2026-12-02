@@ -1,5 +1,5 @@
 // suite: model router classifier (triage signals projected and assessed by Jev on Go's decision endpoint)
-// layer: L2
+// layer: L1
 // covers: desk/bin/model-router-classify.mjs tests/fixtures/opencode-go-decision.json
 // Synthetic old, malformed and text-bearing triage records go through the projection, and assess() runs
 // against a local server standing in for Go's decision endpoint (the real fetch, its URL rewritten), so
