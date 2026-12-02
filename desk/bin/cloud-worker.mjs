@@ -401,23 +401,33 @@ export function firstRunPrompt(out) {
 // `env` is the login's (logins.mjs loginEnv): its CLAUDE_CONFIG_DIR picks the account the session
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
-// captured output ends at (firstRunPrompt), when it shows one.
+// captured output ends at (firstRunPrompt), when it shows one. `mode` is passed as `--permission-mode`;
+// a start the CLI refuses with it (a non-zero exit) is made once more without it, marked
+// `modeRefused: true` unless that one is refused too, which returns the first refusal.
 //   -> parseCloudStart's result
-export function startCloud(prompt, { claude = 'claude', name = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+export function startCloud(prompt, { claude = 'claude', name = null, mode = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+  const [got, refused] = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
+  if (!mode || !refused) return got;
+  const [again, refusedAgain] = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
+  return refusedAgain ? got : { ...again, modeRefused: true };
+}
+
+// -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero]
+function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd }) {
   const args = platform === 'darwin' || platform.endsWith('bsd')
-    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : [])]
-    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}`, '/dev/null'];
+    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...(mode ? ['--permission-mode', mode] : [])]
+    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}${mode ? ' --permission-mode "$DESK_CLOUD_MODE"' : ''}`, '/dev/null'];
   const r = spawnSync('script', args, {
     encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}),
-    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '' },
+    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '', DESK_CLOUD_MODE: mode ?? '' },
   });
   if (r.error?.code === 'ETIMEDOUT') {
     const waits = firstRunPrompt(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-    return { error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) };
+    return [{ error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) }, false];
   }
-  if (r.error) return { error: r.error.message };
+  if (r.error) return [{ error: r.error.message }, false];
   const got = parseCloudStart(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-  return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;
+  return got.error && r.status ? [{ error: `${got.error} (exit ${r.status})` }, true] : [got, false];
 }
 
 // The PR a cloud session opened, from `gh pr list --json number,title,url,headRefName,createdAt,state`
@@ -435,6 +445,12 @@ export function findCloudPr(prs, { key, branch, since }) {
 
 // A cloud session's display name: one per ticket, as a local worker's (spawn-worker.sh).
 export const cloudName = (ghRepo, key) => `${String(ghRepo ?? '').split('/').pop()}-ticket-${key}`;
+
+// The permission mode a cloud session starts in (startCloud's `mode`), from config §3b "Cloud sessions
+// start in Auto": `auto`, or null (the CLI's default mode) where the row is `off`. Unset, or anything
+// but `off`, is on.
+export const CLOUD_AUTO_MODE = 'auto';
+export const cloudStartMode = (raw) => (String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'off' ? null : CLOUD_AUTO_MODE);
 
 // A ticket whose `cloud` record is a session that ran for it: one placed in the cloud, one the pass
 // moved to this computer after that session went idle (cloud.moved_local_at, pass.mjs cloudUnfinished),
