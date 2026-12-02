@@ -223,7 +223,8 @@
 #                                the pause after a loop with no ready PR: the first, doubled on
 #                                each such loop in a row up to the most (defaults 60 and 600), and how
 #                                often within it the driver looks for a worker's exit or an undraft by the
-#                                pass, either of which ends it (default 60); each a whole number of
+#                                pass, either of which ends it, though at most once every 2 minutes
+#                                (default 60); each a whole number of
 #                                seconds above 0. After a merge it waits 30s, and with ready PRs still
 #                                waiting on CI 120s, or until the soonest confirmation hold ends
 #   MERGE_DRIVER_UNKNOWN_SECS=<n>  how long a ready PR may have no mergeability answer before its one

@@ -11,7 +11,8 @@
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop.
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting (or only until the
 # soonest confirmation hold a batch's loop reported ends), and otherwise backs off
-# as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft.
+# as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft, at
+# most once every 2 minutes. Its run of idle sweeps is kept in <state>/merge-driver/idle-run.
 # It holds the repo's lock, <state>/merge-driver/repo.lock.d of the standing batch (or of the one batch
 # named), and writes its pid into the lock of each batch it covers, and only while it covers it, so
 # whatever reads a batch's lock sees the driver that merges it. Every lock it holds or points goes when
@@ -107,6 +108,9 @@ log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
 OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"
+# The idle run outlives this process, as the supervisor restarts the driver on each new install.
+# shellcheck disable=SC2034  # IDLE_FILE is read by idle_save and idle_restore in merge-driver-lib.sh
+IDLE_FILE="$R_STATE/merge-driver/idle-run"; idle_restore
 SWEEP=0
 while true; do
   stop_if_asked
@@ -172,10 +176,9 @@ EOF_P
   done <<EOF_C
 $COVER
 EOF_C
-  # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
-  if [ -n "$merged" ]; then IDLE_RUN=0; pause 30
+  if [ -n "$merged" ]; then idle_reset; pause 30
   elif [ -n "$busy" ]; then
-    IDLE_RUN=0; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
+    idle_reset; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
     if [ -n "$due" ]; then pause "$(hold_left "$due")"; else pause 120; fi
   else mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
 done
