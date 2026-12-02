@@ -22,7 +22,7 @@ node ~/.claude/desk/bin/needs-you.mjs list <repo>
 ```
 
 Use the second for a named repo. `list` first settles what finished outside desk (a
-merged PR, a pushed worktree), a line each: show them. If it then prints `Nothing needs you…`, say
+merged PR, a pushed worktree), a line each: show them. If it then prints `Nothing needs you…` alone, say
 that line and stop.
 
 Otherwise it prints:

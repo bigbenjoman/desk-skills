@@ -10,7 +10,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 // One of desk-q's home view rows (desk-q-model.mjs repoFigures), on a live supervisor that passed just now.
 const row = (name, more = {}) => ({
   id: `acme__${name}`, slug: `acme__${name}`, name, error: null, live: true, last_pass_at: ago(0), last_pass: '● supervisor · just now',
-  running: 0, ready: 0, merging: 0, waiting: 0, needs_you: 0, put_off: 0, after_merge: 0, done: 0,
+  running: 0, ready: 0, merging: 0, waiting: 0, needs_you: 0, put_off: 0, for_session: 0, done: 0,
   workers: { running: 0, allowed: 4, cap: 30, ready_no_place: 0 }, all_done_by: 'no date yet', wait_cause: null, batches: [],
   production_broken: [], jira_browse: null, supervisor_off: false, run_by: 'supervisor', no_slot_holders: [], ...more,
 });

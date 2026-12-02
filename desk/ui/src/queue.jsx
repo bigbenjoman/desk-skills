@@ -1,5 +1,5 @@
 // One repo's or named batch's Queue (screen-spec §5), at /repos/<id>: the header with its counts and who
-// runs the passes, then every row grouped as Needs you, Checks after merge, Running, Merging, Ready,
+// runs the passes, then every row grouped as Needs you, For a session, Running, Merging, Ready,
 // Waiting, Put off and Done, as a list or (v) a board. Read only. The rows come from the server's queue
 // read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
 // ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
@@ -68,11 +68,11 @@ function State({ x }) {
 const Key = ({ x, browse }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} /> : <span className="font-mono text-xs">{x.key}</span>);
 
 // The groups in the list's order: id, heading, the state whose glyph and colour it takes, what an empty
-// one says, and whether it is drawn only when it has rows. Checks after merge sits under Needs you, as
-// desk-q's does.
+// one says, and whether it is drawn only when it has rows. For a session (the checks after merge a
+// session can run or read) sits under Needs you, as desk-q's does.
 const GROUPS = (name) => [
   ['needs', 'Needs you', 'needs', 'Nothing needs you here.', false],
-  ['follow', 'Checks after merge', 'follow', null, true],
+  ['follow', 'For a session', 'follow', null, true],
   ['running', 'Running', 'running', `No worker on ${name} right now.`, false],
   ['merging', 'Merging', 'merging', null, false],
   ['ready', 'Ready', 'ready', 'Nothing ready. Waiting tickets start as their blockers finish.', false],

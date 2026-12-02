@@ -86,14 +86,14 @@ describe('the Queue list', () => {
     expect(screen.getAllByRole('alert').map((a) => a.textContent)).toContain("▲ Batch bad's queue is unreadable, so its tickets are not counted: Unexpected end of JSON input");
   });
 
-  it("lists desk-q's counted items that are not ticket rows: Needs you's under it, checks after merge in their own group just below", async () => {
+  it("lists desk-q's counted items that are not ticket rows: Needs you's under it, checks for a session in their own group just below", async () => {
     const rows = [...ROWS, item('DS-700', 'step', 'needs', { need: 'add the secret' }), item('sign-in', 'auth', 'needs', { need: 'sign in to GitHub' }),
       item('DS-590', 'follow', 'follow', { need: 'check the prod page' })];
     await open(queue({ rows }));
     expect(groups()).toEqual(['needs', 'follow', 'running', 'merging', 'ready', 'waiting', 'done']);
     // A ticket row and an item about the same ticket are both drawn.
     expect(rowsIn('needs')).toEqual(['DS-700', 'DS-700', 'sign-in']);
-    expect(header('follow').textContent).toBe('▹Checks after merge· 1');
+    expect(header('follow').textContent).toBe('▹For a session· 1');
     const follow = document.querySelector('[data-group="follow"] [data-row]');
     expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '▹ check', 'check the prod page', '—', '—', '']);
     // An item about no ticket is plain text, not a link.
