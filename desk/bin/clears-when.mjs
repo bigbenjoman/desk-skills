@@ -68,10 +68,10 @@ import { isRealDay } from './machine.mjs';
 // A check's name, quoted: names hold spaces.
 const QUOTED = '(?:"[^"]+"|\'[^\']+\'|`[^`]+`)';
 // A time with its zone, so every pass reads the same instant.
-const ISO_TIME = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:\\d\\d)';
+export const ISO_TIME = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:\\d\\d)';
 // ms, or NaN for a date no calendar has: Date.parse rolls 2026-02-30 over into March.
 const realTime = (iso) => (isRealDay(iso.slice(0, 10)) ? Date.parse(iso.toUpperCase()) : NaN);
-function afterCond(raw) {
+export function afterCond(raw) {
   const ms = realTime(raw);
   return Number.isNaN(ms) ? { why: `"${raw}" is not a real time` } : { kind: 'after', at: new Date(ms).toISOString() };
 }
