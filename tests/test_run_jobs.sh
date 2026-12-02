@@ -16,6 +16,7 @@ check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1";
 
 R="$T/repo/tests"; mkdir -p "$R"
 for f in run.sh ci_shard.sh suite_env.sh plan_shards.mjs scope_sections.mjs; do cat "$S/$f" > "$R/$f"; done
+mkdir -p "$R/lib"; cat "$S/lib/stray_drivers.sh" > "$R/lib/stray_drivers.sh"
 mkdir -p "$T/repo/desk/bin"; for f in quantile.mjs untracked.mjs import-closure.mjs; do cat "$S/../desk/bin/$f" > "$T/repo/desk/bin/$f"; done
 printf '{\n  "seconds": {\n    "test_a.sh": 1,\n    "test_b.sh": 50,\n    "test_c.sh": 10,\n    "test_d.sh": 30\n  }\n}\n' > "$R/suite_durations.json"
 # test_p1..p5: each waits until four run at once (or one has finished), then writes how many it saw.
@@ -65,6 +66,7 @@ blocks(){ printf '%s\n' "$out" | grep '^== ' | tr '\n' ' '; }
 # starts with no DESK_* variable, so a fixture suite finds the lease store through $LEASES.
 J="$T/jrepo/tests"; mkdir -p "$J"
 for f in run.sh suite_env.sh plan_shards.mjs scope_sections.mjs; do cat "$S/$f" > "$J/$f"; done
+mkdir -p "$J/lib"; cat "$S/lib/stray_drivers.sh" > "$J/lib/stray_drivers.sh"
 ln -s "$(cd "$S/.." && pwd)/desk" "$T/jrepo/desk"
 # test_j1..j3: each writes its name, how many job tokens its own label holds and how many suites run
 # at once, then waits half a second.

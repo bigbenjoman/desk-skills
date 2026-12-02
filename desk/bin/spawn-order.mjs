@@ -163,6 +163,17 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
   return { order, gates, moved, changed: moved.length > 0 };
 }
 
+// ---- a shadow review holding a merge: DS-1240 ---------------------------------------------------------
+// A shadow review whose PR's merge it holds (shadow-review.mjs shadowAhead) starts before a new ticket
+// takes a free local slot, so a held cloud PR does not wait behind fresh work. The pass starts it after
+// the spawn loop, within `room` (the slots a shadow review may take: pass.mjs reviewLimit), so new tickets
+// take one fewer than that. `slots` are the local slots new tickets may take; without such a review, or
+// without room for one, they are left as they are. -> the local slots new tickets may take
+export const shadowFirstSlots = (slots, room, ahead) => (ahead && room > 0 ? Math.max(0, Math.min(slots, room - 1)) : slots);
+// The pass's line once that review starts, `ticket` the first new ticket refused the local slot it took.
+export const shadowFirstLine = (item, ticket) =>
+  `${item.key}: shadow review of PR #${item.pr}, holding its merge, took the free local slot ahead of ${ticket}`;
+
 // Config §3b "Queue order: placed tickets": `move-and-say` lets the re-sort move a placed ticket;
 // anything else is `keep`. "Queue order: move threshold" is in minutes; unset or not a whole number is 30.
 const DEFAULT_MOVE_THRESHOLD_MIN = 30;
@@ -280,13 +291,13 @@ export const resortLine = (r) => (r.changed
 
 // ---- priority: §3b "Queue order: priority" ----------------------------------------------------------
 export const PRIORITY_MODES = ['strict', 'soft', 'off'];
-// The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `soft`, the template's
-// default; anything else is said and read as `soft`. -> { mode, bad: null | message }
+// The row as read: `strict`, `soft` or `off`. Unset (missing, blank, TODO) is `off`, so priority holds
+// nothing until the row is set; anything else is said and read as `off`. -> { mode, bad: null | message }
 export function priorityMode(raw, row = 'Queue order: priority') {
   const v = rowValue(raw).toLowerCase();
   if (PRIORITY_MODES.includes(v)) return { mode: v, bad: null };
-  if (unsetRow(v)) return { mode: 'soft', bad: null };
-  return { mode: 'soft', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as soft` };
+  if (unsetRow(v)) return { mode: 'off', bad: null };
+  return { mode: 'off', bad: `config §3b "${row}" is "${raw}" — want \`strict\`, \`soft\` or \`off\`; read as off` };
 }
 
 // Where a triage record's tracker priority (`priority`, ticket-facts.mjs) sits in `order`, §4 Priority's
@@ -423,6 +434,20 @@ export function* deferringOrder(list, keyOf = (x) => x, cap = list.length) {
     };
     yield { item, ahead: order.slice(at + 1), deferred: count.has(key), defer };
   }
+}
+
+// The tickets ready to start that priorityHold would hold behind `key` once raised, as a dry pass:
+// `key` counts as held anyway, never as pending for a slot. At strict that is every ready ticket it
+// outranks; at soft, those of them sharing a file with it while `key` may start soon, less any whose hold
+// behind it has lapsed; at off, none. `rank` is the rank after the raise, inherited (inheritedRank);
+// `ready` the other keys ready to start; `files`, `blocks` and `soon` as priorityHold's; `released(k, h)`
+// whether k's hold behind h has lapsed (its priority_holds). -> [{ key, why }]
+export function raiseHolds(key, { mode, rank, ready, files, blocks = () => false, soon = () => true, released = () => false }) {
+  return ready.flatMap((k) => {
+    if (k === key) return [];
+    const hold = priorityHold(k, { mode, rank, waiting: [key], files, blocks, soon, released: (h) => released(k, h) });
+    return hold ? [{ key: k, why: hold.why }] : [];
+  });
 }
 
 // The pass's line for a ticket priorityHold holds. It waits on that ticket, not on the person.

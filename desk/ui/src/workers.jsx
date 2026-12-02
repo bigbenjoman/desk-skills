@@ -1,14 +1,14 @@
 // Workers (screen-spec §7): the grid of running workers at /workers, and one worker's live view at
-// /workers/<repo>/<KEY>, which is also the ticket page's Live tab. Read only: the running workers come
-// from GET /api/workers, and their logs from the server's worker stream (GET /api/events?watch=…,
+// /workers/<repo>/<KEY>, which is also the ticket page's Live tab. The running workers come from GET
+// /api/workers, and their logs from the server's worker stream (GET /api/events?watch=…,
 // desk-ui-worker.mjs), which reads a log only while a window watches it. A tool result's body is read
-// only when its card is opened (GET …/tickets/<KEY>/log?at=). There is no stop button (NO_STOP).
+// only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
+// POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { clock } from './system.jsx';
+import { Button, WriteButton, clock } from './system.jsx';
 import { listed, plural, stageName } from './words.js';
 
-export const NO_STOP = 'To stop a worker, use /desk-reboot or the terminal. Desk has no safe stop button yet.';
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
 // A worker is shown as maybe stuck once its log has not grown for STUCK_PASSES passes and nothing has
@@ -102,10 +102,12 @@ function useWorkerStream(ids, Events) {
   return logs;
 }
 
-// GET /api/workers, read again every REFRESH_MS and when the running count moves.
-// With `given`, the caller's read is used and nothing is fetched.
+// GET /api/workers, read again every REFRESH_MS, when the running count moves and on `reload()`:
+// { read, reload }. With `given`, the caller's read is used and nothing is fetched.
 function useWorkers(get, running, given = null) {
   const [read, setRead] = useState(null);
+  const [again, setAgain] = useState(0);
+  const reload = useCallback(() => setAgain((n) => n + 1), []);
   useEffect(() => {
     if (given) return undefined;
     let live = true;
@@ -119,9 +121,109 @@ function useWorkers(get, running, given = null) {
     load();
     const t = setInterval(load, REFRESH_MS);
     return () => { live = false; clearInterval(t); };
-  }, [get, running, !!given]);
-  return given ?? read;
+  }, [get, running, !!given, again]);
+  return { read: given ?? read, reload };
 }
+
+// ---- stopping a worker (§7.2 Actions) ----
+
+const UNREACHED = "Desk couldn't reach its server, so nothing was stopped. Try again once it's back.";
+// The stop's result as the window shows it: { tone, title, out, state, note, held, at, stage }. Which
+// one is decided by the exit code and the ticket's state read just before the command and just after
+// (the server's `before` and `after`), never by the output's wording. `res` is the route's body, or
+// null when the server was not reached.
+export function stopOutcome(key, res) {
+  if (!res) return { tone: 'warn', title: UNREACHED, out: '', state: null, note: null, held: false };
+  if (!Number.isInteger(res.exit)) return { tone: 'warn', title: res.error?.message ?? 'Desk could not run the stop.', out: '', state: null, note: null, held: false };
+  const out = `${res.stdout ?? ''}${res.stderr ?? ''}`.replace(/\s+$/, '');
+  const { before, after } = res;
+  const held = !!after?.held;
+  const base = { out, held, at: after?.at ?? null, stage: after?.stage ?? null };
+  if (res.exit === 0 && held) {
+    return { ...base, tone: 'ok', title: `Stopped at ${after.at ? clock(after.at) : clock(Date.now())}. ${key} is held.`, state: null, note: "It's in Needs you. Answer it with start to resume." };
+  }
+  if (res.exit === 2) return { ...base, tone: 'warn', title: `${key} is no longer in the queue`, state: null, note: 'It may have finished. The Workers list is current.' };
+  // Held, or exit 0: the command ended the worker, whatever went wrong after.
+  if (held || res.exit === 0) {
+    return { ...base, tone: 'warn', title: `${key}'s worker has ended, but not cleanly`,
+      state: held ? '◆ held' : `now ${after?.state ?? 'not readable'}`, note: 'Any uncommitted work is still in its worktree.' };
+  }
+  // Changed but not held: a pass may have finished it first, or the stop ended it as the queue moved.
+  if (!after || after.state !== before?.state) {
+    return { ...base, tone: 'warn', title: `${key} changed while the stop ran`, state: `now ${after?.state ?? 'not readable'}`,
+      note: 'Its worker may have ended already. If it did, any uncommitted work is still in its worktree.' };
+  }
+  return { ...base, tone: 'warn', title: `queue.mjs stop ${res.exit === 11 ? 'refused' : 'failed'} (exit ${res.exit})`, state: null,
+    note: 'Nothing was changed. The Workers list is current.' };
+}
+
+// One worker's stop: { phase: 'idle' | 'confirm' | 'busy', result, ask, cancel, stop, clear }. `done(result)`
+// hears each result.
+function useStop(w, get, done) {
+  const [phase, setPhase] = useState('idle');
+  const [result, setResult] = useState(null);
+  const clear = useCallback(() => { setResult(null); setPhase('idle'); }, []);
+  const ask = () => { setResult(null); setPhase('confirm'); };
+  const cancel = () => setPhase('idle');
+  const stop = async () => {
+    setPhase('busy');
+    let o;
+    try {
+      const r = await get(`/api/repos/${encodeURIComponent(w.slug)}/tickets/${encodeURIComponent(w.key)}/stop`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      let body = null;
+      try { body = await r.json(); } catch { /* no body */ }
+      o = stopOutcome(w.key, body ?? { error: { message: `The server answered ${r.status} with nothing Desk could read, so whether it stopped is not known. The Workers list is current.` } });
+    } catch { o = stopOutcome(w.key, null); }
+    setResult(o);
+    setPhase('idle');
+    done?.(o);
+  };
+  return { phase, result, ask, cancel, stop, clear };
+}
+
+// The inline two-step confirm, the busy line and the result, under the button that opened it.
+function StopPanel({ w, s, back }) {
+  const keep = useRef(null);
+  useEffect(() => { if (s.phase === 'confirm') keep.current?.focus(); }, [s.phase]);
+  const cancel = () => { s.cancel(); back?.current?.focus(); };
+  if (s.phase === 'confirm') {
+    return (
+      <div role="group" aria-label={`Stop ${w.key}`} data-stop-confirm="" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}
+        className="flex flex-col gap-2 rounded-lg border border-border bg-card px-3.5 py-3 text-[13px] leading-[19px]">
+        <p className="m-0 font-semibold">Stop {w.key} and hold it?</p>
+        <p className="m-0 text-muted-fg">Ends its worker, commits any uncommitted work on its branch and holds {w.key}. Nothing is lost: answer its held item with start and a new worker picks up on the same branch.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" ref={keep} onClick={cancel}>Keep running</Button>
+          <WriteButton variant="destructive" onClick={s.stop}>Stop and hold</WriteButton>
+          <span className="text-xs text-muted-fg">Esc keeps it running.</span>
+        </div>
+        <p className="m-0 text-xs text-muted-fg">Runs: <code className="font-mono">queue.mjs stop {w.key}</code></p>
+      </div>
+    );
+  }
+  if (s.phase === 'busy') return <p role="status" className="m-0 text-[12.5px] text-muted-fg">Committing its work. The stream stays open until the worker ends.</p>;
+  const r = s.result;
+  if (!r) return null;
+  return (
+    <div role={r.tone === 'ok' ? 'status' : 'alert'} data-stop-result={r.tone}
+      className={`flex flex-col gap-1.5 rounded-lg border px-3.5 py-3 text-[13px] leading-[19px] ${r.tone === 'ok' ? 'border-done-bd bg-done-bg' : 'border-needs-bd bg-needs-bg'}`}>
+      <p className="m-0 font-semibold">{r.title}</p>
+      {r.out && <pre data-stop-out="" className="m-0 font-mono text-xs whitespace-pre-wrap break-words">{r.out}</pre>}
+      {r.state && <p className="m-0">{r.state}</p>}
+      {r.note && <p className="m-0">{r.note}</p>}
+    </div>
+  );
+}
+
+// The trigger: `Stop…` on a tile, `Stop worker…` in the live view; while the stop runs, `Stopping <KEY>…`.
+function StopButton({ w, s, label, variant, trigger }) {
+  if (s.phase === 'busy') return <Button variant={variant} disabled aria-busy="true">Stopping {w.key}…</Button>;
+  return <WriteButton variant={variant} ref={trigger} aria-expanded={s.phase === 'confirm'} onClick={s.phase === 'confirm' ? s.cancel : s.ask}>{label}</WriteButton>;
+}
+// A held worker's state line: "held by you at 10:14 · 4/9 Verify".
+const heldLine = (o, label) => [`held by you${o.at ? ` at ${clock(o.at)}` : ''}`, (o.stage ?? label) && stageName(o.stage ?? label)].filter(Boolean).join(' · ');
 
 // When a worker last did anything: the newest of its log's mtime and the events read from it.
 const lastOf = (w, log) => Math.max(ms(w?.log_at) ?? 0, log?.logAt ?? 0, log?.lastAt ?? 0) || null;
@@ -162,18 +264,24 @@ const TLOG = { tool: 'text-foreground', ok: 'text-done', err: 'text-fail', say: 
 const GHOST = 'inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-muted';
 const OUTLINE = 'inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted';
 
-function Tile({ w, log, now, open }) {
+// `held` is the stop that held this worker, while the window has seen no newer run of it; `stopped` hears
+// each stop's result.
+function Tile({ w, log, now, open, get, held, stopped }) {
   const label = log?.stage?.label ?? w.stage?.label;
   const since = ms(log?.stage?.at) ?? ms(w.stage?.at);
   const start = ms(w.spawned_at);
-  const stuck = stuckFor(w, log, now);
+  const stuck = held ? null : stuckFor(w, log, now);
   const last = lastOf(w, log);
   const lines = tlog(log);
+  const s = useStop(w, get, stopped);
+  const trigger = useRef(null);
+  // A stuck tile has no Stop of its own: Look closer opens the live view, whose Stop is the place to stop it (§7.1).
+  const canStop = !held && !w.base_fix && stuck == null;
   return (
-    <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined}
+    <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined}
       className={`flex min-w-0 flex-col gap-2.5 rounded-lg border bg-card px-4 py-3.5 ${stuck != null ? 'border-needs-bd shadow-[0_0_0_1px_var(--color-needs-bd)]' : 'border-border'}`}>
       <div className="flex items-center gap-2">
-        <span className="text-run" aria-label="running">●</span>
+        {held ? <span className="text-needs" aria-label="held">◆ held</span> : <span className="text-run" aria-label="running">●</span>}
         <span className="font-mono font-semibold">{w.key}</span>
         <span className="text-[12.5px] text-muted-fg">{w.repo}</span>
         <span className="grow" />
@@ -187,7 +295,12 @@ function Tile({ w, log, now, open }) {
         {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${TLOG[cls]}`}>{text}</div>)
           : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : 'Reading its log…'}</div>}
       </div>
-      {stuck != null ? (
+      {held ? (
+        <div className="flex items-center gap-1.5 text-xs">
+          <span data-state-line="" className="text-needs">{heldLine(held, label)}</span>
+          <span className="grow" /><button type="button" className={GHOST} onClick={open}>Open</button>
+        </div>
+      ) : stuck != null ? (
         <div className="flex items-center gap-1.5 text-[12.5px] text-needs">
           <Icon name="hourglass" size={14} /><span>No activity for {Math.floor(stuck / 60000)} min. It may be stuck.</span>
           <span className="grow" /><button type="button" className={OUTLINE} onClick={open}>Look closer</button>
@@ -197,9 +310,12 @@ function Tile({ w, log, now, open }) {
           <span className="size-[7px] rounded-full bg-done" aria-hidden="true" />
           <span className="text-done">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
           {modelLine(w, log) && <span className="truncate text-muted-fg">· {modelLine(w, log)}</span>}
-          <span className="grow" /><button type="button" className={GHOST} onClick={open}>Open</button>
+          <span className="grow" />
+          {canStop && <StopButton w={w} s={s} label="Stop…" variant="ghost" trigger={trigger} />}
+          <button type="button" className={GHOST} onClick={open}>Open</button>
         </div>
       )}
+      <StopPanel w={w} s={s} back={trigger} />
     </article>
   );
 }
@@ -222,15 +338,45 @@ function headerLine(m, n) {
 const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
 const idOf = (w) => `${w.slug}/${w.key}`;
 
-function Grid({ read, snapshot, go, Events }) {
+// The stop `o` that held a worker, while it is still the run the stop ended: { ...o } or null. `listedW` is
+// the worker as the list has it now. Once the list has dropped it (`o.gone`), a listed worker is a new run:
+// spawned_at is kept across restarts, so it cannot tell them apart.
+const heldOf = (o, listedW) => (o?.held && !(listedW && o.gone) ? o : null);
+// Marks each stop whose worker the list `read` no longer has as gone, and returns the ids of those listed
+// again after being gone, each a new run: (stops, read) -> { gone: [ids], back: [ids] }.
+function stopsMoved(stops, read) {
+  if (!Array.isArray(read?.workers)) return { gone: [], back: [] };
+  const ids = new Set(read.workers.map(idOf));
+  const all = Object.entries(stops).filter(([, o]) => o);
+  return { gone: all.filter(([id, o]) => !ids.has(id) && !o.gone).map(([id]) => id), back: all.filter(([id, o]) => ids.has(id) && o.gone).map(([id]) => id) };
+}
+
+function Grid({ read, snapshot, go, get, reload, Events }) {
   const now = useNow();
-  const workers = read?.workers ?? [];
-  const logs = useWorkerStream(workers.map(idOf), Events);
+  // Each stop this window ran, by worker id: { w, gone, ...its result }. A worker its stop held keeps its
+  // tile, shown held, once the list no longer has it; one listed again is a new run, with a fresh tile (`runs`).
+  const [stops, setStops] = useState({});
+  const [runs, setRuns] = useState({});
+  const listed = read?.workers ?? [];
+  useEffect(() => {
+    const { gone, back } = stopsMoved(stops, read);
+    if (!gone.length && !back.length) return;
+    setStops((was) => {
+      const next = { ...was };
+      for (const id of gone) if (next[id]) next[id] = { ...next[id], gone: true };
+      for (const id of back) delete next[id];
+      return next;
+    });
+    if (back.length) setRuns((was) => Object.fromEntries([...Object.entries(was), ...back.map((id) => [id, (was[id] ?? 0) + 1])]));
+  }, [read, stops]);
+  const workers = [...listed, ...Object.values(stops).filter((o) => o.held).map((o) => o.w).filter((w) => !listed.some((x) => idOf(x) === idOf(w)))];
+  const logs = useWorkerStream(listed.map(idOf), Events);
+  const stopped = (w) => (o) => { setStops((was) => ({ ...was, [idOf(w)]: { ...o, w } })); reload?.(); };
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
         <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1>
-        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, workers.length)}</span>
+        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed.length)}</span>
       </header>
       <div className="flex grow flex-col gap-4 p-5">
         {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
@@ -238,10 +384,10 @@ function Grid({ read, snapshot, go, Events }) {
         {read && !read.error && !workers.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idleLine(read)}</p>}
         {workers.length > 0 && (
           <div className="grid content-start gap-4 grid-cols-2 min-[1400px]:grid-cols-3">
-            {workers.map((w) => <Tile key={idOf(w)} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} />)}
+            {workers.map((w) => <Tile key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} get={get}
+              held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
           </div>
         )}
-        <p data-no-stop="" className="m-0 mt-auto text-xs text-muted-fg">{NO_STOP}</p>
       </div>
     </div>
   );
@@ -395,10 +541,25 @@ function Facts({ rows }) {
 
 // One worker's live view: the stage stepper, what it is doing, its stream and its facts. `embedded` is
 // the ticket page's Live tab, under the ticket's own header.
-export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null }) {
+export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null }) {
   const now = useNow();
-  const read = useWorkers(get, 0, workers);
-  const w = (read?.workers ?? []).find((x) => x.slug === slug && x.key === ticket) ?? null;
+  const own = useWorkers(get, 0, workers);
+  const read = own.read;
+  const listedW = (read?.workers ?? []).find((x) => x.slug === slug && x.key === ticket) ?? null;
+  // The stop this view ran: { w, gone, ...its result }. The worker it held keeps its facts, shown held,
+  // until the list has it again as a new run, which clears the stop and its result.
+  const [stop, setStop] = useState(null);
+  const held = heldOf(stop, listedW);
+  const w = listedW ?? (held ? stop.w : null);
+  const s = useStop(w ?? { slug, key: ticket }, get, (o) => { setStop({ ...o, w }); (reload ?? own.reload)(); });
+  const { clear } = s;
+  useEffect(() => {
+    if (!stop) return;
+    const { gone, back } = stopsMoved({ [`${slug}/${ticket}`]: stop }, read);
+    if (gone.length) setStop((was) => (was ? { ...was, gone: true } : was));
+    if (back.length) { setStop(null); clear(); }
+  }, [read, stop, clear]);
+  const trigger = useRef(null);
   const id = `${slug}/${ticket}`;
   const logs = useWorkerStream(slug ? [id] : [], Events);
   const log = logs[id];
@@ -464,7 +625,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
             </nav>
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="font-mono text-xl font-semibold">{ticket}</span>
-              {w ? <span className="text-[13px] font-medium text-run"><span aria-hidden="true">●</span> running</span> : read && <span className="text-[13px] text-muted-fg">not running</span>}
+              {held ? <span data-state-line="" className="text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></span>
+                : w ? <span className="text-[13px] font-medium text-run"><span aria-hidden="true">●</span> running</span> : read && <span className="text-[13px] text-muted-fg">not running</span>}
               <span className="text-[13px] text-muted-fg">{[repo, w?.title ?? title].filter(Boolean).join(' · ')}</span>
             </div>
           </>
@@ -535,7 +697,13 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
               ['Log', w?.log && <span className="font-mono text-xs" title={w.log}>{w.log}</span>],
             ]} />
           </section>
-          <p data-no-stop="" className="m-0 text-xs text-muted-fg">{NO_STOP}</p>
+          {(w && !w.base_fix) || s.result ? (
+            <section aria-label="Actions" className="flex flex-col gap-2">
+              {embedded && held && <p data-state-line="" className="m-0 text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></p>}
+              {w && !held && !w.base_fix && <div><StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} /></div>}
+              <StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} />
+            </section>
+          ) : null}
         </aside>
       </div>
     </div>
@@ -545,12 +713,12 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
 // /workers and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name.
 export function Workers({ path, go, snapshot, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const [, , name, key] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
-  const read = useWorkers(get, snapshot?.machine?.running ?? null);
+  const { read, reload } = useWorkers(get, snapshot?.machine?.running ?? null);
   if (name && key) {
     const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
     if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
     // Keyed by worker, so another worker's live view starts with none of this one's rounds or reads.
-    return <WorkerLive key={`${repo.slug}/${key}`} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} />;
+    return <WorkerLive key={`${repo.slug}/${key}`} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} />;
   }
-  return <Grid read={read} snapshot={snapshot} go={go} Events={Events} />;
+  return <Grid read={read} snapshot={snapshot} go={go} get={get} reload={reload} Events={Events} />;
 }

@@ -46,6 +46,10 @@
 //                                 batch's queue (batch as needs-you names it); grant is merge, confirm the
 //                                 repo's name as typed: any other is 400 and runs nothing. A merge grant the
 //                                 config does not let the batch take, or one it has already, is 409
+//   POST /api/repos/<slug>/tickets/<KEY>/stop {}   queue.mjs stop <KEY> on the batch holding it, in the
+//                                 repo's checkout, only while that batch records <KEY> running (409 and
+//                                 nothing runs otherwise). The body adds `before` and `after`, the ticket's
+//                                 { state, held, stage, at } read just before the command and just after
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
@@ -92,11 +96,13 @@
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 //
-// Workers (screen-spec §7, desk-ui-worker.mjs): the running workers and their logs, read only.
+// Workers (screen-spec §7, desk-ui-worker.mjs): the running workers and their logs, read only; a worker
+// is stopped through the stop write above.
 //   GET /api/workers   { workers, ready, next_pass_at }: each worker running here as the queue holds it
 //        (a ticket in a cloud session is not one), and each batch's running base conflict fix
 //        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
-//        log_at, log, port }), longest running first; `log_at` is its log's mtime, from a stat that never
+//        log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix true and
+//        is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that never
 //        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
 //   GET /api/events?watch=<slug>/<KEY>[,…]   that worker log stream in place of the change stream, under
 //        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
@@ -207,6 +213,9 @@ const MAX_WATCH = 40;
 const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
 const READ_TIMEOUT_MS = 60 * 1000;
+// How long queue.mjs stop waits for a running pass (its DESK_STOP_PASS_WAIT_MS) before refusing: well
+// inside WRITE_TIMEOUT_MS, so a stop behind a long pass answers with its own refusal, not a timeout.
+const STOP_PASS_WAIT_MS = 2 * 60 * 1000;
 const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs' };
 // The batch-wide approvals the batch route sets (queue.mjs set-batch approved.<grant>=true). Only merge,
 // which mergeGrantState checks first; a base push's grant is needs-you's record, below.
@@ -645,11 +654,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const batches = all.filter((r) => r.slug === slug);
         // needs-you names a repo by its name, the standing batch's.
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
-        const p = await plan({ Q, batches, repo });
+        const p = await plan({ Q, all, batches, repo });
         if (p.refuse) return p;
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
-        return { ran };
+        return { ran: p.readBack ? { ...ran, ...p.readBack() } : ran };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
@@ -677,6 +686,38 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (state !== 'ask') return { refuse: [409, 'grant', state === 'off' ? `A batch grant would not let desk merge here: ${why}. Nothing ran.` : `${r.name} merges its green PRs already: ${why}. Nothing ran.`] };
       const args = ['set-batch', `approved.${grant}=true`];
       return { args, shown: args, at: { env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } }, extra: { batch: r.word } };
+    });
+  }
+
+  // POST …/tickets/<KEY>/stop {}: queue.mjs stop <KEY> on the batch holding it, only while that batch
+  // records it running; anything else runs nothing. The ticket's state is read in its turn before the
+  // command and again after it, so the window tells a refusal from a stop that ended its worker but not
+  // cleanly by state, never by the command's wording.
+  async function stopWorker(req, res, path, slugPart, keyPart, query) {
+    const body = await jsonOnly(req, res, query, null);
+    if (!body) return;
+    if (Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    let slug, key;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
+    if (!E.SAFE_ID.test(key) || key.includes('..') || key.startsWith('-')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    return runPlanned(res, path, slug, 'stop', 'queue.mjs', async ({ Q, all, batches, repo }) => {
+      const h = await holding(all, slug, key);
+      if (h.refuse) return { refuse: h.refuse[0] === 404 ? [409, 'running', `${key} is not running in ${repo}, so nothing was stopped.`] : h.refuse };
+      const r = h.r;
+      const t = r.q.tickets[key];
+      if (t?.state !== 'running' || !r.stateDir || !r.queuePath) return { refuse: [409, 'running', `${key} is not running in ${repo}${t ? ` (it is ${t.state})` : ''}, so nothing was stopped.`] };
+      let at;
+      try { at = Q.checkoutOf(r, `stop ${key}`); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
+      const { stoppedHold } = await import('./batch-state.mjs');
+      const stateOf = (x) => (x ? { state: x.state, held: stoppedHold(x), stage: x.last_round?.stage ?? x.stage ?? null, at: x.park?.since ?? x.updated_at ?? null } : { state: null, held: false, stage: null, at: null });
+      const before = stateOf(t);
+      // Read back from the queue file itself, as the command left it.
+      const after = () => { try { return stateOf(JSON.parse(readFileSync(r.queuePath, 'utf8')).tickets?.[key]); } catch { return null; } };
+      // A pass running now is waited for, but only so long that the command answers before the write's own timeout.
+      // Never name the read-back `then`: plan() is awaited, and a thenable would never settle.
+      return { args: ['stop', key], shown: ['stop', key], extra: { batch: r.word ?? null },
+        at: { cwd: at.cwd, env: { ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir, DESK_STOP_PASS_WAIT_MS: String(STOP_PASS_WAIT_MS) } },
+        readBack: () => ({ before, after: after() }) };
     });
   }
 
@@ -1067,7 +1108,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
             model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
             subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0,
             fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
-            log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null });
+            log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null, base_fix: false });
         }
         // A batch's base conflict fix holds a worker too, and the header counts it (machineRunning).
         const fixKey = r.stateDir ? baseFixOf(r) : null;
@@ -1075,7 +1116,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           const bf = r.q.base_fix, last = bf.tries?.at(-1) ?? {};
           list.push({ slug: r.slug, repo: nameOf(all, r.slug), key: fixKey, title: `Base conflict fix for ${r.q.base ?? 'the base'}`, stage: null,
             spawned_at: Q.isoOrNull(last.at), model: null, effort: null, subscription: Q.subscriptionEmail(r.slug), idle_passes: Number(bf.idle_passes) || 0,
-            fix_try: Number.isInteger(Number(last.try)) ? Number(last.try) : null, log_at: logAtOf(r, fixKey), log: tilde(logOf(r, fixKey)), port: bf.port ?? null });
+            fix_try: Number.isInteger(Number(last.try)) ? Number(last.try) : null, log_at: logAtOf(r, fixKey), log: tilde(logOf(r, fixKey)), port: bf.port ?? null, base_fix: true });
         }
       }
       list.sort((a, b) => (Date.parse(a.spawned_at ?? '') || now) - (Date.parse(b.spawned_at ?? '') || now));
@@ -1167,6 +1208,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
+      const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
+      if (st) return method === 'POST' ? stopWorker(req, res, path, st[1], st[2], query) : refuse(res, 405, 'method', 'POST only.');
       const g = path.match(/^\/api\/repos\/([^/]+)\/batch\/approve$/);
       if (g) return method === 'POST' ? grantBatch(req, res, path, g[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');

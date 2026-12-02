@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { globToRegExp } from './gate.mjs';
 import { LOCKFILES } from './test-scope.mjs';
-import { isNone } from './desk-env.mjs';
+import { isNone, notRepoGlobs } from './desk-env.mjs';
 
 // Always incidental, whatever the row says.
 export const TEST_GLOBS = Object.freeze(['**/*.test.*', '**/*.spec.*', 'test/**', 'tests/**']);
@@ -30,7 +30,7 @@ export const APPEND_ONLY_ROW = 'config §4 "Append-only paths"';
 export function appendOnlyGlobs(items) {
   if (items == null || isNone(items)) return { globs: [], bad: null };
   const globs = items.map((s) => String(s).trim());
-  const wrong = globs.filter((g) => !g || /\s/.test(g) || g.startsWith('/') || g.split('/').includes('..'));
+  const wrong = notRepoGlobs(globs);
   if (!globs.length || wrong.length) return { globs: [], bad: `${APPEND_ONLY_ROW} is not a list of path globs (${wrong.join(' | ') || 'no items'})` };
   return { globs, bad: null };
 }
@@ -43,6 +43,13 @@ export function appendOnlyFrom(read) {
 // conflict-fix worker settles those that do. Neither counts as a collision nor fills a file's places.
 const TEST_RES = TEST_GLOBS.map(globToRegExp);
 export const isTestFile = (f) => TEST_RES.some((re) => re.test(String(f).replace(/^\.\//, '')));
+// The files a ticket's triage record says its work collides on (`files_in_scope`), less test files and
+// those an append-only regex in `appendOnly` covers: what the per-file budget and priorityHold read.
+export function collisionFiles(rec, appendOnly = []) {
+  const files = rec?.files_in_scope;
+  return [...new Set(Array.isArray(files) ? files.map((f) => String(f).replace(/^\.\//, '')) : [])]
+    .filter((f) => f && !isTestFile(f) && !appendOnly.some((re) => re.test(f)));
+}
 
 // The files both lists name that no test glob or append-only glob covers: what two tickets collide on.
 export function sharedFiles(a, b, globs = []) {

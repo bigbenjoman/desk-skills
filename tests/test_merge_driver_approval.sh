@@ -49,7 +49,25 @@ check "DS-203 AC8: under a supervisor that line goes to the check-in digest with
 q set T-21 merge_after=OPS-9
 mpj "$T/config-ask.md"
 check "DS-407 AC1: with no merge driver, a green PR waiting on the person's step is held, never put to them to merge" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after your step OPS-9 is Done in Jira: do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE"'
+# DS-1221 AC1: a merge_after key that is a ticket of the batch is merge order, not the person's step.
+q set T-21 merge_after=T-22
+mpj "$T/config-ask.md"
+check "DS-1221 AC1: a green PR merging after a ticket of its batch is held as merge order, never as your step" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after T-22 (merge order: another ticket'"'"'s code): do not merge it yet" && ! js ".message, .waiting[]" | grep -q "T-21: MERGE HELD.*your step"'
+# DS-1221 AC2: a code ticket in no batch the triage record lists is to admit, not the person's step.
+mkdir -p "$T/state/triage"
+printf '{"ticket":"T-21","blockers":[{"key":"OPS-77","category":"new","type":"Story","summary":"Add the export endpoint"}]}\n' > "$T/state/triage/T-21.json"
+q set T-21 merge_after=OPS-77
+mpj "$T/config-ask.md"
+check "DS-1221 AC2: a green PR merging after a code ticket in no batch is held, asking for it to be admitted" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after OPS-77, in no batch, so nothing builds it: admit it with /desk-admit OPS-77" && ! js ".message, .waiting[]" | grep -q "T-21: MERGE HELD.*your step"'
+rm -f "$T/state/triage/T-21.json"
 q set T-21 merge_after=null
+# issue-1981 AC1/AC4: an enrolled cloud PR whose shadow review is not logged is shown held, and gets no merge line.
+SHADOW_F=$(DESK_CONFIG="$T/config-ask.md" node "$B/shadow-review.mjs" file)
+mkdir -p "$(dirname "$SHADOW_F")"
+printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"running","round":1,"session":"sid-shadow","started_at":"%s","tries":0,"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}\n' "$SHA21" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SHADOW_F"
+mpj "$T/config-ask.md"
+check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".message, .waiting[]" | grep -q "gh pr merge 121"'
+rm -f "$SHADOW_F"
 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"
@@ -113,7 +131,9 @@ jq --arg s "$SHA34" '. + { "134": { head: "fix/T-34", base: "main", sha: $s, sta
 cloop "$T/config-noclose.md"; cloop "$T/config-noclose.md"
 check "DS-336 AC3: with jira-close-own-merged not yes, a merge moves nothing" '[ "$(merged)" = "131 132 134" ] && ! grep -q "T-34" "$T/jira-close.log" && echo "$out" | grep -q "#134 T-34 left as it is: config §3 jira-close-own-merged is ask"'
 mpj "$T/config-close.md"
-check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log" && [ "$(grep -c "^transition" "$T/jira-close.log")" = 1 ]'
+check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log"'
+check "DS-1216 a ticket the driver already moved is read Done by the pass, and not moved again" 'echo "$out" | grep -qF "T-31: PR #131 merged, already Done" && [ "$(grep -c "^transition T-31" "$T/jira-close.log")" = 1 ]'
+check "DS-1216 one the driver merged and left as it is, under a row since granted, is moved by the next pass" 'grep -qx "transition T-34 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-34")" = Done ]'
 
 # ---- #1709: with Tracker none, a merged issue-<n> ticket's issue closes where its keyword did not ----
 awk '{ print } /^\| `pr-ready`/ { print "| `gh-issue-close` | Close a merged ticket issue | `yes` | `yes` |" }' "$T/config.md" > "$T/config-issue.md"
