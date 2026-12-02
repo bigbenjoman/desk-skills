@@ -3,7 +3,7 @@
 // covers: desk/bin/wait-graph.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -11,7 +11,7 @@ const T = scratch('wait-graph-');
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { buildGraph, compareLine, loadBatches, queueGraph, reportCycles } = await import('../desk/bin/wait-graph.mjs');
+const { buildGraph, compareLine, loadBatches, queueGraph, reportCycles: reportCyclesOf } = await import('../desk/bin/wait-graph.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
 
 let fails = 0;
@@ -199,9 +199,11 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('a queue that does not read is left out and named', `${bad.batches.length} ${bad.unread.length} ${bad.unread[0]?.startsWith(api.queue)}`, '2 1 true');
 }
 
-// ---- DS-1141: cycles across batches, condition edges included, are reported once
+// ---- cycles across batches, condition edges included, are reported once
 {
   const dir = join(T, 'cycles');
+  // A pass that prints its verdict: its claims become reports made.
+  const reportCycles = (graph, opts) => { const r = reportCyclesOf(graph, opts); r.delivered(); return r.lines; };
   const parkedOn = (cond) => ({ state: 'parked', park: { question: 'waits', clears_when: cond } });
   // WEB-1 in one batch is held behind API-1 in another, which is parked until WEB-1 is done.
   const crossing = () => buildGraph([
@@ -224,6 +226,21 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1141 AC3 with no cycle nothing is reported', j(reportCycles(none, { dir })), j([]));
   t('DS-1141 once the cycle is gone and every queue read, it is reported again when it forms again', reportCycles(crossing(), { dir }).length, 1);
   t('DS-1141 with a queue not read, a missing cycle keeps its record', `${reportCycles(none, { dir, complete: false }).length} ${reportCycles(crossing(), { dir }).length}`, '0 0');
+
+  // A pass that dies before its verdict leaves its claim undelivered: the cycle is reported again once
+  // the claim lapses, never while that pass may still be running.
+  const lapse = join(T, 'cycles-lapse');
+  const at = Date.parse('2026-12-01T10:00:00Z');
+  const min = 60 * 1000;
+  t('DS-1141 a pass that dies after claiming the cycle reports it', reportCyclesOf(crossing(), { dir: lapse, now: at }).lines.length, 1);
+  t('DS-1141 its undelivered claim holds the report back for 30 minutes', reportCycles(crossing(), { dir: lapse, now: at + 10 * min }).length, 0);
+  t('DS-1141 after that the cycle is reported again', reportCycles(crossing(), { dir: lapse, now: at + 31 * min }).length, 1);
+  t('DS-1141 a delivered report stands however old', reportCycles(crossing(), { dir: lapse, now: at + 600 * min }).length, 0);
+
+  // A dry run lists the cycle and records nothing, so the next live pass still reports it.
+  const dryDir = join(T, 'cycles-dry');
+  t('DS-1141 a dry run lists the cycle and writes no marker', `${reportCycles(crossing(), { dir: dryDir, dry: true }).length} ${existsSync(dryDir)}`, '1 false');
+  t('DS-1141 the live pass after a dry run reports it', reportCycles(crossing(), { dir: dryDir }).length, 1);
 
   // A PR condition reaches the ticket that owns the PR, in its repo; a merged one is no edge.
   const viaPr = (st) => buildGraph([

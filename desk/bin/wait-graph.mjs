@@ -13,7 +13,7 @@
 // which keeps only its own markers), and desk-q's hold view reads its walks (queueGraph). buildGraph is
 // pure; loadBatches reads every batch from disk for it.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { blockerThrough, holdsKept, ownPr, parkKind, readQueue, settlesByScript } from './batch-state.mjs';
@@ -21,6 +21,7 @@ import { listBatches } from './batches.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { lookup, readRegister } from './not-now.mjs';
+import { strongGroups } from './spawn-order.mjs';
 import { DESK_STEP_KINDS } from './step-label.mjs';
 
 // A Launch Priority value or a label naming post-launch.
@@ -85,7 +86,7 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
     let to = [];
     if (c?.kind === 'ticket-done' && c.ticket) to = [resolveKey(n.stateDir, c.ticket)];
     else if (c?.kind === 'pr-merged' && c.pr != null) {
-      const repo = c.repo ? String(c.repo).replace('/', '__').toLowerCase() : String(n.repo ?? '').toLowerCase();
+      const repo = c.repo ? E.slugOf(String(c.repo)) : String(n.repo ?? '').toLowerCase();
       to = [...nodes.values()].filter((m) => !m.outside && String(m.repo ?? '').toLowerCase() === repo
         && [ownPr(m.t), m.t?.result?.pr].some((p) => p != null && Number(p) === Number(c.pr))).map((m) => m.id);
     }
@@ -157,28 +158,13 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
 const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUTSIDE;
 
 // Every cycle of waits and condition edges no batch's own plan reports: each strongly connected group of
-// two or more (Tarjan, as plan-batch.mjs parks a batch's hold cycles) that spans two or more batches or
-// goes through a condition edge. A cycle within one batch of holds alone is plan-batch's to park.
+// two or more (strongGroups, as plan-batch.mjs parks a batch's hold cycles) that spans two or more batches
+// or goes through a condition edge. A cycle within one batch of holds alone is plan-batch's to park.
 // -> [{ sig, ids (sorted), edges: [{ from, to, cond }] }], each edge within the group.
 function cyclesOf(nodes) {
   const out = (id) => [...(nodes.get(id)?.waits ?? []), ...(nodes.get(id)?.conds ?? [])];
-  let n = 0; const idx = new Map(); const low = new Map(); const on = new Set(); const stack = []; const groups = [];
-  const strong = (v) => {
-    idx.set(v, n); low.set(v, n++); stack.push(v); on.add(v);
-    for (const w of out(v)) {
-      if (!idx.has(w)) { strong(w); low.set(v, Math.min(low.get(v), low.get(w))); }
-      else if (on.has(w)) low.set(v, Math.min(low.get(v), idx.get(w)));
-    }
-    if (low.get(v) === idx.get(v)) {
-      const g = [];
-      let x;
-      do { x = stack.pop(); on.delete(x); g.push(x); } while (x !== v);
-      if (g.length > 1) groups.push(g);
-    }
-  };
-  for (const id of nodes.keys()) if (!idx.has(id)) strong(id);
   const cycles = [];
-  for (const g of groups) {
+  for (const g of strongGroups(nodes.keys(), out)) {
     const ids = [...g].sort();
     const inG = new Set(ids);
     const edges = ids.flatMap((from) => [
@@ -193,27 +179,47 @@ function cyclesOf(nodes) {
 
 // Where reportCycles records each cycle it has reported, for every batch of every repo on this computer:
 // one pass's report stands for all of them.
-export const cyclesDir = () => join(E.HOME, '.desk-autopilot', 'wait-graph', 'cycles');
+const cyclesDir = () => join(E.HOME, '.desk-autopilot', 'wait-graph', 'cycles');
+// A claim still undelivered this long after it was taken is a pass's that died before printing its
+// verdict (supervisor.mjs ends a pass at 10 minutes), so the cycle is reported again.
+const CLAIM_MS = 30 * 60 * 1000;
 
 // The pass's report-only lines for cycles not reported before: one per cycle, on the first pass of any
 // batch that sees it, never again while it stands. A marker file per cycle, created exclusively, is the
-// record, so two passes building the graph at once report it once between them. With `complete` (every
-// queue read), a marker whose cycle is gone is dropped, so a cycle that forms again is reported again.
-export function reportCycles(graph, { dir = cyclesDir(), complete = true } = {}) {
+// claim, so two passes building the graph at once report it once between them; `delivered()`, called
+// once the pass has printed its verdict, makes each claim a report made. With `complete` (every queue
+// read), a marker whose cycle is gone is dropped, so a cycle that forms again is reported again. A `dry`
+// pass lists the cycles with no marker and writes nothing.
+// -> { lines, delivered() }
+export function reportCycles(graph, { dir = cyclesDir(), complete = true, dry = false, now = Date.now() } = {}) {
   const cycles = graph.cycles;
-  mkdirSync(dir, { recursive: true });
   const file = (c) => join(dir, `${createHash('sha256').update(c.sig).digest('hex').slice(0, 24)}.json`);
-  const lines = [];
-  for (const c of cycles) {
-    try { writeFileSync(file(c), `${JSON.stringify({ ids: c.ids, at: new Date().toISOString() })}\n`, { flag: 'wx' }); }
-    catch (e) { if (e?.code === 'EEXIST') continue; throw e; }
-    lines.push(cycleLine(graph, c));
-  }
-  if (complete) {
+  const record = (c, delivered) => `${JSON.stringify({ ids: c.ids, at: new Date(now).toISOString(), delivered })}\n`;
+  if (!dry) mkdirSync(dir, { recursive: true });
+  const claimed = cycles.filter((c) => (dry ? !existsSync(file(c)) : claim(file(c), record(c, false), now)));
+  if (complete && !dry) {
     const keep = new Set(cycles.map((c) => basename(file(c))));
     for (const f of readdirSync(dir)) if (f.endsWith('.json') && !keep.has(f)) rmSync(join(dir, f), { force: true });
   }
-  return lines;
+  return {
+    lines: claimed.map((c) => cycleLine(graph, c)),
+    delivered: () => { if (!dry) for (const c of claimed) writeFileSync(file(c), record(c, true)); },
+  };
+}
+
+// Takes the marker at `f`: a new one by creating it exclusively, or one a dead pass left undelivered by
+// renaming it aside, which only one pass can do; a pass that moved a fresh claim instead puts it back.
+function claim(f, body, now) {
+  try { writeFileSync(f, body, { flag: 'wx' }); return true; } catch (e) { if (e?.code !== 'EEXIST') throw e; }
+  const stale = (text) => { try { const m = JSON.parse(text); return m.delivered === false && now - Date.parse(m.at) > CLAIM_MS; } catch { return false; } };
+  let text = '';
+  try { text = readFileSync(f, 'utf8'); } catch { return false; }
+  if (!stale(text)) return false;
+  const aside = `${f}.${process.pid}.aside`;
+  try { renameSync(f, aside); } catch { return false; }
+  if (readFileSync(aside, 'utf8') !== text) { try { renameSync(aside, f); } catch { /* another claim is in place */ } return false; }
+  rmSync(aside, { force: true });
+  try { writeFileSync(f, body, { flag: 'wx' }); return true; } catch { return false; }
 }
 
 function cycleLine(graph, c) {

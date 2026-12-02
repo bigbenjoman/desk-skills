@@ -10566,7 +10566,9 @@ runPhase({
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
 });
-// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line.
+// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line, and
+// each cycle once, recorded as reported once the verdict is printed.
+let cycleReport = null;
 try {
   const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
   let person = null;
@@ -10574,7 +10576,8 @@ try {
   const graph = buildGraph(graphBatches, { person, prWhy });
   const l = compareLine(graph, heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
-  lines.push(...reportCycles(graph, { complete: !unread.length }));
+  cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
+  lines.push(...cycleReport.lines);
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
@@ -10828,3 +10831,4 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   waiting, parked, push, release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
 });
+try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
