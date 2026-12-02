@@ -14,6 +14,11 @@
 //   desk-q costs                         every name's charge this month, from the cost cache, each repo's
 //                                        Claude and Codex use at list prices, and each subscription's fee
 //   desk-q costs <repo>                  one repo's (or name's) charge this month by supplier
+//   desk-q cloud-vs-local [--days <n>] [--json]
+//                                        Cloud vs local: per repo, the tickets admitted in the last n days
+//                                        (7) that ran in the cloud against those a local worker ran: merged,
+//                                        tokens per merged ticket, admission to merge, fix tries, park rate
+//                                        (cloud-compare.mjs)
 //   desk-q <repo> up|down|top|bottom <KEY>   move a ticket in the spawn order (queue.mjs move)
 //   desk-q <repo> move <KEY> <n>         put it at position n of the unfinished tickets
 //   desk-q <repo> workers <n>            the batch's worker count (queue.mjs set-batch), up to the cap
@@ -24,6 +29,9 @@
 //   desk-q levers                        opens the Levers page in the browser, rebuilt first when it is
 //                                        over 10 minutes old (levers-refresh.mjs); with --plain, prints
 //                                        home's Levers line and the page's path
+//   desk-q parks [<repo>] [--days=<n>]   each repo's parks in the last 7 days (or n) by cause, with
+//                                        their count and hours stuck, and what the human-capability
+//                                        ones lacked; plain text, in a terminal too
 //   desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]
 //                                        the view as JSON: its figures, each input's age, and its plain
 //                                        lines; home carries the Levers line's figures from view.json
@@ -1215,6 +1223,7 @@ export function interactive({
       const v = target(repos, words);
       if (v.kind === 'supervisor') act(v);
       else if (v.kind === 'levers') openLevers();
+      else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (v.kind === 'resolve') startResolve(v);
       else if (isWrite(v)) {
         // A change typed anywhere lands on that repo's Queue, with the moved ticket selected.
@@ -1421,6 +1430,10 @@ if (isMain && process.argv[2] === 'rollback') {
   // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
   import('./gate-report.mjs').then((g) => { process.exitCode = g.cli(process.argv.slice(3)); })
     .catch((e) => { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; });
+} else if (isMain && process.argv[2] === 'cloud-vs-local') {
+  // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
+  import('./cloud-compare.mjs').then((c) => { process.exitCode = c.cli(process.argv.slice(3)); })
+    .catch((e) => { console.error(`desk-q cloud-vs-local: ${e.message}`); process.exitCode = 1; });
 } else if (isMain && process.argv[2] === 'whats-new') {
   // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
   try {

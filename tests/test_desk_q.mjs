@@ -1690,8 +1690,15 @@ const cell215 = (name) => coloured(ovRow(S215, name))[0] ?? '';
 t('DS-215 AC1 a handed-over batch with its agent loaded, on time: ● supervisor in green', `${cell215('sup')} ${/^ {2}sup +● supervisor · 2m ago {2}/.test(rowOf(ov215, 'sup') ?? '')}`, '38;5;108:● supervisor · 2m ago true');
 t('DS-215 AC2 a session-run batch set to session or unset: ● session in green, and no note names it',
   `${cell215('sess')} ${notes215.some((l) => /▲ sess\b/.test(l))}`, '38;5;108:● session · 1m ago false');
-t('DS-215 AC3 / DS-1049 AC1 a session-run batch set to the supervisor: ▲ session in amber, and one grey note saying nothing needs doing', `${cell215('over')} ${notes215.filter((l) => l.includes(' over ')).join('|')}`,
-  `38;5;180:▲ session · 3m ago ${notes215.find((l) => l.includes(' over '))?.startsWith('note') ? 'note' : '    '}  · over          set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.`);
+const overAt = lines(ov215).findIndex((l) => l.includes(' · over '));
+t('DS-215 AC3 / DS-1231 AC2 AC3 a session-run batch set to the supervisor: ▲ session in amber, and one grey note saying the supervisor takes it over, with the command that hands it over now, never "Nothing to do"',
+  `${cell215('over')} ${lines(ov215).slice(overAt, overAt + 2).map((l) => l.replace(/^note/, '    ')).join('|')}`,
+  '38;5;180:▲ session · 3m ago       · over          set to the supervisor, but a session runs this batch. The supervisor takes it over once that session runs no pass for two intervals. To hand it over now, run in over:|                      node ~/.claude/desk/bin/queue.mjs set-batch supervised=true');
+{
+  const at = Q.loadRepos(NOW).find((r) => r.name === 'over');
+  const named = Q.overview([{ ...at, session: 'sess-1231' }], { now: NOW, avail: 30 });
+  t('DS-1231 AC2 the note names the session that runs the batch', lines(named).some((l) => l.includes('but session sess-1231 runs this batch.')), true);
+}
 const bandAt = lines(ov215).indexOf(' ✕ off: the supervisor is off, so no passes run. Run: desk-q off supervisor on');
 const needsAt = lines(ov215).findIndex((l) => l.startsWith('◆ '));
 t('DS-215 AC4 a handed-over batch whose agent is not loaded: ✕ supervisor off in red at once, and the red band above the header names the fix',
