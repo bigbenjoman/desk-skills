@@ -280,6 +280,7 @@ import {
   claimedHead,
   claudeHelp,
   cloudPushedAfter,
+  cloudUsage,
   endCloud,
   endedAs,
   finishedCloud,
@@ -7637,7 +7638,8 @@ runSteps({
         // Its id (writerId) is kept: a claim it posts once ended is no writer's (abandonedPushed).
         const live = tickets[d.key]?.cloud;
         const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
-        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
+        // Its token use as the session ends, in a local worker's record shape (cloudUsage, issue-1928).
+        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, usage: cloudUsage(), ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
         const how = got.via === 'archive' ? 'ended, archived with claude archive' : 'is finished: sent no message, as a session with nothing left to do needs no stop';
         if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (claude archive: ${got.error}): needs-you asks you to archive it`);
         else report.advanced.push(`${d.key}: cloud session ${d.url} ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);

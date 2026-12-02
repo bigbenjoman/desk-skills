@@ -6,7 +6,7 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
-import { cloudWall, ranInCloud, CLOUD_COST_UNKNOWN } from './cloud-worker.mjs';
+import { cloudUsage, cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN } from './cloud-worker.mjs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { NO_EFFORT } from './desk-env.mjs';
@@ -211,15 +211,54 @@ export function resultTokens(d) {
     : { uncached: n(d.usage?.input_tokens), cacheWrite: n(d.usage?.cache_creation_input_tokens), cacheRead: n(d.usage?.cache_read_input_tokens), output: n(d.usage?.output_tokens) };
 }
 
-// One log's tokens by kind from its last result event, or null when it has none.
-export function logTokens(logText) {
+// One log's last result event, or null when it has none.
+function lastResult(logText) {
   let last = null;
   for (const line of logText.split('\n')) {
     let d;
     try { d = JSON.parse(line); } catch { continue; }
     if (d?.type === 'result') last = d;
   }
+  return last;
+}
+
+// One log's tokens by kind from its last result event, or null when it has none.
+export function logTokens(logText) {
+  const last = lastResult(logText);
   return last && resultTokens(last);
+}
+
+// A ticket's token use as its per-ticket row records it (phase0-report.mjs ticketRows `tokens`), and a
+// cloud session's in the same shape (cloud-worker.mjs cloudUsage): fresh input, output, cache reads and
+// cache writes, the model that ran most of them, and `why` the figures are null, or null when every one
+// was read. A figure never read is null with its reason, never 0.
+export const TOKEN_KINDS = ['input', 'output', 'cache_read', 'cache_write'];
+export const NO_RUN_WHY = 'no worker has run for it';
+export const NO_RESULT_WHY = 'a run left no result event in its log';
+export const noTokens = (why) => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why });
+const MODEL_USAGE_KINDS = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'];
+// One log's token use from its last result event, with each model's tokens, or null when it has none.
+//   -> { input, output, cache_read, cache_write, models: { <model id>: tokens } }
+export function logTokenUse(logText) {
+  const last = lastResult(logText);
+  if (!last) return null;
+  const t = resultTokens(last);
+  const models = Object.fromEntries(Object.entries(last.modelUsage ?? {})
+    .map(([m, u]) => [m, MODEL_USAGE_KINDS.reduce((s, k) => s + (Number(u?.[k]) || 0), 0)]));
+  return { input: t.uncached, output: t.output, cache_read: t.cacheRead, cache_write: t.cacheWrite, models };
+}
+// A ticket's runs' logTokenUse readings added into one record, a run with no result event null.
+export function tokenRecord(runs) {
+  if (!runs.length) return noTokens(NO_RUN_WHY);
+  if (runs.some((r) => !r)) return noTokens(NO_RESULT_WHY);
+  const sum = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const models = {};
+  for (const r of runs) {
+    for (const k of TOKEN_KINDS) sum[k] += r[k];
+    for (const [m, n] of Object.entries(r.models)) models[m] = (models[m] ?? 0) + n;
+  }
+  const model = Object.entries(models).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+  return { ...sum, model, why: null };
 }
 
 // One log (one worker process), or null when it has no result event. A process that is woken again
@@ -262,8 +301,8 @@ const preflightOnly = (text) => text.split('\n').every((l) => {
   try { return JSON.parse(l)?.type === PREFLIGHT_EVENT; } catch { return false; }
 });
 
-// -> { key, runs, unknown, usage, preflight, first, stages, sessions } for a queue ticket with a log, or
-// null for one no worker ran. `unknown` counts the runs with no result event; any at all leaves `usage`
+// -> { key, runs, unknown, usage, preflight, first, stages, sessions, tokens } for a queue ticket with a
+// log, or null for one no worker ran. `tokens` is tokenRecord's, every run's added up. `unknown` counts the runs with no result event; any at all leaves `usage`
 // null. `preflight` is every preflight's `{ n, cost, unknown }`, apart from `usage`. `first` and `stages`
 // add every run's up, a stage seen in two runs once, and are null when any run's log has no
 // assistant usage at all. `sessions` is each run's `{ starts, cost }`: a run is one session, so one
@@ -285,11 +324,14 @@ export function ticketCost(stateDir, ticket) {
   if (!(ranInCloud(ticket) && ticket.cloud)) return local;
   const session = { starts: [startFields({})], cost: null, cloud: true };
   const cloud = { url: ticket.cloud.url ?? null, ms: cloudWall(ticket.cloud) };
+  // The session's tokens as recorded when it ended, else as they read now: either way unread, so the
+  // ticket's are too, whatever its local runs recorded.
+  const tokens = readEnded(stateDir).get(ticket.cloud.session)?.usage ?? cloudUsage();
   if (!local) {
     return { key: ticket.key, runs: 1, unknown: 0, usage: null, preflight: { n: 0, cost: 0, unknown: 0 }, first: null, stages: null,
-      sessions: [session], cloud };
+      sessions: [session], cloud, tokens };
   }
-  return { ...local, runs: local.runs + 1, sessions: [session, ...local.sessions], cloud };
+  return { ...local, runs: local.runs + 1, sessions: [session, ...local.sessions], cloud, tokens };
 }
 
 function localCost(stateDir, ticket) {
@@ -303,6 +345,7 @@ function localCost(stateDir, ticket) {
   let stagesKnown = true;
   const stages = new Map();
   const sessions = [];
+  const readings = [];
   for (const f of logs) {
     let text = '';
     try { text = readLogFile(f); } catch { /* unreadable: unknown */ }
@@ -318,12 +361,13 @@ function localCost(stateDir, ticket) {
     }
     const u = logUsage(text);
     sessions.push({ starts: spawnStarts(text), cost: u?.cost ?? null });
+    readings.push(logTokenUse(text));
     if (!u) { unknown += 1; continue; }
     for (const k of Object.keys(total)) total[k] += u[k];
   }
   return {
     key: ticket.key, runs, unknown, usage: unknown ? null : total, preflight,
-    first: stagesKnown ? first : null, stages: stagesKnown ? [...stages.values()] : null, sessions,
+    first: stagesKnown ? first : null, stages: stagesKnown ? [...stages.values()] : null, sessions, tokens: tokenRecord(readings),
   };
 }
 

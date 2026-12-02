@@ -227,6 +227,12 @@ The report's cost table shows a cloud worker's session URL and its wall time fro
 PR, and its tokens as "unknown (cloud)" and its cost as "cost unknown (cloud)". Claude Code reports
 no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one. desk-q's
 Costs view (and `--json costs`) lists each queued cloud ticket the same way, with its session URL.
+A ticket's per-ticket row (`phase0-report.mjs --per-ticket`) says where it ran (`location`) and holds
+its tokens by kind (fresh input, output, cache reads, cache writes) with the model that ran most of
+them; a cloud ticket's are null with the reason beside them, never 0, and the pass records the same
+on each cloud session it ends. `desk-q cloud-vs-local [--days <n>]` compares the two per repo over
+the tickets admitted in the window (7 days): tickets merged, tokens per merged ticket, median hours
+from admission to merge, fix tries per ticket and park rate.
 Its Timeline and By-day views date a cloud ticket with the local ones and put `cloud ·` before its
 title. Nothing reads a cloud session's state back, so a session that stopped on "Claude Code hit an
 error" looks the same as a quiet one: no PR and no push. Past its start plus the ticket's ETA, with
