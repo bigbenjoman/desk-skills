@@ -1,5 +1,5 @@
 // suite: budget replay (issue-1925: past tickets replayed under the progress budget, and the no-worse decision)
-// layer: L2
+// layer: L1
 // covers: desk/bin/budget-replay.mjs desk/bin/fix-tries.mjs desk/bin/desk-env.mjs
 // A fixture queue archive holds tickets whose recorded fix tries the new rules would continue, escalate
 // or park, and a review-misses.jsonl row one parked finding matches. The record-only replay reads them
