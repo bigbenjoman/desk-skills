@@ -243,6 +243,7 @@ import {
   CLOUD_NO_EFFORT,
   CLOUD_NUDGE_MSG,
   CLOUD_RETRY_MSG,
+  CLOUD_USAGE_WHY,
   attributionFound,
   authorMismatches,
   cloudEta,
@@ -1127,6 +1128,7 @@ import {
   batchCost,
   batchTickets,
   costTable,
+  noTokens,
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
@@ -7761,7 +7763,8 @@ runSteps({
         // Its id (writerId) is kept: a claim it posts once ended is no writer's (abandonedPushed).
         const live = tickets[d.key]?.cloud;
         const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
-        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
+        // Its token use as the session ends, in a local worker's record shape: unread (CLOUD_USAGE_WHY).
+        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, usage: noTokens(CLOUD_USAGE_WHY), ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
         const how = got.via === 'archive' ? 'ended, archived with claude archive' : 'is finished: sent no message, as a session with nothing left to do needs no stop';
         if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (claude archive: ${got.error}): needs-you asks you to archive it`);
         else report.advanced.push(`${d.key}: cloud session ${d.url} ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);

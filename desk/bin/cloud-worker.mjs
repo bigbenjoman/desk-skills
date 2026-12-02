@@ -469,6 +469,11 @@ export const ranInCloud = (t) => t?.location === 'cloud' || t?.cloud?.moved_loca
 export const CLOUD_COST_UNKNOWN = 'cost unknown (cloud)';
 export const CLOUD_COST_WHY = 'Claude Code reports no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one, so its cost is unknown: its session URL is beside it.';
 
+// Why a cloud session's token record (worker-cost.mjs noTokens) has every figure and the model null:
+// desk passes a session no model, and nothing reports its tokens.
+export const CLOUD_USAGE_WHY = 'Claude Code reports no tokens, cost or model for a cloud session, and no OpenTelemetry collector is set up for one';
+export const CLOUD_TOKENS_UNKNOWN = 'unknown (cloud)';
+
 // A cloud ticket's ETA, as time from its session's start: its saved first estimate's span from start
 // to ship (desk-q-eta.mjs eta.jsonl), or with none, `typicalH`, the forecast's typical slot time for
 // its size (desk-q-eta.mjs typicalSlotHours). The estimate's span is used, not its `ships` time, so a
@@ -879,7 +884,7 @@ export const readArchived = (stateDir) => { const f = readFile(stateDir); return
 // The finished sessions an archived named batch handed here, as finishedCloud rows.
 export const readPending = (stateDir) => { const f = readFile(stateDir); return Array.isArray(f.pending) ? f.pending.filter((d) => d?.session && d.url) : []; };
 // The sessions the pass has tried to end (recordEnded), keyed by session id.
-//   -> Map(session -> { key, session, name, url, branch, head, at, via, error?, pushed_at?, pushed_head? })
+//   -> Map(session -> { key, session, name, url, branch, head, at, via, usage?, error?, pushed_at?, pushed_head? })
 export const readEnded = (stateDir) => { const f = readFile(stateDir); return new Map((Array.isArray(f.ended) ? f.ended : []).filter((e) => e?.session).map((e) => [e.session, e])); };
 
 // Changes the file under its lock: `change(f)` mutates { sessions, pending, ended, kept }.
