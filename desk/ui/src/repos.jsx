@@ -64,8 +64,6 @@ function LastPass({ r }) {
   );
 }
 
-const num = (n) => (n == null ? DASH : n);
-
 function RepoRow({ r, go }) {
   const openTicket = (key) => go(ticketPath(r.name, key));
   const open = () => go(`/repos/${r.id}`);

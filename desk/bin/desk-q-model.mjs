@@ -6122,7 +6122,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 // runs its passes, and every row desk-q's Queue draws, under the group the app shows it in (desk-q's
 // state keys): ticket rows in queue order, then each counted item that is not a ticket row (a step, an
 // ask, a sign-in, …; `kind` says which) as desk-q adds them, so a count never names more than the rows
-// show: needs, follow (Checks after merge), putoff (put off with not-now, which no count includes), the
+// show: needs, follow (For a session), putoff (put off with not-now, which no count includes), the
 // rest, and done (what the header's done figure counts: done today, archived ones included), newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
 // and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
 // unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask

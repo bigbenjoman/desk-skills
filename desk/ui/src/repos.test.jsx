@@ -2,10 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Repos } from './repos.jsx';
 import { LIVE_SESSION } from './queue.jsx';
+import { json } from './test-server.js';
 
 const NOW = Date.now();
 const ago = (min) => new Date(NOW - min * 60000).toISOString();
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 // One of desk-q's home view rows (desk-q-model.mjs repoFigures), on a live supervisor that passed just now.
 const row = (name, more = {}) => ({
