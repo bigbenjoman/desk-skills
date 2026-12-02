@@ -80,11 +80,6 @@ desk-jira fields size                                   # a Size field (XS-XL); 
 desk-jira meta                                          # per type, what Jira requires: propose §4 Required fields from it
                                                         # and the user's answer; the top priority values go in §4
                                                         # Priorities only you set only if the user says so
-# §4 Sentry: the org, project and environment the repo's own Sentry config names, never a DSN or token
-git ls-files | grep -iE '(^|/)(\.sentryclirc|sentry\.properties|sentry\.[a-z]+\.config\.[cm]?[jt]s|instrumentation[a-z-]*\.[jt]s|next\.config\.[cm]?[jt]s)$'
-git grep -nE '(^|[^a-z_])(defaults\.)?(org|project|environment)[[:space:]]*[:=]|withSentryConfig|SENTRY_(ORG|PROJECT|ENVIRONMENT)' \
-  -- '*.sentryclirc' '*sentry.properties' '*sentry.*.config.*' '*instrumentation*' 'next.config.*' '.github/workflows/*' \
-  | grep -viE 'dsn|token|auth' | head -20
 # §4 people
 gh api repos/{owner}/{repo}/collaborators --jq '.[].login' 2>/dev/null
 cat .github/CODEOWNERS CODEOWNERS 2>/dev/null | head -20
@@ -128,7 +123,17 @@ How to turn what you find into rows:
   config, so write §4 Jira site first, then re-run `desk-jira where`.
 - **Sentry.** Ask once: does this repo report its production errors to Sentry? If not, write `none`
   in the four §4 Sentry rows, write `no` for `sentry-read` and `investigator-run`, and skip round 9c
-  of the interview. If it does, propose each row from the Sentry scan and name the file it came from:
+  of the interview. If it does, run this scan, which reads the org, project and environment the
+  repo's own Sentry config names, never a DSN or token:
+
+  ```bash
+  git ls-files | grep -iE '(^|/)(\.sentryclirc|sentry\.properties|sentry\.[a-z]+\.config\.[cm]?[jt]s|instrumentation[a-z-]*\.[jt]s|next\.config\.[cm]?[jt]s)$'
+  git grep -nE '(^|[^a-z_])(defaults\.)?(org|project|environment)[[:space:]]*[:=]|withSentryConfig|SENTRY_(ORG|PROJECT|ENVIRONMENT)' \
+    -- '*.sentryclirc' '*sentry.properties' '*sentry.*.config.*' '*instrumentation*' 'next.config.*' '.github/workflows/*' \
+    | grep -viE 'dsn|token|auth' | head -20
+  ```
+
+  Propose each row from it and name the file it came from:
   **Sentry org** and **Sentry projects** from a `.sentryclirc` or `sentry.properties` (`org`,
   `project`, `defaults.org`, `defaults.project`), the `org` and `project` passed to
   `withSentryConfig`, or a workflow's `SENTRY_ORG` / `SENTRY_PROJECT` (one backtick span per
