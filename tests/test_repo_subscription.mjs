@@ -4,7 +4,8 @@
 // A scratch HOME with three Claude logins, each folder's .claude.json naming its account, a
 // subscriptions file and three repo configs: resolution from DESK_SUBSCRIPTION, the row and the
 // default; an unknown email; one login and no file; set and its refusals; remove refused for a repo's
-// login; the list; the template row. Nothing reads this computer's logins or configs.
+// login; the list; the template row; the numbered list of Claude, Codex and OpenCode Go subscriptions
+// with its roles, repo pins, Go rows and models. Nothing reads this computer's logins or configs.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -258,7 +259,8 @@ t('DS-1275 AC1 seven rows, numbered 1 to 7 in list order', rows.map((r) => `${r.
 t('DS-1275 AC1 each with kind, name, account, plan, model, coding and reviews role', rows.every((r) => ['kind', 'name', 'account', 'plan', 'model', 'coding', 'reviews'].every((k) => k in r)), true);
 t('DS-1275 AC1 a Claude row: its account and plan', `${rows[0].account} ${rows[0].plan} ${rows[0].model}`, 'a@x.io Max null');
 t('DS-1275 AC1 a Go row: its account, plan and model', `${rows[5].account} ${rows[5].plan} ${rows[5].model}`, 'ben@x.io Go Plus null');
-t('DS-1275 AC3 the Claude default codes and the Codex default reviews', rows.map((r) => `${r.coding ?? '-'}/${r.reviews ?? '-'}`).join(' '), 'default/- -/- -/- -/default -/- -/- -/-');
+// #2 is pinned too: studia-web's row (AC4 below).
+t('DS-1275 AC3 the Claude default codes and the Codex default reviews', rows.map((r) => `${r.coding ?? '-'}/${r.reviews ?? '-'}`).join(' '), 'default/- pinned/- -/- -/default -/- -/- -/-');
 const migrated = readFileSync(S2, 'utf8');
 t('DS-1275 AC3 and nothing else changes: every row stays where it was', migrated.includes(TABLE), true);
 t('DS-1275 the bench key is kept as the first Go subscription\'s row', migrated.includes(`| \`opencode-go\` | \`opencode-go\` | \`${join(U, 'opencode-go.key')}\` | \`-\` | \`unused\` |`), true);
@@ -278,7 +280,7 @@ t('DS-1275 AC8 a Claude subscription is refused as the reviews default', unchang
 t('DS-1275 AC8 a Go subscription is refused as a reviews pin', unchanged(sub(['set', 'ai-agents', 'reviews', '6']), 'desk cannot review on OpenCode Go yet') && readFileSync(S2, 'utf8') === snap, true);
 const d3 = sub(['default', 'coding', '3']);
 t('DS-1275 AC5 3 becomes the coding default and the previous default loses it', `${d3.code} ${d3.out.split('\n').at(-1)} ${listed().subscriptions.slice(0, 3).map((r) => r.coding ?? '-').join(',')}`,
-  '0 coding: #3 claude c3 is the default; #1 claude c1 no longer is -,-,default');
+  '0 coding: #3 claude c3 is the default; #1 claude c1 no longer is -,pinned,default');
 const d5 = sub(['default', 'reviews', '5']);
 t('DS-1275 AC6 5 becomes the reviews default', `${d5.code} ${listed().subscriptions.slice(3, 5).map((r) => r.reviews ?? '-').join(',')}`, '0 -,default');
 const p1 = sub(['set', 'studia-web', 'coding', '1']);
