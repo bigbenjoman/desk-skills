@@ -99,7 +99,7 @@ first among the unfinished tickets, ahead of one the user placed, behind only th
 before it, so two keep the order they were admitted in. The pass's re-sort never moves it, and the
 pass starts it ahead of every other candidate. With every slot of the batch's own number in use, the
 pass may start it in one slot above that number, never above the §3b cap, and only where the memory
-gate, the usage pace and every other hold on spawning leave room (`pass/eligibility.mjs shareOf`).
+gate, the usage pace and every other hold on spawning leave room (`desk/bin/pass/eligibility.mjs shareOf`).
 Nothing running is stopped for it. The report says it started in the extra slot, or names the gate
 that held it. desk-q and the status table mark it `expedited`. `queue.mjs move` on it is the user's
 own call: it becomes an ordinary placed ticket. A `front` or `move` of any other ticket lands
