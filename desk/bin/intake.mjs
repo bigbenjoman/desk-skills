@@ -1377,8 +1377,8 @@ if (isMain) {
     const intoAt = rest.indexOf('--into');
     const baseAt = rest.indexOf('--base');
     const base = baseAt >= 0 ? rest[baseAt + 1] : null;
-    const badRef = (b) => !b || b.startsWith('-') || spawnSync('git', ['check-ref-format', '--branch', b], { stdio: 'ignore' }).status !== 0;
-    if (baseAt >= 0 && badRef(base)) { console.error('intake: --base wants a branch name'); process.exit(EXIT.SHOW_PERSON); }
+    const badBase = baseAt >= 0 && E.branchProblem(base);
+    if (badBase) { console.error(`intake: --base wants a branch name (${badBase})`); process.exit(EXIT.SHOW_PERSON); }
     if (baseAt >= 0 && (intoAt >= 0 || rest.includes('--session'))) { console.error('intake: --base starts or joins the batch on that branch: it takes no --into or --session'); process.exit(EXIT.SHOW_PERSON); }
     const by = byAt >= 0 ? rest[byAt + 1] : 'hand';
     const into = intoAt >= 0 ? rest[intoAt + 1] : null;

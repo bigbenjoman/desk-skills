@@ -1529,14 +1529,17 @@ switch (cmd) {
   // Move one ticket from this batch to another running batch in the repo (one admitted to the wrong
   // base), holding both queue locks: out of this queue, and into that one from its triage record.
   // --base <branch>: into the batch running on that feature branch, or one started there for it alone
-  // (batches.mjs batchOnBase) and handed to the supervisor as it takes the ticket; a batch started here
-  // is taken back if the move is refused.
+  // (batches.mjs batchOnBase) and handed to the supervisor as it takes the ticket, which only §3
+  // autopilot-workers yes allows, as for admit --base; a batch started here is taken back if the move is
+  // refused.
   case 'transfer': {
     const [key, to] = args;
     if (!key || !to || (to === '--base' && !args[2])) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>>');
     if (to !== '--base') { console.log(transfer(q, key, to)); break; }
     ticket(q, key);
-    const b = batchOnBase(args[2]);
+    // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
+    const grant = permission('autopilot-workers');
+    const b = batchOnBase(args[2], { mayStart: grant === 'yes', cannot: `starting one without a plan approval needs config §3 ${permissionKey('autopilot-workers')} to be "yes" (it is "${grant}")` });
     if (b.why) throw new Error(`${key} not moved onto ${args[2]}: ${b.why}. Nothing was moved`);
     let said;
     try { said = transfer(q, key, b.name, { handOver: b.started }); } catch (e) { dropStarted(b); throw e; }
