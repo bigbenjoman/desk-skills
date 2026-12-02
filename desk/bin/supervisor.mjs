@@ -815,9 +815,10 @@ function batchInterval(intake) {
   // And a blind audit spawned into this batch's state that has ended: only a pass records it.
   const auditDone = (() => { try { return auditEnded(E.repoSlug(), state); } catch { return false; } })();
   // And, for the standing batch, a change to either free-slot row, or with Propose on the candidates'
-  // interval passing: only a pass reads the tracker for them, and admits one with Admit on too.
+  // interval passing: only a pass reads the tracker for them, and admits one with Admit on too. An idle
+  // recorded before the rows were kept has no idle_slots, and is not a change.
   const slots = slotRows();
-  const slotDue = (s.idle_slots ?? null) !== slots || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
+  const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
   if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !slotDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);

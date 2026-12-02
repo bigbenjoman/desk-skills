@@ -959,7 +959,7 @@ AT=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 out=$(DESK_PASS_AT="$AT" node "$B/pass.mjs" 2>&1)
 check "#1591 the free-slot admit of an unassigned candidate answers jira-assign-self with --assign no" \
   'grep -qx "admit J-95 --by pass --assign no" "$T/admits-a" && echo "$out" | grep -q "free slot: admitted J-95"'
-# DS-1237: the supervisor's timer on an idle batch counts from the time it started the pass, so the reads are stamped with it.
+# The supervisor's timer on an idle batch counts from the time it started the pass, so the reads are stamped with it.
 check "DS-1237 the free-slot listing and admit are stamped with the time the supervisor started the pass" \
   '[ "$(jq -r .at "$T/state-fs/candidates.json")" = "$AT" ] && [ "$(jq -r .at "$T/state-fs/candidate-admit.json")" = "$AT" ]'
 git -C "$T/repo" update-ref -d refs/remotes/origin/main; mv "$T/desk-jira.was" "$T/stub/desk-jira"

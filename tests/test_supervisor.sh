@@ -604,7 +604,7 @@ out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
 
-# ---- DS-1237: the free-slot rows end the standing batch's idle, and with Propose on it rechecks ------
+# ---- the free-slot rows end the standing batch's idle, and with Propose on it rechecks ------
 # Every ticket done and nothing parked, so only the rows can make it pass. The candidates' interval is
 # 30 minutes, so each case backdates the idle 1900 seconds. The pass pushes one item each time.
 slot_rows(){ SECTION3B="| Propose candidates for a free slot | \`off\` | \`$1\` |
@@ -615,7 +615,8 @@ slot_rows off off; tl_queue b1237 ''
 out=$(tick); backdate 1900; out=$(tick)
 check "DS-1237 AC3 with both rows off, an idle batch runs no pass once the candidates' interval has passed" \
   '[ "$(count "$T/pass.calls")" = 1 ] && ! grep -q "candidates for a free slot on" "$LOG"'
-slot_rows on off; out=$(tick)
+# Undo the backdate, so only the row change, not the interval, can end the idle at the next tick.
+backdate -1900; slot_rows on off; out=$(tick)
 check "DS-1237 AC4 turning Propose on ends the idle at the next tick, and the idle line names the timer" \
   '[ "$(count "$T/pass.calls")" = 2 ] && grep -q "or 30 minutes pass with candidates for a free slot on (config §3b)" "$LOG"'
 out=$(tick)
@@ -629,6 +630,9 @@ out=$(tick); backdate 1900; out=$(tick)
 check "DS-1237 AC1 with both on, the idle batch runs a pass once the interval has passed" '[ "$(count "$T/pass.calls")" = 5 ]'
 slot_rows off off; out=$(tick); backdate 1900; out=$(tick)
 check "DS-1237 AC4 turning both off ends the idle once more, and then the batch stays idle" '[ "$(count "$T/pass.calls")" = 6 ]'
+node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")); delete s.idle_slots; fs.writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json"
+out=$(tick)
+check "DS-1237 AC3 an idle recorded before the rows were kept, with both off, runs no pass" '[ "$(count "$T/pass.calls")" = 6 ]'
 SECTION3B=""; config yes yes
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
 
