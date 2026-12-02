@@ -23,14 +23,16 @@ export function asksDecisionsEntry(question) {
 }
 
 // Whether a park asks for the Decisions entry of `ruling` (the person's kept ruling, {text, at}): it asks
-// only for an entry (asksDecisionsEntry), about a scope ruling (it says scope or ruling, or names a
-// criterion), and every criterion it names is one the ruling names. A park asking to record a call of
-// the worker's own, or a criterion the ruling never ruled on, is the person's.
+// only for an entry (asksDecisionsEntry), about the person's ruling (it names criteria, or says ruling),
+// and every criterion it names is one the ruling names. A park asking to record a scope call of the
+// worker's own ("May I record that the PDF export is out of scope?") or a criterion the ruling never
+// ruled on is the person's. The pass also uses the ruling up on the first park after it (pass.mjs
+// settleDecisionsAsk), so it never settles a later one.
 export function asksForRuling(question, ruling) {
   const q = String(question ?? '');
   if (!ruling?.text || !asksDecisionsEntry(q)) return false;
   const named = criteriaNamed(q);
-  if (!named.length && !/\b(?:scope|ruling)\b/i.test(q)) return false;
+  if (!named.length) return /\bruling\b/i.test(q);
   const ruled = new Set(criteriaNamed(ruling.text));
   return named.every((c) => ruled.has(c));
 }

@@ -3592,19 +3592,22 @@ function replayEarlyAnswer(key) {
 // latest on the ticket as `ruling`): the pass writes it, into the ticket file and into the tracker where
 // config §3 lets desk edit it, read back, and requeues the ticket, so the ask never reaches the person.
 // Where it cannot (a §3 row not at yes, a write that failed), the park is the person's, tried once
-// (park.recovery says why). A kept ruling settles one such park and is then cleared, so a later park,
-// or the same one asked again, goes to the person rather than being settled with an old ruling.
-// DS-1238.
+// (park.recovery says why). A kept ruling is used up by the first park recorded after it, whatever that
+// park asks: a later park, or the same one asked again, goes to the person rather than being settled
+// with an old ruling. The park the ruling answered (parked before it) leaves it kept. DS-1238.
 function settleDecisionsAsk(t) {
-  if (!asksForRuling(t.park?.question, t.ruling)) return false;
+  const kept = t.ruling;
+  if (!kept?.text || !t.park?.since || !(Date.parse(t.park.since) >= Date.parse(kept.at))) return false;
+  q('set', t.key, 'ruling=null');
+  if (!asksForRuling(t.park.question, kept)) return false;
   let kind = null, who = null;
   try { kind = E.ticketKind(t.key).kind ?? null; } catch { /* the ticket file alone */ }
   try { who = E.configValue('name') ?? null; } catch { /* outside a repo */ }
   let row = null;
   try { row = trackerRow(kind, E.configValue('tracker')); } catch { /* the ticket file alone */ }
   const keepRead = (file, before) => { if (kind === 'issue' && !t.issue_read) q('set', t.key, `issue_read=${before.mtime.toISOString()}`); };
-  const r = recordRuling({ ticket: t.key, state: STATE, text: t.ruling.text, stamp: t.ruling.at ?? PASS_AT, who, row, perm: (id) => E.permission(id), repo: GH_REPO, keepRead });
-  const ruled = `the ruling of ${String(t.ruling.at ?? '').slice(0, 10) || 'its last answer'}`;
+  const r = recordRuling({ ticket: t.key, state: STATE, text: kept.text, stamp: kept.at, who, row, perm: (id) => E.permission(id), repo: GH_REPO, keepRead });
+  const ruled = `the ruling of ${String(kept.at).slice(0, 10)}`;
   if (!rulingPlaced(r)) {
     const why = !r ? 'that answer settles no scope' : r.file === 'failed' ? `its ticket file could not be written (${r.fileWhy})`
       : r.tracker ? `the tracker's could not be written (${r.tracker.why})` : 'desk keeps no ticket file for it';
@@ -3619,7 +3622,7 @@ function settleDecisionsAsk(t) {
     report.recovered.push(`${t.key}: wrote the Decisions entry for ${ruled} into ${where}, but the requeue was refused (${lastLine(rq.out)}): left parked`);
     return true;
   }
-  q('set', t.key, `cleared=${JSON.stringify({ what: `the Decisions entry for ${ruled} is in ${where}, read back: ${r.entry}` })}`, 'ruling=null');
+  q('set', t.key, `cleared=${JSON.stringify({ what: `the Decisions entry for ${ruled} is in ${where}, read back: ${r.entry}` })}`);
   report.recovered.push(`${t.key}: its park asked only for a Decisions entry for ${ruled}: written into ${where}, read back, and requeued`);
   return true;
 }

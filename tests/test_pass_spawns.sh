@@ -1421,6 +1421,10 @@ DCR='ruling={"text":"Scope ruling: the CSV export is out of scope","at":"2026-12
 mkdir -p "$T/state-rc/tickets"; printf '# DC-1\n\n## Decisions\nNone.\n' > "$T/state-rc/tickets/DC-1.md"
 q add DC-1; q set DC-1 lane=A branch=fix/DC-1 "$DCR"; q park DC-1 "$DCQ"
 q add T-60; q set T-60 lane=A branch=fix/T-60 "$DCR"; q park T-60 "$DCQ"
+# DC-2's park is a scope call of its worker's own, after the ruling: the ruling is used up on it, unwritten.
+# DC-3 is the park the ruling answers (the ruling came after it): the ruling stays kept for the next park.
+q add DC-2; q set DC-2 lane=A branch=fix/DC-2 "$DCR"; q park DC-2 "May I record in the Decisions that the PDF export is out of scope?"
+q add DC-3; q set DC-3 lane=A branch=fix/DC-3 'ruling={"text":"Scope ruling: the CSV export is out of scope","at":"2099-01-01T00:00:00.000Z"}'; q park DC-3 "$DCQ"
 # DS-912: this pass runs with §4 Vercel set and the preview-build kind on, so each push it makes takes a unit.
 node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileSync(g, fs.readFileSync(f, "utf8").replace(/^(\| Ticket key pattern .*\n)/m, "$1| Vercel | `acme` |\n"))' "$T/config.md" "$T/config-pv.md"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=on` | test |\n| `preview-build-slots` | `3` | test |\n' > "$T/machine-pv.md"
@@ -1449,7 +1453,11 @@ check "DS-1238 AC3 a park asking only for its scope ruling's Decisions entry is 
   '[ "$(field DC-1 state)" != "\"parked\"" ] && grep -qx "\* 2026-12-02 .* (answer.mjs): Scope ruling: the CSV export is out of scope" "$T/state-rc/tickets/DC-1.md" && echo "$out" | grep -qF "DC-1: its park asked only for a Decisions entry for the ruling of 2026-12-02: written into its ticket file, read back, and requeued"'
 check "DS-1238 AC3 and the requeued worker is told it is written" \
   '{ field DC-1 cleared.what; cat "$T/state-rc/briefings/DC-1.md" 2>/dev/null; } | grep -qF "the Decisions entry for the ruling of 2026-12-02 is in its ticket file, read back"'
-check "DS-1238 AC3 the ruling is used once: cleared from the ticket after it settled the park" '[ "$(field DC-1 ruling)" = null ] && [ "$(field T-60 ruling.text)" = "\"Scope ruling: the CSV export is out of scope\"" ]'
+check "DS-1238 AC3 the ruling is used up by the first park after it, settled or not" '[ "$(field DC-1 ruling)" = null ] && [ "$(field T-60 ruling)" = null ] && [ "$(field DC-2 ruling)" = null ]'
+check "DS-1238 AC3 a scope call of the worker's own is not settled with the person's ruling: it stays parked, for the person" \
+  '[ "$(field DC-2 state)" = "\"parked\"" ] && [ "$(field DC-2 park.recovery)" = null ] && ! echo "$out" | grep -q "DC-2: its park"'
+check "DS-1238 AC3 the park a ruling answers keeps the ruling for the park after it" \
+  '[ "$(field DC-3 state)" = "\"parked\"" ] && [ "$(field DC-3 ruling.at)" = "\"2099-01-01T00:00:00.000Z\"" ] && ! echo "$out" | grep -q "DC-3: its park"'
 check "DS-1238 AC3 one whose tracker desk may not edit stays the person's, saying why, and is not tried again" \
   '[ "$(field T-60 state)" = "\"parked\"" ] && field T-60 park.recovery | grep -qF "config §3 jira-edit is" && echo "$out" | grep -qF "T-60: its park asks only for a Decisions entry for the ruling of 2026-12-02, but the tracker"'
 first=$out; out=$(node "$B/pass.mjs" 2>&1)

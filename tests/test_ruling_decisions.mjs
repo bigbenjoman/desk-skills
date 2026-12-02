@@ -41,6 +41,7 @@ t('DS-1238 AC3 the issue-1920 park asks for the kept ruling', asksForRuling(ASK,
 t('DS-1238 AC3 so does one naming only a criterion the ruling names', asksForRuling('May I add the AC2 ruling to the Decisions?', KEPT), true);
 t('DS-1238 AC3 a park naming a criterion the ruling never ruled on is the person\'s', asksForRuling('May I record in the Decisions that AC4\'s email digest is out of scope?', KEPT), false);
 t('DS-1238 AC3 so is one asking to record a call of the worker\'s own', asksForRuling('May I add a Decisions entry that we use the date-fns library?', KEPT), false);
+t('DS-1238 AC3 so is a scope call of the worker\'s own that names no criterion', [asksForRuling('May I record in the Decisions that the PDF export is out of scope?', KEPT), asksForRuling('May I add a Decisions entry that the admin page is out of scope for this ticket?', KEPT)], [false, false]);
 t('DS-1238 AC3 with no kept ruling there is nothing to settle it with', asksForRuling(ASK, null), false);
 
 // ---- AC2: the tracker's row, and its write read back --------------------------------------------------
