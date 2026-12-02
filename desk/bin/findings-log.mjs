@@ -1,5 +1,5 @@
 // The findings log and the filing step's run log (desk-findings.mjs), with no import but node's, so the
-// modules that record a finding never load desk-findings.mjs and its live deps, which load them (DS-1236).
+// modules that record a finding never load desk-findings.mjs and its live deps, which load them.
 //
 // <state>/findings.jsonl holds one JSON line per defect: what happened, its evidence (ticket, PR, pass
 // line, file:line) and a suggested fix. <state>/findings-runs.jsonl holds every action and run the
@@ -15,7 +15,7 @@ const MAX_TEXT = 600, MAX_EVIDENCE = 8, MAX_EVIDENCE_TEXT = 200;
 export const findingsPath = (dir) => join(dir, 'findings.jsonl');
 export const runsPath = (dir) => join(dir, 'findings-runs.jsonl');
 
-export const readLines = (path) => {
+const readLines = (path) => {
   if (!existsSync(path)) return [];
   const out = [];
   for (const line of readFileSync(path, 'utf8').split('\n')) {
