@@ -1841,10 +1841,13 @@ export const redraftable = (f) => !personCall(f) && !f?.person && f?.kind !== 'r
 export const unrunFields = (t, f) => ['fix.no_worker=true',
   `fix_tries=${JSON.stringify((t.fix_tries ?? []).filter((x) => !(x.at === f.at && x.kind === f.kind && !x.finished)))}`];
 
+// The tail a stuck reason gets once the diagnosis try ran (reviewFix's stuckAfter, diagnoseRed): the head
+// it ran at and what its worker said. Not a finding's text, so stuckFindings reads the reason without it.
+export const DIAGNOSED = / \(after the diagnosis try(?: at [0-9a-f]+)?\)(?:; the last try said: .*)?$/s;
 // The findings a review stuck reason quotes (reviewFix's `stuck` why, `P0: <text>; P2: <text>`), as
 // { sev, text }; [] for a reason that is not a review's, or quotes none.
 export function stuckFindings(why) {
-  const m = STUCK_FINDINGS.exec(String(why ?? ''));
+  const m = STUCK_FINDINGS.exec(String(why ?? '').replace(DIAGNOSED, ''));
   return (m?.[1].split(/; (?=P[0-2]: |PERSON['’]S CALL)/) ?? []).map((x) => /^(P[0-2]): (.+)$/.exec(x)).filter(Boolean).map(([, sev, text]) => ({ sev, text }));
 }
 // A review stuck reason's findings as the review fix the person sends back for one more try

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, reviewOwedHold, verdictTry, feedbackFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, reviewOwedHold, verdictTry, feedbackFix, stuckFindings, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -255,6 +255,9 @@ const after = reviewFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, 
 t('DS-1133 AC5 once it ran, the ticket goes to the person', after.call, 'stuck');
 t('DS-1133 AC4 a review fix stuck after the diagnosis try is not the feedback route\'s, so on an owed head it holds the merge', after.feedback, undefined);
 t('DS-1133 AC5 naming the diagnosis try', after.why.includes(`(after the diagnosis try at ${H2.slice(0, 12)})`), true);
+// The diagnosis tail is not the last finding's text, so a person's fix and needs-you quote no head from it.
+const said = stuckFindings(`${after.why}; the last try said: P1: not a finding`);
+t('DS-1133 AC5 the stuck findings leave the diagnosis tail out', said.length && said.every((f) => !/diagnosis try|not a finding/.test(f.text)), true);
 const ceiling = [1, 2, 3, 4].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: [{ sev: 'P1', text: `src/x.ts:${n} x` }] }));
 t('DS-1133 AC5 the ceiling reached: a diagnosis try too', reviewFix({ key: 'T-1', fix_tries: ceiling }, { pr: 9, head: H2, verdict: p1, body: p1Body }).fix?.kind, 'diagnosis');
 t('DS-1133 AC5 a diagnosis try given back leaves the diagnosis to make', reviewFix({ key: 'T-1', fix_tries: [...spent, { try: 1, head: H2, kind: 'diagnosis', refunded: '2026-11-30T00:00:00Z' }] }, { pr: 9, head: 'd'.repeat(40), verdict: p1, body: p1Body }).fix?.kind, 'diagnosis');
