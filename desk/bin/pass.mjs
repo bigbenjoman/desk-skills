@@ -136,7 +136,9 @@ import {
 } from './batch-state.mjs';
 import {
   listBatches,
+  mergeAfterKinds,
   prState as batchPrState,
+  repoBatchKeys,
   repoTickets,
 } from './batches.mjs';
 import { isEndpointModel } from './bench-gate.mjs';
@@ -339,6 +341,9 @@ import * as E from './desk-env.mjs';
 import {
   addFindings,
   findingEntry,
+  ghIssueCreate,
+  ghRun as ghFindingsRun,
+  jiraFor,
   runStep as findingsStep,
   unreadableNote,
   workerFindings,
@@ -995,9 +1000,11 @@ import {
 } from './scope-report.mjs';
 import {
   enroll as shadowEnroll,
+  followUpVia,
   heldLabel as shadowHeldLabel,
   readTrial as readShadowTrial,
   runShadows,
+  shadowAhead,
   shadowFile,
   shadowItems,
   shadowOn,
@@ -1029,6 +1036,8 @@ import {
   releasedHolds,
   resortLine,
   resortQueue,
+  shadowFirstLine,
+  shadowFirstSlots,
   sweepFiles,
   sweepLapseLine,
   sweepWaitMaxH,
@@ -5815,7 +5824,24 @@ const triageBrief = (t) => {
 const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null });
 // The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's,
 // nor a fronted start's that takes a pending one's slot in its place (shared.mjs frontSlotLedger).
-const localSlots = Math.min(ticketSlots, PERSON_ROOM);
+// The slots a blind audit or a shadow review may take this pass, counted with `attempts` (reviewRoom): the
+// batch's own number less its running tickets and a base conflict fix already running. One the pass starts
+// counts in `attempts` (spawnBaseFix), so it is not taken off here as well. reviewLimit adds the higher
+// Batch priority's claim.
+const reviewSlots = () => Math.min(concurrency - running.length - (baseFixLive ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM);
+const reviewLimit = () => Math.min(reviewSlots(), PRIORITY_ROOM);
+// A shadow review holding a merge (shadow-review.mjs shadowAhead) starts before a new ticket takes a free
+// local slot (DS-1240): new tickets take one fewer than reviewLimit, and the review takes it after the
+// loop. Pacing holds both, so nothing is kept then. Its PR's state is read only where a review is due.
+const SHADOW_AHEAD = (() => {
+  if (REPO_SLUG == null || PACE.hold || !spawnableLocal.length) return null;
+  try {
+    return shadowAhead(shadowItems(REPO_SLUG), { prState: (pr) => sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state', '--jq', '.state'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) || null });
+  } catch { return null; }
+})();
+const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLimit(), SHADOW_AHEAD);
+// Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
+const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
 const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x) });
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots, localSlots, attempts });
@@ -9651,8 +9677,10 @@ function auditMergeCommit(item) {
 // conflict fix, running or started this pass: for a blind audit, and for a shadow review. A higher Batch
 // priority claim's slots are not its room either.
 const reviewRoom = () => (lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
-  || attempts >= Math.min(concurrency - running.length - (baseFixLive || baseFix ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM) ? 'no room'
+  || attempts >= reviewSlots() ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
+// A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
+const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= reviewLimit() - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
 if (!DRY) {
   try {
     const au = await runAudits({
@@ -9664,7 +9692,7 @@ if (!DRY) {
       ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
       cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
       pace: () => PACE,
-      room: reviewRoom,
+      room: auditRoom,
     });
     if (au.line) out.push(au.line);
   } catch (e) { out.push(`levers audits: not run (${String(e?.message ?? e).split('\n')[0]})`); }
@@ -9710,8 +9738,34 @@ if (!DRY) {
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
         room: reviewRoom,
+        // A P0/P1 found on a PR merged before its review was logged: one follow-up in the repo's tracker
+        // under §3 jira-create (Jira) or gh-issue-create (GitHub issues) at `yes`; at any other value no one
+        // is here to answer, so it goes on needs-you once.
+        followUp: (() => {
+          const id = onJira ? 'jira-create' : 'gh-issue-create';
+          let grant = 'no';
+          try { grant = E.permission(id); } catch { /* no config: no grant */ }
+          return followUpVia({
+            grant, row: E.permissionKey(id),
+            ask: (text) => addAsk(E.repoStateOf(STATE), text),
+            // desk-findings' create path: jiraFor on a Jira-tracked repo (its §4 size field, §3
+            // jira-assign-self, a body file removed once sent), else this repo's GitHub issues.
+            create: (title, body) => {
+              if (onJira) {
+                const jira = jiraFor(E, GH_REPO);
+                if (!jira) return { ok: false, why: 'the repo has no Jira project row to file in' };
+                const r = jira.create(title, body, 'S', 'serious');
+                return r.ok ? { ok: true, ref: r.out } : { ok: false, why: `desk-jira create: ${r.err}` };
+              }
+              const r = ghIssueCreate(ghFindingsRun, GH_REPO, title, body);
+              return r.ok ? { ok: true, ref: `#${r.ref}` } : { ok: false, why: `gh issue create: ${r.err}` };
+            },
+          });
+        })(),
       });
       if (sr.line) out.push(sr.line);
+      const ahead = shadowKept && slotFull.length && sr.started.find((i) => i.key === SHADOW_AHEAD.key && i.pr === SHADOW_AHEAD.pr);
+      if (ahead) out.push(shadowFirstLine(ahead, slotFull[0]));
       if (sr.summary) out.push(...sr.summary);
     } catch (e) { out.push(`shadow reviews: not run (${String(e?.message ?? e).split('\n')[0]})`); }
   }
@@ -9794,12 +9848,32 @@ for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'spec
 // An approved spine merges under the batch's merge rules: the merge driver where §3 grants it, else
 // the person.
 const merger = spineMerger(qNow);
+// A ticket's merge_after keys by what holds them (batches.mjs mergeAfterKinds), as needs-you reads them
+// (DS-1221): the person's steps; tickets in no batch nothing builds, to admit; and the merge order, a
+// ticket a worker builds in one of the repo's batches or another ticket's code triage gated the merge on.
+let batchKeysNow;
+const mergeWaits = (t) => {
+  let rec = null;
+  try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
+  const m = mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() });
+  return { steps: m.steps, admit: m.admit, order: [...m.order, ...m.gate] };
+};
+const admitWords = (keys) => `${keys.join(', ')}, in no batch, so nothing builds ${keys.length === 1 ? 'it' : 'them'}: admit ${keys.length === 1 ? 'it' : 'them'} with /desk-admit ${keys.join(' ')}`;
 for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true && r.state === 'done' && r.result?.pr != null)) {
   const n = t.result.pr;
   if (merger.driver) continue;
   if (readPr(n) === 'MERGED') continue;
-  if (keysOf(t.merge_after).length) {
-    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${keysOf(t.merge_after).join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
+  const w = mergeWaits(t);
+  if (w.steps.length) {
+    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${w.steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
+    continue;
+  }
+  if (w.admit.length) {
+    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${admitWords(w.admit)}: do not merge it yet; the pass that reads ${w.admit.length === 1 ? 'it' : 'them'} Done lifts the hold`);
+    continue;
+  }
+  if (w.order.length) {
+    sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
     continue;
   }
   sayWait('step', `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
@@ -9824,9 +9898,17 @@ if (!merger.driver && undrafted.length) {
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
-    const steps = keysOf(t.merge_after);
+    const { steps, admit, order } = mergeWaits(t);
     if (steps.length) {
       sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after your step ${steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
+      continue;
+    }
+    if (admit.length) {
+      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to you to merge`);
+      continue;
+    }
+    if (order.length) {
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to you to merge`);
       continue;
     }
     const firsts = keysOf(t.merge_order);
@@ -10128,7 +10210,18 @@ runPhase({
         '--json', 'number,title,headRefName,baseRefName,body,createdAt,author']);
       try { prs = r.ok ? JSON.parse(r.out || '[]') : null; } catch { prs = null; }
     }
-    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, dry: DRY };
+    // The pending review requests are read apart (DS-1235): a token that cannot read a team reviewer
+    // fails only this read, and each PR then keeps the wait recorded for it.
+    let reviewsUnread = false;
+    if (prs?.length) {
+      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
+        '--json', 'number,reviewRequests']);
+      let byPr = null;
+      try { byPr = r.ok ? new Map(JSON.parse(r.out || '[]').map((x) => [Number(x.number), x.reviewRequests])) : null; } catch { byPr = null; }
+      if (byPr) prs = prs.map((p) => ({ ...p, reviewRequests: byPr.get(Number(p.number)) ?? [] }));
+      else reviewsUnread = true;
+    }
+    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, dry: DRY };
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
@@ -10480,7 +10573,7 @@ if (!DRY) {
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
     duration_ms: Date.now() - Date.parse(PASS_AT),
-    // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs): desk-q's count.
+    // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs).
     waiting_on_you: report.waiting.length,
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
     collisions,
