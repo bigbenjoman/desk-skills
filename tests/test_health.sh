@@ -844,6 +844,17 @@ rm -f "$T/actions.queued.json"; ha
 check "DS-1129 a read cut short that finds no stuck job is unread, never ok, so the pause holds" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ] && grep -qF "runner check could not read the repo'\''s Actions (read the jobs of only the oldest 30 of 31 runs waiting 15 minutes or more); keeping its last result" <<< "$out"'
 runners online; ha
 check "DS-1129 AC2 a read cut short clears the pause once the missing runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
+# Two missing runners: run 77 holds an arm64 job (older) and an x64 job, each with its runner offline.
+# runners2 <arm64 status> <x64 status>: ci-1 labelled arm64 and ci-2 labelled x64.
+runners2(){ printf '{"runners":[{"name":"ci-1","status":"%s","labels":["self-hosted","linux","arm64"]},{"name":"ci-2","status":"%s","labels":["self-hosted","linux","x64"]}]}\n' "$1" "$2" > "$T/actions.runners.json"; }
+printf '{"workflow_runs":[{"id":77,"name":"CI","created_at":"%s"}]}\n' "$(ago 50)" > "$T/actions.queued.json"
+printf '{"jobs":[{"name":"arm","status":"queued","labels":["self-hosted","linux","arm64"],"created_at":"%s"},{"name":"x86","status":"queued","labels":["self-hosted","linux","x64"],"created_at":"%s"}]}\n' "$(ago 50)" "$(ago 40)" > "$T/actions.jobs.json"
+rm -f "$T/state/health.json"; runners2 offline offline; ha
+check "DS-1129 two missing runners record both label sets" '[ "$(runner_rec)" = false ] && [ "$(jq -c .blocked "$T/state/runner.json")" = "[[\"self-hosted\",\"linux\",\"arm64\"],[\"self-hosted\",\"linux\",\"x64\"]]" ]'
+rm -f "$T/actions.queued.json"; runners2 online offline; ha
+check "DS-1129 a read cut short keeps the pause while a second held runner is still offline" '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]]'
+runners2 online online; ha
+check "DS-1129 a read cut short clears the pause once every held runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"; queued 40 '["self-hosted","linux","arm64"]'; runners online
 
 rm -f "$T/state/health.json"; runners none; ha

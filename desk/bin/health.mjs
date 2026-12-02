@@ -413,12 +413,18 @@ const lowered = (labels) => [].concat(labels ?? []).map((l) => String(l?.name ??
 const unreadCut = (old, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${old.length} of ${eligible.length} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
 const selfHosted = (labels) => labels.length > 0 && !labels.every((l) => HOSTED_LABEL.test(l));
 const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
+// The label sets a held missing-runner record waits on: its `blocked`, or for an older record with one
+// stuck job its `labels`; null otherwise, which keeps a cut read unread.
+const heldSets = (rec) => {
+  if (Array.isArray(rec?.blocked) && rec.blocked.length) return rec.blocked;
+  return rec?.waiting === 1 && Array.isArray(rec.labels) ? [rec.labels] : null;
+};
 
 // A job queued RUNNER_WAIT_MS or longer for a self-hosted runner while no online runner carries every
 // label it asks for. -> { ok: true }, { ok: null, why } where a read failed, or { ok: false, runner,
 // labels, job, workflow, url, since, waiting, why }: `runner` names the runners that would take it, or
 // says none is registered.
-// `held` is the labels of the missing runner the last good read found, while it still pauses merges.
+// `held` is every label set the last good read found stuck (heldSets), while it still pauses merges.
 async function runnerCheck(repo, now, timeoutMs, held = null) {
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
   // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
@@ -451,14 +457,17 @@ async function runnerCheck(repo, now, timeoutMs, held = null) {
   const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
   const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
   // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
-  // would lift a merge pause those jobs still need), unless the held outage's runner is back online.
-  if (!stuck.length) return !cut || (held && runners.some((r) => r.status === 'online' && fits(r, { labels: held }))) ? { ok: true } : unreadCut(old, eligible);
+  // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
+  const online = (labels) => runners.some((r) => r.status === 'online' && fits(r, { labels }));
+  if (!stuck.length) return !cut || (held && held.every(online)) ? { ok: true } : unreadCut(old, eligible);
   const job = stuck[0];
   const named = runners.filter((r) => fits(r, job));
   const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
   const more = stuck.length > 1 ? `; ${stuck.length - 1} more job(s) wait the same way` : '';
+  // Every distinct label set a stuck job waits on, so a later cut read lifts the pause only once each has a runner.
+  const blocked = [...new Map(stuck.map((j) => [j.labels.join(), j.labels])).values()];
   return {
-    ok: false, runner, names: named.map((r) => r.name), labels: job.labels, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
+    ok: false, runner, names: named.map((r) => r.name), labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
     why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and none is online: ${runner}${more}`,
   };
 }
@@ -635,7 +644,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs) : null,
-      repo ? runnerCheck(repo, now, timeoutMs, heldRunner?.labels ?? null) : null,
+      repo ? runnerCheck(repo, now, timeoutMs, heldSets(heldRunner)) : null,
       repo && branch ? deployCheck(repo, branch, timeoutMs) : null,
     ]);
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
