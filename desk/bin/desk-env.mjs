@@ -1757,6 +1757,10 @@ export function jiraSized(body, size = 'S') {
   try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
   return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
 }
+// §4 Size field's custom field id, or null where it is unset or unread.
+export function jiraSizeFieldId() {
+  try { return /customfield_\d+/.exec(String(configValue('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
+}
 // The key `desk-jira create` printed (`created <KEY>`), or null.
 export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
 

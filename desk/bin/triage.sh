@@ -496,7 +496,8 @@ d.decided = taken;
 d.already_met = (Array.isArray(d.already_met) ? d.already_met : []).map(String).filter((s) => s.trim());
 d.verify_only = d.verify_only === true && d.already_met.length > 0;
 d.drafted_criteria = Array.isArray(d.drafted_criteria) ? d.drafted_criteria.map((c) => String(c ?? '').trim()).filter(Boolean) : null;
-d.sized = ['XS', 'S', 'M', 'L', 'XL'].includes(String(d.sized ?? '').trim().toUpperCase()) ? String(d.sized).trim().toUpperCase() : null;
+const { SIZES } = await import(pathToFileURL(join(bin, 'desk-q-eta.mjs')).href);
+d.sized = SIZES.includes(String(d.sized ?? '').trim().toUpperCase()) ? String(d.sized).trim().toUpperCase() : null;
 writeFileSync(out, `${JSON.stringify(d, null, 2)}\n`);
 if (taken.length) console.log(`[triage] ${d.ticket}  took ${taken.length} call(s) on their recommendation`);
 CALLS_END

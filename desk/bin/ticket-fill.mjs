@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { sections } from './desk-design.mjs';
+import { SIZES } from './desk-q-eta.mjs';
 import * as E from './desk-env.mjs';
 import { CRITERIA, designRoot, lintTicket, unlabelledCriteria, withoutLines } from './ticket-lint.mjs';
 
@@ -154,31 +155,31 @@ export function fillTicket(key, rec, { state, perm = (id) => E.permission(id) } 
   return { rec: out, lines: [block(kind.kind === 'issue' ? 'ISSUE EDIT' : 'TICKET FILE EDIT', key, written.target, 'posted', secs), `fill: wrote ${names} into ${key} and linted it again`] };
 }
 
-// §4 Size field's custom field id, or null where it is unset.
-export function jiraSizeField(read = (id) => E.configValue(id)) {
-  try { return /customfield_\d+/.exec(String(read('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
-}
-// The size triage judged for a ticket lint refused for an unset Size: one of XS…XL, else null.
+// The size triage judged for a ticket lint refused for an unset Size: one of XS…L, else null. XL is
+// left out: desk-jira refuses it on anything but an Epic, which would sink the description write beside
+// it, and admit refuses an XL ticket for splitting whatever its field says.
 export const triageSize = (rec) => {
   const s = String(rec?.sized ?? '').trim().toUpperCase();
-  return blocking(rec, 'size') && ['XS', 'S', 'M', 'L', 'XL'].includes(s) ? s : null;
+  return blocking(rec, 'size') && SIZES.includes(s) && s !== 'XL' ? s : null;
 };
 
-const deskJira = (args) => spawnSync('desk-jira', args, { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+// desk-jira sends an @file only from the repo, $DESK_STATE or a temp directory, so the draft under
+// `state` goes with DESK_STATE set to it, as epic-plan.mjs and pass.mjs call it.
+const deskJira = (args, state) => spawnSync('desk-jira', args, { encoding: 'utf8', env: { ...process.env, DESK_STATE: state }, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
 
 // A Jira ticket refused only for what triage settled: "No UI." (with "None." and the test command
 // beside it) where nothing renders, and the size triage judged where §4 Size field is set. Under §3
 // jira-edit `yes` both go in one `desk-jira edit`, whose read-back is printed, and the ticket is linted
 // again; otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. Criteria are
 // never written here: the person writes those.
-export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = jiraSizeField() } = {}) {
+export function fillJira(key, rec, { state, perm = (id) => E.permission(id), sizeField = E.jiraSizeFieldId() } = {}) {
   const size = sizeField ? triageSize(rec) : null;
   const design = rec.renders === false && blocking(rec, 'design', NO_DESIGN);
   if (!size && !design) return { rec, lines: [] };
   let text = '';
   let secs = [];
   if (design) {
-    const g = deskJira(['get', key, '--json']);
+    const g = deskJira(['get', key, '--json'], state);
     let issue = null;
     try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
     if (!issue?.fields || typeof issue.fields !== 'object') return { rec, lines: [`fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written`] };
@@ -198,16 +199,16 @@ export function fillJira(key, rec, { state, perm = (id) => E.permission(id), siz
   const names = [...secs.map((s) => s.name), ...(size ? ['Size'] : [])].join(', ');
   const show = (said) => [`JIRA EDIT ${key} — ${said}`, `target : ${key}`, '---',
     ...secs.flatMap((s) => [`h2. ${s.name}`, s.body]), ...(size ? [`Size (${sizeField}): ${size}`] : [])].join('\n');
-  const wait = (why) => ({ rec: { ...rec, fill: { why, names, jira: `desk-jira ${args.join(' ')}` } }, lines: [show('awaiting approval')] });
+  const wait = (why) => ({ rec: { ...rec, fill: { why, names, jira: `${draft ? `DESK_STATE=${state} ` : ''}desk-jira ${args.join(' ')}` } }, lines: [show('awaiting approval')] });
   const p = perm('jira-edit');
   if (p !== 'yes') return wait(`config §3 jira-edit is "${p}"`);
-  const w = deskJira(args);
+  const w = deskJira(args, state);
   const back = `${w.stdout ?? ''}`.trim();
   if (w.status !== 0) return wait(`desk-jira edit failed (${lastLine(w)})`);
   if (/did not stick/.test(back)) return { ...wait('desk-jira edit read a field back empty: the write did not stick'), lines: [show('awaiting approval'), back] };
   const lines = [show('posted'), back];
   // Exit 1 with findings on stdout is a blocking finding, still a result (ticket-facts.mjs reads it so).
-  const l = deskJira(['lint', key, '--json']);
+  const l = deskJira(['lint', key, '--json'], state);
   let lint = null;
   try { if (l.status === 0 || l.status === 1) lint = JSON.parse(l.stdout); } catch { /* said below */ }
   if (!Array.isArray(lint)) {
