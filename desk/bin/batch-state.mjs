@@ -423,13 +423,16 @@ const BROWSER = /\b(?:browser|chrome|chromium|claude[- ]in[- ]chrome|signed-in p
 const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick(?:s|ed|ing)?|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied))\b/i;
 const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|captur\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
 // A request read whole, never by its first word alone. It is a read when it opens with a read verb
-// (READ_VERB; "open" only with a definite object, as "open a pull request" makes one) and holds no
-// request of its own after it (EMBEDDED: a person, a modal, a need, "where you refund it"); or when
-// it is a statement every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a
-// URL or a non-word. Anything else (a modal or pronoun head, a verb after a preposition) is no read.
-const READ_VERB = /^(?:read|view|look|see|seen|check|inspect|open|captur|screenshot|snapshot|cop(?:y|ies|ied)|find|found|verif|show|render|compar|not(?:e|es|ed|ing)\b|list|count|measur|describ|summari[sz]|quot|brows|visit|go|navigat|scroll|search|load|watch|preview|examin|review|say|tell (?:me|us|desk)|report)\w*/i;
+// (READ_VERB: each stem with only its own endings, so "countersign", "seed" and "checkout" are none,
+// and no verb that is also a write, as "report it", "watch it", "list it" or "check in" are; "open"
+// only with a definite object, as "open a pull request" makes one) and holds no request of its own
+// after it (EMBEDDED: a person, a modal, a need, a connective that brings in a second action, as
+// "before refunding it", "for a refund", "where you refund it", or any -ing verb); or when it is a
+// statement every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a
+// non-word. Anything else (a modal or pronoun head, a verb after a preposition) is no read.
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|check(?:s|ed|ing)?(?!\s+(?:in|out|off)\b)|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|cop(?:y|ies|ied)|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)?|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
 const OPEN_NEW = /^open\w*\s+(?:a|an|new|another|one)\b/i;
-const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly)\b/i;
+const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
 const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'they', 'them', 'their', 'there', 'here',
   'no', 'not', 'none', 'nothing', 'nobody', 'any', 'every', 'each', 'all', 'both', 'some', 'one', 'only', 'is', 'are', 'was', 'were',
   'be', 'been', 'has', 'have', 'had', 'cannot', "can't", 'in', 'on', 'at', 'from', 'with', 'without', 'via', 'for', 'of', 'as', 'by',
@@ -438,11 +441,12 @@ const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', '
 const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || /^[A-Z][A-Z0-9]+-\d+$/.test(w) || /^https?:\/\//i.test(w) || !/[A-Za-z]/.test(w);
 const readRequest = (s) => (READ_VERB.test(s) ? !OPEN_NEW.test(s) && !EMBEDDED.test(s.replace(READ_VERB, ''))
   : s.split(/\s+/).map((w) => w.replace(/^[^\w:/]+|[^\w]+$/g, '')).filter(Boolean).every(statementWord));
-// A request ends at a stop or a conjunction, and at "to" before a verb ("in Chrome to look at"), not
-// before a place ("go to the dashboard", "go to Stripe").
-const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+|\s+to\s+(?=[a-z])(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b)/;
+// A request ends at a stop or a conjunction in any case ("AND refund it"), and at "to" before anything
+// but a place ("in Chrome to look at", "to REFUND it"; not "go to the dashboard", "go to Stripe").
+const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+/i;
+const TO_VERB = /\s+[Tt][Oo]\s+(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b|[A-Z][a-z])/;
 const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
-const allReads = (asked) => asked.split(REQUESTS).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
+const allReads = (asked) => asked.split(REQUESTS).flatMap((s) => s.split(TO_VERB)).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');

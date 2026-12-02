@@ -2105,6 +2105,19 @@ t('DS-1170 AC3 a request is read whole, not by its first word: a write after a p
   'Open the Stripe dashboard in Chrome. Could you refund the duplicate charge?',
   'Open a pull request from the feature branch in Chrome.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none');
+t('DS-1170 AC3 a read verb takes only its own endings, and a write after a connective, an -ing verb or a capital AND is never a read', [
+  'Open the DocuSign envelope in Chrome and countersign the contract.',
+  'Open the Stripe dashboard in Chrome and seed the staging database.',
+  'In Chrome, checkout the cart with the company card.',
+  'Open the PR in Chrome before closing it.',
+  'Open the Stripe dashboard in Chrome after refunding the duplicate charge.',
+  'Check the Stripe dashboard in Chrome before refunding the duplicate charge.',
+  'Open the Stripe dashboard in Chrome for a refund of the duplicate charge.',
+  'Open the spam account in Chrome and report it.',
+  'Open the repo in Chrome and watch it.',
+  'Open the Stripe dashboard in Chrome AND refund the duplicate charge.',
+  'Open the Stripe dashboard in Chrome TO REFUND the duplicate charge.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none');
 t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
   'Open the Zendesk ticket in Chrome and read what the customer asked.',
   'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',
