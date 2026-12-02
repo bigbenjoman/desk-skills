@@ -545,9 +545,10 @@ function objectOnly(rest) {
 // A statement's words are trimmed of anything but letters and digits in any script, so a request in
 // another script ("返金して") stays a word STATEMENT does not hold, and one whose letters leave no word is
 // no read.
-// "say" and "tell me" answer here, so one naming a place ("tell us in Slack", "say it on the ticket")
-// is a post there, and no read.
-const REPORT_VERB = /^(?:say|tell (?:me|us|desk))\b/i;
+// A read verb that writes something for someone ("say", "tell me", "show us", "describe", "summarise")
+// answers here, so one naming a place ("tell us in Slack", "summarise it on the ticket") is a post
+// there, and no read.
+const REPORT_VERB = /^(?:say|tell (?:me|us|desk)|show (?:me|us)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing))\b/i;
 const PLACE = /\b(?:in|on|at|of|from|with|via|inside|about|to|across|through|within|into|onto|over|under)\b/i;
 const readRequest = (s) => {
   if (!READ_VERB.test(s)) {
