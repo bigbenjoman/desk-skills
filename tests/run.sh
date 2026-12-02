@@ -11,7 +11,9 @@
 #                                         one piece, in name order. -j 1 runs them one after another in
 #                                         name order. Without -j: `desk-env get test-cap`, else a quarter
 #                                         of the cores (at least 1).
-# Every suite's TMPDIR is a symlink to the real temporary directory, on Linux as on a Mac.
+# Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
+# A merge-driver.sh still running with its HOME, log or script under it once the suite ends fails the
+# suite, with no retry, and is stopped (tests/lib/stray_drivers.sh).
 # With the machine profile's job-tokens row on, each suite holds one job token from the machine's
 # budget of test-lock-slots x test-cap while it runs, waiting in order for one (desk/bin/job-token.mjs).
 # A suite that fails is run once more: passing then, the run passes and names it under `flaked:`;
@@ -88,18 +90,22 @@ export TEST_JOB_TOKENS=held
 # nothing: only the outer run is a run.
 runs_log=${TEST_RUNS_LOG-$HOME/.desk-autopilot/test-runs.jsonl}; export TEST_RUNS_LOG=
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")" || exit 1
+OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # Every suite's TMPDIR is a symlink to the real temporary directory, as a Mac's /var/folders is (under
 # /var, itself a link to /private/var), so a test that confuses a path with its resolved form fails
-# on Linux too.
+# on Linux too. Each suite gets its own, a real directory in the run's (job's $OUT/tmp.<i>), so what
+# it leaves running can be told from its neighbours' (stray_drivers.sh).
 ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
+# shellcheck source=lib/stray_drivers.sh
+. "$T/lib/stray_drivers.sh"
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not
 # a DESK_* name: suites see no DESK_* variable but the ones suite_env.sh keeps (test_run_env.sh).
 export REPO_TPL_ROOT="$OUT/tpl"
 pids=""
 # A stopped run stops its suites first: each job passes the TERM on to its suite and waits for it, and
 # this waits for every job, so a lock held around run.sh is not released while a suite still runs.
-stop_jobs() { for p in $pids; do kill "$p" 2>/dev/null; done; wait; rm -rf "$OUT"; }
+stop_jobs() { for p in $pids; do kill "$p" 2>/dev/null; done; wait; stop_drivers "$OUT" "$OUTR"; rm -rf "$OUT"; }
 trap stop_jobs EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
 echo "bash $BASH_VERSION ($SH); scripts with #!/usr/bin/env bash get $(command -v bash)"
@@ -131,6 +137,17 @@ why_failed() { why=; checks_in "$1"
 # written to a file because $(times) would be a new process.
 cpu_now() { times >"$OUT/$1.times"; { read -r _; read -r cu cs; } <"$OUT/$1.times"
   to_ms "$cu"; cpu=$ms; to_ms "$cs"; cpu=$((cpu + ms)); }
+# The guard after each run of suite $1: a merge-driver.sh still alive with its HOME, its log or its
+# script under the suite's temporary directory fails the suite, one FAIL line each in its output, and is
+# stopped, its process group with it. It returns 1 then, and the suite is not retried: a leak is never a
+# flake.
+strays() { local left p
+  # The suite's TMPDIR as it was given (the link) and as resolved: a path made from either is its.
+  left=$(stray_drivers "$OUT/tmp.$1" "$OUTR/s.$1"); [ -n "$left" ] || return 0
+  for p in $left; do
+    echo "FAIL a merge-driver.sh the suite started outlived it: pid $p, $(ps -o args= -p "$p" 2>/dev/null); stopped. Stop it in an EXIT trap (tests/lib/stray_drivers.sh stop_drivers)"
+  done >>"$OUT/$1.out"
+  stop_drivers "$OUT/tmp.$1" "$OUTR/s.$1"; return 1; }
 # Runs suite $1 into its own output file, then writes "<exit> <seconds> <CPU ms> <runs> <first exit>
 # <last run's CPU ms>" to its done file, last, so a done file means the output is complete. A suite that
 # fails runs once more, its first output kept as $1.out1, so one flake costs a suite's time rather than a
@@ -145,7 +162,9 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     tok=$(eval "$jt_env"; exec node "$jt_bin" take --pid "$me" --worktree "$rec_tree" -- "${name[$1]}")
     cpu_now "$1"; cpu0=$cpu; fi
   s=$SECONDS
-  suite() { case "${kind[$1]}" in
+  mkdir -p "$OUTR/s.$1" && ln -sfn "$OUTR/s.$1" "$OUT/tmp.$1"
+  suite() { export TMPDIR="$OUT/tmp.$1"
+    case "${kind[$1]}" in
       hook) exec python3 "${file[$1]}" --self-test ;;
       sh) exec "$SH" "${file[$1]}" ;;
       *) exec node "${file[$1]}" ;;
@@ -156,6 +175,7 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     if [ "$jobs" -eq 1 ]; then (suite "$1") >"$OUT/$1.out" 2>&1; rc=$?
     else (suite "$1") >"$OUT/$1.out" 2>&1 & c=$!; wait "$c"; rc=$?; c=
     fi
+    strays "$1" || break
     [ $runs -eq 1 ] && [ "${name[$1]}" != test_compare_pass.sh ] || break
     why_failed "$OUT/$1.out" "$rc"; [ -n "$why" ] || break
     mv "$OUT/$1.out" "$OUT/$1.out1"; rc1=$rc; cpu_now "$1"; cpu1=$((cpu - cpu0))

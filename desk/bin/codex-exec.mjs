@@ -15,11 +15,12 @@
 // ended at config §3b Codex review's timeout. Stdout is codex's final message alone. Exit: codex's own,
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
 // "timed out"), 127 codex did not start, 1 no final message, 2 usage.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { globToRegExp } from './gate.mjs';
 
 export const KILL_GRACE_MS = 5000;
 const EXIT_FOR = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
@@ -71,16 +72,39 @@ const isMain = (() => {
 })();
 
 // A review call's `[--cd <dir>] <prompt>`, for this file's review form and desk-codex's roles: a --cd
-// that is not a directory exits 2, and anything but one non-empty prompt runs `usage`.
-export function cdAndPrompt(rest, say, usage) {
-  let cd = null;
-  if (rest[0] === '--cd') {
-    cd = rest[1];
-    try { if (!cd || !statSync(cd).isDirectory()) throw new Error(); } catch { say(`--cd ${cd ?? ''} is not a directory`); process.exit(2); }
+// that is not a directory exits 2, and anything but one non-empty prompt runs `usage`. With `base`,
+// `--base <ref>` is taken too, before the prompt; with `prompt` false, no prompt is.
+export function cdAndPrompt(rest, say, usage, { base: takesBase = false, prompt: takesPrompt = true } = {}) {
+  let cd = null, base = null;
+  for (;;) {
+    if (rest[0] === '--cd' && cd == null) {
+      cd = rest[1];
+      try { if (!cd || !statSync(cd).isDirectory()) throw new Error(); } catch { say(`--cd ${cd ?? ''} is not a directory`); process.exit(2); }
+    } else if (takesBase && rest[0] === '--base' && base == null) {
+      base = rest[1];
+      if (!base || base.startsWith('-')) { say(`--base ${base ?? ''} is not a git ref`); process.exit(2); }
+    } else break;
     rest = rest.slice(2);
   }
+  if (!takesPrompt) { if (rest.length) usage(); return { cd, base }; }
   if (rest.length !== 1 || !rest[0].trim()) usage();
-  return { cd, prompt: rest[0] };
+  return { cd, base, prompt: rest[0] };
+}
+
+// The files a diff from `base`'s merge base to HEAD touches, read in `cd` (else the current
+// directory), a rename's old path and new path both. Throws when git fails.
+export function diffFiles(base, cd = null) {
+  return execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`], { cwd: cd ?? undefined, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    .split('\0').filter(Boolean);
+}
+
+// The codex finder's run for a diff touching `files`: config §3b Codex review's `risky` effort where
+// one of them matches a §3b Codex risky paths glob, else the finder's own.
+//   -> { model, effort, risky }: `risky` the first file that matched, else null
+export function finderRun(review, globs, files) {
+  const res = globs.map(globToRegExp);
+  const risky = files.find((f) => res.some((re) => re.test(f))) ?? null;
+  return { model: review.finder.model, effort: risky ? review.risky : review.finder.effort, risky };
 }
 
 // One read-only review call, its final message read from a scratch file removed afterwards. With no

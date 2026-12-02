@@ -28,13 +28,13 @@ import {
 } from '../fix-tries.mjs';
 import { loginIn } from '../gate.mjs';
 import {
-  HANDOFF_STAGES,
   answersSince,
   branchCommits,
   readHandoff,
   renderHandoff,
   renderLastRound,
   renderNoResume,
+  requeueStage,
   resumeCheck,
 } from '../handoff.mjs';
 import { copyFixtures } from '../live-read.mjs';
@@ -49,7 +49,6 @@ import { parseVerdict } from '../undraft.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import {
   BUDGET_RESUME_USD,
-  FROM_ZERO,
   fromCloudPr,
   reviewOnlyTry,
 } from './shared.mjs';
@@ -351,22 +350,27 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 // on the same branch, starting at the stage it named with the handoff briefing in its first message.
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 export async function spawnHandoff(ctx, t, pick) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPctEnv, handoffPr, handoffRefusal, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, tierFor } = ctx;
-  // queue.mjs stores a stage of 7 as a number.
-  const handedTo = t.handoff_stage == null ? '' : String(t.handoff_stage);
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPctEnv, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
-  if (!HANDOFF_STAGES[handedTo]) return parkIt(`handed off to "${handedTo}", which no session starts at, so no session was spawned. ${FROM_ZERO(t)}`);
-  // The worktree may have gone while it waited for a slot.
-  const refused = handoffRefusal(t, handedTo);
+  const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.
   const refreshed = refreshTicketFile(ctx, t);
   const restart = decisionsRestart(ctx, t);
-  const stage = restart?.stage ?? handedTo;
   const { data } = readHandoff(STATE, t.key);
+  // A session that parked past the stage it was handed off to resumes that round, with the
+  // handoff kept as what came before it; one its worktree's resume file rules out starts at the handoff's
+  // stage. A handback's Stage 4b reviews the person's work, so it is never skipped.
+  const next = !restart && !data.handedBack ? requeueStage(t) : null;
+  const pastAt = next?.from === 'round' ? next.stage : null;
+  const pastCheck = pastAt ? resumeCheck({ worktree: t.worktree, key: t.key, branch: t.branch, stateDir: STATE }) : null;
+  const past = pastCheck?.ok ? resumeRound(ctx, t, { wt: t.worktree, kept: true, branch: t.branch }) : null;
+  const pastLine = past?.stage ? `;${past.line}` : pastCheck ? `; not resumed at Stage ${pastAt}, where its last round parked: ${pastCheck.why}` : '';
+  const stage = restart?.stage ?? past?.stage ?? handedTo;
+  const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[handedTo] ? handoffPr(t) : ownPr(t) })}`);
+  const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: shown.data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
@@ -403,7 +407,7 @@ export async function spawnHandoff(ctx, t, pick) {
   leaseToWorker(t.key, port, spawned.out);
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(ctx, t, refreshed);
-  report.spawned.push(`${t.key} fresh session from Stage ${stage} (handed off${restart ? ` at Stage ${handedTo};${restart.line}` : ''}) port=${port} model=${model || 'default'}${pick.line}${refreshed.line}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} fresh session from Stage ${stage} (handed off${restart ? ` at Stage ${handedTo};${restart.line}` : pastLine ? ` at Stage ${handedTo}${pastLine}` : ''}) port=${port} model=${model || 'default'}${pick.line}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);

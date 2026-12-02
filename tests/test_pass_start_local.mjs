@@ -5,6 +5,8 @@ import {
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
+import { HANDOFF_STAGES } from '../desk/bin/handoff.mjs';
+import { FROM_ZERO } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -125,7 +127,11 @@ const spawnCtx = (state, extra = {}) => {
     reviewKeys: new Set(),
     actedOn: () => {},
     handoffMemHeld: new Map(),
-    handoffRefusal: () => null,
+    // pass.mjs handoffStart, with the worktree and its handoff file taken as there.
+    handoffStart: (tk) => {
+      const stage = tk.handoff_stage == null ? '' : String(tk.handoff_stage);
+      return { stage, refused: HANDOFF_STAGES[stage] ? null : `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(tk)}` };
+    },
     handoffPr: () => 31,
     tierFor: () => 'deep',
     startModel: (tk, base) => base,
