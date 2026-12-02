@@ -68,6 +68,19 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('a dry run writes no record', j(decideTicketless(snap({ dry: true })).map((a) => a.type)), '["out","out"]');
 }
 
+// DS-1154: with another batch's queue unread, the record only shrinks.
+{
+  const rec = ticketlessPrs(snap());
+  t('DS-1154 a queue unread: a recorded PR a readable ticket has since adopted leaves the record',
+    j(decideTicketless(snap({ ownersUnread: true, recorded: rec, tickets: [...TICKETS, { key: 'DS-9', result: { pr: 10 } }] }))),
+    j([{ type: 'set-batch', fields: [`ticketless_prs=${j(rec.filter((p) => p.pr !== 10))}`] }]));
+  t('DS-1154 a queue unread: a PR not yet recorded is not added, and nothing is said',
+    j(decideTicketless(snap({ ownersUnread: true, recorded: rec.filter((p) => p.pr !== 10) }))), '[]');
+  t('DS-1154 a queue unread with nothing recorded: nothing is listed', j(decideTicketless(snap({ ownersUnread: true }))), '[]');
+  t('DS-1154 a queue unread: a recorded PR that closed still leaves the record',
+    j(decideTicketless(snap({ ownersUnread: true, prs: [], recorded: rec }))), j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));
+}
+
 // ---- repoOwners: the tickets and bases of every batch, as the pass and the merge driver's light loop read them
 {
   const queues = { a: { tickets: { 'DS-1': { key: 'DS-1' } }, base: 'feat/a' }, b: { tickets: { 'DS-2': { key: 'DS-2' } } } };
