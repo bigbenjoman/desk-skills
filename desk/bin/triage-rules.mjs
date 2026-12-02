@@ -26,8 +26,9 @@
 //   1. its Repository field names another repo set up for desk: route there (desk-env repoPlacement);
 //      a repo no configured repo is, or several are: refuse, saying so
 //   2. a blocking lint finding: refuse with its line, less a design finding on a canvas no worker can
-//      read (the ticket is admitted parked on it) and, for a GitHub issue or a ticket file, criteria
-//      and design findings, which /desk-admit fills from triage's draft (ticket-fill.mjs)
+//      read (the ticket is admitted parked on it) and the findings /desk-admit fills from triage's
+//      record (ticket-fill.mjs fillable): a GitHub issue's or a ticket file's criteria and design, and a
+//      Jira ticket's missing "No UI." line and, where §4 Size field is set, its unset Size
 //   3. a Blocks link to a ticket in no batch and not in this call (DESK_TRIAGE_PEERS) that is open, or
 //      Done with its code not on the batch's base (intake.mjs landedOn): hold until each lands. A
 //      blocker that is the person's step, or whose landing cannot be read, settles nothing
@@ -42,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { labelPark, personStep, lintBlocking, readQueue, sizePark, RULES_EXIT, rulesPath } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
+import { fillable } from './ticket-fill.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export { RULES_EXIT, rulesPath };
@@ -55,10 +57,9 @@ export function rulesMode(raw = (() => { try { return E.configValue('triage-rule
 
 
 // The blocking lint findings that refuse a ticket before triage (batch-state.mjs lintBlocking), less the
-// ones /desk-admit fills from triage's draft for a GitHub issue or a ticket file (`kind`).
-function blockingLint(rec, kind) {
-  const fills = kind === 'issue' || kind === 'work-id' || kind === 'slug';
-  return lintBlocking(rec).filter((f) => !(fills && (f.rule === 'criteria' || f.rule === 'design')));
+// ones /desk-admit fills from triage's record for a ticket of `kind` (ticket-fill.mjs fillable).
+function blockingLint(rec, kind, sizeField) {
+  return lintBlocking(rec).filter((f) => !fillable(f, kind, { sizeField }));
 }
 
 // What the rules settle for the facts `rec` (ticket-facts.mjs's fields), or null for the model to triage:
@@ -68,8 +69,9 @@ function blockingLint(rec, kind) {
 //   peers                 -> the keys of this admission, which it waits for there
 //   inBatch(key)          -> whether a live batch holds it, where intake's holds wait for it
 //   kind                  -> desk-env ticketKind's kind
+//   sizeField             -> §4 Size field's id (desk-env jiraSizeFieldId), or null
 //   stepLabels, inputLabels -> config §4 Person-step and Person-input labels
-export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', stepLabels = [], inputLabels = [] } = {}) {
+export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, stepLabels = [], inputLabels = [] } = {}) {
   if (!rec || typeof rec !== 'object') return null;
   const p = rec.repository ? placement(rec.repository) : null;
   if (p?.unknown) {
@@ -80,7 +82,7 @@ export function rulesVerdict(rec, { placement = () => null, landed = () => null,
   if (labelPark(rec, stepLabels, inputLabels)) return null;
   // Unread facts never settle a ticket: the model triages it, and intake asks about what it could not read.
   if (rec.facts_error || rec.lint_error) return null;
-  const lint = blockingLint(rec, kind);
+  const lint = blockingLint(rec, kind, sizeField);
   if (lint.length) return { verdict: 'refuse', why: lint.map((f) => `lint (blocking): ${f.message}`).join('; ') };
   const until = [];
   for (const b of Array.isArray(rec.blockers) ? rec.blockers : []) {
@@ -164,6 +166,7 @@ if (isMain) {
     peers,
     inBatch: batchHolds(),
     kind: kind.kind,
+    sizeField: E.jiraSizeFieldId(),
     stepLabels: E.personStepLabels(),
     inputLabels: E.personInputLabels(),
   });

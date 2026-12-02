@@ -1753,6 +1753,11 @@ case "$cmd" in
     fi
     errs=$(rule_errors edit "$type" "$f" "") || die "desk-jira: could not check the field rules"
     [[ -z "$errs" ]] || die "$errs"
+    # A description default is held to edit's description checks.
+    if printf '%s' "$f" | jq -e '.description | type == "string"' >/dev/null; then
+      errs=$(desc_errors "$(printf '%s' "$f" | jq -r '.description')") || die "desk-jira: could not check the description"
+      [[ -z "$errs" ]] || die "$errs"
+    fi
     json PUT "api/2/issue/$key" -d "$(jq -n --argjson f "$f" '{fields:$f}')" >/dev/null
     back=$(api GET "api/2/issue/$key?fields=$(printf '%s' "$f" | jq -r 'keys | join(",")')")
     echo "filled $key from §4 Field defaults - read back:"
