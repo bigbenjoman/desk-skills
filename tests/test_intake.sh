@@ -9,7 +9,10 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
 T="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$T"' EXIT
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
+# A driver intake starts, a fake here, stops with the suite.
+trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/bin" "$T/fakes" "$T/repo" "$T/state/triage" "$T/recs" "$T/no-skills"
 export HOME="$T/home"
 unset DESK_CONFIG DESK_REPO_DIR DESK_REPO_ROOT DESK_SLUG DESK_STATE DESK_DEFAULT_BRANCH DESK_GH_REPO \
@@ -67,6 +70,9 @@ cat > "$T/fakes/desk-jira" <<EOF
 echo "\$*" >> "$T/jira.calls"
 [ "\$1" = create ] && { echo "created E-11"; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.json" ] && { cat "$T/get/\$2.json"; exit 0; }
+[ "\$1" = edit ] && [ -f "$T/edit.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
+[ "\$1" = edit ] && { k="\$2"; shift 2; for a in "\$@"; do f="\${a%%=*}"; v="\${a#*=}"; case "\$v" in @*) inside=; [ -n "\${DESK_STATE:-}" ] && case "\${v#@}" in "\$DESK_STATE"/*) inside=1 ;; esac; [ -n "\$inside" ] || { echo "desk-jira: refusing to send \${v#@}: not inside the repo, \$DESK_STATE or a temp directory" >&2; exit 1; }; jq --arg f "\$f" --rawfile v "\${v#@}" '.fields[\$f] = \$v' "$T/get/\$k.json" ;; *) jq --arg f "\$f" --arg v "\$v" '.fields[\$f] = {value: \$v}' "$T/get/\$k.json" ;; esac > "$T/get/\$k.tmp" && mv "$T/get/\$k.tmp" "$T/get/\$k.json"; done; echo "updated \$k - read back:"; for a in "\$@"; do f="\${a%%=*}"; echo "  \$f: \$(jq -r --arg f "\$f" '.fields[\$f] | if type == "object" then .value else . end' "$T/get/\$k.json")"; done; exit 0; }
+[ "\$1" = lint ] && { if [ -f "$T/lint/\$2.json" ]; then cat "$T/lint/\$2.json"; exit 1; fi; echo '[]'; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.fails" ] && { echo "desk-jira: HTTP 404 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && [ -f "$T/link.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && { echo "linked: \$2 blocks \$4 (read back)"; exit 0; }
@@ -681,6 +687,47 @@ G="$T/state/tickets/gwt-filled.md"; before=$(cat "$G")
 rec gwt-filled A '"renders":false'
 out=$(admit gwt-filled --session); rc=$?
 check "#1488 filled criteria and a Given/When/Then line in the prose are left as written, and the ticket is admitted" '[ "$(cat "$G")" = "$before" ] && ! grep -qF "TICKET FILE EDIT gwt-filled" <<< "$out" && grep -q "^admitted gwt-filled by hand" <<< "$out"'
+# The stub refuses an @file outside a set DESK_STATE, as desk-jira refuses one outside the repo,
+# $DESK_STATE or a temp directory: admit's draft lives in the state dir, so it must pass DESK_STATE.
+# DS-1230: a Jira ticket refused only for a missing "No UI." line or an unset Size, where triage found
+# nothing renders or judged its size, is written through desk-jira edit under §3 jira-edit yes, its
+# read-back printed, linted again and admitted; at any other grant the JIRA EDIT block awaits approval.
+jira_cfg(){ JIRA_EDIT="$1" config yes '`none`'; printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `DS-[0-9]+` |\n| Size field | `customfield_10300` |\n| Unit tests | `bash tests/run.sh` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
+jira_issue(){ mkdir -p "$T/get"; jq -n --arg k "$1" --arg d "$2" '{key: $k, fields: {issuetype: {name: "Bug"}, status: {name: "To Do", statusCategory: {key: "new"}}, description: $d}}' > "$T/get/$1.json"; }
+LINT_SIZE='{"severity":"blocking","rule":"size","message":"Size is unset: set the Size field (XS, S, M, L or XL)"}'
+jira_cfg yes
+printf '{"version":1,"batch":"s1","supervised":false,"tickets":{"P":{"key":"P","state":"running"}}}\n' > "$DESK_QUEUE"
+rm -f "$T/jira.calls"; jira_issue DS-51 $'h2. Outcome\nRefunds show.\n\nh2. Acceptance criteria\n# AC1: Given a refund, when it is issued, then the ledger has a row\n\nh2. Design\n\nh2. Verification\n* Unit: tests.'
+rec DS-51 A "\"renders\":false,\"lint\":[$LINT_UI]"
+out=$(admit DS-51 --session); rc=$?
+D51="$(jq -r .fields.description "$T/get/DS-51.json")"
+check "DS-1230 AC1 a Jira ticket triage found renders nothing gets No UI. with triage's reason in its Design section, escaped for wiki markup" 'grep -A1 -xF "h2. Design" <<< "$D51" | grep -qxF "No UI. Triage found nothing renders: it changes src/DS\-51.js." && grep -A1 -xF "h2. Out of scope" <<< "$D51" | grep -qxF "None." && [ "$(grep -c "^h2. Verification" <<< "$D51")" = 1 ] && grep -qxF -- "# AC1: Given a refund, when it is issued, then the ledger has a row" <<< "$D51"'
+check "DS-1230 AC1 through one desk-jira edit of the description, and it is admitted" '[ $rc -ne 11 ] && [ "$(grep -c "^edit DS-51 " "$T/jira.calls")" = 1 ] && grep -qx "edit DS-51 description=@$T/state/fills/DS-51.wiki" "$T/jira.calls" && grep -qF "JIRA EDIT DS-51 — posted" <<< "$out" && grep -q "^admitted DS-51 by hand into batch s1" <<< "$out" && [ "$(jget "$T/state/triage/DS-51.json" lint.length)" = 0 ]'
+check "DS-1230 AC4 the write is read back and printed" 'grep -q "^updated DS-51 - read back:$" <<< "$out" && grep -qF "  description: h2. Outcome" <<< "$out" && grep -qF "fill: wrote Design, Out of scope into DS-51, read it back and linted it again" <<< "$out"'
+rm -f "$T/jira.calls"; jira_issue DS-52 $'h2. Design\nNo UI.'
+rec DS-52 A "\"size\":null,\"sized\":\"S\",\"lint\":[$LINT_SIZE]"
+out=$(admit DS-52 --session); rc=$?
+check "DS-1230 AC2 a Jira ticket with no size gets triage's size in the §4 Size field, and is admitted" '[ $rc -ne 11 ] && grep -qx "edit DS-52 customfield_10300=S" "$T/jira.calls" && [ "$(jq -r .fields.customfield_10300.value "$T/get/DS-52.json")" = S ] && grep -q "^admitted DS-52 by hand into batch s1 (lane A, size S" <<< "$out" && [ "$(jget "$T/state/triage/DS-52.json" size)" = S ]'
+check "DS-1230 AC2/AC4 the size is printed in the block and read back" 'grep -qx "Size (customfield_10300): S" <<< "$out" && grep -qx "  customfield_10300: S" <<< "$out" && [ "$(jq -r .fields.description "$T/get/DS-52.json")" = "$(printf "h2. Design\nNo UI.")" ]'
+jira_cfg ask
+rm -f "$T/jira.calls"; jira_issue DS-53 $'h2. Outcome\nRefunds show.'; B53="$(cat "$T/get/DS-53.json")"
+rec DS-53 A "\"renders\":false,\"size\":null,\"sized\":\"M\",\"lint\":[$LINT_UI,$LINT_SIZE]"
+out=$(admit DS-53 --session); rc=$?
+check "DS-1230 AC3 at jira-edit ask nothing is written: the JIRA EDIT block awaits approval and the line names the edit to run" '[ $rc -eq 11 ] && ! grep -q "^edit " "$T/jira.calls" && [ "$(cat "$T/get/DS-53.json")" = "$B53" ] && grep -qF "JIRA EDIT DS-53 — awaiting approval" <<< "$out" && grep -qx "Size (customfield_10300): M" <<< "$out" && grep -qF "desk drafted Design, Out of scope, Verification, Size for it but wrote nothing, as config §3 jira-edit is \"ask\": once the person agrees, write it with DESK_STATE=$T/state desk-jira edit DS-53 description=@$T/state/fills/DS-53.wiki customfield_10300=M, then admit it again" <<< "$out"'
+check "DS-1230 AC3 and still names the findings it was refused for" 'grep -qF "not admitted DS-53: lint (blocking): no design link" <<< "$out" && grep -qF "Size is unset" <<< "$out" && grep -qxF "{{bash tests/run.sh}}." "$T/state/fills/DS-53.wiki"'
+jira_cfg yes
+rm -f "$T/jira.calls"; jira_issue DS-54 $'h2. Outcome\nRefunds show.'; touch "$T/edit.fails"
+rec DS-54 A "\"renders\":false,\"lint\":[$LINT_UI]"
+out=$(admit DS-54 --session); rc=$?; rm -f "$T/edit.fails"
+check "DS-1230 a failed edit leaves the ticket refused, saying why" '[ $rc -eq 11 ] && grep -qF "JIRA EDIT DS-54 — awaiting approval" <<< "$out" && grep -qF "as desk-jira edit failed (desk-jira: HTTP 400 from Jira)" <<< "$out"'
+rm -f "$T/jira.calls"; jira_issue DS-56 $'h2. Outcome\nRefunds show.'; mkdir -p "$T/lint"; echo "[$LINT_SIZE]" > "$T/lint/DS-56.json"
+rec DS-56 A "\"renders\":false,\"size\":null,\"sized\":\"XL\",\"lint\":[$LINT_UI,$LINT_SIZE]"
+out=$(admit DS-56 --session); rc=$?
+check "DS-1230 an XL triage size is not written (desk-jira refuses it off an Epic), so No UI. still goes in alone and the size refusal stands" '[ $rc -eq 11 ] && grep -qx "edit DS-56 description=@$T/state/fills/DS-56.wiki" "$T/jira.calls" && [ "$(jq -r ".fields.customfield_10300 // \"unset\"" "$T/get/DS-56.json")" = unset ] && grep -qF "JIRA EDIT DS-56 — posted" <<< "$out" && grep -qF "Size is unset" <<< "$out"'
+rm -f "$T/jira.calls"; jira_issue DS-55 $'h2. Outcome\nRefunds show.'
+rec DS-55 A "\"renders\":true,\"size\":null,\"lint\":[$LINT_UI,$LINT_SIZE]"
+out=$(admit DS-55 --session); rc=$?
+check "DS-1230 one that may render, with no size triage judged, is written nothing and refused as before" '[ $rc -eq 11 ] && ! grep -q "^edit " "$T/jira.calls" && ! grep -q "JIRA EDIT" <<< "$out" && grep -qF "not admitted DS-55: lint (blocking): no design link" <<< "$out"'
 check "#1383 desk-admit says admit writes what it drafted itself, and how to write it at gh-issue-edit ask" 'grep -q "^\*\*Admit has already written what it could.\*\*" "$SK" && grep -q "triage drafted <n> from its goal and proposal" "$SK" && grep -q "its text states no testable outcome" "$SK"'
 config yes '`none`'
 AO="$S/../skills/desk-autopilot/references/ask-or-take.md"
