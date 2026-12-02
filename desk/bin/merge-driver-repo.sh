@@ -114,10 +114,12 @@ NODE
 }
 
 # run_loop <label> <merge-driver.sh arguments>: one loop of a batch's driver, or of a base's light loop,
-# reading the sweep's PR list; its exit sets `merged` or `busy` for the sweep's wait.
+# reading the sweep's PR list; its exit sets `merged` or `busy` for the sweep's wait. STANDING_LOOP says
+# whether this sweep runs the standing batch's own loop, whose offline-runner runs a light loop then keeps.
 run_loop(){
   local label="$1" rc; shift
   MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_SWEEP=$$ MERGE_DRIVER_LOOP=$SWEEP MERGE_DRIVER_OPEN_PRS="$shared" MERGE_DRIVER_DUE="$DUE" \
+    MERGE_DRIVER_STANDING_LOOP="$STANDING_LOOP" \
     "$DESK_ENV_DIR/merge-driver.sh" "$@" ${LOG:+--log} </dev/null &
   CHILD=$!
   wait "$CHILD"; rc=$?
@@ -144,7 +146,7 @@ log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
 OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; LIGHT_BASES="$R_STATE/merge-driver/light-bases"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"
-SWEEP=0
+SWEEP=0; STANDING_LOOP=""
 while true; do
   stop_if_asked
   SWEEP=$((SWEEP + 1)); touch "$R_MARK"; rm -f "$R_LOCK/idle"
@@ -210,6 +212,7 @@ EOF_P
   if [ -z "$COVER$LIGHT" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
 
   merged=""; busy=""; : > "$DUE"
+  STANDING_LOOP=""; case "$NL$COVER" in *"$NL:$TAB"*) STANDING_LOOP=1 ;; esac
   while IFS="$TAB" read -r name state keys; do
     [ -n "$state" ] || continue
     set -- --tickets "$keys"

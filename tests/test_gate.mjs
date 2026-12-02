@@ -752,5 +752,19 @@ rmSync(gtmp, { recursive: true, force: true });
   writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 5 })}\n`);
   t('DS-1154 a batch loop\'s full read keeps only the --keep-base bases\' runs, and replaces its own',
     orec('--keep-base', 'feat/w'), '3@feat/w 5');
+  // A light loop keeps only the runs of loops the sweep still runs: a base whose last PR closed, or the
+  // standing batch's loop when the sweep runs none, is not kept fresh by another base's light loop.
+  const reset = () => writeFileSync(join(od, 'offline-runners.json'), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera',
+    since: '2026-12-01T01:10:00.000Z', runs: [run(1, 'feat/z'), run(2), run(3, 'feat/w')] }] }));
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 4, base: 'feat/z' })}\n`);
+  reset();
+  t('DS-1154 a light loop\'s full read drops a base no longer in the sweep, and the batch\'s runs with no standing loop',
+    orec('--keep', '--replace-base', 'feat/z', '--keep-base', 'feat/z'), '4@feat/z');
+  reset();
+  t('DS-1154 a light loop keeps the standing batch\'s runs while its loop runs, and each light base\'s',
+    orec('--keep', '--replace-base', 'feat/z', '--keep-batch', '--keep-base', 'feat/z', '--keep-base', 'feat/w'), '2 3@feat/w 4@feat/z');
+  reset();
+  t('DS-1154 a light loop\'s partial read keeps its own base\'s runs, and drops a base gone',
+    orec('--keep', '--keep-batch', '--keep-base', 'feat/z'), '1@feat/z 2 4@feat/z');
 }
 process.exit(fails ? 1 : 0);

@@ -221,7 +221,9 @@
 #   MERGE_DRIVER_SWEEP=<pid>, MERGE_DRIVER_LOOP=<n>, MERGE_DRIVER_OPEN_PRS=<file>
 #                                set by --all-batches for each batch's loop: the lock it runs under is
 #                                that pid's, n numbers the sweep, and the open PRs are read from the file.
-#                                Its one loop exits 10 after a merge and 11 with ready PRs left
+#                                Its one loop exits 10 after a merge and 11 with ready PRs left.
+#                                MERGE_DRIVER_STANDING_LOOP is set when the sweep runs the standing
+#                                batch's loop (offline_record)
 #   MERGE_DRIVER_DUE=<file>      set by --all-batches too: a loop that merges nothing and leaves a PR
 #                                confirming appends the epoch its hold ends, so the sweep waits only that long
 #   MERGE_DRIVER_LIST_LIMIT=<n>  with --all-batches, the most open PRs its one list reads (default 1000);
@@ -1955,16 +1957,23 @@ outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # Where it read every PR into its base, it replaces that base's runs, so a recovered check leaves the record;
 # where its list of them, or a PR's checks, could not be read (base_prs, try_pr), it keeps them.
 # A batch loop's full read reads none of the light loops' PRs, so the runs of each base the sweep gave a
-# light loop (light-bases) stay.
+# light loop (light-bases) stay. A light loop keeps only the runs of a loop this sweep still runs: each
+# light base's, and the standing batch's own (no base) while the sweep runs its loop
+# (MERGE_DRIVER_STANDING_LOOP), so a base whose last PR closed, or a batch gone idle, is not kept fresh.
 offline_record(){
-  local b
-  if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then
-    if [ -n "$OFFLINE_PARTIAL" ] || [ -s "$SD/light-unread" ]; then set -- --keep "$@"
-    else set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
-  elif [ -z "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ] && [ -s "$SD/light-bases" ]; then
-    # The sweep writes it with no final newline, so the last base is read too.
-    while IFS= read -r b || [ -n "$b" ]; do [ -z "$b" ] || set -- "$@" --keep-base "$b"; done < "$SD/light-bases"
+  local b bases=()
+  # The sweep writes it with no final newline, so the last base is read too.
+  if [ -s "$SD/light-bases" ]; then
+    while IFS= read -r b || [ -n "$b" ]; do [ -z "$b" ] || bases+=(--keep-base "$b"); done < "$SD/light-bases"
   fi
+  if [ -n "$BASE_ONLY" ]; then
+    if [ "${1:-}" != "--keep" ]; then
+      if [ -n "$OFFLINE_PARTIAL" ] || [ -s "$SD/light-unread" ]; then set -- --keep "$@"
+      else set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
+    fi
+    [ -z "${MERGE_DRIVER_STANDING_LOOP:-}" ] || set -- "$@" --keep-batch
+    set -- "$@" ${bases[@]+"${bases[@]}"}
+  elif [ "${1:-}" != "--keep" ]; then set -- "$@" ${bases[@]+"${bases[@]}"}; fi
   node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true
 }
 pause(){

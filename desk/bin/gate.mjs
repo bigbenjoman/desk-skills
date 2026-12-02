@@ -100,12 +100,14 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
-//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--replace-base <branch>] [--keep-base <branch>]… [--drop <pr>]  write
+//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--replace-base <branch>] [--keep-base <branch>]… [--keep-batch] [--drop <pr>]  write
 //     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
 //     line, each with its `pr` (and the light loop's `base`); none removes the record. --keep, for a loop
 //     that read only some PRs: its entries are added to the record's runs, which stay, but those of the
-//     --replace-base branch, which a light loop that read every PR into it replaces. --keep-base, without
-//     --keep: a batch loop's full read, which keeps only the runs of each light loop's base it names. --drop: a PR that merged, whose runs go
+//     --replace-base branch, which a light loop that read every PR into it replaces. --keep-base with
+//     --keep, a light loop's: only the runs of the bases named stay, and the batch loop's (no base) only
+//     with --keep-batch, so a base or batch no loop runs any more is not kept fresh by another's. --keep-base,
+//     without --keep: a batch loop's full read, which keeps only the runs of each light loop's base it names. --drop: a PR that merged, whose runs go
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -1039,9 +1041,11 @@ if (isMain) {
         let was = null;
         try { was = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { /* none kept */ }
         const replaced = optOf(rest, '--replace-base');
+        const keepBatch = rest.includes('--keep-batch');
+        const kept = (u) => (u.base ? keepBases.includes(u.base) : keepBatch);
         for (const r of Array.isArray(was?.runners) ? was.runners : []) {
           for (const u of r.runs ?? []) {
-            if (keep ? replaced && u.base === replaced : !keepBases.includes(u.base)) continue;
+            if (keep ? (replaced && u.base === replaced) || (keepBases.length && !kept(u)) : !keepBases.includes(u.base)) continue;
             seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', '), ...(u.base ? { base: u.base } : {}) });
           }
         }
