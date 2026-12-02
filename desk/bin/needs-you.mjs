@@ -3105,13 +3105,12 @@ export function listText(c, now = Date.now()) {
 
 // What an item waits on, as a key items with the same cause share, so one answer can settle them all:
 // the approval, check or gate holding a PR, the tickets outside the batch holding a ticket, the step
-// only the person takes, a usage hold or a subscription that is off. Null where the item is its own,
+// only the person takes, or a subscription that is off. Null where the item is its own,
 // as a failing check or a skipped draft is: each PR's is cleared on its own branch.
 const PR_CAUSES = { trigger: (w) => [w.base ?? '', ...[...w.names].sort()].join('|'), gate: (w) => one(w.text),
   behind: (w) => w.base ?? '', green: () => '', running: () => '', hold: (w) => one(w.why ?? w.text) };
 export function causeOf(i) {
   const at = (...parts) => [i.r.slug, ...parts].join(':');
-  if (i.kind === 'usage') return at('usage');
   if (i.kind === 'subscription-off') return at('subscription-off', i.r.q?.subscription_off?.email ?? '');
   if (i.kind === 'parked' && i.personOnly) return at('person-step', one(i.personOnly));
   if (i.outside?.length) return at('outside', [...i.outside].sort().join('|'));

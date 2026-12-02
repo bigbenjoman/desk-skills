@@ -3540,14 +3540,15 @@ try {
   rmSync(join(dir, 'SV-5.log'));
   t('#912 more than three are cut to three and a count', (() => { for (const k of ['SV-3', 'SV-4']) writeFileSync(join(dir, `${k}.log`), '{}\n'); return rowOf(tw.run('--plain').out, 'sv')?.endsWith(' · triaging SV-1, SV-2, SV-3 +1'); })(), true);
   t('#912 a batch with no triage folder has none', triagingKeys(join(tw.T, 'nowhere'), null).length, 0);
-  // DS-1300: a fresh log ending in a result line is a triage that ended; one Claude refused at a usage
-  // limit waits for its reset, and says so.
+  // A fresh log ending in a result line is a triage that ended, one whose challenge pass has started
+  // after it is not, and one Claude refused at a usage limit waits for its reset, and says so.
   writeFileSync(join(dir, 'SV-4.log'), '{"type":"system"}\n{"type":"result","subtype":"success","is_error":false}\n');
+  writeFileSync(join(dir, 'SV-6.log'), '{"type":"system"}\n{"type":"result","subtype":"success","is_error":false}\n{"type":"system"}\n{"type":"assistant"}\n');
   const reset1300 = Math.floor(NOW / 1000) + 3 * 3600;
   writeFileSync(join(dir, 'SV-3.log'), `{"type":"system"}\n{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":${reset1300},"rateLimitType":"seven_day"}}\n{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your weekly limit"}\n`);
   const row1300 = rowOf(tw.run('--plain').out, 'sv') ?? '';
   t(`DS-1300 a triage that ended, or was refused at the usage limit, is not triaging, and the refused one waits for the reset (${row1300})`,
-    / · triaging SV-1, SV-2 · triage of SV-3 waits for the usage limit \(resets [^)]+\)$/.test(row1300), true);
+    / · triaging SV-1, SV-2, SV-6 · triage of SV-3 waits for the usage limit \(resets [^)]+\)$/.test(row1300), true);
   const { triageWaits } = await import('../desk/bin/desk-q-model.mjs');
   t('DS-1300 a usage-limit refusal past its reset no longer waits', triageWaits(join(tw.env.HOME, '.desk-autopilot', 'acme__sv'), null, (reset1300 + 60) * 1000).length, 0);
 }

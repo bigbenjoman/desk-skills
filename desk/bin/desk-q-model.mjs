@@ -244,6 +244,7 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
+  endedNormally,
   logStage,
   saidDone,
   tailText,
@@ -1142,7 +1143,7 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 
 // The tickets whose triage is running for a batch, or just finished with the admit to follow: triage.sh
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
-// untouched for TRIAGE_LIVE_MS, or ended in a result line, is a triage that ended. Sorted keys, [] with none.
+// untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
 // Its last 64 KB holds the result line and the usage-limit event before it.
 const TRIAGE_TAIL = 64 * 1024;
@@ -1163,7 +1164,7 @@ function triageLogs(stateDir, q, now) {
       let text = '';
       try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
       const l = usageLimit(text).last;
-      const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : /^\{"type":"result"/m.test(text) ? { limit: false } : null;
+      const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
       return [{ key: k, fresh, end }];
     });
 }
