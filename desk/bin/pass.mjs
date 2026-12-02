@@ -805,6 +805,7 @@ import {
   RESUME_OR_ZERO,
   SPEC_RUN_MS,
   acceptanceSpecsOf,
+  archiveRunsHere,
   bootTime,
   cloudArchiveWait,
   cloudFixRoute,
@@ -5295,8 +5296,12 @@ if (spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) sayCloud
 // session to be among them (pass/shared.mjs cloudArchiveWait), and takes no slot of either kind meanwhile.
 const ARCHIVED = readArchived(STATE);
 const archiveWaitOf = (t) => (cloudFixOf(t) === 'send' ? null : cloudArchiveWait(t, ARCHIVED));
+// Past ARCHIVE_WAIT_LOCAL_MS a held try that may run here takes a local slot instead (DS-1296,
+// pass/shared.mjs archiveRunsHere): it is held, and slotless, only until then.
+const archiveHereOf = (t) => !!archiveWaitOf(t) && archiveRunsHere(t, { now: PASS_AT, cloudFix: cloudFixOf(t), personUse: PERSON.on });
+const archiveHeld = (t) => !!archiveWaitOf(t) && !archiveHereOf(t);
 const spawnableCloud = spawnable.filter((t) => cloudStartable(t) && !archiveWaitOf(t));
-const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveWaitOf(t) && (!cloudStartable(t) || LOCAL_SPARE));
+const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveHeld(t) && (!cloudStartable(t) || LOCAL_SPARE || archiveHereOf(t)));
 // §3b "Cloud sessions at once" (read here, counted below): with this batch's own cloud sessions alone
 // the cloud cannot take every cloud-able ticket, so the rest want local room counted, and the lock that
 // borrowing and a sibling batch's shared cap count it under (cloudOverflow).
@@ -5909,7 +5914,7 @@ const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLi
 // Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
-const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x) });
+const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || archiveHeld(x) });
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots, localSlots, attempts });
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
@@ -7438,7 +7443,7 @@ let slotStopAt = null;
 // The local-only tickets the loop has still to read (`ahead`, deferringOrder's, priority's deferred
 // retries included): the local slots a cloud-able ticket leaves them. A fix try sent to its cloud
 // session, or waiting on that session's archive, takes no slot of either kind.
-const slotless = (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x);
+const slotless = (x) => cloudFixOf(x) === 'send' || archiveHeld(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
 // For the why-idle line: the tickets placed in the cloud and held there this pass (its cloud starts full
@@ -10511,7 +10516,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
     hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
-    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
+    archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
@@ -10590,7 +10595,7 @@ if (!DRY) {
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),

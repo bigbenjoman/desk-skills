@@ -30,7 +30,9 @@
 //   cloudFix   where its unfinished fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): 'send'
 //              to its live session, 'new' for a new cloud session on the PR's branch, or null
 //   archiveWait the cloud session a local start must wait for the person to archive, or null
-//              (pass/shared.mjs cloudArchiveWait)
+//              (pass/shared.mjs cloudArchiveWait); past ARCHIVE_WAIT_LOCAL_MS the try runs here
+//              instead where it may (pass/shared.mjs archiveRunsHere, read from `at`, `cloudFix`
+//              and `personUse`)
 //   pushed     pass/shared.mjs pushedCloud's read of a handoff or fix try that may run in a new cloud
 //              session from its pushed branch, or null (the §3b row off, or neither)
 //
@@ -72,7 +74,7 @@
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
-import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount } from './shared.mjs';
+import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount, archiveRunsHere, ARCHIVE_WAIT_LOCAL_MS } from './shared.mjs';
 
 // Why a skip verdict left the ticket unstarted (its `why`), which the pass names when a fronted start
 // promised the next free local slot is passed over for it (issue-1975).
@@ -104,11 +106,24 @@ export function* decideSpawn(s) {
   // reported as a push after an end is (pass.mjs lateCloudPush), and one after is watched for and
   // reported too (pass.mjs abandonedPushed), never overwritten (a new session leases its pushes; a
   // local worker never forces one).
+  // Past ARCHIVE_WAIT_LOCAL_MS (DS-1296), a try that may run here takes a local slot instead: the
+  // session stays on needs-you's archive list, but no longer holds the try, and its late push is
+  // guarded against as any abandoned session's is (pass.mjs lateCloudPush).
+  let archiveHere = null;
   if (s.archiveWait) {
     if (yield { type: 'fix-try-stale', key }) return yield { ...skip, why: STALE_WHY };
     const done = yield { type: 'cloud-archive-wait', key };
-    yield wait('step', `its fix try on PR #${t.fix.pr} writes to the PR's branch, which cloud session ${s.archiveWait} may still push to: ${done}. It starts once that session is archived (needs-you: done on its cloud-archive item)`);
-    return yield { ...skip, why: `its fix try waits for cloud session ${s.archiveWait} to be archived` };
+    if (!archiveRunsHere(t, { now: s.at, cloudFix: s.cloudFix, personUse: !!s.personUse })) {
+      yield wait('step', `its fix try on PR #${t.fix.pr} writes to the PR's branch, which cloud session ${s.archiveWait} may still push to: ${done}. It starts once that session is archived (needs-you: done on its cloud-archive item)`);
+      return yield { ...skip, why: `its fix try waits for cloud session ${s.archiveWait} to be archived` };
+    }
+    const waited = `its fix try on PR #${t.fix.pr} has waited over ${Math.round(ARCHIVE_WAIT_LOCAL_MS / 60000)} min for cloud session ${s.archiveWait} to be archived`;
+    if (s.attempts >= s.slots) {
+      yield waitOn(key, 'slot', `${key}: ${waited}, so it runs on this computer once a local slot is free. The next pass looks again`);
+      return yield { ...skip, full: true, why: 'waits for a local slot' };
+    }
+    archiveHere = { where: 'local', why: `${waited}, so it runs on this computer` };
+    yield say(key, 'advanced', `${key}: ${archiveHere.why} (${done}; it stays on needs-you's archive list)`);
   }
   // Where it starts is decided now, not at admission (pass/shared.mjs placeAtStart): a cloud-able ticket
   // goes to the cloud while §3b "Cloud sessions at once" has room, and takes a local slot only as that
@@ -123,7 +138,7 @@ export function* decideSpawn(s) {
   const cloudRoom = (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0);
   const localRoom = s.attempts < s.slots;
   const counted = s.cloudLimit != null && !s.cloudHeld;
-  let place = placeAtStart({
+  let place = archiveHere ?? placeAtStart({
     able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom, localRoom,
     localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
     ...(counted ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
@@ -132,7 +147,7 @@ export function* decideSpawn(s) {
   // (pass/shared.mjs pushedCloud): with no local slot free and a cloud session free, it runs in a new
   // cloud session from its pushed branch; otherwise it is placed as before, and the line says why it
   // stayed.
-  const pushed = s.pushed && !s.cloudFix && !able ? s.pushed : null;
+  const pushed = s.pushed && !s.cloudFix && !able && !archiveHere ? s.pushed : null;
   if (pushed) {
     const count = counted ? cloudCount({ cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted }) : '';
     place = pushedPlace(pushed, { place, localRoom, cloudRoom, untrusted: s.cloudUntrusted ?? null, count, branch: t.branch ?? null });
