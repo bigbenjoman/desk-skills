@@ -975,12 +975,6 @@ export function holdsAmong(key, keys, tickets, behind) {
   }
   return { holds, cycles, outside: holds.filter((k) => !tickets[k]) };
 }
-// When ticket `t` last merged: its latest recorded merge (`merge.at`), else its first (`merged_at`). A
-// reworked child's later PR has to be promoted too, so promotions are judged by this, not the first.
-export const lastMergeAt = (t) => {
-  const times = [t?.merged_at, t?.merge?.at].filter((x) => x && !Number.isNaN(Date.parse(x)));
-  return times.length ? times.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a)) : null;
-};
 // Due, so the base still has to land: every child through, at least one merged into the base since the
 // last epic PR merged (`merged_at`, or `since` on the one opened after it).
 export function epicDue(q) {
@@ -989,7 +983,7 @@ export function epicDue(q) {
   const last = q.promotion?.merged_at ?? q.promotion?.since ?? null;
   const merged = kids.filter((t) => t.merged_at);
   return kids.length > 0 && kids.every(childDone)
-    && merged.some((t) => last == null || Date.parse(lastMergeAt(t)) > Date.parse(last));
+    && merged.some((t) => last == null || Date.parse(t.merged_at) > Date.parse(last));
 }
 // When the first promotion PR recorded on `q.promotion` (since, merged_at, each merged[].merged_at) to
 // merge after ticket `t` merged into the base took it to the default branch; null while none has.

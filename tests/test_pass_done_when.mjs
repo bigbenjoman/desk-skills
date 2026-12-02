@@ -64,6 +64,10 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   const { actions } = drive(snap([ticket('T-3')], { mode: 'merge', child: true, landed: () => ({ pr: 900, merged_at: '2026-12-01T09:00:00Z' }) }));
   t('DS-1166 AC5: at merge, once its promotion PR has merged, it is moved to Done', moves(actions), ['T-3 31']);
   t('DS-1166 AC5: the line names the promotion PR', lines(actions, 'advanced'), ['T-3 → Done: PR #701 is on the default branch by promotion PR #900 (§3 jira-close-own-merged)']);
+  // A child reworked onto a PR merged after the batch's last promotion: none is to come, so it does not wait for ever.
+  const late = drive(snap([ticket('T-18')], { mode: 'merge', child: true, landed: () => null, finished: true }));
+  t('DS-1166 AC5: a child no promotion carries once the last has merged goes to the person once', [sets(late.actions), moves(late.actions)], [['T-18 done_when=expired'], []]);
+  t('DS-1166 AC5: naming why and the command', lines(late.actions, 'waiting')[0]?.includes('after its last promotion PR') && lines(late.actions, 'waiting')[0]?.includes('desk-jira transition T-18 "Done"'), true);
 }
 
 // Bounded: a hold the watch stopped reading, a row not yes, a refused move, and one requeued since.

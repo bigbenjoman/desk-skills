@@ -93,6 +93,7 @@ import {
   describeCrash,
   doneOnPr,
   epicBatch,
+  epicChildren,
   epicDue,
   failedWhy,
   gitHeld,
@@ -138,6 +139,7 @@ import {
   withLeaseInput,
 } from './batch-state.mjs';
 import {
+  lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
   prState as batchPrState,
@@ -9772,6 +9774,9 @@ runSteps({
       done: String(E.configValue('done-state') ?? '').trim(),
       // The promotion after the merge of its current PR, not its first: a reworked child waits for its own.
       child: !!qq.base && qq.base !== REPO_DEFAULT, landed: (t, pr) => promotionPr(qq, { merged_at: prMergedAt(t, pr) }), ships,
+      // No promotion PR is to come: the feature batch's last has merged, or the epic PR merged with every
+      // child through and none merged since.
+      finished: lastPromotionRecorded(qq) || (epicBatch(qq) && !!qq.promotion?.merged_at && epicChildren(qq).every(childDone) && !epicDue(qq)),
     };
   },
   decide: decideDoneWhen,

@@ -20,6 +20,8 @@
 //   child        whether the batch merges into a base other than the default branch
 //   landed(t, pr) the promotion PR that took child t's held PR pr to the default branch ({ pr, merged_at })
 //                or null: the first after pr merged (post-merge.mjs prMergedAt)
+//   finished     whether the batch's last promotion PR has merged, so none is to come: a child no promotion
+//                carried is then put to the person once (done_when=expired)
 //   ships(t, pr) t's recorded ship times for its merged PR pr ({ prod_at?, prod_url? })
 //   dry, now     a dry run; the time, as an ISO string
 //
@@ -55,7 +57,14 @@ export function* decideDoneWhen(s) {
     const pr = heldPr(t);
     if (t.state !== 'done' || !pr) continue;
     const landed = s.child ? s.landed(t, pr) : null;
-    if (s.child && !landed) continue;
+    if (s.child && !landed) {
+      // Merged into the base after the batch's last promotion, no promotion PR will carry it.
+      if (s.finished) {
+        yield set(t.key, 'done_when=expired');
+        yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged into the batch base after its last promotion PR, so no promotion takes it to the default branch and it is not moved to ${s.done}: once it is there, move it with desk-jira transition ${t.key} "${s.done}"`);
+      }
+      continue;
+    }
     const prod = s.mode === 'production' ? s.ships(t, pr) : null;
     if (prod && !prod.prod_at) {
       // A child's watch runs from its promotion, the merge that put it on the default branch.

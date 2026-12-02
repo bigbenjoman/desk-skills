@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
-import { lastMergeAt, personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
+import { personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -179,7 +179,7 @@ export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
 // into the base before it. A child merged after it still has to be promoted.
 export function lastPromotion(tickets, mergedAt) {
   const at = mergedAt ? Date.parse(mergedAt) : null;
-  return Object.values(tickets ?? {}).every((t) => t.merged_at && at != null && Date.parse(lastMergeAt(t)) <= at);
+  return Object.values(tickets ?? {}).every((t) => t.merged_at && at != null && Date.parse(t.merged_at) <= at);
 }
 
 // Whether a feature batch's last promotion PR has merged, so it takes no more tickets: as a pass
