@@ -202,6 +202,10 @@ t('DS-1133 AC4 a review try dropped unrun leaves the moved head still owed', ciR
 const withdrawnT = { key: 'T-1', fix: null, fix_tries: [rec(readyTry), { ...rec(rv.fix), withdrawn: '2026-12-02T00:00:00Z' }] };
 t('DS-1133 AC4 a queued review try withdrawn leaves its head still owed', ciReviewOwed(withdrawnT, H2), true);
 t('DS-1133 AC4 and the manual-merge report still holds it', reviewOwedHold(withdrawnT, greenReady), true);
+// A later head (a red check's fix after the withdrawn review try) is still owed: that review try never ran.
+const H3 = 'e'.repeat(40);
+const movedOn = { key: 'T-1', fix: done({ ...checksAfter, head: H2 }), fix_tries: [...withdrawnT.fix_tries, rec({ ...checksAfter, head: H2 })] };
+t('DS-1133 AC4 a review try withdrawn at an earlier head does not count as one that ran', ciReviewOwed(movedOn, H3), true);
 t('DS-1133 AC4 a ticket with no ready CI-first try owes nothing with no current try either', ciReviewOwed({ key: 'T-1', fix: null, fix_tries: [rec(try1.fix)] }, H2), false);
 // The pass holds the merge report as an owed review ('stuck' in sentNow) for a stuck call on an owed head
 // unless it is the feedback route's (`feedback`), which waits on the reviewer and reads as changes requested.

@@ -504,7 +504,9 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const at = atHead();
     if (at?.owed && !at.clean) {
       const rv = review();
-      if (rv?.call === 'requeue') return rv;
+      // The threads the last try answered (answeredOpen reads them from the current try) go with the review
+      // try, so once it is done they still wait on their reviewer rather than going to a feedback try.
+      if (rv?.call === 'requeue') return t.fix?.answered?.length ? { ...rv, fix: { ...rv.fix, answered: t.fix.answered } } : rv;
     }
   }
   // A thread a fix try's commit answered (answerAddressed), with nothing newer on it, waits on its

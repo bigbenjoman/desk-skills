@@ -2142,7 +2142,8 @@ export function ciReviewOwed(t, head) {
   if (!head) return false;
   const i = done.findLastIndex(ciFirstTry);
   if (i < 0 || !done[i].head || done[i].head === head) return false;
-  if (done.slice(i + 1).some((x) => x.kind === 'rereview' && x.head !== head)) return false;
+  // A review try withdrawn or given back never ran, so it reviewed no head.
+  if (done.slice(i + 1).some((x) => x.kind === 'rereview' && !x.withdrawn && !x.refunded && x.head !== head)) return false;
   // No current try (a queued review try withdrawn, queue.mjs withdraw, clears it): nothing is running, and
   // no review try ran at another head, so the history says the head is still owed its review.
   if (!f || f.no_worker) return true;

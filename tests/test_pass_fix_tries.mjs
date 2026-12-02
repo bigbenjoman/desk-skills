@@ -567,6 +567,10 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   // Desk's own old threads are settled only by a verdict at the owed head, so its review try goes first.
   const owedFirst = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
   t('DS-1133 AC4 an owed head with no clean verdict gets its review try before the feedback route', j([owedFirst?.call, owedFirst?.fix?.kind, owedFirst?.fix?.owed]), j(['requeue', 'rereview', true]));
+  // The threads the last try answered go with that review try, so they still wait on their reviewer after it.
+  const answered = [{ id: 'T1', at: '2026-11-29T10:00:00Z' }];
+  const owedAnswered = applied(drive(snap([[{ ...spentT, fix: { ...spentT.fix, answered } }, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 the review try keeps the threads the last try answered', j([owedAnswered?.fix?.kind, owedAnswered?.fix?.answered]), j(['rereview', answered]));
   // With its review tries at the head spent, the feedback route's stuck call keeps the review owed.
   const reviewedT = { ...spentT, fix_tries: [...spentT.fix_tries, { try: 1, head: HEAD, kind: 'rereview', what: 'w' }, { try: 2, head: HEAD, kind: 'rereview', what: 'w' }] };
   const owedOpen = applied(drive(snap([[reviewedT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
