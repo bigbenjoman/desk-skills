@@ -862,6 +862,19 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
     attachScreens(wide, { key: 'ABC-1', perm: 'yes', jira: f.jira });
     t('AC1 attach: a board with no drawn width recorded goes on as its widest screen', f.calls.find((c) => c[0] === 'attach').slice(2).join(' '), 'design-attach-undrawn@home@1280.png=PNG 1280');
   }
+  {
+    // Two boards named "Home", drawn at 390 and at 1280: render slugs them home and home-2, and the
+    // ticket names both by their shared name, so each goes on at its own drawn width.
+    const twin = join(T, 'attach-twin');
+    const imgs = [['home', 390], ['home', 390, 1280], ['home-2', 1280], ['home-2', 1280, 390]]
+      .map(([screen, drawnAt, width = drawnAt]) => ({ board: 'Home', screen, width, file: `screens/${screen}@${width}.png`, drawn: width === drawnAt }));
+    for (const s of imgs) put(join(twin, s.file), `PNG ${s.screen} ${s.width}`);
+    put(join(twin, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1', boards: ['Home'] }], boards: [], screens: { version: '7', images: imgs } }));
+    const f = fake();
+    attachScreens(twin, { key: 'ABC-1', perm: 'yes', jira: f.jira });
+    t('AC1 attach: two boards sharing a name each go on, at the width each was drawn for', f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '),
+      'design-attach-twin@home@390.png design-attach-twin@home-2@1280.png');
+  }
   for (const perm of ['ask', 'no']) {
     const f = fake();
     t(`AC4 attach: config §3 jira-edit ${perm} attaches nothing and reads nothing from Jira`, `${attachScreens(ad, { key: 'ABC-1', perm, jira: f.jira }).state} ${f.calls.length}`, 'refused 0');

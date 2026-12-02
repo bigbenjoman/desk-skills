@@ -1254,17 +1254,19 @@ function screenFile(dir, s) {
 }
 
 // One image per board of the ticket (every board when it names none): the one at the width the
-// board was drawn for, or its widest where render recorded no drawn width.
+// board was drawn for, or its widest where render recorded no drawn width. Keyed on the screen
+// slug, unique per board, not the board's name: two boards may share a name ("Home" at 390 and at
+// 1280 are `home` and `home-2`), and the ticket names both by that name.
 export function ticketScreens(source, key) {
   const t = (source.tickets ?? []).find((x) => x.key === key);
   if (!t) fail(`${key} is not a ticket of this saved design (it holds ${(source.tickets ?? []).map((x) => x.key).join(', ') || 'none'})`);
   const images = (source.screens?.images ?? []).filter((s) => !t.boards?.length || t.boards.includes(s.board));
-  const byBoard = new Map();
+  const byScreen = new Map();
   for (const s of images) {
-    const had = byBoard.get(s.board);
-    if (!had || (s.drawn && !had.drawn) || (s.drawn === had.drawn && s.width > had.width)) byBoard.set(s.board, s);
+    const had = byScreen.get(s.screen);
+    if (!had || (s.drawn && !had.drawn) || (s.drawn === had.drawn && s.width > had.width)) byScreen.set(s.screen, s);
   }
-  return [...byBoard.values()];
+  return [...byScreen.values()];
 }
 
 // Attaches the ticket's screens to its Jira ticket, then removes those an earlier attach put there.
