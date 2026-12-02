@@ -23,7 +23,7 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -91,10 +91,11 @@ const QUEUE = queueFile();
 // The park a hold writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
 const heldPark = (blockers) => newPark(`held by orchestrator: blocked by ${blockers.join(', ')} — starts once their PRs merge`, undefined, 'hold');
 
-// queue.mjs hold <TICKET> --until "<condition>" --reason "<why>" (#1940): hold a triaged ticket on purpose
+// queue.mjs hold <TICKET> --until "<condition>" --reason "<why>": hold a triaged ticket on purpose
 // until a condition the pass reads is met (hold-until.mjs), when the pass releases it by itself
 // (pass/parks.mjs decideUntilHolds). Nobody is asked: desk-q shows it waiting, `held: <reason>`. A ticket
-// already held this way is held again on the new condition and reason.
+// already held this way is held again on the new condition and reason. A repo with no batch folder here
+// would never be counted, so it is refused.
 const HOLD_UNTIL_USAGE = `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>", the condition ${UNTIL_FORMS}`;
 function holdUntil(q, args) {
   const flag = (f) => { const i = args.indexOf(f); return i >= 0 ? String(args[i + 1] ?? '').trim() : ''; };
@@ -103,6 +104,8 @@ function holdUntil(q, args) {
   if (!key || rest.length !== 1 || !until || !reason) throw new Error(`usage: ${HOLD_UNTIL_USAGE}`);
   const p = parseUntil(until);
   if (!p.ok) throw new Error(`hold --until: ${p.why}. Nothing was changed`);
+  const repoDir = p.cond.kind === 'running' ? join(deskHome(), 'repos', p.cond.slug) : null;
+  if (repoDir && !existsSync(repoDir)) throw new Error(`hold --until: ${p.cond.repo} has never run a batch on this computer (no ${repoDir}), so its running tickets could not be counted. Nothing was changed`);
   const t = ticket(q, key);
   const again = isHeld(t) && t.park?.kind === 'until';
   if (t.state === 'queued') throw new Error(`${key} has not been triaged: triage it and \`queue.mjs admit\` it before holding it`);
@@ -112,6 +115,8 @@ function holdUntil(q, args) {
   t.park = newPark(`${UNTIL_PREFIX}${reason} — starts by itself once ${describeUntil(p.cond)}`, undefined, 'until');
   t.held_until = until;
   t.held_reason = reason;
+  // A label a date hold left behind would read this hold as that date hold (batch-state.mjs dateHeld).
+  t.held_label = null;
   t.updated_at = new Date().toISOString();
   save(q);
   console.log(`${key} held: ${reason}; it starts by itself once ${describeUntil(p.cond)}, and needs nobody`);
@@ -1394,7 +1399,7 @@ switch (cmd) {
     const preds = blockers.flatMap((b) => b.split(/[,|]/)).filter(Boolean);
     if (!key || !preds.length) throw new Error(`usage: queue.mjs hold <TICKET> <BLOCKER> [<BLOCKER> ...], or ${HOLD_UNTIL_USAGE}`);
     const t = ticket(q, key);
-    if (untilHeld(t)) throw new Error(`${key} is ${untilWords(untilHeld(t))}: let it start before holding it behind a blocker`);
+    if (untilHeld(t)) throw new Error(`${key} is ${untilWords(untilHeld(t))}: let it start (queue.mjs set ${key} state=triaged park=null held_until=null held_reason=null) before holding it behind a blocker`);
     // An archived blocker is found as done, and the merge driver releases a hold on it as on any merged one.
     for (const p of preds) { found(q, p); if (p === key) throw new Error(`${key} cannot be held behind itself`); }
     // One already waiting behind it, to start (held_by) or to merge (merge_order), would wait for it while it

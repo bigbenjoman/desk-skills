@@ -1,33 +1,35 @@
-// The conditions `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>"` holds a ticket on
-// (#1940): a hold the orchestrator takes on purpose, which no person has to lift. The pass releases it
-// once its condition is met (pass/parks.mjs decideUntilHolds), and desk-q shows it waiting, never as
-// needing the person.
+// The conditions `queue.mjs hold <TICKET> --until "<condition>" --reason "<why>"` holds a ticket on:
+// a hold the orchestrator takes on purpose, which no person has to lift. The pass releases it once its
+// condition is met (pass/parks.mjs decideUntilHolds), and desk-q shows it waiting, never as needing
+// the person.
 //
 //   <owner/name> has <N> running   that repo has at least N tickets running across its live batches
 //   after <ISO time>                that time has passed (the time names its zone, Z or +hh:mm)
 //
-// Imports nothing of desk's but machine.mjs, so batch-state.mjs can read a hold without a cycle.
-import { isRealDay } from './machine.mjs';
+// Imports only clears-when.mjs, whose `after <ISO time>` it reads the same way, so batch-state.mjs can
+// read a hold without a cycle.
+import { ISO_TIME, afterCond } from './clears-when.mjs';
 
 export const UNTIL_FORMS = '"<owner/name> has <N> running" or "after <ISO time with its zone>" (e.g. "after 2026-12-01T18:00:00Z")';
 
 const REPO = /^([A-Za-z0-9][\w.-]*)(?:\/|__)([\w.-]+)\s+has\s+(\d+)\s+running$/i;
-const AFTER = /^(?:after\s+)?(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))$/i;
+const AFTER = new RegExp(`^(?:after\\s+)?(${ISO_TIME})$`, 'i');
 
 // `raw` as a condition: { ok: true, cond } with cond { kind: 'running', repo: '<owner/name>', slug, n }
-// or { kind: 'after', at: an ISO time in UTC }; else { ok: false, why }.
+// or { kind: 'after', at: an ISO time in UTC }; else { ok: false, why }. The slug is lower case, as
+// desk-env slugOf names every repo's folders.
 export function parseUntil(raw) {
   const s = String(raw ?? '').trim().replace(/\s+/g, ' ');
   const r = REPO.exec(s);
   if (r) {
     const n = Number(r[3]);
     if (n < 1) return { ok: false, why: `"${s}": N must be 1 or more, as any repo has 0 running` };
-    return { ok: true, cond: { kind: 'running', repo: `${r[1]}/${r[2]}`, slug: `${r[1]}__${r[2]}`, n } };
+    return { ok: true, cond: { kind: 'running', repo: `${r[1]}/${r[2]}`, slug: `${r[1]}__${r[2]}`.toLowerCase(), n } };
   }
   const a = AFTER.exec(s);
   if (a) {
-    const ms = isRealDay(a[1].slice(0, 10)) ? Date.parse(a[1].toUpperCase()) : NaN;
-    return Number.isNaN(ms) ? { ok: false, why: `"${a[1]}" is not a real time` } : { ok: true, cond: { kind: 'after', at: new Date(ms).toISOString() } };
+    const c = afterCond(a[1]);
+    return c.why ? { ok: false, why: c.why } : { ok: true, cond: c };
   }
   return { ok: false, why: `"${s}" is not one of: ${UNTIL_FORMS}` };
 }

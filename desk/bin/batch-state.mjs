@@ -339,7 +339,7 @@ export function dateHoldOf(labels) {
 // ticket held behind blockers too waits on them first (queue.mjs hold clears held_label), and the pass
 // reads its label again once they release it. A stopped ticket is held on no date: the held_label a
 // release left behind stays, so its start is not held again on that label, but never starts it.
-export const dateHeld = (t) => (isHeld(t) && !stoppedHold(t) && t.held_label && !blockersOf(t).length ? dateHoldOf([t.held_label]) : null);
+export const dateHeld = (t) => (isHeld(t) && !stoppedHold(t) && parkKind(t) !== 'until' && t.held_label && !blockersOf(t).length ? dateHoldOf([t.held_label]) : null);
 // A ticket held on a condition (queue.mjs hold --until, hold-until.mjs) as { raw, reason, cond } or, for
 // a condition desk cannot read, { raw, reason, bad: why }; else null. The pass releases it once its
 // condition is met, so it waits on nobody.

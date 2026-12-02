@@ -70,9 +70,10 @@ web(){
 
 q init t
 q set-batch concurrency=3
-for k in U-1 U-2 U-3 U-5; do q add "$k"; q set "$k" state=triaged lane=A; done
+for k in U-1 U-2 U-3 U-5 U-6; do q add "$k"; q set "$k" state=triaged lane=A; done
 q add U-4
 LATER=$(at 600); EARLIER=$(at -1)
+mkdir -p "$DESK_HOME/repos/acme__web"
 
 out=$(node "$B/queue.mjs" hold U-1 --until "acme/web has 2 running" --reason "held for web: Avi's priority" 2>&1); rc=$?
 check "#1940 AC1 hold --until holds a triaged ticket, and says it needs nobody" '[ $rc = 0 ] && grep -q "U-1 held: held for web: Avi.s priority; it starts by itself once acme/web has 2 running, and needs nobody" <<< "$out"'
@@ -87,6 +88,12 @@ out=$(node "$B/queue.mjs" hold U-5 --until "acme/web has 1 running" 2>&1); rc=$?
 check "#1940 a hold with no reason is refused" '[ $rc != 0 ] && grep -q "usage: queue.mjs hold <TICKET> --until" <<< "$out" && [ "$(field U-5 state)" = "\"triaged\"" ]'
 out=$(node "$B/queue.mjs" hold U-4 --until "acme/web has 1 running" --reason x 2>&1); rc=$?
 check "#1940 a ticket not yet triaged is refused" '[ $rc != 0 ] && grep -q "has not been triaged" <<< "$out" && [ "$(field U-4 state)" = "\"queued\"" ]'
+out=$(node "$B/queue.mjs" hold U-5 --until "acme/nowhere has 1 running" --reason x 2>&1); rc=$?
+check "#1940 a repo that never ran a batch here is refused, as it could never be counted" '[ $rc != 0 ] && grep -q "acme/nowhere has never run a batch on this computer" <<< "$out" && [ "$(field U-5 state)" = "\"triaged\"" ]'
+# A blocked-until label a date hold left behind, and a repo named in another case.
+q set U-6 held_label=blocked-until-2020-01-01
+out=$(node "$B/queue.mjs" hold U-6 --until "Acme/Web has 1 running" --reason "after web starts" 2>&1); rc=$?
+check "#1940 a repo named in another case is held on, and a leftover date label is dropped" '[ $rc = 0 ] && [ "$(field U-6 park.kind)" = "\"until\"" ] && [ "$(field U-6 held_label)" = null ]'
 out=$(node "$B/queue.mjs" hold U-1 U-5 2>&1); rc=$?
 check "#1940 a ticket held on a condition is not put behind a blocker over it" '[ $rc != 0 ] && [ "$(field U-1 park.kind)" = "\"until\"" ] && [ "$(field U-1 held_by)" = null ]'
 q set U-5 state=done
@@ -104,6 +111,7 @@ check "#1940 AC2 the batch table shows it HELD, held: <reason>, not STUCK" 'grep
 web 1 live
 node "$B/pass.mjs" >/dev/null 2>&1
 check "#1940 AC1 fewer than N running in that repo keeps it held" '[ "$(field U-1 state)" = "\"parked\"" ]'
+check "#1940 a hold on the repo named in another case is released once it has its N running" '[ "$(field U-6 state)" = "\"running\"" ]'
 web 2 live
 out=$(node "$B/pass.mjs" 2>&1)
 check "#1940 AC1 once that repo has N running across its live batches, the pass releases it and starts it" '[ "$(field U-1 state)" = "\"running\"" ] && [ "$(field U-1 held_until)" = null ] && [ "$(field U-1 held_reason)" = null ] && grep -q "until hold: U-1: acme/web has 2 running; RELEASED" <<< "$out"'

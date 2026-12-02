@@ -34,8 +34,8 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld } from '../batch-state.mjs';
-import { describeUntil, untilMet } from '../hold-until.mjs';
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX } from '../batch-state.mjs';
+import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
@@ -318,11 +318,24 @@ export function decideDateHolds(s) {
 // A ticket queue.mjs hold --until holds is released, back to triaged in its place in the queue, once
 // its condition is met: another repo has N running, or a time has passed (hold-until.mjs). Nobody is
 // asked. One whose condition cannot be read stays held, for the person (desk-q holdOf).
+// A blocker hold that took one over (a blocker link, a person input) keeps held_until, and the release
+// once its blockers go leaves the ticket triaged with it: held on its condition again, as a date hold is
+// read again from its label, unless that is met or cannot be read.
 //
 // The snapshot: tickets, now (ms), runningOf(slug) (borrow.mjs liveRunning), dry.
 export function decideUntilHolds(s) {
   const out = [];
   for (const t of Object.values(s.tickets)) {
+    if (t.state === 'triaged' && t.held_until && !t.worktree && !blockersOf(t).length) {
+      const p = parseUntil(t.held_until);
+      if (p.ok && !untilMet(p.cond, s)) {
+        const question = `${UNTIL_PREFIX}${t.held_reason ?? 'held'} — starts by itself once ${describeUntil(p.cond)}`;
+        if (s.dry) { out.push(dateLine(`until hold (dry run): ${t.key}: would hold it again: ${question}`)); continue; }
+        out.push({ type: 'park', key: t.key, kind: 'until', question });
+        out.push(dateLine(`until hold: ${t.key}: released from its blockers, held again until ${describeUntil(p.cond)}`));
+      } else if (!s.dry) out.push(set(t.key, 'held_until=null', 'held_reason=null'));
+      continue;
+    }
     const h = untilHeld(t);
     if (!h || h.bad || !untilMet(h.cond, s)) continue;
     if (s.dry) { out.push(dateLine(`until hold (dry run): ${t.key}: would release it`)); continue; }
