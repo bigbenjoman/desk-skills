@@ -4,7 +4,7 @@
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { followKind, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
@@ -46,6 +46,76 @@ t('AC3 a step carrying a person-step label is the person\'s', kind('needs-ben: r
 t('DS-1159 a step from a criterion typed ops or person is the person\'s, however it reads',
   ['ops', 'person'].map((type) => kind('the release manager reviews the GitHub Actions run on main and signs off', { type })).join(), 'person,person');
 t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for the cost', {}, ['needs-ben']), 'runnable');
+// issue-1936 AC1 AC3: who can do a follow item. A session where every step names a command, a record or
+// a PR's checks; a person where any step needs a sign-in, a judgement, a row or a person-step label.
+{
+  const who = (steps, labels = []) => followWho(steps.map((s) => (typeof s === 'string' ? { step: s, row: null } : s)), labels);
+  const AGENT = [
+    'run `node desk/bin/totals.mjs` and check it prints the invoice totals',
+    "check PR #81's checks cover the export",
+    'read audit.jsonl for the worker\'s cost on its next run',
+  ];
+  for (const s of AGENT) t(`issue-1936 agent: ${s}`, who([s]), 'agent');
+  t('issue-1936 agent: every step a session can do', who(AGENT), 'agent');
+  const PERSON = [
+    'sign in to the portal and check the new menu',
+    'check the invoice totals look right',
+    'decide whether the copy reads well',
+  ];
+  for (const s of PERSON) t(`issue-1936 person: ${s}`, who([s]), 'person');
+  // A command beside a human step or a write is the person's: each pairs with an agent control that
+  // differs only in that part, so the HUMAN and WRITE checks each decide a case.
+  const PAIRS = [
+    ['run `node desk/bin/totals.mjs` and check it prints the totals', 'run `node desk/bin/totals.mjs`, then get Ben to sign off on the totals'],
+    ['run `node desk/bin/totals.mjs` and check it prints the totals', 'run `node desk/bin/totals.mjs` and check the totals look right'],
+    ['run `node desk/bin/totals.mjs` and check it prints the totals', 'run `node desk/bin/totals.mjs` and check with finance it prints the totals'],
+    ['run `git log --oneline -3` on main', 'run `git revert abc123` on main'],
+    ['run `node desk/bin/backfill.mjs` and read what it would change', 'run `node desk/bin/backfill.mjs --apply`'],
+    ['run `gh pr checks 81`', 'run `psql` to update the orders table'],
+    ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then get Ben to sign off"],
+    ["read audit.jsonl for the worker's cost", "read audit.jsonl for the worker's cost, then update the record"],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge PR #81"],
+    // Every way a step says to merge is a write, not just "merge PR …".
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge to main"],
+    ['check the CI run on main is green', 'check the CI run on main is green, then merge'],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge the pull request"],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then merge this branch"],
+    ['run `gh pr checks 81`', 'run `gh pr merge 81`'],
+    ['run `git log --oneline -3` on main', 'run `git merge main`'],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then complete the merge"],
+    ["check the merge commit's CI run on main is green", "check PR #81's checks all passed, then merge commit abc123 into main"],
+    ["check the merge commit's CI run on main is green", 'check the CI run on main is green, then make a merge commit'],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed, then finish merging the pull request"],
+    // A name a session only reads is no write, though acting on it is.
+    ['check abc123 is on main: `git merge-base --is-ancestor abc123 origin/main`', 'run `git merge main` once `git merge-base --is-ancestor abc123 origin/main` passes'],
+    ['check abc123 is on main: `git merge-base --is-ancestor abc123 origin/main`', 'run `git merge base` on main'],
+    ['check the CI checks of the merge queue run on main are green', 'check the CI run on main is green, then add PR #81 to the merge queue'],
+    ["check PR #81's checks show no merge conflicts", "check PR #81's checks, then resolve the merge conflicts"],
+    ["check PR #81's checks show no merge conflicts on main", "check PR #81's checks, then merge conflict fixes into main"],
+    // A read name counts only after a determiner: without one, "merge" is the verb.
+    ['check the CI checks of the merge queue run on main are green', "check PR #81's checks, then merge queue's branch into main"],
+    ["check the merge commit's CI run on main is green", "check PR #81's checks, then merge commit's changes into main"],
+    // Asking for a merge in the passive is a write too, so "merged" is one wherever no timing word leads it.
+    ["check PR #81's checks all passed", 'run `gh pr checks 81`, then make sure PR #81 is merged'],
+    ["check PR #81's checks all passed", "check PR #81's checks all passed; PR #81 must be merged"],
+    ["once merged, check PR #81's checks all passed", 'run `gh pr checks 81`, then ensure PR #81 gets merged into main'],
+  ];
+  // A step saying when it runs ("after the merge", "post-merge") is no write.
+  t('issue-1936 agent: the merge and post-merge name when, not a write',
+    who(["after the merge, check the merge commit's CI run on main is green", 'post-merge: read audit.jsonl for the cost']), 'agent');
+  for (const s of ['after this merge, read audit.jsonl for the cost', 'a week after its merge, read audit.jsonl for the cost', 'after PR merge, check the CI run on main is green', 'since the merge, read audit.jsonl for the cost']) {
+    t(`issue-1936 agent: a timing phrase is no write: ${s}`, who([s]), 'agent');
+  }
+  for (const [agent, person] of PAIRS) {
+    t(`issue-1936 agent control: ${agent}`, who([agent]), 'agent');
+    t(`issue-1936 person: ${person}`, who([person]), 'person');
+  }
+  t('issue-1936 person: one person step among session steps makes the item the person\'s', who([...AGENT, PERSON[0]]), 'person');
+  t('issue-1936 person: a step naming a §3 row', who([{ step: 'read audit.jsonl for the cost', row: 'staging-write' }]), 'person');
+  t('issue-1936 person: a step a review typed person', who([{ step: 'the CI run on main is green', row: null, type: 'person' }]), 'person');
+  t('issue-1936 person: a step carrying a person-step label', who(['needs-ben: read audit.jsonl for the cost'], ['needs-ben']), 'person');
+  t('issue-1936 person: no steps at all', who([]), 'person');
+}
 {
   const STEP = "two weeks after the merge, compare ps + tail + TaskStop calls per session (phase0-report --per-ticket's wait_calls) and CI-red fix tries per ticket across the two weeks before and after, in DS-692's report.";
   t('DS-966 AC1 a step reading a desk report with a --flag is runnable', kind(STEP), 'runnable');

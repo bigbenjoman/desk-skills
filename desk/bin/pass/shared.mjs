@@ -180,7 +180,16 @@ export const BUDGET_RESUME_USD = 5;
 export const WORKER_BUDGET_ROW = `config §${CONFIG_ROWS['worker-budget'].section} "${CONFIG_ROWS['worker-budget'].row}"`;
 // The stages a session hands off to, in stage order: Object.keys lists an integer-like key (7) before '4b'.
 export const HANDOFF_ORDER = Object.keys(HANDOFF_STAGES).sort((a, b) => parseFloat(a) - parseFloat(b));
-export const FROM_ZERO = (t) => `To start it again from Stage 0 instead: queue.mjs set ${t.key} handoff_stage=null, then queue.mjs requeue ${t.key}`;
+// The commands that start a ticket again from Stage 0, for FROM_ZERO and RESUME_OR_ZERO.
+const RESTART_ZERO = (t) => `queue.mjs set ${t.key} handoff_stage=null, then queue.mjs requeue ${t.key}`;
+export const FROM_ZERO = (t) => `To start it again from Stage 0 instead: ${RESTART_ZERO(t)}`;
+// A park after repeated mid-stage handoffs: resuming at `stage` with handoff_pct `next` first, and Stage
+// 0, which throws the branch's work away, second. `cap` is the threshold when it cannot be raised any
+// further: an interactive session at the stage is recommended then. `next` null names no value.
+export const RESUME_OR_ZERO = (t, stage, { next = null, cap = null } = {}) => `${cap != null
+  ? `Its handoff threshold is already at the cap (${cap}%), so a higher one cannot help. Recommended: carry Stage ${stage} on in an interactive session in its worktree${t.worktree ? ` ${t.worktree}` : ''}`
+  : `Recommended: resume it at Stage ${stage} with a higher handoff threshold: queue.mjs set ${t.key} handoff_pct=${next ?? '<higher %>'}, then queue.mjs requeue ${t.key}`}. `
+  + `Or start it again from Stage 0, which discards the work on its branch and open PR: ${RESTART_ZERO(t)}`;
 // Config §3b "Resume a killed worker (times)", from its raw value and row name: unset is 2; anything but
 // a whole number is said (`bad`) and read as 0, which marks a killed worker failed.
 export function resumeSetting(raw, row) {
@@ -393,6 +402,70 @@ const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
 // else resumes that take every freed slot in turn starve it.
 export const FRONT_WAITS_FIRST = 2;
 export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+// The spawn loop's bookkeeping for fronted starts promised the next free local slot (frontFirst), one per
+// loop (issue-1975). A resume or handoff takes a slot past the person-use floor that caps a new ticket's
+// (`localSlots` against the batch's `ticketSlots`); a fronted start takes one of those in its place, a
+// swap: only where the floor alone would hold it, and only while a pending resume or handoff it has not
+// already swapped with is still to read (`ahead`). A swap counts once that start took a local slot (not a
+// cloud session), and the next pending resume or handoff the loop reads has its exemption spent: it is
+// capped as a new ticket and waits a pass with its worktree kept, as the pass line promised. So every
+// start past the floor is a distinct pending resume's or handoff's, and the floor never carries more than
+// it does when every pending resume and handoff starts. Which of them the swap displaces is the first
+// one read, whether or not it would have started: the loop cannot know that before it reads it.
+// A resume or handoff that takes no local slot (`slotless`: in the pass, a fix try sent to its live cloud
+// session, or one waiting on that session's archive) neither backs a swap nor spends one.
+//   slots(t, ahead, {ticketSlots, localSlots, attempts}) -> the slots decideSpawn reads for t
+//   priorityExempt(t)  whether a priority hold may hold t: never a resume, a handoff or a fronted start
+//   verdict(t, v)      record the loop's verdict on t: a fronted start not started is passed over
+//   settle(running)    once the ticket last given a local start verdict is running (in `running`): the
+//                      lines naming each fronted start passed over before it, and they are cleared; one
+//                      that never ran (a preflight or its memory share refused) leaves them for the next
+export function frontSlotLedger({ slotless = () => false } = {}) {
+  let swaps = 0;
+  let swapping = false;
+  const passed = new Map();
+  let taker = null;
+  const pendingAhead = (t, ahead) => ahead.filter((x) => x.key !== t.key && (toResume(x) || toHandoff(x)) && !slotless(x)).length;
+  return {
+    slots(t, ahead, { ticketSlots, localSlots, attempts }) {
+      swapping = false;
+      if (toResume(t) || toHandoff(t)) {
+        if (swaps === 0 || slotless(t)) return ticketSlots;
+        swaps -= 1;
+        return localSlots;
+      }
+      if (frontFirst(t) && attempts >= localSlots && attempts < ticketSlots && pendingAhead(t, ahead) > swaps) {
+        swapping = true;
+        return ticketSlots;
+      }
+      return localSlots;
+    },
+    priorityExempt: (t) => toResume(t) || toHandoff(t) || frontFirst(t),
+    verdict(t, v) {
+      const local = v?.type === 'start' && v.how !== 'cloud' && v.how !== 'send';
+      if (local && swapping) swaps += 1;
+      swapping = false;
+      if (frontFirst(t) && v?.type !== 'start') passed.set(t.key, { t, why: frontHeldWhy(v) });
+      if (local) taker = t.key;
+    },
+    settle(running) {
+      if (taker == null || !running.has(taker)) { taker = null; return []; }
+      const lines = [...passed.values()].filter((p) => p.t.key !== taker).map((p) => passedOverLine(p.t, taker, p.why));
+      passed.clear();
+      taker = null;
+      return lines;
+    },
+  };
+}
+// The line a pass says when a fronted start promised the next free local slot (frontFirst) is passed
+// over and `taker` takes a local slot after it: `why` what held it (pass/spawn-loop.mjs skip's `why`).
+export const passedOverLine = (t, taker, why) =>
+  `${t.key}: passed over for a free local slot after ${t.front_waits} passes held at the front of the spawn order (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
+// What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
+export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
+  : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
+  : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
+  : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);
 // What a pass writes of a fronted start's waits, once its spawn loop is done: `started` its worker runs,
 // `tried` the loop picked it to start, `slotHeld` it was held for a free local slot, `everyHeld` a hold
 // on every spawn held the pass. A start, or a ticket running or finished, clears the mark and the count;
