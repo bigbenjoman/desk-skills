@@ -217,8 +217,8 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   §4 Staging URLs. Nothing merged: no question and no page. A Promotion ref that is unset, `none`, or
   an `origin/` branch that is not a production branch asks nothing, and the digest says why. A "go"
   is recorded in that repo's batch notes with the
-  approved commit range; the repo's own promotion steps are then the person's, since skills never
-  deploy production:
+  approved commit range; the repo's own promotion steps are then the person's (only the standing
+  item below runs a promotion itself):
 
 ```
 node ~/.claude/desk/bin/digest.mjs promote <slug> <from>..<to> go
