@@ -53,7 +53,8 @@ printf 'echo "[spawn] ticket=$1"\n' > "$T/desk/bin/spawn-worker.sh"
 printf '#!/bin/sh\necho "[]"\n' > "$T/stub/claude"
 # gh: a PR is $T/gh/pr-<n>.json (none is a failed read), a branch's merged PR $T/gh/merged-<branch with
 # / as _>, the repo's variables $T/gh/vars.json ($T/gh/vars.fail fails the read), an Actions run
-# $T/gh/run-<id>.json (none is a failed read). Anything else answers nothing.
+# $T/gh/run-<id>.json (none is a failed read), a job's run attempt $T/gh/attempt-<job id>. Anything
+# else answers nothing.
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$1 \$2" in
@@ -74,6 +75,8 @@ case "\$1 \$2" in
   "run view") [ -f "$T/gh/run-\$3.json" ] && { cat "$T/gh/run-\$3.json"; exit 0; }; echo "gh: HTTP 404: run \$3 not found" >&2; exit 1 ;;
   # The core rate limit's reset, as epoch seconds: $T/gh/rate-reset.
   "api rate_limit") [ -f "$T/gh/rate-reset" ] && cat "$T/gh/rate-reset"; exit 0 ;;
+  # A job's run attempt: $T/gh/attempt-<job id> (none is a failed read).
+  "api repos/"*"/actions/jobs/"*) j=\${2##*/}; [ -f "$T/gh/attempt-\$j" ] && { cat "$T/gh/attempt-\$j"; exit 0; }; echo "gh: HTTP 404" >&2; exit 1 ;;
 esac
 exit 0
 EOF
@@ -214,8 +217,8 @@ import { parseClearsWhen, checkCond } from '$B/clears-when.mjs';
 import { normaliseRollup, latestPerCheck } from '$B/gate.mjs';
 const p = (s, here) => JSON.stringify(parseClearsWhen(s, { here }).cond ?? null);
 // As pass.mjs reads them: the latest run of each check on the head.
-const roll = (rows) => ({ checks: () => ({ headRefOid: 'abcdef1234567', checks: latestPerCheck(normaliseRollup(rows)) }) });
-const run = (id, at, conclusion) => ({ name: 'Flows image', workflowName: 'images', status: 'COMPLETED', conclusion, startedAt: at, detailsUrl: 'https://github.com/o/r/actions/runs/' + id + '/job/1' });
+const roll = (rows, attempts) => ({ checks: () => ({ headRefOid: 'abcdef1234567', checks: latestPerCheck(normaliseRollup(rows)) }), ...(attempts ? { attempt: (job) => attempts[job] ?? null } : {}) });
+const run = (id, at, conclusion, job = 1) => ({ name: 'Flows image', workflowName: 'images', status: 'COMPLETED', conclusion, startedAt: at, detailsUrl: 'https://github.com/o/r/actions/runs/' + id + '/job/' + job });
 const ok = { __typename: 'CheckRun', name: 'Flows image', status: 'COMPLETED', conclusion: 'SUCCESS', workflowName: 'images' };
 const c = { kind: 'checks-pass', pr: 874, checks: ['Flows image', 'Grader image'] };
 console.log([
@@ -232,6 +235,7 @@ console.log([
   JSON.stringify(checkCond({ kind: 'pr-merged', pr: 991, repo: 'o/r' }, { pr: (n, repo) => ({ state: repo === 'o/r' ? 'MERGED' : 'OPEN' }) })),
   JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(1, '2026-11-01T10:00:00Z', 'FAILURE'), run(2, '2026-11-01T11:00:00Z', 'SUCCESS')]))),
   JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(2, '2026-11-01T11:00:00Z', 'SUCCESS'), run(3, '2026-11-01T12:00:00Z', 'FAILURE')]))),
+  JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(46494184344, '2026-11-30T09:00:00Z', 'FAILURE', 11), run(46498092772, '2026-11-30T10:00:00Z', 'SUCCESS', 22), run(46494184344, '2026-11-30T11:00:00Z', 'FAILURE', 33)], { 11: 1, 22: 1, 33: 2 }))),
   p('gh pr view 991 --repo github.com/o/r --json state reports MERGED'), p('gh pr view 991 -R github.com/O/R reports MERGED', 'o/r'),
 ].join('|'));
 ")
@@ -251,10 +255,12 @@ check "DS-563 a check named as workflow / job matches, and a failed commit statu
   '[ "$(cut -d"|" -f15 <<< "$r")" = "{\"holds\":false,\"note\":\"\\\"ci/legacy\\\" is failure at abcdef123\"}" ]'
 check "DS-563 a failed checks read is an error, not holding" '[ "$(cut -d"|" -f16 <<< "$r")" = "{\"error\":\"gh pr view 874: HTTP 502\"}" ]'
 check "DS-563 another repo's PR is read in that repo" '[ "$(cut -d"|" -f17 <<< "$r")" = "{\"holds\":true}" ]'
-check "DS-563 AC2 only a check's latest run counts: a failure a later run passed holds, a pass a later run failed does not" \
-  '[ "$(cut -d"|" -f18,19 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123\"}|{\"holds\":false,\"note\":\"\\\"Flows image\\\" is failure at abcdef123\"}" ]'
+check "DS-563 AC2 only a check's latest run counts, and with no attempt read the pass names the run alone: a failure a later run passed holds, a pass a later run failed does not" \
+  '[ "$(cut -d"|" -f18,19 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123, by \\\"Flows image\\\" run 2\"}|{\"holds\":false,\"note\":\"\\\"Flows image\\\" is failure at abcdef123\"}" ]'
+check "issue-1966 AC1-3 a re-run attempt of an older run that fails after a newer run passed does not outrank it, and the pass names the run and attempt it judged by" \
+  '[ "$(cut -d"|" -f20 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123, by \\\"Flows image\\\" run 46498092772 attempt 1\"}" ]'
 check "DS-563 AC1 a --repo with its host is the last two parts, and this repo's stores none" \
-  '[ "$(cut -d"|" -f20,21 <<< "$r")" = "{\"kind\":\"pr-merged\",\"pr\":991,\"repo\":\"o/r\"}|{\"kind\":\"pr-merged\",\"pr\":991}" ]'
+  '[ "$(cut -d"|" -f21,22 <<< "$r")" = "{\"kind\":\"pr-merged\",\"pr\":991,\"repo\":\"o/r\"}|{\"kind\":\"pr-merged\",\"pr\":991}" ]'
 # DS-1171: a checks-pass on a check the PR does not have, or on a §4 Pre-merge step, and a commit-on or
 # checks-pass waiting on the ticket's own commit not yet on origin.
 r=$(node --input-type=module -e "
@@ -729,7 +735,7 @@ check "DS-581 AC7 with no studia-zendesk queue it does not hold, and the report 
 pr 41 MERGED false
 # Its first run failed and a later one passed: only the latest run counts.
 fl='{"name":"Flows image","workflowName":"images","status":"COMPLETED","conclusion":"%s","startedAt":"%s","detailsUrl":"https://github.com/acme/widgets/actions/runs/%s/job/1"}'
-printf "{\"headRefOid\":\"%s\",\"statusCheckRollup\":[$fl,$fl]}\n" "$(printf d%.0s {1..40})" FAILURE 2026-11-01T10:00:00Z 1 SUCCESS 2026-11-01T11:00:00Z 2 > "$T/gh/checks-874.json"
+printf "{\"headRefOid\":\"%s\",\"statusCheckRollup\":[$fl,$fl]}\n" "$(printf d%.0s {1..40})" FAILURE 2026-11-01T10:00:00Z 1 SUCCESS 2026-11-01T11:00:00Z 2 > "$T/gh/checks-874.json"; echo 3 > "$T/gh/attempt-1"
 q add V-2 Story A; q park V-2 "set FOO"; q clears-when V-2 "variable FOO set"; touch "$T/gh/vars.fail"
 rm "$T/gh/refuse-feat_P-2" "$T/gh/refuse-feat_P-3"
 mkdir -p "$T/state/fixtures/FP-1"; : > "$T/state/fixtures/FP-1/compare-pass.txt"
@@ -759,7 +765,7 @@ check "DS-496 AC2 the 5xx over: the next pass pushes and requeues" 'on_origin P-
 check "DS-496 AC3 a refusal is not tried again" '! on_origin P-3 && [ "$(field P-3 state)" = "\"parked\"" ]'
 check "DS-269 AC3 C-1's PR merged: requeued, with one line naming the condition" '[ "$(field C-1 state)" = "\"triaged\"" ] && [ "$(grep -c "C-1: \"PR #41 merged\" holds: requeued" <<< "$out")" = 1 ]'
 check "DS-563 AC2 the check green at the PR's head: the pass settles the park" \
-  '[ "$(field C-7 state)" = "\"triaged\"" ] && grep -q "C-7: ..Flows image. passing on PR #874.s head, at ddddddddd. holds: requeued" <<< "$out"'
+  '[ "$(field C-7 state)" = "\"triaged\"" ] && grep -q "C-7: ..Flows image. passing on PR #874.s head, at ddddddddd, by .Flows image. run 2 attempt 3. holds: requeued" <<< "$out"'
 check "DS-269 AC6 a failed variable read leaves the park and is named" '[ "$(field V-2 state)" = "\"parked\"" ] && grep -q "V-2: could not check \"repo variable FOO set\" (gh variable list: gh: HTTP 401: Bad credentials): left parked" <<< "$out"'
 check "DS-269 AC4 still lane C: never requeued" '[ "$(field D-1 state)" = "\"parked\"" ]'
 pushpark P-7 A; out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
