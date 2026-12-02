@@ -46,7 +46,7 @@ import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions
 import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds } from './batches.mjs';
+import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
@@ -1108,8 +1108,9 @@ function carryAnswers(key, to) {
 // here, and its next worker is cut from that batch's base. `sibling` (plan-batch at §3b "Epic sibling
 // sync" yes) lets a child of a running feature batch join another epic's batch, but only one holding an
 // open Jira blocker of it: there it is held behind that blocker on the same base, rather than waiting
-// for the blocker to reach this base through the default branch.
-function transfer(q, key, to, { sibling = false } = {}) {
+// for the blocker to reach this base through the default branch. With `handOver`, that batch (one
+// transfer --base started for it) is handed to the supervisor in the same write.
+function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   if (t.result?.pr != null && t.pr_status?.state !== 'CLOSED') throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first. Nothing was moved`);
@@ -1212,6 +1213,7 @@ function transfer(q, key, to, { sibling = false } = {}) {
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
   tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
+  if (handOver) tq.supervised = true;
   // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
@@ -1583,10 +1585,24 @@ switch (cmd) {
 
   // Move one ticket from this batch to another running batch in the repo (one admitted to the wrong
   // base), holding both queue locks: out of this queue, and into that one from its triage record.
+  // --base <branch>: into the batch running on that feature branch, or one started there for it alone
+  // (batches.mjs batchOnBase) and handed to the supervisor as it takes the ticket, which only §3
+  // autopilot-workers yes allows, as for admit --base; a batch started here is taken back if the move is
+  // refused.
   case 'transfer': {
-    const [key, to] = args.filter((a) => a !== '--sibling');
-    if (!key || !to) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing> [--sibling]');
-    console.log(transfer(q, key, to, { sibling: args.includes('--sibling') }));
+    const [key, to, branch] = args.filter((a) => a !== '--sibling');
+    const sibling = args.includes('--sibling');
+    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling]');
+    if (to !== '--base') { console.log(transfer(q, key, to, { sibling })); break; }
+    ticket(q, key);
+    // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
+    const grant = permission('autopilot-workers');
+    const b = batchOnBase(branch, { mayStart: grant === 'yes', cannot: `starting one without a plan approval needs config §3 ${permissionKey('autopilot-workers')} to be "yes" (it is "${grant}")` });
+    if (b.why) throw new Error(`${key} not moved onto ${branch}: ${b.why}. Nothing was moved`);
+    let said;
+    try { said = transfer(q, key, b.name, { sibling, handOver: b.started }); } catch (e) { if (b.started) settleStarted(b); throw e; }
+    if (b.started) clearStartMark(b);
+    console.log(b.started ? `${said}; batch ${b.name} was ${b.adopted ? 'left unsupervised by a cut-off start, taken over' : `started on ${b.base} for it`} and handed to the supervisor` : said);
     break;
   }
 
