@@ -234,9 +234,16 @@ export function createdNumber(out) {
   return m ? { number: Number(m[1]), url } : null;
 }
 
+// A new issue in `repo` through `gh` (ghRun's form, the body on stdin): {ok, ref, url} or {ok: false, err}.
+export function ghIssueCreate(gh, repo, title, body) {
+  const r = gh(['issue', 'create', '--repo', repo, '--title', title, '--body-file', '-'], body);
+  const made = r.ok ? createdNumber(r.out) : null;
+  return made ? { ok: true, ref: made.number, url: made.url } : { ok: false, err: r.ok ? `no issue URL in the create output (${r.out.split('\n').pop()})` : r.err };
+}
+
 // ---- the step ----------------------------------------------------------------------------------
 
-const ghRun = (args, input) => {
+export const ghRun = (args, input) => {
   const r = spawnSync('gh', args, { encoding: 'utf8', input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000 });
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: `${r.stderr ?? ''}`.trim() || r.error?.message || `exit ${r.status}` };
 };
@@ -417,11 +424,7 @@ function filerFor(posts, { gh, jira }) {
       const r = gh(['issue', 'comment', String(g.number), '--repo', repo, '--body-file', '-'], g.body);
       return r.ok ? { ok: true, url: r.out.split('\n').pop() || null } : r;
     },
-    create: (g) => {
-      const r = gh(['issue', 'create', '--repo', repo, '--title', g.title, '--body-file', '-'], g.body);
-      const made = r.ok ? createdNumber(r.out) : null;
-      return made ? { ok: true, ref: made.number, url: made.url } : { ok: false, err: r.ok ? `no issue URL in the create output (${r.out.split('\n').pop()})` : r.err };
-    },
+    create: (g) => ghIssueCreate(gh, repo, g.title, g.body),
   };
 }
 

@@ -174,6 +174,27 @@ export function appendDecisions(entries, dir = stateDir()) {
   return fresh;
 }
 
+// The decision log split into taken calls, checks made instead of asking, and the overrides recorded
+// against taken calls. A torn line is no entry.
+export function readDecisions(dir = stateDir()) {
+  const path = decisionsPath(dir);
+  const all = [];
+  if (existsSync(path)) {
+    for (const line of readFileSync(path, 'utf8').split('\n')) { try { const e = JSON.parse(line); if (e) all.push(e); } catch { /* a torn line */ } }
+  }
+  const overrides = all.filter((e) => e.override_of);
+  const entries = all.filter((e) => !e.override_of && e.id);
+  return { taken: entries.filter((e) => e.kind !== 'check'), checks: entries.filter((e) => e.kind === 'check'), overrides };
+}
+
+// The calls desk took for the person: those the decider logged (source decider) in `dir`'s log since
+// `since` (ms), newest first, less any the person overrode. desk-q lists them, each with what it chose.
+export function tookForPerson(dir, since = 0) {
+  const { taken, overrides } = readDecisions(dir);
+  const over = new Set(overrides.map((o) => o.override_of));
+  return taken.filter((e) => e.source === 'decider' && !over.has(e.id) && !(Date.parse(e.at) < since)).reverse();
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
