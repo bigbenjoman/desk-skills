@@ -211,7 +211,10 @@ import {
   transientClear,
   withQuestion,
 } from './clears-when.mjs';
-import { noteCloseout, readCloseouts } from './closeout.mjs';
+import {
+  noteCloseout,
+  readCloseouts,
+} from './closeout.mjs';
 import {
   closesIssue,
   strayClosings,
