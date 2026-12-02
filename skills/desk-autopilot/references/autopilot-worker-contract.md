@@ -99,7 +99,7 @@ shows, and run `clears-when.mjs --check` on it first.
 When the call parks, or `desk-ticket` says stop and wait for anything else:
 
 1. **Write the park file**, `$DESK_STATE/parks/<TICKET>.json`: `{"question": "<one line>"}`, your
-   `AUTOPILOT_PARK` text. A park on a write §3 does not grant says "awaiting approval" and adds the
+   `AUTOPILOT_PARK` text, plus `lacks` for a capability you lack (*Ask or take*). A park on a write §3 does not grant says "awaiting approval" and adds the
    write as `approve` (or `jira-transition`, `jira-edit`, `jira-ticket`, `pr-body`,
    `pr-review`), which needs-you prints; without it that park is incomplete:
 
@@ -185,7 +185,7 @@ run.
 ## 7. Reporting
 
 Nobody reads your output live; the orchestrator greps it. Print one line at each stage boundary, at the
-**start of a line** and never inside a code fence: the orchestrator greps for these:
+**start of a line** and never inside a code fence:
 
 ```
 AUTOPILOT_STAGE: 4/9 verify
