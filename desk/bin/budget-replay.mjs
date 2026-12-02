@@ -41,7 +41,7 @@ import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { budgetSpent, budgetTries, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
+import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
   PROGRESS_CEILING, ESCALATIONS, ESCALATE_MODEL, ESCALATE_EFFORT } from './fix-tries.mjs';
 import { resultOf } from './bench-replay.mjs';
 import { diagnose } from './diagnose.mjs';
@@ -81,8 +81,6 @@ const ms = (iso) => Date.parse(iso ?? '');
 const readText = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 const counted = (x) => budgetTries([x]).length === 1;
 const P01 = new Set(['P0', 'P1']);
-// A try the person sent (fix-tries.mjs byPerson): one made only after the ticket went to them.
-const byPerson = (x) => x?.kind === 'gaps' || x?.kind === 'instruction' || x?.person === true;
 
 // ---- reading the record ------------------------------------------------------------------------
 // A recorded try as the budget reads it. A red-check try from before the lever kept `failing` is read as

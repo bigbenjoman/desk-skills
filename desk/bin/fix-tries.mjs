@@ -342,7 +342,7 @@ let rowLevers = null;
 export const budgetOn = (t, row = null) => {
   try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
-const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
+export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
 const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
