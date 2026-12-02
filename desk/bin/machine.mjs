@@ -148,7 +148,12 @@ export function cloudAdjustProblem(raw) {
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';
+// This computer's monthly ceiling on paid test calls (desk-spend.mjs), in dollars, set by its user:
+// $10 on one Mac and $34 on the other, the $44 D6 sets across both. Unset refuses every reservation.
+export const SPEND_CEILING_KEY = 'spend-ceiling-usd';
 const BENCH_RULES = Object.freeze({
+  [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
+    why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
   [BENCH_CAP_KEY]: { ok: (n) => n > 0, want: 'a positive number of points of the weekly allowance',
     why: 'points of each weekly allowance the bench may spend, set in /desk-setup' },
   [BENCH_RESERVE_KEY]: { ok: (n) => n < 100, want: 'a percentage of the weekly allowance from 0 to under 100',
