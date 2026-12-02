@@ -40,7 +40,7 @@ or the ticket itself (`check` names the folder). With no ticket named, ask for o
 | a design's HTML export saved | `import` | step 3 |
 | to know whether the saved copy is current | `status` | step 4 |
 | where each claude.ai artifact the ticket links is saved (what a worker reads instead of the link) | `copies <TICKET>` | `design-canvas.md` |
-| screenshots of every board | `render` | step 5 |
+| screenshots of every board, on the ticket too | `render`, then `attach` | step 5 |
 | the built UI set beside each board | `compare` | step 6 |
 | how many uploads the ticket's PR needs, and how long | `estimate` | step 7 |
 
@@ -74,7 +74,10 @@ Then read every file the design needs, with the Artifact tool, into `$DESK_STATE
 lists the files (`project/canvas.json`, every `project/*.dc.html`, what they load), and the two kinds
 a board needs that are not among the published files (each `/_blob/<id>` asset, one `read` apiece;
 `artifact-type/dc-runtime.js` for `support.js`). A deck is `project/deck.json` and <!-- prose-ok: a design artifact's files, not desk's -->
-`project/slides/<id>.html`. Note the artifact's version from the files listing.
+`project/slides/<id>.html`. Note the artifact's version from the files listing, and its sharing
+setting from the Artifact tool: `yes` when it is shared with the user's organisation, `no` when it
+is not, `unknown` when the tool does not say. The ticket is how a design reaches another developer,
+and they can open the link only when it is shared.
 
 **An artifact that returns a summary or an error, not its files,** is not one this account can read.
 Never save a summary. Ask, in one `AskUserQuestion`: the design's HTML export by its path
@@ -84,10 +87,12 @@ Then, **on the ticket's branch** (a `/desk-ticket` run, or a branch the user has
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs save $DESK_STATE/designs/<TICKET> --key <TICKET> \
-  [--epic <EPIC>] [--boards '<board>,<board>'] --url <artifact URL> --version <v>
+  [--epic <EPIC>] [--boards '<board>,<board>'] --url <artifact URL> --version <v> --shared <yes|no|unknown>
 ```
 
-then step 5, and commit the folder, screens included, on that branch.
+then step 5, and commit the folder, screens included, on that branch. An `unshared:` line means
+the artifact is not shared with the organisation, and a `check:` line means its sharing could not be
+read: tell the user, with the way to share it that the line names.
 
 **With no branch for it** (the user only wants the design in the repo), record the snapshot and let
 `propose` cut the branch, from the main checkout:
@@ -137,6 +142,17 @@ It writes `screens/<board>@<width>.png` at each §5 Breakpoint and each board's 
 them in the README. Exit 4 names a board and the file it could not load (save that file, step 2);
 exit 6 means Playwright is missing. A deck is not rendered (slides are a fixed 1920×1080): open its
 `index.html`.
+
+Then put the ticket's screens on its Jira ticket, where a developer picking it up reads the design:
+
+```bash
+node ~/.claude/desk/bin/desk-design.mjs attach <saved folder> --key <TICKET>
+```
+
+It attaches each screen of the ticket's boards as `design-<board>@<width>.png` and deletes the ones
+an earlier `attach` left, so a re-save replaces them rather than adding to them. `not attached:`
+names why nothing went: config §3 `jira-edit` is not `yes` (tell the user, and where the screens
+are), or nothing is rendered yet.
 
 ## 6. Compare the build with each board
 
