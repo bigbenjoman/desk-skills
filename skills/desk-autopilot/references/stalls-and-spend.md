@@ -271,6 +271,21 @@ while the rest stay; both marks are kept per session in `cloud-archived.json` (`
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
 
+An idle session with nothing pushed is caught sooner (issue-1974). A session that ends its turn
+waiting on a background command pauses, and nothing wakes it when the command ends, so the brief
+tells it to run long commands in the foreground. The pass cannot read a session's state, so in a
+session-run batch at Worker location `cloud`, run each pass as `pass.mjs --json --cloud-idle
+<id>,<id>`, naming each of the batch's cloud sessions that `ListAgents` shows idle, by its session id
+where it shows one, else by its name (`<repo>-ticket-<KEY>`). A name is not matched while an older
+session of that ticket, given up on, waits on the archive list, since it shares the name. One named
+idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after (minutes)" (unset is
+20) past its start, is sent one nudge: carry on, or push and open a draft PR naming the blocker
+(`cloud.nudged_at`, and a pass line says so). Still idle with nothing pushed that long after the
+nudge, its session is recorded abandoned and listed for archiving, as `queue.mjs stop` does, and its
+ticket is parked as a **stuck cloud start** with its session link, which puts it on needs-you;
+`queue.mjs requeue <KEY>` starts it again in a new session. A session not named idle is left alone,
+and the supervisor's passes name none.
+
 **The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
 computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
 back unseen: the mode stays on, counting from when it went on, and `/desk-needs-you` lists one item
