@@ -361,7 +361,7 @@ export function archiveWaitLapsed(t, now, ms = ARCHIVE_WAIT_LOCAL_MS) {
 // (`cloudFix` 'new') while the person is using this computer (`personUse`) may go only to the cloud
 // (placeAtStart), which the archive still bars, so it keeps waiting on the archive as before. The
 // session stays on needs-you's archive list either way.
-export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } = {}) =>
+export const archiveRunsHere = (t, { now = null, cloudFix = null, personUse = false } = {}) =>
   archiveWaitLapsed(t, now) && !(cloudFix === 'new' && personUse);
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
