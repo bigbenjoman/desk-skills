@@ -234,6 +234,7 @@ let otherLinks = 0;
 // release it while it is still open.
 const outsideHolds = {};  // ticket -> blockers in no batch it is held behind
 const mergeAfter = {};    // ticket -> the person's steps it merges after (merge_after), built meanwhile
+const stepAfter = {};     // ticket -> Set of its merge_after keys that are the person's steps, lifted once Done in Jira
 const taken = [];         // {ticket, decision}: calls plan-batch takes on triage's judgement
 const judgement = permission('autopilot-judgement') === 'yes';
 // Config §3b "Epic sibling sync": an open blocker queued in another epic's live batch (batches.mjs
@@ -255,6 +256,7 @@ function outsideBlocker(t, r, b, k, also = '') {
     (holdWhy[t] ??= {})[k] = `${status}, not in this batch; ${said}${also}`;
   } else if (hold?.needs === 'merge') {
     (mergeAfter[t] ??= []).push(k);
+    if (hold.by === 'step') (stepAfter[t] ??= new Set()).add(k);
     note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
   } else if (hold && judgement) {
     note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})${also}`);
@@ -472,9 +474,11 @@ for (let grew = true; grew;) {
 // as its start holds do: one that merges only after a ticket staying here would wait, on that epic's base,
 // for this batch's promotion, which a ticket here left merging after it may itself be waiting on.
 // So does a hold on a ticket queued in this batch but not in this plan (held_outside or merge_after),
-// which reaches that epic's base only through this batch's promotion too.
+// which reaches that epic's base only through this batch's promotion too. A merge_after on the person's
+// step does not: the pass lifts it once the step is Done in Jira, wherever the ticket is, so it keeps none.
 const movesOn = (t) => [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])];
-const queuedHere = (t) => [...(outsideHolds[t] ?? []), ...(mergeAfter[t] ?? [])].filter((p) => Object.hasOwn(rowNow, p) && !byKey[p]);
+const queuedHere = (t) => [...(outsideHolds[t] ?? []), ...(mergeAfter[t] ?? []).filter((p) => !stepAfter[t]?.has(p))]
+  .filter((p) => Object.hasOwn(rowNow, p) && !byKey[p]);
 for (let shrank = true; shrank;) {
   shrank = false;
   for (const t of Object.keys(moves)) {

@@ -917,6 +917,8 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-43': { blockers: [{ key: 'SE-41', category: 'new' }], blocker_needs: { 'SE-41': { needs: 'merge', why: 'it only edits the same file' } } },
     // The same through a blocker queued in this batch but not in the plan: SE-52 is only merged after.
     'SE-51': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-52', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-52': { needs: 'merge', why: 'it only edits the same file' } } },
+    // A merge_after on the person's step queued here lifts once the step is Done in Jira, so it keeps no move here.
+    'SE-53': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], blocker_needs: needsBuild('SE-21'), ben_steps: [{ step: 'SE-54' }] },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -999,6 +1001,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1142 a ticket merging only after one queued here outside the plan does not move',
     `${p.code} ${'SE-51' in p.there} ${p.here['SE-51']?.held_outside} ${p.here['SE-51']?.merge_after} ${String(p.here['SE-51']?.park?.question).includes('it stays here: it merges only after SE-52, which stays in this batch')}`,
     '0 false SE-21 SE-52 true');
+
+  p = sePlan('yes', ['SE-53'], { 'SE-54': { key: 'SE-54', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
+  t('DS-1142 a ticket merging only after the person\'s step queued here still moves, its step hold with it',
+    `${p.code} ${'SE-53' in p.here} ${p.there['SE-53']?.held_by} ${p.there['SE-53']?.merge_after}`,
+    '0 false SE-21 SE-54');
 
   // A pin to this computer goes with a ticket that moves.
   p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'triaged', lane: 'A', location: 'local', pinned: 'needs the local GPU' } });
