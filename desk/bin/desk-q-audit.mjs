@@ -3,7 +3,7 @@
 // what each check reads; the checks here are pure, so a test feeds them a fixture of its own.
 //
 //   counts      each header count (the Queue's counts line as shown, and the repo JSON's running,
-//               ready, merging, waiting, needs_you, after_merge) equals the rows the Queue shows under
+//               ready, merging, waiting, needs_you, for_session) equals the rows the Queue shows under
 //               that section, and each section's heading count equals its rows
 //   workers     the workers shown running (local and cloud) equal the live worker sessions (the
 //               registry's sessions of running tickets and the base conflict fix, and each running
@@ -28,17 +28,18 @@
 //
 // auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
 // a pass does with them, and the one write here.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { runsInCloud } from './pass/shared.mjs';
+import { endedNormally } from './harvest.mjs';
+import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
-  ['needs_you', 'Needs you'], ['after_merge', 'Checks after merge'], [null, 'Put off']];
+  ['needs_you', 'Needs you'], ['for_session', 'For a session'], [null, 'Put off']];
 const HEADING = new RegExp(`^  (${SECTIONS.map(([, n]) => n).join('|')}) · (\\d+)$`);
 
 // The Queue's rows (plain text, in order) as { name: { n, rows } }: each heading's count and the rows
@@ -76,7 +77,7 @@ const HEADER_COUNTS = [
   ['Merging', (t) => num(/▸ (\d+) merging/, t)],
   ['Waiting', (t) => num(/(\d+) waiting\b/, t)],
   ['Needs you', (t) => num(/◆ (\d+) tickets? needs? you/, t)],
-  ['Checks after merge', (t) => num(/(\d+) checks? after merge/, t)],
+  ['For a session', (t) => num(/(\d+) checks? for a session/, t)],
 ];
 const num = (re, t) => Number(re.exec(t)?.[1] ?? 0);
 export function headerCounts(text) {
@@ -99,6 +100,17 @@ const cloudInUse =(t) => !t?.cloud?.abandoned_at;
 // the limit lifts (pass/advance.mjs decideUsageLimit).
 export const workerLive = (t, liveSids, fresh = false) => (runsInCloud(t) ? cloudInUse(t)
   : !t?.session_id || fresh || !!t.usage_paused || (liveSids ? liveSids.has(t.session_id) : null));
+// When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
+export const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
+// Whether it was written in the last FRESH_LOG_MS and has not ended: workerLive's `fresh`. The pass
+// leaves such a worker running whatever the registry lists, and harvests one whose log ended
+// (pass/advance.mjs, its `killed` test). Read against the clock, as the registry is read live; the
+// text only when fresh.
+export const logFresh = (stateDir, key, now = Date.now()) => {
+  const at = logWrittenAt(stateDir, key);
+  if (at == null || now - at >= FRESH_LOG_MS) return false;
+  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
+};
 // Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
 // session; null where one runs and the registry is unread.
 export const baseFixLive = (q, liveSids) => (!q?.base_fix?.running ? false : liveSids ? liveSids.has(q.base_fix.running) : null);

@@ -14,7 +14,8 @@ the core's reference table names.
 node ~/.claude/desk/bin/batch.mjs start ABC-900 feat/ABC-900-<slug> --batch ABC-900   # an epic's own feature batch beside the standing one; refused while another is live on its branch
 node ~/.claude/desk/bin/batch.mjs discard ABC-900 --batch ABC-900    # its plan declined: removes the batch, and its branch when main has all of it
 node ~/.claude/desk/bin/expand-parent.mjs ABC-900 --batch ABC-900     # an epic -> its batch keys (stdout), drops on stderr
-~/.claude/desk/bin/triage.sh ABC-123                                  # read-only, no worktree
+~/.claude/desk/bin/triage.sh ABC-123                                  # read-only, no worktree; inputs unchanged since its last triage: record kept, no pass
+~/.claude/desk/bin/triage.sh --force ABC-123                          # triage anyway, for a change its inputs hash misses (a canvas saved, a config row)
 AUTOPILOT_WRITE_QUEUE=1 node ~/.claude/desk/bin/plan-batch.mjs --json ABC-GATE ABC-123 ABC-124   # prints SPAWN ORDER under its rule (order-and-holds.md)
 # Seeding assigns each unassigned ticket to you first (§3 jira-assign-self; a GitHub issue: gh-issue-edit), never one someone
 # else has. At ask, needs_person carries one question per unassigned ticket, all the same text: ask it once at Stage 3, then
@@ -38,6 +39,7 @@ node ~/.claude/desk/bin/ask-ledger.mjs                                # ledger l
 node ~/.claude/desk/bin/queue.mjs front ABC-123                       # move a released ticket to the front of the spawn order (one the user placed stays put); with --placed, marks it placed, as /desk-admit --front does
 node ~/.claude/desk/bin/queue.mjs move ABC-123 2                      # the user's order: position among unfinished tickets, or `last`; marks it placed
 node ~/.claude/desk/bin/queue.mjs hold ABC-124 ABC-123               # hold a ticket behind a blocker (recorded; released on its merge)
+node ~/.claude/desk/bin/queue.mjs hold ABC-126 --until "acme/web has 2 running" --reason "held for web"   # hold it on purpose until another repo has N running, or `after <ISO time>`: the pass releases it, nobody is asked
 node ~/.claude/desk/bin/queue.mjs backfill-holds --dry-run           # once, by hand: lane, size and design parks with no held_by gain their blockers' holds (drop --dry-run to write)
 node ~/.claude/desk/bin/queue.mjs admit ABC-125                      # add one triaged ticket mid-batch (never re-run plan-batch to do it)
 node ~/.claude/desk/bin/queue.mjs adopt flaky-spec-fix 512           # a PR you opened in the batch with no ticket (a flaky-test fix), keyed by a §4 work id or slug: taken in as done on that PR, so the merge driver merges it and the pass and desk-q list it (--filed for the tracker ticket filed for it)

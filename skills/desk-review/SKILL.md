@@ -174,27 +174,17 @@ By round 2 the branch has been read whole once. What is left unreviewed is the f
 2 the finders, codex's cold read included, read **only the commits since the previous round**:
 
 ```bash
-git diff <previous round's reviewed SHA>..HEAD     # never origin/<base>...HEAD from round 2
+git diff <since>..HEAD     # never origin/<base>...HEAD from round 2
 ```
 
 The previous round's SHA is the `sha=` of the last verdict on the PR, or, before a PR exists
-(desk-ticket Stage 4b), the SHA that round reviewed. It goes in the results file as `since`, the
-header names the range (`fix range <since short>..<head short>`), and verdict.mjs refuses a results
-file from round 2 on without it. An empty range is a stated stop, as an empty diff is. Earlier findings
+(desk-ticket Stage 4b), the SHA that round reviewed. From it `bin/review-range.mjs` works out `since`,
+across a rebase or a base merge too, never by hand: `references/review-range.md` has the command and
+what each range it prints means. The header names the range, and verdict.mjs refuses a results file
+from round 2 on without `since`. An empty range is a stated stop, as an empty diff is. Earlier findings
 still carried forward (rule 3 above) stay in the counts whatever the range. **The requirements seat
 still reads the whole branch** (`origin/<base>...HEAD`): criteria are met by the whole change, and
 judged against a few fix commits most of them would read as unmet.
-
-**The fix range holds only when the previous round read the whole branch and the branch only grew
-since.** Otherwise `since` is the branch's merge base, `git merge-base origin/<base> HEAD`, so this
-round reads the whole branch again, and the report header says why. That applies in three cases:
-
-- **The previous verdict was partial** (`partial` non-zero: a file the oversized cap skipped or a seat
-  that died). A fix range never reads what that round missed, and this round's `partial` counts only
-  its own gaps, so a clean verdict would attest code no finder read.
-- **The branch was rebased**: `git merge-base --is-ancestor <since> HEAD` fails.
-- **The base was merged in**: `git log --merges --oneline <since>..HEAD` prints anything. A two-dot
-  range would hand the finders every base commit that merge brought in as this branch's fixes.
 
 **From round 2 a P2 can be carried** instead of blocking: `"carried": true` on its finding, which
 counts it on the carried line, not in `p2`. Carry one when fixing it would mean another round. A P0
@@ -236,7 +226,9 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
   confirmed finding behind a rejected one.
 - `gaps`, `skipped_files`: the open requirement gaps and the files the oversized cap skipped. Every
   count is required, `0` when there are none: one left out is refused, never read as zero.
-- `since`: from round 2 on, the full SHA the previous round reviewed (the fix range's start).
+- `since`: from round 2 on, the start of the range this round read, as `bin/review-range.mjs` printed it.
+- `range`: from round 2 on, `{"kind": …, "why": …}` as `bin/review-range.mjs` printed them; left out
+  on a targeted round, which names its range in `targeted`.
 - `rests_on`: every seat's `FILES READ` paths (Phase 3), the changed files and, from round 2, the
   last round's `rests_on`; any missing, leave it out. A verdict carries past a base move only while
   the base changed none.
@@ -328,3 +320,5 @@ to a human skimming and to any regex over the summary.
 - `references/gotchas.md`: the sweep query, tiering patterns, base-merge count, bot comments, and the
   single-call review post. Read it when a command misbehaves.
 - `bin/verdict.mjs`: the review marker, verdict marker and heading from the results file.
+- `references/review-range.md` and `bin/review-range.mjs`: the range a round from round 2 reads,
+  across a rebase or a base merge too.

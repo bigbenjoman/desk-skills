@@ -45,12 +45,16 @@ function repoQueues() {
 }
 
 // The switch to fallback login `fb` a pass of this repo recorded (a queue's login_fallback, written by
-// fallback-login.mjs fallbackCall) whose limit has not reset at `now`, or null. A pass clears it once
-// the default has room again, so while it stands the repo's new workers start on the fallback.
+// fallback-login.mjs fallbackCall) that still stands at `now`, or null: one whose limit resets later,
+// or one for a limit whose reset was unread, which the pass holds until a probe finds it lifted
+// (pass.mjs FALLBACK). A pacing switch (type 'pace', no reset time) stands for nothing here: the pass
+// clears it only on the batch it runs, so one may be left on an idle batch, and newWorkLogin judges
+// the default's pacing afresh instead.
 export function switchOn(queues, fb, now) {
   for (const q of queues) {
     const r = q?.login_fallback;
-    if (r?.login === fb.name && !(r.resets_at != null && now >= r.resets_at * 1000)) return r;
+    if (r?.login !== fb.name) continue;
+    if (r.resets_at != null ? now < r.resets_at * 1000 : !!r.type && r.type !== 'pace') return r;
   }
   return null;
 }
@@ -131,19 +135,13 @@ export function limitNote({ env = process.env, type = 'unknown', resetsAt = null
 // ---- CLI ---------------------------------------------------------------------------------------
 //   dir    for a shell caller: `keep` (run as the caller is), `default` (unset CLAUDE_CONFIG_DIR),
 //          the config folder to point it at, or `none: <why>` when no call may run
-//   limit-note <type> [resetsAt]   limitNote's clause for a call this shell's login stopped at a limit
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
 if (isMain) {
-  if (process.argv[2] === 'limit-note') {
-    const r = Number(process.argv[4]);
-    console.log(limitNote({ type: process.argv[3] || 'unknown', resetsAt: Number.isFinite(r) && r > 0 ? r : null }));
-    process.exit(0);
-  }
   if (process.argv[2] !== 'dir') {
-    console.error('usage: call-login.mjs dir | limit-note <type> [resetsAt]');
+    console.error('usage: call-login.mjs dir');
     process.exit(2);
   }
   const c = callLogin();

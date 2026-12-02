@@ -908,6 +908,53 @@ check "DS-947 AC2 before the base syncs main the blocker has not landed on it" '
 git -C "$T/repo" push -q origin "$SQSHA:refs/heads/feat/b"
 check "DS-947 AC2 once the base holds the promotion it has" '[ "$(landedvia L-3)" = true ]'
 git -C "$T/repo" push -q origin --delete feat/b
+# DS-1107: blockers read by git against a feature base, feat/x, cut from main. H-1's PR merged into
+# feat/x; H-2's merged into main after feat/x was cut; H-3 has no PR; H-4's merged into epic/H4, and
+# its change was squashed onto feat/x by hand, so feat/x holds it with no ancestry; H-5's PR is open.
+# The commits are made in a clone and pushed to branches of their own, so main does not move.
+git clone -q "$T/origin.git" "$T/h"
+hg(){ git -C "$T/h" -c user.name=t -c user.email=t@t "$@"; }
+hg checkout -q -b h2; printf 'h2\n' > "$T/h/h2.txt"; hg add h2.txt; hg commit -q -m 'H-2 work'; H2SHA=$(hg rev-parse HEAD)
+hg checkout -q -b epic/H4 origin/main; printf 'h4\n' > "$T/h/h4.txt"; hg add h4.txt; hg commit -q -m 'H-4 work'; H4SHA=$(hg rev-parse HEAD)
+hg checkout -q -b feat/x origin/main; printf 'h4\n' > "$T/h/h4.txt"; hg add h4.txt; hg commit -q -m 'H-4 squashed by hand'
+# #1942: H-6's PR into main is still open and H-7's was squashed into main, and feat/x merged each one's
+# branch: their heads are on feat/x, their merge commits (H-7's) are not.
+hg checkout -q -b h6 origin/main; printf 'h6\n' > "$T/h/h6.txt"; hg add h6.txt; hg commit -q -m 'H-6 work'; H6SHA=$(hg rev-parse HEAD)
+hg checkout -q -b h7 origin/main; printf 'h7\n' > "$T/h/h7.txt"; hg add h7.txt; hg commit -q -m 'H-7 work'; H7SHA=$(hg rev-parse HEAD)
+hg checkout -q feat/x; hg merge -q --no-ff --no-edit h6 h7
+hg push -q origin h2 epic/H4 feat/x h6 h7
+hpr(){ printf '{"number":%s,"state":"%s","title":"fix: %s x","headRefName":"fix/%s-x","baseRefName":"%s","mergeCommit":%s,"mergedAt":%s}' "$1" "$2" "$3" "$3" "$4" "$5" "$6"; }
+printf '[%s,%s,%s,%s]\n' "$(hpr 101 MERGED H-1 feat/x null '"2026-11-20T10:00:00Z"')" "$(hpr 102 MERGED H-2 main "{\"oid\":\"$H2SHA\"}" '"2026-11-20T10:00:00Z"')" \
+  "$(hpr 104 MERGED H-4 epic/H4 "{\"oid\":\"$H4SHA\"}" '"2026-11-20T10:00:00Z"')" "$(hpr 105 OPEN H-5 feat/x null null | sed "s/}\$/,\"headRefOid\":\"$H2SHA\"}/")" > "$T/prs.json"
+hpr6(){ printf '{"number":106,"state":"OPEN","title":"fix: H-6 x","headRefName":"fix/H-6-x","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"mergedAt":null}' "$H6SHA"; }
+hpr7(){ printf '{"number":107,"state":"MERGED","title":"fix: H-7 x","headRefName":"fix/H-7-x","baseRefName":"main","headRefOid":"%s","mergeCommit":{"oid":"7777777777777777777777777777777777777777"},"mergedAt":"2026-11-20T10:00:00Z"}' "$H7SHA"; }
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, JSON.stringify([...JSON.parse(fs.readFileSync(f, "utf8")), JSON.parse(process.argv[2]), JSON.parse(process.argv[3])]))' "$T/prs.json" "$(hpr6)" "$(hpr7)"
+rm -f "$T/promos.json"
+truth(){ (cd "$T/repo" && git fetch -q origin && node -e 'import(process.argv[2]).then((m) => console.log(JSON.stringify(m.blockerTruth(process.argv[1], "feat/x", "main"))))' "$1" "$T/bin/intake.mjs"); }
+check "DS-1107 AC1 a blocker whose PR merged into the held ticket's feature base has landed" '[ "$(truth H-1)" = "{\"landed\":true,\"onBase\":true,\"open\":[]}" ]'
+check "DS-1107 AC1 so has one whose change the base holds with no ancestry (a squash by hand)" '[ "$(truth H-4)" = "{\"landed\":true,\"onBase\":true,\"open\":[]}" ]'
+check "DS-1107 AC2 one merged into main but not into the feature base has not" '[ "$(truth H-2)" = "{\"landed\":false,\"onBase\":false,\"open\":[]}" ]'
+check "DS-1107 AC3 one with no PR has landed, with nothing of it on the base" '[ "$(truth H-3)" = "{\"landed\":true,\"onBase\":false,\"open\":[]}" ]'
+check "DS-1107 AC4 one whose PR is still open has not, and names that PR" '[ "$(truth H-5)" = "{\"landed\":false,\"onBase\":false,\"open\":[105]}" ]'
+landedx(){ (cd "$T/repo" && node -e 'const a = process.argv.slice(1); import(a.pop()).then((m) => console.log(a.map((k) => m.landedOn(k, "feat/x", "main")).join()))' "$@" "$T/bin/intake.mjs"); }
+check "DS-1107 landedOn reads the same" '[ "$(landedx H-1 H-2 H-3 H-4 H-5)" = "true,false,true,true,false" ]'
+check "#1942 AC1 a blocker whose open PR into main has its head on the feature base is on it, with no PR left open" '[ "$(truth H-6)" = "{\"landed\":true,\"onBase\":true,\"open\":[]}" ]'
+check "#1942 AC1 so is one merged into main whose merge commit the base lacks and whose head it holds" '[ "$(truth H-7)" = "{\"landed\":true,\"onBase\":true,\"open\":[]}" ]'
+# #1942 AC2: a ticket moved into feat/x's batch, held outside on H-6 and H-7 (not Done in Jira: their code
+# is not on main), is released by the next pass's outside holds, read against feat/x with git's answer.
+released1942(){ (cd "$T/repo" && git fetch -q origin && node -e '
+Promise.all(process.argv.slice(1).map((f) => import(f))).then(([p, r, m]) => {
+  const t = { key: "SV-1", state: "parked", park: { question: "held by orchestrator: blocked by H-6, H-7" }, held_by: "H-6|H-7", held_outside: "H-6|H-7", moved_from: { batch: null, base: "main" } };
+  const s = { tickets: { "SV-1": t }, triage: { "SV-1": { blockers: [{ key: "H-6", category: "indeterminate" }, { key: "H-7", category: "indeterminate" }] } }, defaultBranch: "feat/x", repoDefault: "main", now: Date.now(), dry: false };
+  const out = [];
+  const handlers = { landed: (a) => m.blockerTruth(a.key, s.defaultBranch, s.repoDefault), "epic-merged": () => false, "other-repo": () => false, unpromoted: () => null,
+    set: (a) => out.push(a.fields.join(" ")), front: (a) => out.push(`front ${a.key}`), "epic-line": (a) => out.push(a.line) };
+  r.runSteps({ name: "outside holds", snapshot: () => s, decide: p.decideOutsideHolds, handlers, report: { failed: [] } });
+  console.log(out.join("\n"));
+});' "$B/pass/parks.mjs" "$B/pass/run-phase.mjs" "$T/bin/intake.mjs"); }
+out=$(released1942 2>&1)
+check "#1942 AC2 the next pass releases it against its feature base, saying so" 'printf "%s\n" "$out" | grep -qx "state=triaged park=null held_by=null held_outside=null outside_read=null" && printf "%s\n" "$out" | grep -qx "front SV-1" && printf "%s\n" "$out" | grep -qx "outside hold: SV-1: H-6, H-7 merged and on feat/x, though not Done in Jira; RELEASED"'
+hg push -q origin --delete h2 epic/H4 feat/x h6 h7
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"
 check "DS-811 one merged only into main is not elsewhere" '[ "$(unpromoted M-1)" = null ]'
 rm -f "$T/prs.json" "$T/promos.json"
