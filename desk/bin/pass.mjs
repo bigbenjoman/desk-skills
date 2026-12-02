@@ -1025,7 +1025,10 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
-import { recordBaseStop, recordSessionStop } from './stop-row.mjs';
+import {
+  recordBaseStop,
+  recordSessionStop,
+} from './stop-row.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
