@@ -1,7 +1,8 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
 import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
-import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
+import { epicDue, epicCarry, lastMergeAt } from '../desk/bin/batch-state.mjs';
+import { lastPromotion } from '../desk/bin/batches.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -141,6 +142,13 @@ t('DS-508 AC1 feature mode is the base gate\'s, not this',epicDue(eq({ feature: 
 t('DS-508 AC1 no epic: not an epic batch', epicDue(eq({ epic: null })), false);
 t('DS-508 AC6 merged epic PR: not due', epicDue(eq({ promotion: { pr: 9, merged_at: '2026-11-07T00:00:00Z' } })), false);
 t('DS-508 AC6 a child merged after it: due again', epicDue(eq({ promotion: { pr: 9, merged_at: '2026-11-05T00:00:00Z' } })), true);
+// DS-1166 AC5: a reworked child whose later PR merged after the last promotion still has to be promoted,
+// or its held Done move waits for a promotion that never opens.
+const rework = { ...kid('A-1', '2026-11-04T00:00:00Z'), merge: { pr: 2, at: '2026-11-08T00:00:00Z' } };
+t('DS-1166 AC5 a reworked child merged again after the epic PR: due again', epicDue(eq({ tickets: { 'A-1': rework }, promotion: { pr: 9, merged_at: '2026-11-07T00:00:00Z' } })), true);
+t('DS-1166 AC5 that epic PR was not the last one', lastPromotion({ 'A-1': rework }, '2026-11-07T00:00:00Z'), false);
+t('DS-1166 AC5 one merged after the rework is', lastPromotion({ 'A-1': rework }, '2026-11-09T00:00:00Z'), true);
+t('DS-1166 a ticket\'s last merge is its latest recorded one', [lastMergeAt(rework), lastMergeAt(kid('A-1', '2026-11-04T00:00:00Z')), lastMergeAt({})].join(' '), '2026-11-08T00:00:00Z 2026-11-04T00:00:00Z ');
 // DS-784: the next epic PR keeps every earlier merge, through a retry that failed to open it too.
 t('DS-784 no epic PR merged yet: nothing carried', JSON.stringify(epicCarry({ pr: null, why: 'x' })), '{}');
 const carried = epicCarry({ pr: 9, merged_at: '2026-11-07T00:00:00Z' });
