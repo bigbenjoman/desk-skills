@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # suite: readme (README.md stays an accurate, short guide to desk)
-# layer: L1
+# layer: L2
 # DS-168. Runs against the real skills/, install.sh, bin/desk-jira and README.md, never a copy:
 #   - every skills/<name>/ has a README table row with a description and a way to start it
 #   - every command install.sh puts in ~/.local/bin has a README entry
@@ -28,7 +28,7 @@ check "every skill has a README table row with a description and how to start it
 [ -z "$out" ] || echo "     missing or incomplete in the README skill table:$out"
 
 # AC5: every command install.sh writes into ~/.local/bin.
-cmds=$(grep -oE 'HOME/\.local/bin/[a-z][a-z-]*' "$SRC/install.sh" | sed 's|.*/||' | grep -v '^desk-runner$' | sort -u)
+cmds=$(grep -oE 'HOME/\.local/bin/[a-z][a-z-]*' "$SRC/install.sh" | sed 's|.*/||' | grep -v -- '-runner$' | sort -u)
 cmds="$cmds $(grep -E '^[[:space:]]*for LV in ' "$SRC/install.sh" | sed 's/.*for LV in //; s/; do.*//')"
 out=""
 for c in $cmds; do
