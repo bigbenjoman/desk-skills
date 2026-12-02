@@ -170,8 +170,10 @@ export function intakeReasons(r) {
   if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
-  // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a file.
-  if (r.fill) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with gh issue edit ${r.fill.issue} --repo ${r.fill.repo} --body-file ${r.fill.path}, then admit it again`);
+  // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a
+  // file. On Jira, the desk-jira edit that writes it, the description in a file it names.
+  if (r.fill?.jira) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with ${r.fill.jira}, then admit it again`);
+  else if (r.fill) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with gh issue edit ${r.fill.issue} --repo ${r.fill.repo} --body-file ${r.fill.path}, then admit it again`);
   if (r.facts_error) out.push(`its Jira facts could not be read (${r.facts_error})`);
   const { ask } = triageCalls(r);
   if (ask.length) out.push(`open question(s): ${ask.join(' · ')}`);
@@ -234,19 +236,26 @@ export const landedOn = (key, base, via = base) => blockerTruth(key, base, via).
 // What git says of ticket `key`'s code on `base`, as landedOn reads it: { landed, onBase, open }.
 // `landed` is landedOn's answer. `onBase` is whether a PR naming it has its code on origin/<base> by
 // git alone, whatever Jira says: merged into `base`, its merge commit on origin/<base> or held there
-// (merging it into origin/<base> changes nothing: a squash or cherry-pick of it), or promoted as landedOn
-// promotes it; false when none is, null when GitHub cannot be read. `open` is the numbers of its open PRs.
+// (merging it into origin/<base> changes nothing: a squash or cherry-pick of it), promoted as landedOn
+// promotes it, or, whatever its state, its head on origin/<base> (a feature base that merged the PR's
+// branch before the PR merged into main, or without it); false when none is, null when GitHub cannot be
+// read. `open` is the numbers of its open PRs whose head origin/<base> does not already hold: one whose
+// head it holds has nothing left to bring there.
 export function blockerTruth(key, base, via = base) {
   const unread = { landed: null, onBase: null, open: [] };
   let repo, root;
   try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
-  const mine = prsNamingKey(repo, 'all', key, 'state,baseRefName,mergeCommit,mergedAt');
+  const mine = prsNamingKey(repo, 'all', key, 'state,baseRefName,headRefOid,mergeCommit,mergedAt');
   if (!mine) return unread;
-  const open = mine.filter((p) => p.state === 'OPEN').map((p) => p.number);
-  const onBase = mergedOn(repo, root, mine.filter((p) => p.state === 'MERGED'), base, via);
+  const headOn = (p) => reaches(root, base, p.headRefOid);
+  const open = mine.filter((p) => p.state === 'OPEN' && !headOn(p)).map((p) => p.number);
+  const onBase = mine.some(headOn) || mergedOn(repo, root, mine.filter((p) => p.state === 'MERGED'), base, via);
   const landed = onBase === false ? !mine.some((p) => p.state === 'OPEN' || p.state === 'MERGED') : onBase;
   return { landed, onBase, open };
 }
+
+// Whether commit `sha` is on origin/<base> in the checkout at `root`, by ancestry.
+const reaches = (root, base, sha) => !!sha && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, `origin/${base}`], { stdio: 'ignore' }).status === 0;
 
 // Whether any of `merged` (merged PRs) has its code on origin/<base>: true, false, or null when a
 // promotion list GitHub cannot read leaves it unknown.
@@ -255,9 +264,8 @@ function mergedOn(repo, root, merged, base, via) {
     const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
   };
-  const reaches = (sha) => !!sha && git('merge-base', '--is-ancestor', sha, `origin/${base}`).ok;
   const held = (sha) => !!sha && git('cat-file', '-e', `${sha}^{commit}`).ok && E.baseHolds(git, `origin/${base}`, sha);
-  if (merged.some((p) => p.baseRefName === base || reaches(p.mergeCommit?.oid))) return true;
+  if (merged.some((p) => p.baseRefName === base || reaches(root, base, p.mergeCommit?.oid))) return true;
   if (merged.some((p) => held(p.mergeCommit?.oid))) return true;
   let unread = false;
   for (const p of merged) {
@@ -268,7 +276,7 @@ function mergedOn(repo, root, merged, base, via) {
     if (via === base || p.baseRefName === via) continue;
     const viaPromotions = promotionsAfter(repo, p.baseRefName, via, p.mergedAt, 'number,mergedAt,mergeCommit');
     if (!viaPromotions) { unread = true; continue; }
-    if (viaPromotions.some((q) => reaches(q.mergeCommit?.oid))) return true;
+    if (viaPromotions.some((q) => reaches(root, base, q.mergeCommit?.oid))) return true;
   }
   return unread ? null : false;
 }

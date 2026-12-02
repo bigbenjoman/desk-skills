@@ -21,12 +21,16 @@
 //                                  passes that tested nothing: kept open) | { why: 'green' | 'on-base', by: { pr, at } | null,
 //                                  sha?, mark? } (mark: the green read it closes on, kept as closed_green)
 //   pr-close {key, pr, comment} -> { ok, out }
+//   pr-state {pr}               -> { state: OPEN | CLOSED | MERGED, mergedAt } as gh reads it now, or null unread
+//                                  (read only where the close was refused)
+//   merged {key, pr, at}        -> whether the merge went in (queue.mjs merged)
 //   write {key, fields}         -> whether the write went in
 //   drop-worktree {key}         -> what was said of the worktree, or null
 //   report (say)
 import { say, waitOn } from './shared.mjs';
 import { doneByFields } from './parks.mjs';
 import { untestedChecks, untestedWords } from '../base-red.mjs';
+import { shippedSet } from '../batch-state.mjs';
 
 // What the driver's own reads of the base say of a repair begun at `began` (ms): { untested: words } where
 // the base is red only on passes that tested nothing, so the failure was never exercised and it is kept
@@ -86,7 +90,21 @@ export function* decideSupersededRepairs(s) {
     if (pr != null) {
       const c = yield { type: 'pr-close', key: t.key, pr: String(pr),
         comment: `desk is closing this red-base repair unmerged: ${how}, and ${fixed}, so it has nothing left to do.${by ? ` Its fix landed in #${by.pr}.` : ''}\n(${t.key}/desk-autopilot repair-superseded)` };
-      if (!c?.ok) { yield waitOn(t.key, 'rerun',`${t.key}: ${how}, but its PR #${pr} could not be closed (${String(c?.out ?? '').split('\n').pop()}): left as it is; the next pass tries again`); continue; }
+      // A close refused because the PR has merged or closed since its status was read (a person merged
+      // the repair) is read again: merged, it is the repair's own merge, recorded done with it, and
+      // nothing closes or merges it again; closed, the close is done. Open or unread, it waits as before.
+      const st = c?.ok ? null : yield { type: 'pr-state', pr: String(pr) };
+      if (st?.state === 'MERGED') {
+        const at = st.mergedAt ?? null;
+        // Recorded as any ticket shipped outside its worker is (batch-state.mjs shippedSet), its fix try cleared.
+        const fields = [...shippedSet(t, `its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}, which repaired ${s.base}`, pr, at).slice(2), 'fix=null'];
+        if (!(yield { type: 'write', key: t.key, fields })) continue;
+        if (!(yield { type: 'merged', key: t.key, pr: String(pr), at })) continue;
+        const wt = yield { type: 'drop-worktree', key: t.key };
+        yield say(t.key, 'done', `${t.key}: its PR #${pr} was merged outside desk${at ? ` at ${at}` : ''}: recorded done with that merge, nothing closed or merged again${wt ? `; ${wt}` : ''}`);
+        continue;
+      }
+      if (!c?.ok && st?.state !== 'CLOSED') { yield waitOn(t.key, 'rerun', `${t.key}: ${how}, but its PR #${pr} could not be closed (${String(c?.out ?? '').split('\n').pop()}): left as it is; the next pass tries again`); continue; }
     }
     const closedOwn = pr != null ? `; its PR #${pr} closed unmerged` : '';
     // A pending fix try is cleared too, so no worker is spawned on it.

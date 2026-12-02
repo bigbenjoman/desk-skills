@@ -203,9 +203,7 @@ export function parseDraft(draft, { keys = [] } = {}) {
 }
 
 // The §4 Size field's id, or null.
-function sizeFieldId() {
-  try { return /customfield_\d+/.exec(String(E.configValue('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
-}
+const sizeFieldId = () => E.jiraSizeFieldId();
 
 // The fields a spine of `type` (of any type, with none named) is filed with: its §4 Required fields and the
 // §4 Size field, which create's lint asks of every ticket.
