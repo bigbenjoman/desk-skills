@@ -122,7 +122,7 @@ import { lastBeat, writeBeat } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './desk-findings.mjs';
-import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine } from './decider.mjs';
+import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText } from './decider.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
@@ -1310,9 +1310,30 @@ function decide(state, s, v, q, now = new Date()) {
   const settled = (s.settled ?? []).map((x) => (typeof x === 'string' ? { id: x } : x));
   s.settled = [];
   if (!['show_person', 'idle'].includes(v.status)) return lines;
-  const { hand, ask, waits, drop } = presort(items, state);
-  // A park now waiting on a recorded clears-when is no longer the digest's: a pass settles it.
+  const judgement = E.permission('autopilot-judgement');
+  // A draft's line counts its review gaps without quoting them: needs-you's pr-kind item quotes each,
+  // read from the review on GitHub, so it is read once here where a line needs it.
+  if (gapTextWanted(items, judgement).length) {
+    const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'list', E.repoSlug(), '--json', '--no-settle'], { cwd: process.cwd(), encoding: 'utf8' });
+    try { withGapText(items, JSON.parse(r.stdout).items); } catch { lines.push(`decider: needs-you's list could not be read for the review gaps it quotes (${String(r.stderr || r.stdout || '').trim().split('\n').pop() || `exit ${r.status}`}), so each such line is sorted as before`); }
+  }
+  const { hand, ask, waits, drop, take } = presort(items, state, { judgement });
+  // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
+  // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking
+  // one is refused or it was taken once already, which hands it on.
   const handedNow = readHanded(state);
+  if (take.length) {
+    const taken = takeGaps(state, take, { repo: (() => { try { return E.ghRepo(); } catch { return null; } })(), now,
+      record: (ticket, text) => {
+        const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'record', E.repoSlug(), ticket, 'answer', text], { cwd: process.cwd(), encoding: 'utf8' });
+        return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+      } });
+    lines.push(...taken.lines);
+    hand.push(...taken.hand);
+    const off = take.filter((x) => handedNow[x.item.id] && !taken.hand.some((y) => y.item.id === x.item.id)).map((x) => x.item.id);
+    if (off.length) dropHanded(state, off);
+  }
+  // A park now waiting on a recorded clears-when is no longer the digest's: a pass settles it.
   const waiting = waits.filter((i) => handedNow[i.id]);
   if (waiting.length) {
     dropHanded(state, waiting.map((i) => i.id));
@@ -1351,7 +1372,7 @@ function decide(state, s, v, q, now = new Date()) {
     return [...lines, `decider: not started, the recovery rules are missing at ${rules}; ${fresh.map((i) => i.ticket).join(', ')} handed to the digest`, ...restatedNone(fresh)];
   }
   const started = startDecider({ state, slug: E.repoSlug(), bin: HERE, report: v.message, items: fresh, rules: readFileSync(rules, 'utf8'),
-    webRead: E.permission('worker-web-read') === 'yes', judgement: E.permission('autopilot-judgement'), targets: runningBatches(HERE, { cwd: process.cwd() }), cwd: process.cwd(), now });
+    webRead: E.permission('worker-web-read') === 'yes', judgement, targets: runningBatches(HERE, { cwd: process.cwd() }), cwd: process.cwd(), now });
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
   s.decider = started;
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));

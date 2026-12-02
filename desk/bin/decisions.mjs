@@ -174,6 +174,19 @@ export function appendDecisions(entries, dir = stateDir()) {
   return fresh;
 }
 
+// The calls desk took for the person: those the decider logged (source decider) in `dir`'s log since
+// `since` (ms), newest first, less any the person overrode. desk-q lists them, each with what it chose.
+export function tookForPerson(dir, since = 0) {
+  const path = decisionsPath(dir);
+  if (!existsSync(path)) return [];
+  const all = [];
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    try { const e = JSON.parse(line); if (e && typeof e === 'object') all.push(e); } catch { /* a torn line is not an entry */ }
+  }
+  const over = new Set(all.filter((e) => e.override_of).map((e) => e.override_of));
+  return all.filter((e) => e.id && !e.override_of && e.kind !== 'check' && e.source === 'decider' && !over.has(e.id) && !(Date.parse(e.at) < since)).reverse();
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }

@@ -10,6 +10,10 @@
 //     which no decider tool acts on, and a park asking again what the park its last requeue cleared asked,
 //     with no answer since (queue.mjs requeue keeps that park as `prev_park`), and a park on a step only a
 //     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked;
+//   - under §3 autopilot-judgement yes, a line about a PR whose review gaps are the person's call, each
+//     recommended outside the ask categories, is taken for the person without a session (takeGaps):
+//     answered through needs-you record ... answer and logged, or, while its worker runs, logged and
+//     kept for the next worker on the PR, the running one left alone; a call is taken once;
 //   - a waiting line for a done ticket is dropped: nothing is left for the decider or the digest to do;
 //   - a park with a recorded clears-when waits on it, neither handed on nor given to a session;
 //   - a park whose clears-when no form read goes to a session to restate as a form, or as none; once a
@@ -26,14 +30,14 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { answerEntriesSince } from './handoff.mjs';
 import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
-import { acceptCall } from './accept-gaps.mjs';
+import { acceptCall, acceptOnly, personsCall, recommendedOf } from './accept-gaps.mjs';
 import { needsSession, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
 import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { TAKE_CATEGORIES } from './decisions.mjs';
+import { TAKE_CATEGORIES, askCategoryIn, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
@@ -148,7 +152,51 @@ export function openQuestionsOf(state, key, t = {}) {
   return [...new Set(all)];
 }
 
-// Items the rules hand on without a session: {hand: [{item, why}], ask: [item], waits: [item], drop: [item]}.
+// The review gaps a line about a PR (not a park: a park's call is the session's, onTake) marks as the
+// person's call, each with the option it recommends: {pr, gaps: [{gap, answer}], answer}, or null where
+// it names no PR or no tagged gap, or any tagged gap has no recommendation, recommends accepting it
+// (only the person's own comment does, accept-gaps.mjs), or reads as an ask category (decisions.mjs
+// askCategoryIn). A recommendation runs to the end of its sentence, so the line's own words after it
+// are not taken as part of it. `answer` is what needs-you records: the one recommendation, or one line
+// per gap.
+// It reads the item's `gapText` first, needs-you's pr-kind item for its ticket (withGapText), where a
+// pass's line names gaps it does not quote (a draft's "not clean (… gaps=1)").
+export function gapCall(item) {
+  if (!item || item.kind === 'parked' || item.kind === 'batch') return null;
+  const s = String(item.gapText ?? item.text ?? '');
+  const pr = /\bPR #(\d+)\b/.exec(s);
+  const at = [...s.matchAll(/PERSON['’]S CALL/g)].map((m) => m.index);
+  if (!pr || !at.length) return null;
+  const gaps = at.map((i, n) => {
+    const gap = s.slice(i, at[n + 1]).replace(/[\s;,]+$/, '');
+    const rec = /\bRecommended:/i.exec(gap);
+    const cut = rec ? gap.slice(0, rec.index) + gap.slice(rec.index).split(/[.;](?:\s+(?=[A-Z])|$)/)[0] : gap;
+    return { gap: cut.trim(), answer: recommendedOf(cut) };
+  });
+  if (!gaps.every((g) => g.answer && personsCall(g.gap) && !acceptOnly(g.gap) && !askCategoryIn(g.gap))) return null;
+  const answer = gaps.length === 1 ? gaps[0].answer : gaps.map((g) => `${g.gap.replace(/\s*Recommended:.*$/is, '').trim().replace(/[.;,]$/, '')}: ${g.answer}`).join('\n');
+  return { pr: Number(pr[1]), gaps, answer };
+}
+
+// A line that names a PR's review gaps, quoted or only counted.
+const GAPS_NAMED = /\bgaps=[1-9]|\b(?:requirement|review) gaps?\b|PERSON['’]S CALL/i;
+// The items whose gaps only needs-you's pr-kind item quotes (needs-you.mjs list reads them from the
+// review on GitHub): under autopilot-judgement yes, a ticket's line naming a PR and its review gaps that
+// gapCall cannot read a call from as it stands. None otherwise, so nothing is read.
+export const gapTextWanted = (items, judgement) => (judgement !== 'yes' ? []
+  : items.filter((i) => i.kind === 'waiting' && /\bPR #\d+\b/.test(String(i.text)) && GAPS_NAMED.test(String(i.text)) && !gapCall(i)));
+// Gives each of `items` the question of the pr-kind item `listed` (needs-you.mjs list --json's items)
+// holds for its ticket and the same PR, as its `gapText`. In place, so each item stays the one listed.
+export function withGapText(items, listed) {
+  for (const i of items) {
+    const pr = /\bPR #(\d+)\b/.exec(String(i.text))?.[1];
+    const it = (Array.isArray(listed) ? listed : []).find((x) => x?.kind === 'pr' && x.key === i.ticket && pr && /\bPR #(\d+)\b/.exec(String(x.question ?? ''))?.[1] === pr);
+    if (it) i.gapText = String(it.question);
+  }
+  return items;
+}
+
+// Items the rules hand on without a session: {hand: [{item, why}], ask: [item], waits: [item], drop: [item], take: [{item, call}]}.
 // A §3 row is read as the pass's line gives it. A waiting line for a done ticket that names no such row
 // is dropped, and one for a ticket whose worker is running is handed on: no decider tool acts on either. A park that asks again what the park its last requeue
 // cleared asked, with no answer since that one, is handed on: another worker would park the same way.
@@ -156,11 +204,16 @@ export function openQuestionsOf(state, key, t = {}) {
 // With no `state` to read answers from, none is counted. A park with a recorded clears-when waits on
 // it: each pass checks it and settles the park, so it needs neither a session nor the person. One whose
 // clears-when no form read goes to the session to restate, unless the rules above hand it on first.
-export function presort(items, state = null) {
+// Under config §3 autopilot-judgement yes (`judgement`), a line about a PR whose review gaps are the
+// person's call, each with a recommendation outside the ask categories (gapCall), is taken: the
+// supervisor answers it with those recommendations (takeGaps), whatever the ticket's state, a running
+// worker's included. One in an ask category, or with any gap lacking a recommendation, is sorted as before.
+export function presort(items, state = null, { judgement = null } = {}) {
   const hand = [];
   const ask = [];
   const waits = [];
   const drop = [];
+  const take = [];
   const short = (s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
   for (const item of items) {
     const row = /config §3 `?([\w-]+)`? is "([^"]*)"/.exec(item.text);
@@ -197,13 +250,76 @@ export function presort(items, state = null) {
       hand.push({ item, why: 'it recommends accepting a review gap, which only a comment from the person\'s own GitHub handle does: no default, decider or worker applies it' });
     } else if (row && row[2] !== 'yes') {
       hand.push({ item, why: `needs config §3 ${row[1]}, which is "${row[2]}"` });
+    } else if (judgement === 'yes' && gapCall(item)) {
+      take.push({ item, call: gapCall(item) });
     } else if (item.kind === 'waiting' && item.state === 'done') {
       drop.push(item);
     } else if (item.kind === 'waiting' && item.state === 'running') {
       hand.push({ item, why: `${item.ticket}'s worker is running, and the decider can only requeue or record clears-when for a parked ticket: stopping the worker or letting it run is the person's call` });
     } else ask.push(item);
   }
-  return { hand, ask, waits, drop };
+  return { hand, ask, waits, drop, take };
+}
+
+// ---- taking a recommended review gap ---------------------------------------------------------------
+// Each gap call the supervisor took, in <state>/taken-gaps.json by item and answer: {ticket, pr, answer,
+// at, applied}. `applied` once needs-you recorded the answer on the PR; until then it is kept for the
+// next worker on the PR, while the ticket's own worker runs.
+export const takenGapsPath = (state) => join(state, 'taken-gaps.json');
+export const readTakenGaps = (state) => readJson(takenGapsPath(state), {}) ?? {};
+const takenKey = (item, call) => `gap-${h(`${item.id}\0${call.answer}`)}`;
+
+// The call as the decision log keeps it: the recommendation taken over leaving the gap to the person.
+export const gapDecision = (call) => ({
+  question: `PR #${call.pr} review gap${call.gaps.length === 1 ? '' : 's'} marked the person's call: ${call.gaps.map((g) => g.gap.replace(/\s+/g, ' ')).join(' | ')}`,
+  options: [call.answer, 'leave the gap to the person'], chose: call.answer, category: 'review',
+});
+
+// Takes each recommended gap call (presort's `take`) for the person under autopilot-judgement yes.
+// With the ticket's worker running, the worker is left alone: the answer is kept here for the next
+// worker on the PR and logged as taken, and a later decide whose ticket no longer runs records it.
+// Otherwise it is recorded as the person's answer would be, through `record(ticket, answer)` (needs-you.mjs
+// record <repo> <TICKET> answer, which posts it on the PR, keeps it for the PR's next worker and
+// requeues it), then logged. A call taken once whose gap a later pass still lists is the person's, as
+// is one needs-you refuses: both come back in `hand`. -> {lines, hand: [{item, why}]}.
+export function takeGaps(state, take, { record, repo = null, now = new Date() }) {
+  const reg = readTakenGaps(state);
+  const lines = [];
+  const hand = [];
+  let wrote = false;
+  for (const { item, call } of take) {
+    const key = takenKey(item, call);
+    const was = reg[key];
+    const waiting = ['queued', 'triaged', 'running'].includes(item.state);
+    if (was?.applied) {
+      // Requeued, or its worker on the PR still running: the answer has not been carried out yet.
+      if (waiting) continue;
+      hand.push({ item, why: `its review gap's recommendation ("${call.answer}") was taken once already on PR #${call.pr}, and a pass still lists the gap: a call is taken once, so it is the person's` });
+      continue;
+    }
+    const log = () => appendDecisions([decisionEntry({ decision: gapDecision(call), ticket: item.ticket, run: 'decider', repo, pr: call.pr, source: 'decider', at: now.toISOString() })], state);
+    // A worker running, or one about to start: it is left alone, and the answer waits for the next one.
+    if (waiting) {
+      if (was) continue;
+      reg[key] = { ticket: item.ticket, pr: call.pr, answer: call.answer, at: now.toISOString(), applied: false };
+      wrote = true;
+      log();
+      const why = item.state === 'running' ? `${item.ticket}'s worker is running and is left alone` : `${item.ticket} is ${item.state}, its worker not started`;
+      lines.push(`decider: took for the person under autopilot-judgement: ${item.ticket} PR #${call.pr} review gap, "${call.answer}"; kept for the next worker on the PR, as ${why}`);
+      continue;
+    }
+    const r = record(item.ticket, call.answer);
+    if (!r.ok) {
+      hand.push({ item, why: `taking its review gap's recommendation ("${call.answer}") was refused: ${String(r.out ?? '').trim().split('\n').pop() || 'needs-you said nothing'}` });
+      continue;
+    }
+    reg[key] = { ticket: item.ticket, pr: call.pr, answer: call.answer, at: was?.at ?? now.toISOString(), applied: true };
+    wrote = true;
+    log();
+    lines.push(`decider: took for the person under autopilot-judgement: ${item.ticket} PR #${call.pr} review gap, "${call.answer}" (needs-you record answer: ${String(r.out ?? '').trim().split('\n').pop()})`);
+  }
+  if (wrote) { mkdirSync(state, { recursive: true }); writeFileSync(takenGapsPath(state), `${JSON.stringify(reg, null, 2)}\n`); }
+  return { lines, hand };
 }
 
 // A recorded clears-when as one comparable string, or null for none or one still to be restated.
