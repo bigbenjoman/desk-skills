@@ -926,6 +926,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'ask-gate|3b|Ask gate', // DS-1101
     'test-call-limit|3b|Test call limit (USD)', // DS-1101
     'test-spend-month|3b|Test spend monthly budget (USD)', // DS-1101
+    'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
     'codex-risky-paths|3b|Codex risky paths',
   ];
