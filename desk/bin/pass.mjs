@@ -9792,6 +9792,8 @@ runSteps({
       // No promotion PR is to come: the feature batch's last has merged, or the epic PR merged with every
       // child through and none merged since.
       finished: lastPromotionRecorded(qq) || (epicBatch(qq) && !!qq.promotion?.merged_at && epicChildren(qq).every(childDone) && !epicDue(qq)),
+      // As decidePromotion opens one (featureMode, epicOn): a batch with neither records no promotion.
+      promotes: qq.feature === true || epicBatch(qq), base: qq.base ?? null,
     };
   },
   decide: decideDoneWhen,

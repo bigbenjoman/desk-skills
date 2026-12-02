@@ -22,6 +22,10 @@
 //                or null: the first after pr merged (post-merge.mjs prMergedAt)
 //   finished     whether the batch's last promotion PR has merged, so none is to come: a child no promotion
 //                carried is then put to the person once (done_when=expired)
+//   promotes     whether desk opens promotion PRs for the batch at all (feature mode, or an epic batch); a
+//                batch with neither (batch.mjs start --no-epic) never records one, so its child is put to
+//                the person once (done_when=expired) rather than waiting on a promotion that never comes
+//   base         the batch base branch, named in that ask
 //   ships(t, pr) t's recorded ship times for its merged PR pr ({ prod_at?, prod_url? })
 //   dry, now     a dry run; the time, as an ISO string
 //
@@ -58,6 +62,13 @@ export function* decideDoneWhen(s) {
     if (t.state !== 'done' || !pr) continue;
     const landed = s.child ? s.landed(t, pr) : null;
     if (s.child && !landed) {
+      // A base desk opens no promotion PR for: nothing it reads will say when the merge reaches the
+      // default branch.
+      if (s.promotes === false) {
+        yield set(t.key, 'done_when=expired');
+        yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged into ${s.base}, a branch desk opens no promotion PR for, so it cannot tell when it reaches the default branch and it is not moved to ${s.done}: once it is there, move it with desk-jira transition ${t.key} "${s.done}"`);
+        continue;
+      }
       // Merged into the base after the batch's last promotion, no promotion PR will carry it.
       if (s.finished) {
         yield set(t.key, 'done_when=expired');

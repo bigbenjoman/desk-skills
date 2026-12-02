@@ -68,6 +68,15 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   const late = drive(snap([ticket('T-18')], { mode: 'merge', child: true, landed: () => null, finished: true }));
   t('DS-1166 AC5: a child no promotion carries once the last has merged goes to the person once', [sets(late.actions), moves(late.actions)], [['T-18 done_when=expired'], []]);
   t('DS-1166 AC5: naming why and the command', lines(late.actions, 'waiting')[0]?.includes('after its last promotion PR') && lines(late.actions, 'waiting')[0]?.includes('desk-jira transition T-18 "Done"'), true);
+  // A batch on a feature branch with no epic and no feature mode (batch.mjs start --no-epic, DS-1319): desk
+  // opens no promotion PR for it, so its child goes to the person once rather than waiting for ever.
+  for (const mode of ['merge', 'production']) {
+    const plain = drive(snap([ticket('T-23')], { mode, child: true, landed: () => null, promotes: false, base: 'feat/x', records: [shipped('T-23')] }));
+    t(`DS-1166 AC5: a child of a batch no promotion PR is opened for goes to the person once (${mode})`, [sets(plain.actions), moves(plain.actions)], [['T-23 done_when=expired'], []]);
+    t(`DS-1166 AC5: naming its base and the command (${mode})`, lines(plain.actions, 'waiting')[0]?.includes('merged into feat/x, a branch desk opens no promotion PR for') && lines(plain.actions, 'waiting')[0]?.includes('desk-jira transition T-23 "Done"'), true);
+  }
+  const promoting = drive(snap([ticket('T-24')], { mode: 'merge', child: true, landed: () => null, promotes: true, finished: false }));
+  t('DS-1166 AC5: a child of a promoting batch still waits for its promotion', [sets(promoting.actions), moves(promoting.actions)], [[], []]);
 }
 
 // Bounded: a hold the watch stopped reading, a row not yes, a refused move, and one requeued since.
