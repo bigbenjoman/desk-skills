@@ -23,7 +23,7 @@ node ~/.claude/desk/bin/needs-you.mjs list <repo>
 
 Use the second for a named repo. `list` first settles what finished outside desk (a
 merged PR, a pushed worktree), a line each: show them. If it then prints `Nothing needs you…` alone, say
-that line and stop.
+that line and stop. A usage-limit hold is never an item: its `Lifts by itself: …` note asks nothing.
 
 Otherwise it prints:
 
@@ -50,9 +50,7 @@ starts, and discard removes the batch and releases the children. An edit it cann
 comes back as a new `plan` item naming why), `triage`
 (open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch), `stopped` (a worker gave up), `pr`
 (an unmerged PR only the user's step on GitHub moves; one closed unmerged recommends `drop`),
-`worktree` (no worker spawns into its worktree until it is clean), `usage` (a usage limit holds the batch:
-one item, `usage-limit`, that lifts by itself or sooner after a subscription
-switch), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
+`worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
 outside GitHub has none: its need names the step, and it leaves once its check is green.
 
 ## 2. Ask, four at a time

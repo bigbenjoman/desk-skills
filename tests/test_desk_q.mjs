@@ -2966,6 +2966,9 @@ t('DS-1049 AC2 a config row set to ask: amber, ending with where to approve the 
   notesIn(lines(ov1049(['actf'])), 'actf').join(' / '), 'nothing started or merged for 3h 5m: a config row asks for your approval before passes run. Run /desk-autopilot in actf to approve them.');
 t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscription',
   /Press 6 to switch subscription and lift it sooner\.$/.test(notesIn(act1049, 'actd').join(' / ')), true);
+const cellActd = (rowOf(act1049.join('\n'), 'actd') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];
+t(`DS-1300 a batch held only on a usage limit with a known reset reads paused until it, not no progress (${cellActd})`,
+  cellActd, `● paused until ${whenAt((Math.floor(NOW / 1000) + 3600) * 1000, NOW)}`);
 t('DS-1049 every worker this computer allows running: grey, nothing to do, and none of the budget\'s own words',
   `${greyIn(act1049, 'actb').join(' / ')} | ${notesIn(act1049, 'actb').length}`,
   'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
@@ -3537,6 +3540,17 @@ try {
   rmSync(join(dir, 'SV-5.log'));
   t('#912 more than three are cut to three and a count', (() => { for (const k of ['SV-3', 'SV-4']) writeFileSync(join(dir, `${k}.log`), '{}\n'); return rowOf(tw.run('--plain').out, 'sv')?.endsWith(' · triaging SV-1, SV-2, SV-3 +1'); })(), true);
   t('#912 a batch with no triage folder has none', triagingKeys(join(tw.T, 'nowhere'), null).length, 0);
+  // A fresh log ending in a result line is a triage that ended, one whose challenge pass has started
+  // after it is not, and one Claude refused at a usage limit waits for its reset, and says so.
+  writeFileSync(join(dir, 'SV-4.log'), '{"type":"system"}\n{"type":"result","subtype":"success","is_error":false}\n');
+  writeFileSync(join(dir, 'SV-6.log'), '{"type":"system"}\n{"type":"result","subtype":"success","is_error":false}\n{"type":"system"}\n{"type":"assistant"}\n');
+  const reset1300 = Math.floor(NOW / 1000) + 3 * 3600;
+  writeFileSync(join(dir, 'SV-3.log'), `{"type":"system"}\n{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":${reset1300},"rateLimitType":"seven_day"}}\n{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your weekly limit"}\n`);
+  const row1300 = rowOf(tw.run('--plain').out, 'sv') ?? '';
+  t(`DS-1300 a triage that ended, or was refused at the usage limit, is not triaging, and the refused one waits for the reset (${row1300})`,
+    / · triaging SV-1, SV-2, SV-6 · triage of SV-3 waits for the usage limit \(resets [^)]+\)$/.test(row1300), true);
+  const { triageWaits } = await import('../desk/bin/desk-q-model.mjs');
+  t('DS-1300 a usage-limit refusal past its reset no longer waits', triageWaits(join(tw.env.HOME, '.desk-autopilot', 'acme__sv'), null, (reset1300 + 60) * 1000).length, 0);
 }
 
 // ---- DS-935: a live merge driver is shown on the repo's Queue and counted on home; a stopped one is not.

@@ -44,7 +44,11 @@
 //   fix-log                     -> the running fix try's log: { raw, text, recent, bytes }
 //   kill {pid}                  stop the fix try's worker
 //   landed {sha}                -> whether origin's base holds commit sha (a try's push landed)
-//   end-try {outcome, path, extra}  -> base_fix once its last try ends with `outcome`
+//   end-try {outcome, path, extra, reaped}  -> base_fix once its last try ends with `outcome`; `reaped`
+//                               (set only when true) its worker was killed first. The handler writes the
+//                               session's stop row (stop-row.mjs recordBaseStop)
+//   stop-row {resume}           write the try's session's stop row: it exited at a usage limit it waits
+//                               to resume after (resume-<resume>), its try not ended
 //   fix-login {login}           -> the login the fix try's session lives in
 //   lifted {limit, login}       -> whether the limit on that login has lifted
 //   usage-hold {hold}           -> the batch's usage hold: { type, resetsAt, preflight, login }; true
@@ -198,11 +202,14 @@ export function* decideBaseSync(s) {
       const extra = { ...(lockWait ? { lock_wait: true } : movedOff ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
       // A try moved off its login carries the limit it was paused at, which the pass notes for that login
       // (usage-probe.mjs noteLimit), as for a ticket's worker moved off it.
-      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff ? { left: { login: from, limit: atLimit } } : {}) };
+      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff ? { left: { login: from, limit: atLimit } } : {}), ...(pid && !s.dry ? { reaped: true } : {}) };
       const ended = bf.tries[bf.tries.length - 1];
       yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : movedOff ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
       baseFixLive = true;
+      // Its session ended at the limit: the stop row says so (once per wait, recordBaseStop), as a
+      // ticket's worker's does when it is queued to resume.
+      if (awaitsLift && !s.dry) yield { type: 'stop-row', resume: 'usage' };
       if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0)) {
         bf = { ...bf, log_bytes: bytes, idle_passes: idle };
         if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);
