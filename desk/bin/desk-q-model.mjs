@@ -44,7 +44,6 @@ import {
   waitingOnRead,
 } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
-import { queueGraph } from './wait-graph.mjs';
 import {
   CAP_HOLDS,
   LIVE_MS,
@@ -385,6 +384,7 @@ import {
   readUsage,
   usageDir,
 } from './usage-probe.mjs';
+import { queueGraph } from './wait-graph.mjs';
 import {
   newRows,
   optIn,

@@ -762,7 +762,6 @@ import {
   verdictOf,
   whyIdle,
 } from './pass/report.mjs';
-import { buildGraph, compareLine, loadBatches } from './wait-graph.mjs';
 import {
   runPhase,
   runSteps,
@@ -1103,6 +1102,11 @@ import {
   usageDir,
 } from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
+import {
+  buildGraph,
+  compareLine,
+  loadBatches,
+} from './wait-graph.mjs';
 import {
   capValue,
   changeLine,
