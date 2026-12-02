@@ -408,6 +408,8 @@ rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 // #1526 AC4: a Unit tests or Typecheck item starting Jest with no worker cap, or turbo run with no
 // --concurrency, directly or through its package.json script, is named UNBOUND with its bounded form.
 writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { test: 'jest --ci', typecheck: 'turbo run typecheck', both: 'jest && eslint .' } }));
+// The Jest config reads the JEST_WORKER_CAP `bun run both` falls back to, so that item is not NOCAP (#1946).
+writeFileSync(join(repoDir, 'jest.config.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
 const UNBOUND = (row, item, why, bounded) => `UNBOUND  §4 ${row} item "${item}" ${why}, so one locked run can take the whole machine: set it to \`${bounded}\``;
 d = drift(`${conf()}| Unit tests | \`bun run test\` \`npm test\` |\n| Typecheck | \`bun run typecheck\` \`apps/web: turbo run typecheck\` |\n`);
 t('#1526 AC4 each unbounded Unit tests and Typecheck item is named with its bounded form', d.out, [
@@ -420,6 +422,31 @@ t('#1526 AC4 and exits 1', d.code, 1);
 t('#1526 AC4 items that bound themselves, or whose script is not one simple command, are not drift',
   drift(`${conf()}| Unit tests | \`bun run test --maxWorkers=2\` \`bun run both\` |\n| Typecheck | \`turbo run typecheck --concurrency=2\` |\n`).out, 'no drift');
 rmSync(join(repoDir, 'package.json'), { force: true });
+rmSync(join(repoDir, 'jest.config.js'), { force: true });
+
+// #1946 AC1: a Unit tests item taking the JEST_WORKER_CAP fallback where turbo's strict env mode or the
+// Jest config keeps it from Jest is named NOCAP, once per file, with what to add to it.
+{
+  const pk = (dir, p) => { mkdirSync(join(repoDir, dir), { recursive: true }); writeFileSync(join(repoDir, dir, 'package.json'), JSON.stringify(p)); };
+  pk('.', { workspaces: ['pkgs/*'], scripts: { test: 'turbo run test' } });
+  pk('pkgs/web', { name: 'web', scripts: { test: 'jest' } });
+  pk('pkgs/docs', { name: 'docs', scripts: { test: 'node check.js' } });
+  writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ tasks: { test: { env: ['CI'] } } }));
+  writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: '50%' };\n");
+  const NOCAP = (file, why, add) => `NOCAP    §4 Unit tests item "turbo run test --concurrency=1" sets JEST_WORKER_CAP, the test cap, as not every task the turbo run names is a script that starts Jest as one simple command, but it will not reach Jest: ${why}: add ${add} to ${file}`;
+  // The item bounds its own turbo run, so NOCAP is all drift prints and alone makes it exit 1.
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC1 turbo stripping the variable and a Jest config not reading it are each named NOCAP', d.out, [
+    NOCAP('turbo.json', 'turbo runs the test task in strict env mode and turbo.json passes it no JEST_WORKER_CAP', '"JEST_WORKER_CAP" to tasks["test"].passThroughEnv'),
+    NOCAP('pkgs/web/jest.config.js', 'pkgs/web/jest.config.js does not read JEST_WORKER_CAP', "maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'"),
+  ].join('\n'));
+  t('#1946 AC1 and exits 1', d.code, 1);
+  writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ globalPassThroughEnv: ['JEST_WORKER_CAP'], tasks: { test: {} } }));
+  writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC3 with both in place no NOCAP is named', d.out, 'no drift');
+  for (const f of ['turbo.json', 'package.json', 'pkgs']) rmSync(join(repoDir, f), { recursive: true, force: true });
+}
 
 // #1539 AC3: a §2 handoff row that the median start-up share of the last 10 worker sessions on its
 // window already reaches is named STARTUP, with that share. The hook's state stamps each session's start.
@@ -475,12 +502,14 @@ t('DS-804 AC3 and exits 1', d.code, 1);
 t('DS-804 AC3 an item for another app only still names this one', drift(appRows(...both, '`apps/web: web-dev@example.test`'), '--app', 'apps/portal').out, NOSIGNIN('apps/portal', 'apps/portal: '));
 t('DS-804 AC3 a Test sign-in row of none is a decision, not a gap', drift(appRows(...both, '`none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC2 an app whose items sit second in each row is not named missing from them', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: portal-dev@example.test`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
+t('DS-1232 AC3 an app whose Test sign-in item is none is no sign-in gap', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC3 the root app\'s item is a bare email', drift(appRows('`pnpm dev`', '`.env.local`', '`apps/web: web-dev@example.test`'), '--app', '.').out, NOSIGNIN('.', ''));
 t('DS-804 AC3 an app with no Dev server item is no sign-in gap', drift(appRows('`apps/web: pnpm dev`', '`apps/portal/.env.local`', null), '--app', 'apps/api').out, 'no setup gaps for apps/api');
 rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 t('no env files in the checkout proposes none', drift(appRows('`none`', '`apps/web/.env.local`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 a Test sign-in item that is not an email is INVALID', drift(`${conf()}| Test sign-in | \`apps/portal: hunter2\` |\n`).out,
-  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>`');
+  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>` or `<app dir>: none`');
+t('DS-1232 AC3 drift does not call an app\'s Test sign-in item of none INVALID', drift(`${conf()}| Test sign-in | \`dev@example.test\` \`apps/portal/apps/web: none\` |\n`).out.includes('Test sign-in'), false);
 
 // DS-1026: the app's Test sign-in user is read from Clerk for the permissions §4 Test sign-in
 // permissions names, with a stubbed Clerk users response.
@@ -883,6 +912,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
     'cloud-env|3b|Cloud environment',
+    'pushed-cloud|3b|Cloud for pushed handoffs and fix tries', // #1964
+    'cloud-auto-mode|3b|Cloud sessions start in Auto', // #1976
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
@@ -894,9 +925,13 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
+    'codex-risky-paths|3b|Codex risky paths',
+    'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');
@@ -945,7 +980,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
-    ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true],
+    ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
