@@ -9442,7 +9442,8 @@ if (!merger.driver && undrafted.length) {
     if (evaluateGate(s.checks, gateCfg).state !== 'pass') continue;
     const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
     if (shadowHeld) {
-      report.waiting.push(`${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
+      // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
       continue;
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
