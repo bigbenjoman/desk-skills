@@ -4060,6 +4060,19 @@ put('ds742', { port: 5742, beat: 1, tickets: {
   t('DS-742 AC3 start makes it triaged with its branch and stage kept, so the next pass starts it there', `${st.ok} ${p1.state} ${p1.park} ${p1.branch} ${p1.last_round?.stage}`, 'true triaged null fix/P-1 5/9');
 }
 
+// ---- issue-1955: a park names the stage a requeue resumes at, past the stage its handoff began.
+put('i1955', { port: 5955, beat: 1, tickets: {
+  'V-1': { state: 'parked', lane: 'A', held_by: null, branch: 'fix/V-1', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which colour does the badge take?', at: minsAgo(5) },
+    park: { question: 'which colour does the badge take?', since: minsAgo(5) } },
+} });
+{
+  const now = Date.now();
+  const it = N.collect({ word: 'i1955', now }).items.find((i) => i.t.key === 'V-1');
+  t('issue-1955 AC2 a park handed off at 4b and parked at 5 names Stage 5 as where a requeue resumes', `${it?.kind} ${it?.note}`, 'parked A requeue resumes it at Stage 5.');
+  const line = N.listText(N.collect({ word: 'i1955', now }), now).split('\n').find((l) => l.startsWith('i1955 V-1 '));
+  t('issue-1955 AC2 the needs-you line carries it', /A requeue resumes it at Stage 5\./.test(line ?? ''), true);
+}
+
 // A batch held as a chain of 30, each ticket behind every one before it as plan-batch holds tickets
 // sharing a file, lists in under a second more than the same 30 tickets unheld. What `needs-you list` runs, in
 // this process, timed against the unheld batch so the many fixture repos above are not counted.

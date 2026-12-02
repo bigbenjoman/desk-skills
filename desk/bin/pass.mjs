@@ -493,7 +493,9 @@ import {
   renderLastRound,
   renderNoResume,
   replaceUnreadable,
+  requeueStage,
   resumeCheck,
+  resumedStage,
   roundStage,
   sessionThreshold,
   workerHeadRecord,
@@ -4475,10 +4477,6 @@ const LOCK_QUEUE = process.env.AUTOPILOT_LOCK_QUEUE === 'off' ? null : (() => {
 // The holds passes see finish give each holder its usual time (lock-holds.mjs). A dry run records none,
 // and nor does a pass that could not read the process table: its holders are unknown, not gone.
 if (LOCK_QUEUE && !DRY && !LOCK_QUEUE.queues.some((q) => q.unread)) report.recovered.push(...holdStep(E.repoStateOf(STATE), LOCK_QUEUE.queues.flatMap((q) => q.holders), { now: PASS_AT }));
-// The stage a requeue resumes its last round at, or null where it starts again: no round to resume,
-// or an unfinished fix try, whose next worker gets the try's own task (fixTask), which runs suites.
-// resumeRound and the test lock gate both read it, so they agree on where a requeue starts.
-const resumedStage = (t) => (t.fix && !t.fix.finished ? null : roundStage(t.last_round?.stage));
 // Bound for the suites: a local session that starts at Stage 0 ('fresh') or one that runs suites
 // ('suite'): an unfinished fix try, a killed worker last at Stage 4 or 4b, a handoff to 4b, or a requeue
 // resuming its last round there (resumeRound, which resumes only in a kept worktree). Null otherwise.
@@ -6469,10 +6467,19 @@ async function spawnHandoff(t, pick) {
   // as what the sessions before it did.
   const refreshed = refreshTicketFile(t);
   const restart = decisionsRestart(t);
-  const stage = restart?.stage ?? handedTo;
   const { data } = readHandoff(STATE, t.key);
+  // A session that parked past the stage it was handed off to resumes that round, with the
+  // handoff kept as what came before it; one its worktree's resume file rules out starts at the handoff's
+  // stage. A handback's Stage 4b reviews the person's work, so it is never skipped.
+  const next = !restart && !data.handedBack ? requeueStage(t) : null;
+  const pastAt = next?.from === 'round' ? next.stage : null;
+  const pastCheck = pastAt ? resumeCheck({ worktree: t.worktree, key: t.key, branch: t.branch, stateDir: STATE }) : null;
+  const past = pastCheck?.ok ? resumeRound(t, { wt: t.worktree, kept: true, branch: t.branch }) : null;
+  const pastLine = past?.stage ? `;${past.line}` : pastCheck ? `; not resumed at Stage ${pastAt}, where its last round parked: ${pastCheck.why}` : '';
+  const stage = restart?.stage ?? past?.stage ?? handedTo;
+  const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[handedTo] ? handoffPr(t) : ownPr(t) })}`);
+  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: shown.data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
@@ -6513,7 +6520,7 @@ async function spawnHandoff(t, pick) {
   leaseToWorker(t.key, port, spawned.out);
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} fresh session from Stage ${stage} (handed off${restart ? ` at Stage ${handedTo};${restart.line}` : ''}) port=${port} model=${model || 'default'}${pick.line}${refreshed.line}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} fresh session from Stage ${stage} (handed off${restart ? ` at Stage ${handedTo};${restart.line}` : pastLine ? ` at Stage ${handedTo}${pastLine}` : ''}) port=${port} model=${model || 'default'}${pick.line}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
