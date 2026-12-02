@@ -12,6 +12,8 @@ import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { openFindings } from '../fix-tries.mjs';
+import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -44,6 +46,38 @@ export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === Stri
 // How long a base sync waits for the preview-build slot before it claims the next free unit
 // (pass/batch-base.mjs), as desk-q's note on the wait says.
 export const SLOT_FRONT_MS = 30 * 60 * 1000;
+
+// ---- disputed review findings --------------------------------------------------
+// A review fix answer `rf` (fix-tries.mjs reviewFix) for PR `pr` at `head`, with each dispute on the
+// ticket whose finding the review still lists ruled on (dispute-judge.mjs): the `judge` action -> the
+// ruling, recorded on the ticket's `rulings` and applied by withRulings, with the earlier rulings whose
+// finding the review still lists: those stand on every pass, so an escalation stays with the person
+// and an upheld finding's reasoning stays on the next try. `body` is the review's, read for its findings
+// where `rf` is stuck; `gate` marks a §4 Gate reviewer's review. A dry run asks no judge.
+// `refix(t)` reads the review fix again for the ticket with this pass's rulings on it (reviewFix): a try
+// that disputed every finding pushed nothing, so `rf` is stuck at its own head, and an all-uphold ruling
+// sends the next try that must address them, not the person. A requeue is read again too: `rf` was read
+// before the ruling, so it took that try for a stall and may carry its escalation step, which the uphold
+// excuses.
+export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
+  if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
+  // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
+  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
+  const standing = standingRulings(t, listed);
+  const open = pendingDisputes(t, listed);
+  if (!open.length) return withRulings(rf, standing);
+  if (dry) { yield waitOn(t.key, 'rerun', `${t.key} (dry run): would ask a judge on ${open.length} disputed review finding(s) on PR #${pr}`); return withRulings(rf, standing); }
+  const rulings = [];
+  for (const x of open) {
+    const r = yield { type: 'judge', key: t.key, pr, head, gate, dispute: x.dispute, finding: x.finding };
+    if (r) rulings.push(r);
+  }
+  if (!rulings.length) return withRulings(rf, standing);
+  const all = [...(t.rulings ?? []), ...rulings];
+  yield set(t.key, `rulings=${JSON.stringify(all)}`);
+  const upheld = refix && rulings.every((r) => r.outcome === 'uphold');
+  return withRulings((upheld && refix({ ...t, rulings: all })) || rf, [...standing, ...rulings]);
+}
 
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.

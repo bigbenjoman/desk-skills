@@ -313,6 +313,16 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC3 once its push lands the pass reads the new head and the ticket is done on its PR again" '[ "$(field CW-3 state)" = "\"done\"" ] && [ "$(field CW-3 result.pr)" = 40 ] && field CW-3 result.summary | grep -qF "pushed its fix try 1 of 2" && [ "$(field CW-3 cloud.fix)" = null ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ]'
 check "issue-1857 AC3 the fix-push done line goes through the same reason, and an unread verdict gets none" 'echo "$out" | grep -F "CW-3: review read from the PR: unread" | grep -qF "; cloud session" && ! echo "$out" | grep -qF "cloud self-review is off"'
 check "issue-1552 AC4 the try is the one it was, of the same count" '[ "$(field CW-3 fix.try)" = 1 ] && [ "$(field CW-3 fix.of)" = 2 ]'
+# issue-1923 AC1: a review try out to a cloud session disputes a finding in a PR comment, which the pass
+# records on the ticket once the session's push lands, as it does a local worker's marker.
+q set CW-3 state=running stage=cloud 'fix={"try":1,"of":2,"pr":40,"kind":"review","head":"bbbb2222","findings":[{"sev":"P1","text":"src/a.ts:12 the loop never ends"}]}' \
+  'cloud={"session":"session_01Vy49H7Z4T3CSgAhSxsuhqj","url":"https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj","pr_at":"2026-11-20T10:00:00Z","opener":"cw-bot","fix":{"try":1,"of":2,"kind":"review","pr":40,"head":"bbbb2222","sent_at":"2026-11-30T10:00:00Z"}}'
+node -e 'console.log(JSON.stringify({ number: 40, state: "OPEN", headRefOid: "cccc3333", headRefName: "feat/CW-3", title: "feat: CW-3", url: "u", createdAt: "2026-11-20T10:00:00Z", reviews: [],
+  comments: [{ author: { login: "cw-bot" }, createdAt: "2026-11-30T10:30:00Z", body: "Fixed the rest.\nAUTOPILOT_DISPUTE: {\"finding\": \"P1: src/a.ts:12 the loop never ends\", \"reasoning\": \"it breaks at src/a.ts:15\"}" },
+    { author: { login: "someone" }, createdAt: "2026-11-30T10:31:00Z", body: "AUTOPILOT_DISPUTE: {\"finding\": \"P1: other\", \"reasoning\": \"r\"}" }] }))' > "$T/cloud-fixpr.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1923 AC1 a cloud review try's dispute in its PR comment is recorded on the ticket once its push lands" '[ "$(field CW-3 disputes | jq -c "map([.try, .finding, .reasoning])")" = "[[1,\"P1: src/a.ts:12 the loop never ends\",\"it breaks at src/a.ts:15\"]]" ] && echo "$out" | grep -qF "CW-3: fix try 1 disputed 1 review finding(s)"'
+q set CW-3 disputes=null
 # issue-1743 AC2: a send whose error does not say the session has ended (here the CLI's refusal; a
 # timeout is the same) may have reached a live session, so it is not recorded abandoned: the try stays
 # queued, unsent, and the next pass sends it again.
