@@ -342,13 +342,13 @@ let rowLevers = null;
 export const budgetOn = (t, row = null) => {
   try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
-const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
+export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
 const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
-const trySnapshot = (x) => ({
+export const trySnapshot = (x) => ({
   findings: x.kind === 'review' ? (x.findings ?? []).filter((f) => P01.has(f.sev)) : null,
   failing: Array.isArray(x.failing) ? x.failing : null,
 });
@@ -474,14 +474,22 @@ const withStep = (fix, step) => (step ? { ...fix, escalate: step, what: `${ESCAL
 // own caps go on as without the lever. `now` is { head, base_sha, merge_base } as conflictTriesMade reads it.
 function conflictEscalation(t, done, { pr, head, fix, now, stuck }) {
   if (!budgetOn(t)) return null;
+  const s = conflictStall(done, { ...now, head });
+  if (!s) return null;
+  if (s.park) return { call: 'stuck', why: `${stuck}; ${budgetText({ lead: `progress budget: ${s.park}`, report: budgetReport(done, null) })}` };
+  return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
+}
+// The budget's call on a PR still in conflict at `now` ({ head, base_sha, merge_base }): null where the
+// last counted try was not a conflict try or its repair worked; else { park: why }, at the ceiling or
+// with the rebuild step made, or { step: 'rebuild' }.
+export function conflictStall(done, now) {
   const counted = budgetTries(done), last = counted.at(-1);
   if (last?.kind !== 'conflict') return null;
   const read = Boolean(last.base_sha && last.merge_base && now?.base_sha && now?.merge_base);
-  if (last.head !== head && !(read && !repairWorked(last, now))) return null;
-  const b = (lead) => `${stuck}; ${budgetText({ lead: `progress budget: ${lead}`, report: budgetReport(done, null) })}`;
-  if (counted.length >= PROGRESS_CEILING) return { call: 'stuck', why: b(`its ceiling of ${tries(PROGRESS_CEILING)} is reached`) };
-  if (last.escalate === 'rebuild' || escalated(done, 'rebuild')) return { call: 'stuck', why: b(`fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left`) };
-  return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
+  if (last.head !== now?.head && !(read && !repairWorked(last, now))) return null;
+  if (counted.length >= PROGRESS_CEILING) return { park: `its ceiling of ${tries(PROGRESS_CEILING)} is reached` };
+  if (last.escalate === 'rebuild' || escalated(done, 'rebuild')) return { park: `fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left` };
+  return { step: 'rebuild' };
 }
 // A park under the budget that budgetSpent does not make (a conflict's own caps, a finding spent at its
 // head) names the tries that counted and each escalation step among them, as budgetReport does, once a
@@ -609,7 +617,7 @@ export function baseSpells(was, checks, now, since = null) {
 // review, capture, protected-files and renames tries) included, and each of those caps leaves out a
 // try given back.
 // -> [{ index (in fix_tries), cond, spell }]
-const sentFor = (x) => x.checks ?? (/^red: ([^;]+)/.exec(x.what ?? '')?.[1].split(', ') ?? []);
+export const sentFor = (x) => x.checks ?? (/^red: ([^;]+)/.exec(x.what ?? '')?.[1].split(', ') ?? []);
 const ownTests = (x) => (x.checks ? (x.own?.length ?? 0) > 0 : /but failing its own tests there/.test(x.what ?? ''));
 // Each condition's test of a try, given the spell, whether its worker moved the head, and the checks a
 // base-red spell overlapping the try names (`red`).
@@ -1341,8 +1349,11 @@ export function deniedRoute(gap, workerMay) {
 function takenGaps(person, judgement, alone, workerMay) {
   if (judgement !== 'yes' || !alone || !person.length) return [];
   const taken = person.map((gap) => ({ gap, answer: recommendedOf(gap) }));
-  return taken.every((x) => x.answer && !askCategoryIn(x.gap) && !deniedRoute(x.gap, workerMay) && !acceptOnly(x.gap)) ? taken : [];
+  return taken.every((x) => takeableGap(x.gap, workerMay)) ? taken : [];
 }
+// Whether one tagged gap may be settled on its recommendation, as takenGaps and the supervisor's
+// decider (decider.mjs gapCall) both read it.
+export const takeableGap = (gap, workerMay) => !!recommendedOf(gap) && !askCategoryIn(gap) && !deniedRoute(gap, workerMay) && !acceptOnly(gap);
 // A gap the review did not tag whose recommendation needs a denied route is the person's all the same:
 // tagged as their call wherever it is quoted, so a stuck reason gives it up to needs-you (personGapsIn).
 const personLabel = (workerMay) => (g) => (!personsCall(g) && deniedRoute(g, workerMay) ? `PERSON'S CALL · ${g}` : g);
@@ -1526,7 +1537,9 @@ export function personGapsCall(review, opts = {}) {
 // The person's call on a PR's review gaps (desk-needs-you), as the fix it sends back: not one of the
 // FIX_TRIES_MAX tries, which are the pass's own. `ready` is a PR out of draft, which its worker leaves
 // out of draft.
-export const gapsFix = ({ pr, head, ready, answer }) => ({ kind: 'gaps', pr, head: head ?? null, ready: ready === true, what: 'review gaps: your call', answer });
+// `by` 'decider' is a review's own recommendation the decider took for the person under config §3
+// autopilot-judgement (decider.mjs takeGaps), which the worker's briefing and task name as such.
+export const gapsFix = ({ pr, head, ready, answer, by = null }) => ({ kind: 'gaps', pr, head: head ?? null, ready: ready === true, what: 'review gaps: your call', answer, ...(by === 'decider' ? { by } : {}) });
 
 // A draft whose review verdict at its head has requirement gaps open, as its undraft record says.
 export const draftHasGaps = (t) => t?.pr_status?.isDraft === true && /not clean \([^)]*\bgaps=[1-9]/.test(String(t.undraft?.why ?? ''));
@@ -2270,7 +2283,7 @@ export function fixBrief(t, review = null) {
   }
   if (f.kind === 'gaps') {
     return [`## Your call on PR #${f.pr}'s review gaps`, '',
-      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and the ${reviewName(review)} posted on its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} left requirement gaps. The person has ruled on them (also posted on the PR):`, '',
+      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and the ${reviewName(review)} posted on its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} left requirement gaps. ${f.by === 'decider' ? 'Desk took the review\'s own recommendation on them for the person, under config §3 autopilot-judgement (also posted on the PR, marked as desk\'s take):' : 'The person has ruled on them (also posted on the PR):'}`, '',
       ...String(f.answer ?? '').split('\n').map((l) => `> ${l}`), '', 'Carry out that call on each gap, and nothing else.', '',
       // A gap accepted changes no code, so only a verdict that records it settles it: without one the
       // verdict at the head still counts it open, and the PR goes back to the person.
@@ -2558,7 +2571,7 @@ function fixTaskText(t, review = null) {
     : f.kind === 'conflict' ? ' said=<one line: what you resolved, or what is still in conflict and why>'
     : f.kind === 'sync' ? ' said=<one line: what the merge broke and how you fixed it, or what still fails and why>' : '';
   const task = gaps
-    ? `Your task is to carry out the person's call on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
+    ? `Your task is to carry out ${f.by === 'decider' ? 'the call desk took for the person' : 'the person\'s call'} on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
     : instruction ? `Your task is to carry out the person's instruction on PR #${f.pr}, already open on your branch: the "The person's instruction" section of your briefing quotes it. `
     : `Your task is ${f.person ? 'the fix try the person sent' : f.extra ? 'the extra fix try' : `fix try ${f.try} of ${f.of}`} on PR #${f.pr}, already open on your branch: the "Fix try" section of your briefing says what is wrong. `;
   return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
