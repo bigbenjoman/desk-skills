@@ -21,7 +21,7 @@
 //   { type: 'status', key }                  → { ok, status, out }: the ticket's status name
 //   { type: 'transitions', key }             → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }          → { ok, out }
-import { set, say, waitOn, sameState as same } from './shared.mjs';
+import { set, say, waitOn, sameState as same, transitionTo } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 
 export const cloudMark = (key) => `(${key}/desk-autopilot cloud PR)`;
@@ -47,7 +47,7 @@ export function* decideTrackerSteps(s) {
         if (!st?.ok || !st.status) failed = `its status could not be read (${st?.out})`;
         else if (!same(st.status, s.review) && !same(st.status, s.done)) {
           const list = yield { type: 'transitions', key: t.key };
-          const to = list?.ok ? list.list.find((x) => same(x.to, s.review)) : null;
+          const to = list?.ok ? transitionTo(list.list, s.review) : null;
           if (!list?.ok) failed = `its transitions could not be read (${list?.out})`;
           else if (!to) asks.push(`no transition from ${st.status} leads to ${s.review}: move it by hand (desk-jira transitions ${t.key} lists what it can do)`);
           else {

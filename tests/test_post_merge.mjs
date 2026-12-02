@@ -220,6 +220,11 @@ t('DS-1166: and an unpromoted one past its merge\'s watch is not', postMergeDue(
 const reworked = childQ({ pr: 51, merged_at: iso(mergedA + 30 * 24 * H), merged: [{ pr: 50, merged_at: iso(mergedA + 24 * H) }] });
 reworked.tickets['T-C'].pr_status = { pr: 3, merged_at: iso(mergedA + 25 * 24 * H) };
 t('DS-1166: a child reworked after an old promotion is watched from the promotion that carried its rework', postMergeDue({ state: join(tmp, 'state8e'), queue: reworked, now: mergedA + 35 * 24 * H }), true);
+// A ticket on the default branch whose later PR merged long after its first: watched from that PR's merge.
+const later = { tickets: { 'T-L': { key: 'T-L', state: 'done', merged_at: iso(mergedA), result: { pr: 4 }, merge: { pr: 4, at: iso(mergedA + 30 * 24 * H) } } } };
+t('DS-1166: a later PR merged straight to the default branch is watched from its own merge', postMergeDue({ state: join(tmp, 'state8f'), queue: later, now: mergedA + 35 * 24 * H }), true);
+const earlier = { tickets: { 'T-L': { ...later.tickets['T-L'], merge: { pr: 3, at: iso(mergedA + 30 * 24 * H) } } } };
+t('DS-1166: but not from a merge recorded for another PR', postMergeDue({ state: join(tmp, 'state8g'), queue: earlier, now: mergedA + 35 * 24 * H }), false);
 
 // A merged ticket is archived within a pass of its merge (queue-store.mjs archiveDone): it is still watched.
 const { attachArchive, archiveDone } = await import('../desk/bin/queue-store.mjs');
