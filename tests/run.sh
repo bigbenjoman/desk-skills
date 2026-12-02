@@ -13,7 +13,7 @@
 #                                         of the cores (at least 1).
 # Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
 # A merge-driver.sh still running with its HOME, log or script under it once the suite ends fails the
-# suite and is stopped (tests/lib/stray_drivers.sh).
+# suite, with no retry, and is stopped (tests/lib/stray_drivers.sh).
 # With the machine profile's job-tokens row on, each suite holds one job token from the machine's
 # budget of test-lock-slots x test-cap while it runs, waiting in order for one (desk/bin/job-token.mjs).
 # A suite that fails is run once more: passing then, the run passes and names it under `flaked:`;
@@ -137,16 +137,17 @@ why_failed() { why=; checks_in "$1"
 # written to a file because $(times) would be a new process.
 cpu_now() { times >"$OUT/$1.times"; { read -r _; read -r cu cs; } <"$OUT/$1.times"
   to_ms "$cu"; cpu=$ms; to_ms "$cs"; cpu=$((cpu + ms)); }
-# The guard after each run of suite $1 (DS-1234): a merge-driver.sh still alive with its HOME, its log or
-# its script under the suite's temporary directory fails the suite, one FAIL line each in its output,
-# and is stopped, its process group with it.
+# The guard after each run of suite $1: a merge-driver.sh still alive with its HOME, its log or its
+# script under the suite's temporary directory fails the suite, one FAIL line each in its output, and is
+# stopped, its process group with it. It returns 1 then, and the suite is not retried: a leak is never a
+# flake.
 strays() { local left p
   # The suite's TMPDIR as it was given (the link) and as resolved: a path made from either is its.
   left=$(stray_drivers "$OUT/tmp.$1" "$OUTR/s.$1"); [ -n "$left" ] || return 0
   for p in $left; do
     echo "FAIL a merge-driver.sh the suite started outlived it: pid $p, $(ps -o args= -p "$p" 2>/dev/null); stopped. Stop it in an EXIT trap (tests/lib/stray_drivers.sh stop_drivers)"
   done >>"$OUT/$1.out"
-  stop_drivers "$OUT/tmp.$1" "$OUTR/s.$1"; }
+  stop_drivers "$OUT/tmp.$1" "$OUTR/s.$1"; return 1; }
 # Runs suite $1 into its own output file, then writes "<exit> <seconds> <CPU ms> <runs> <first exit>
 # <last run's CPU ms>" to its done file, last, so a done file means the output is complete. A suite that
 # fails runs once more, its first output kept as $1.out1, so one flake costs a suite's time rather than a
@@ -174,7 +175,7 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     if [ "$jobs" -eq 1 ]; then (suite "$1") >"$OUT/$1.out" 2>&1; rc=$?
     else (suite "$1") >"$OUT/$1.out" 2>&1 & c=$!; wait "$c"; rc=$?; c=
     fi
-    strays "$1"
+    strays "$1" || break
     [ $runs -eq 1 ] && [ "${name[$1]}" != test_compare_pass.sh ] || break
     why_failed "$OUT/$1.out" "$rc"; [ -n "$why" ] || break
     mv "$OUT/$1.out" "$OUT/$1.out1"; rc1=$rc; cpu_now "$1"; cpu1=$((cpu - cpu0))

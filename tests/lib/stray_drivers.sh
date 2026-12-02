@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # Sourced by tests/run.sh and by every suite that starts merge-driver.sh, the real one or a fake, itself
 # or through something that starts one (a supervisor tick, installed.mjs restart): no driver may outlive
-# the test that started it (DS-1234). A driver started detached, `( … & )`, is no child of its suite, so
-# its suite's exit does not stop it, and one kept running for days after its temp HOME and the worktree
-# its script ran from were deleted. Written for bash 3.2.
+# the test that started it. A driver started detached, `( … & )`, is no child of its suite, so its
+# suite's exit does not stop it. ps and sleep run as the system's (`command -p`), never a suite's stub on
+# PATH. Written for bash 3.2.
 #   stray_drivers <dir>...  the pids of the live merge-driver.sh processes tied to a <dir>: its path in
 #                           their command line (a fake driver's script), their HOME under it, or their
 #                           stdout or stderr a file under it (--log). One a line. Each <dir> counts as
@@ -43,7 +43,7 @@ _sd_home() {
     done <"/proc/$1/environ"
   else
     # macOS: `ps -E` appends the environment to the command, a space before each variable.
-    e=$(ps -E -ww -o command= -p "$1" 2>/dev/null) || return 0
+    e=$(command -p ps -E -ww -o command= -p "$1" 2>/dev/null) || return 0
     case "$e" in *" HOME="*) e=${e##* HOME=}; echo "${e%% *}" ;; esac
   fi
 }
@@ -59,7 +59,7 @@ _sd_outs() {
 stray_drivers() {
   local dirs pid args d hit o
   dirs=$(_sd_dirs "$@"); [ -n "$dirs" ] || return 0
-  ps -eo pid=,args= 2>/dev/null | while read -r pid args; do
+  command -p ps -eo pid=,args= 2>/dev/null | while read -r pid args; do
     case " $args " in *"/merge-driver.sh "* | *" merge-driver.sh "*) ;; *) continue ;; esac
     [ "$pid" != "$$" ] || continue
     hit=
@@ -83,7 +83,7 @@ EOF
 # Process $1 and every process under it, space separated.
 _sd_tree() {
   local rows out=$1 more=$1 next pid ppid
-  rows=$(ps -eo pid=,ppid= 2>/dev/null)
+  rows=$(command -p ps -eo pid=,ppid= 2>/dev/null)
   while [ -n "$more" ]; do
     next=
     while read -r pid ppid; do
@@ -100,7 +100,7 @@ stop_drivers() {
   pids=$(stray_drivers "$@"); [ -n "$pids" ] || return 0
   for p in $pids; do
     all="$all $(_sd_tree "$p")"
-    g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+    g=$(command -p ps -o pgid= -p "$p" 2>/dev/null); g=${g// /}
     [ "$g" != "$p" ] || { lead="$lead $p"; kill -TERM -- "-$p" 2>/dev/null; }
   done
   # shellcheck disable=SC2086  # one pid a word
@@ -110,7 +110,7 @@ stop_drivers() {
     left=
     for p in $all; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
     [ -n "$left" ] || return 0
-    sleep 0.1; i=$((i + 1))
+    command -p sleep 0.1; i=$((i + 1))
   done
   for p in $lead; do kill -KILL -- "-$p" 2>/dev/null; done
   # shellcheck disable=SC2086
