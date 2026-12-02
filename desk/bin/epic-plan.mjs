@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { FEATURE_PLAN_PREFIX, readQueue, planPark } from './batch-state.mjs';
-import { listBatches } from './batches.mjs';
+import { listBatches, START_MARK } from './batches.mjs';
 import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
 import { admissionRefusal } from './gate.mjs';
@@ -82,8 +82,7 @@ export const KEPT_TRIAGE_MS = 6 * 60 * 60 * 1000;
 
 // In a batch's state from its start until it is handed to the supervisor. A start killed in between
 // (the supervisor's intake timeout) never reaches its discard, so the next one finds this left behind
-// by a pid that has exited.
-const START_MARK = 'epic-start.json';
+// by a pid that has exited. batches.mjs batchOnBase marks a --base start the same way.
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // Discards each feature batch whose epic's start was cut off, which would otherwise read as live and

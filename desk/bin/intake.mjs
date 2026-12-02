@@ -87,7 +87,7 @@ import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
-import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, dropStarted } from './batches.mjs';
+import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, dropStarted, clearStartMark } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
@@ -1207,8 +1207,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   // A batch started here hands over once its ticket is in, and is taken back if it took none.
   if (onto?.started && admitted.length) {
     const h = queueCmdIn(batchEnv(onto), ['set-batch', 'supervised=true']);
+    if (h.status === 0) clearStartMark(onto);
     say(h.status === 0 ? `batch ${onto.name} on ${base} is handed to the supervisor` : `batch ${onto.name} on ${base} was not handed to the supervisor (${lastLine(h)}): queue.mjs --batch ${onto.name} set-batch supervised=true hands it over`);
-  } else if (onto?.started) { dropStarted(onto); say(`batch ${onto.name} on ${base} took no ticket, so it is removed; ${base} is left as it was`); }
+  } else if (onto?.started) { const kept = dropStarted(onto); say(kept ? `batch ${onto.name} on ${base} took no ticket here but holds ${kept}, so it is handed to the supervisor` : `batch ${onto.name} on ${base} took no ticket, so it is removed; ${base} is left as it was`); }
   const theirs = admitted.length + epics.length - ours.length;
   // A session ends its loop once a pass finds the batch idle, and a lost loop runs none either: then
   // nothing runs the next pass until this session restarts the loop.

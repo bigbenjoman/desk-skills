@@ -3312,8 +3312,8 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
 // batch is started for it, as admit --base starts none.
 {
   const BASE = 'feat/SV-4153-exit-survey';
-  const world = (name, grant) => {
-    put(name, { port: grant === 'yes' ? 5319 : 5320, beat: 1, supervised: true, pattern: 'SV-[0-9]+', rows: grant ? { 'autopilot-workers': grant } : {}, tickets: {
+  const world = (name, grant, before = () => {}) => {
+    put(name, { port: { yes: 5319, ask: 5320 }[grant] ?? 5321, beat: 1, supervised: true, pattern: 'SV-[0-9]+', rows: grant ? { 'autopilot-workers': grant } : {}, tickets: {
       'SV-4155': { state: 'parked', lane: 'A', held_by: 'SV-4154', held_outside: 'SV-4154', park: { question: 'held by orchestrator: blocked by SV-4154 — starts once SV-4154 is Done and on the base', since: minsAgo(3000) },
         unpromoted: { 'SV-4154': { branch: BASE, pr: null, state: 'none', since: minsAgo(48 * 60) } } },
     }, triage: { 'SV-4155': { ticket: 'SV-4155', lane: 'A', blockers: [{ key: 'SV-4154', category: 'done', resolution: 'Done', summary: 'The survey' }] } } });
@@ -3325,8 +3325,9 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     g('-C', root, 'remote', 'set-url', 'origin', `file://localhost${bare}`);
     g('-C', root, 'commit', '-q', '--allow-empty', '-m', 'init');
     g('-C', root, 'push', '-q', 'origin', 'HEAD:refs/heads/main', `HEAD:refs/heads/${BASE}`);
-    const r = N.record({ word: name, ticket: 'unpromoted:SV-4155:SV-4154', action: 'onto' });
     const fq = join(env.DESK_HOME, 'repos', `acme__${name}`, 'batches', 'feat-SV-4153-exit-survey', 'queue.json');
+    before(fq);
+    const r = N.record({ word: name, ticket: 'unpromoted:SV-4155:SV-4154', action: 'onto' });
     return { r, fq, moved: existsSync(fq) ? JSON.parse(readFileSync(fq, 'utf8')) : {} };
   };
   const { r, moved } = world('ds1319', 'yes');
@@ -3340,6 +3341,15 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-1319 onto starts no batch without §3 autopilot-workers yes, and leaves the ticket where it was',
     `${no.r.ok} ${existsSync(no.fq)} ${queueOf('ds1319b').tickets['SV-4155']?.state} ${/onto refused: SV-4155 not moved onto feat\/SV-4153-exit-survey: no batch runs on feat\/SV-4153-exit-survey, and starting one without a plan approval needs config §3 autopilot-workers to be "yes" \(it is "ask"\)/.test(no.r.line)}`,
     'false false parked true');
+  // A batch a --base start left on the branch unsupervised (that run cut off before it handed over) is
+  // taken over and handed to the supervisor, not joined as it is: no supervisor would run the ticket.
+  const cut = world('ds1319c', 'no', (fq) => {
+    mkdirSync(dirname(fq), { recursive: true });
+    writeFileSync(fq, `${JSON.stringify({ version: 1, batch: 'feat-SV-4153-exit-survey', base: BASE, tickets: {} })}\n`);
+  });
+  t('DS-1319 onto takes over a batch a cut-off start left unsupervised on the branch, and hands it to the supervisor',
+    `${cut.r.ok} ${cut.moved.supervised} ${Object.keys(cut.moved.tickets ?? {}).join()} ${/batch feat-SV-4153-exit-survey was left unsupervised by a cut-off start, taken over and handed to the supervisor/.test(cut.r.line)}`,
+    'true true SV-4155 true');
 }
 
 // DS-1102: a promotion PR that conflicts with its base or fails a check does not answer the promote

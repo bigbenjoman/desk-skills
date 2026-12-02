@@ -45,7 +45,7 @@ import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions
 import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, dropStarted } from './batches.mjs';
+import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, dropStarted, clearStartMark } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
@@ -1543,7 +1543,8 @@ switch (cmd) {
     if (b.why) throw new Error(`${key} not moved onto ${args[2]}: ${b.why}. Nothing was moved`);
     let said;
     try { said = transfer(q, key, b.name, { handOver: b.started }); } catch (e) { dropStarted(b); throw e; }
-    console.log(b.started ? `${said}; batch ${b.name} was started on ${b.base} for it and handed to the supervisor` : said);
+    if (b.started) clearStartMark(b);
+    console.log(b.started ? `${said}; batch ${b.name} was ${b.adopted ? 'left unsupervised by a cut-off start, taken over' : `started on ${b.base} for it`} and handed to the supervisor` : said);
     break;
   }
 

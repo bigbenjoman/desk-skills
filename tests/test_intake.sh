@@ -1059,6 +1059,20 @@ rm -rf "$FX" "$FXS"; rec S-5 C
 out=$(admit S-5 --base feat/x); rc=$?
 check "DS-1319 a batch started for a ticket that is then refused is taken back, leaving the branch" \
   '[ $rc -eq 11 ] && [ ! -e "$FX" ] && [ ! -e "$FXS" ] && grep -qx "batch feat-x on feat/x took no ticket, so it is removed; feat/x is left as it was" <<< "$out" && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/x)" ]'
+check "DS-1319 a batch started and handed over keeps no start mark" '[ ! -e "$FXS/epic-start.json" ]'
+# A run cut off between starting feat-x and handing it over leaves it unsupervised. While that run is
+# alive the batch is not taken from it; once it has gone, the next --base run takes the batch over and
+# hands it to the supervisor rather than joining a batch no supervisor runs.
+rm -rf "$FX" "$FXS"
+(cd "$T/repo" && node "$T/bin/batch.mjs" start feat-x feat/x --no-epic > /dev/null 2>&1)
+printf '{"pid":%s}\n' $$ > "$FXS/epic-start.json"; rec S-6 A
+out=$(admit S-6 --base feat/x); rc=$?
+check "DS-1319 a batch another live run started and has not handed over is not joined" \
+  '[ $rc -eq 11 ] && grep -q "^admits nothing: batch feat-x on feat/x is being started by another run (pid $$)" <<< "$out" && [ "$(fget supervised)" != true ] && [ "$(fget tickets.S-6)" = undefined ]'
+rm -f "$FXS/epic-start.json"
+out=$(admit S-6 --base feat/x); rc=$?
+check "DS-1319 one left unsupervised by a run that has gone is taken over and handed to the supervisor" \
+  '[ $rc -eq 0 ] && [ "$(fget supervised)" = true ] && [ "$(fget tickets.S-6.state)" = triaged ] && grep -qx "batch feat-x on feat/x is handed to the supervisor" <<< "$out" && [ ! -e "$FXS/epic-start.json" ]'
 rm -rf "$FX" "$FXS"
 hg push -q origin --delete h2 epic/H4 feat/x h6 h7
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"

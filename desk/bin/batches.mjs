@@ -1,7 +1,7 @@
 // A repo's batches: its standing batch, then one named batch per epic in `batches/<name>/` beside its
 // queue. An archived batch sits under `batches/.done/` and is not listed. A ticket's key finds the one
 // batch that holds it.
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -305,8 +305,10 @@ export function liveBatch(name) {
 // admit --base, queue.mjs transfer --base): the one already running there, or one started there for it
 // (batch.mjs start --no-epic) unless `mayStart` is false (`cannot` then says why not), named after the
 // branch as slotFor names one and not yet handed to the supervisor. The branch must be on origin, and is fetched so its blockers are read against it. ->
-// {name, queue, state, base, started} or {why}. A batch started here that then takes no ticket is taken
-// back with dropStarted, which leaves the branch alone.
+// {name, queue, state, base, started, adopted} or {why}. One started here carries a start mark until the
+// caller hands it over (clearStartMark) or takes it back with dropStarted, which leaves the branch alone;
+// one a cut-off run left unsupervised is taken over (adopted) on the same terms, and one a live run is
+// still starting is refused.
 export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
   const def = E.configValue('default-branch') || 'main';
   if (!branch || branch === def) return { why: `${branch || 'no branch'} is not a feature branch: --base names a branch other than the default branch ${def}` };
@@ -317,7 +319,16 @@ export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
   spawnSync('git', ['-C', root, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { stdio: 'ignore' });
   const on = listBatches().filter((b) => existsSync(b.queue)).map((b) => ({ b, ...peek(b) })).filter((x) => x.q?.base === branch);
   const live = on.find((x) => x.b.name && liveBatch(x.b.name));
-  if (live) return { ...live.b, base: branch, started: false };
+  if (live) {
+    if (live.q.supervised === true || (live.q.epic != null && live.q.epic !== '')) return { ...live.b, base: branch, started: false };
+    // One a --base start left unsupervised: taken over while the start that made it is still running
+    // would race its hand-over or its removal, so it is refused then; once that start has gone (cut off
+    // before it handed over), this run takes it as its own, to hand over or take back.
+    const m = readJsonOr(join(live.b.state, START_MARK));
+    if (m?.pid && m.pid !== process.pid && alive(m.pid)) return { why: `batch ${live.b.name} on ${branch} is being started by another run (pid ${m.pid}) and is not handed to the supervisor yet: try again once that run has finished` };
+    markStart(live.b);
+    return { ...live.b, base: branch, started: true, adopted: true };
+  }
   if (on[0]) return { why: `${on[0].b.name ? `batch ${on[0].b.name}` : 'the standing batch'} is on ${branch}, ${on[0].b.name ? 'past its last promotion and waiting to be archived' : 'in the standing slot: move it to its own slot (move-batch.mjs)'}, so no batch is started there` };
   if (!mayStart) return { why: `no batch runs on ${branch}${cannot ? `, and ${cannot}` : ''}` };
   const slot = slotFor({ base: branch });
@@ -325,15 +336,32 @@ export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
   const st = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'batch.mjs'), 'start', slot.name, branch, '--no-epic'], { encoding: 'utf8' });
   if (st.status !== 0) return { why: `${st.stderr}${st.stdout}`.trim().split('\n').pop().replace(/^batch: /, '') || `batch.mjs start exited ${st.status}` };
   const b = listBatches().find((x) => x.name === slot.name);
-  return b ? { ...b, base: branch, started: true } : { why: `batch ${slot.name} was started on ${branch} but is not listed` };
+  if (!b) return { why: `batch ${slot.name} was started on ${branch} but is not listed` };
+  markStart(b);
+  return { ...b, base: branch, started: true };
 }
+// In the state of a batch batchOnBase started (or took over) from then until it is handed over or taken
+// back: epic-plan.mjs's start mark, so a run cut off in between leaves a batch clearAbandoned discards.
+export const START_MARK = 'epic-start.json';
+const readJsonOr = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+function markStart(b) {
+  try { writeFileSync(join(b.state, START_MARK), `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`); } catch { /* no state folder: nothing to mark */ }
+}
+// Clears that mark once the batch is handed to the supervisor.
+export function clearStartMark(b) { if (b?.state) rmSync(join(b.state, START_MARK), { force: true }); }
 // Takes back a batch batchOnBase started that holds no ticket: its queue and state folders. Its branch
-// was there before it and stays.
+// was there before it and stays. One that holds a ticket (left by a run cut off before it handed over)
+// is handed over instead.
 export function dropStarted(b) {
   if (!b?.started || !b.name) return;
   let q;
   try { q = readQueue(b.queue); } catch { return; }
-  if (Object.keys(q.tickets ?? {}).length) return;
+  if (Object.keys(q.tickets ?? {}).length) {
+    // It holds a ticket another run moved in: hand it over rather than leave it to no supervisor.
+    const h = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs'), 'set-batch', 'supervised=true'], { encoding: 'utf8', env: batchEnv(b) });
+    if (h.status === 0) clearStartMark(b);
+    return h.status === 0 ? Object.keys(q.tickets).join(' ') : null;
+  }
   rmSync(dirname(b.queue), { recursive: true, force: true });
   rmSync(b.state, { recursive: true, force: true });
 }
