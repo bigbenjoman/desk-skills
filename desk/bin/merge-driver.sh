@@ -253,7 +253,7 @@ usage(){ echo "usage: merge-driver.sh --tickets \"<TICKET> <TICKET>\" [--deps \"
 # ---- arguments: validated before anything else runs ---------------------------------------------
 desk_take_batch "$@" || exit 2
 set -- ${DESK_ARGS[@]+"${DESK_ARGS[@]}"}
-TICKETS=""; DEPS=""; LOG=""; ALL=""; BASE_ONLY=""
+TICKETS=""; DEPS=""; LOG=""; ALL=""; BASE_ONLY=""; OFFLINE_PARTIAL=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --tickets) [ "$#" -ge 2 ] || usage; TICKETS="$2"; shift 2 ;;
@@ -1165,8 +1165,8 @@ EOF_UNOWNED
 base_prs(){
   local raw rec
   raw=$(gh pr list --repo "$REPO" --state open --author "$AUTHOR" --base "$BASE_BRANCH" --limit 100 \
-      --json number,title,headRefName,baseRefName,isDraft,body,createdAt,author 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; return 0; }
-  printf '%s' "$raw" > "$SD/open-prs.json" || return 0
+      --json number,title,headRefName,baseRefName,isDraft,body,createdAt,author 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
+  printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -1180,7 +1180,7 @@ const { tickets, heads } = repoOwners(listBatches(), readQueue, { tickets: [], h
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
 for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
 NODE
-) || { log "could not judge the PRs into $BASE_BRANCH" >&2; return 0; }
+) || { log "could not judge the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"
 }
 
@@ -1447,12 +1447,14 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
   local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase=""
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
   TICKETLESS=""; if [ "${3:-}" = ticketless ]; then TICKETLESS=1; key=""; fi
-  backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
-  g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
+  # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
+  backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
+  g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
   # disarmed where its holds apply, as a hold would have it.
   out=$(printf '%s' "$g" | jq -r '.unevaluated // empty')
   if [ -n "$out" ]; then
+    OFFLINE_PARTIAL=1
     [ "$(printf '%s' "$g" | jq -r .holdsApply)" = true ] && disarm "$n" "$g"
     log "#$n could not be evaluated: $out"
     return 1
@@ -1842,9 +1844,13 @@ outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # one item per runner (gate.mjs offline-record); a loop that read every ready PR and found none removes
 # it. offline_record --keep, for a loop that read only some, adds what it found to what is kept. The
 # light loop (--base) reads only its base's PRs, so it always keeps: the record is the batch driver's too.
-# Where it read every PR into its base, it replaces that base's runs, so a recovered check leaves the record.
+# Where it read every PR into its base, it replaces that base's runs, so a recovered check leaves the record;
+# where its list of them, or a PR's checks, could not be read (base_prs, try_pr), it keeps them.
 offline_record(){
-  if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
+  if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then
+    if [ -n "$OFFLINE_PARTIAL" ] || [ -s "$SD/light-unread" ]; then set -- --keep "$@"
+    else set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
+  fi
   node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true
 }
 pause(){
@@ -1860,7 +1866,7 @@ while true; do
   LOOP=$((LOOP + 1))
   touch "$LOOP_MARK"
   reopen_log
-  : > "$SD/offline-seen"
+  : > "$SD/offline-seen"; : > "$SD/light-unread"; OFFLINE_PARTIAL=""
   # The light loop (--base) has no tickets, chain or epic PR: only the desk PRs into its base.
   if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
