@@ -247,6 +247,11 @@ secrets, emails, absolute paths and outside links, with only the evidence that n
 a worker's own words never are (a group repeating eight in a row is dropped). At `ask` the pass files
 nothing, and needs-you gives you `desk-findings.mjs file --dry-run` to see what would be posted and
 `desk-findings.mjs file --approved` to post exactly that, with no new model call. Unset or `no` files nothing; findings are still logged.
+Where the home repo's §4 Tracker is jira, run in it or in a client repo, they go to its Jira project
+instead, through `desk-jira` and the home repo's own config: each new ticket labelled `serious` (it
+stopped or misrouted work) or `display` (it only misreported it), assigned to you where the home
+repo's §3 `jira-assign-self` is `yes`, and admitted behind its standing queue through `/desk-admit`'s
+checks. A refused admit is in the run's log with its reason, and desk-q's line says it.
 `worker-dependency-install`, `worker-screenshots`, `worker-local-services`, `worker-web-read`,
 `worker-workflow-dispatch` and `worker-preview-db` are read by `worker-settings.mjs` when a worker spawns: anything short of
 `yes`, unset included, is refused to the worker, which parks naming the row. At `worker-web-read`

@@ -1811,9 +1811,13 @@ const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 // A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
 // create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
-export function jiraSized(body, size = 'S') {
-  let field = '';
-  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+// `field`: the Size field as another repo's config gives it (desk-findings.mjs files in desk's home repo).
+export function jiraSized(body, size = 'S', field = undefined) {
+  if (field === undefined) {
+    field = '';
+    try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  }
+  field = String(field ?? '').trim();
   return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
 }
 // §4 Size field's custom field id, or null where it is unset or unread.
