@@ -793,6 +793,10 @@ import {
   whyIdle,
 } from './pass/report.mjs';
 import {
+  parseStatus,
+  parseTransitions,
+} from './pass/review-move.mjs';
+import {
   runPhase,
   runSteps,
 } from './pass/run-phase.mjs';
@@ -872,7 +876,6 @@ import {
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
-import { parseStatus, parseTransitions } from './pass/review-move.mjs';
 import {
   decideRelease,
   decideRenames,
