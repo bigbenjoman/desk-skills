@@ -338,6 +338,9 @@ import * as E from './desk-env.mjs';
 import {
   addFindings,
   findingEntry,
+  ghIssueCreate,
+  ghRun as ghFindingsRun,
+  jiraFor,
   runStep as findingsStep,
   unreadableNote,
   workerFindings,
@@ -987,6 +990,7 @@ import {
 } from './scope-report.mjs';
 import {
   enroll as shadowEnroll,
+  followUpVia,
   heldLabel as shadowHeldLabel,
   readTrial as readShadowTrial,
   runShadows,
@@ -9659,6 +9663,30 @@ if (!DRY) {
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
         room: reviewRoom,
+        // A P0/P1 found on a PR merged before its review was logged: one follow-up in the repo's tracker
+        // under §3 jira-create (Jira) or gh-issue-create (GitHub issues) at `yes`; at any other value no one
+        // is here to answer, so it goes on needs-you once.
+        followUp: (() => {
+          const id = onJira ? 'jira-create' : 'gh-issue-create';
+          let grant = 'no';
+          try { grant = E.permission(id); } catch { /* no config: no grant */ }
+          return followUpVia({
+            grant, row: E.permissionKey(id),
+            ask: (text) => addAsk(E.repoStateOf(STATE), text),
+            // desk-findings' create path: jiraFor on a Jira-tracked repo (its §4 size field, §3
+            // jira-assign-self, a body file removed once sent), else this repo's GitHub issues.
+            create: (title, body) => {
+              if (onJira) {
+                const jira = jiraFor(E, GH_REPO);
+                if (!jira) return { ok: false, why: 'the repo has no Jira project row to file in' };
+                const r = jira.create(title, body, 'S', 'serious');
+                return r.ok ? { ok: true, ref: r.out } : { ok: false, why: `desk-jira create: ${r.err}` };
+              }
+              const r = ghIssueCreate(ghFindingsRun, GH_REPO, title, body);
+              return r.ok ? { ok: true, ref: `#${r.ref}` } : { ok: false, why: `gh issue create: ${r.err}` };
+            },
+          });
+        })(),
       });
       if (sr.line) out.push(sr.line);
       if (sr.summary) out.push(...sr.summary);
