@@ -892,7 +892,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
 {
   const seCfg = (row) => {
     const f = join(T, `se-config-${row}.md`);
-    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Epic sibling sync | \`no\` | \`${row}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`SE-[0-9]+\` |\n| Local database | \`none\` |\n`);
+    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Epic sibling sync | \`no\` | \`${row}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`SE-[0-9]+\` |\n| Local database | \`none\` |\n| Person-step labels | \`ben-step\` |\n`);
     return f;
   };
   const needsBuild = (k) => ({ [k]: { needs: 'build', why: 'it calls what that adds' } });
@@ -919,9 +919,12 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-51': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-52', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-52': { needs: 'merge', why: 'it only edits the same file' } } },
     // A merge_after on the person's step queued here lifts once the step is Done in Jira, so it keeps no move here.
     'SE-53': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], blocker_needs: needsBuild('SE-21'), ben_steps: [{ step: 'SE-54' }] },
-    // One triage also called 'merge' is gated on landing once Done, so it keeps the move here.
-    'SE-55': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-56', category: 'new' }], ben_steps: [{ step: 'SE-56' }],
+    // A step known only by its label that triage also called 'merge' is gated on landing once Done (its
+    // labels no longer read), so it keeps the move here; one named in ben_steps stays a step, and moves.
+    'SE-55': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-56', category: 'new', labels: ['ben-step'] }],
       blocker_needs: { ...needsBuild('SE-21'), 'SE-56': { needs: 'merge', why: 'it only edits the same file' } } },
+    'SE-57': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], ben_steps: [{ step: 'SE-54' }],
+      blocker_needs: { ...needsBuild('SE-21'), 'SE-54': { needs: 'merge', why: 'it only edits the same file' } } },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -1011,9 +1014,14 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     '0 false SE-21 SE-54');
 
   p = sePlan('yes', ['SE-55'], { 'SE-56': { key: 'SE-56', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
-  t('DS-1142 a ticket merging only after the person\'s step triage also called merge does not move',
+  t('DS-1142 a ticket merging only after the person\'s step, known by its label, that triage also called merge does not move',
     `${p.code} ${'SE-55' in p.there} ${p.here['SE-55']?.merge_after} ${String(p.here['SE-55']?.park?.question).includes('it stays here: it merges only after SE-56, which stays in this batch')}`,
     '0 false SE-56 true');
+
+  p = sePlan('yes', ['SE-57'], { 'SE-54': { key: 'SE-54', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
+  t('DS-1142 a ticket merging only after the person\'s step named in its triage, which triage also called merge, still moves',
+    `${p.code} ${'SE-57' in p.here} ${p.there['SE-57']?.held_by} ${p.there['SE-57']?.merge_after}`,
+    '0 false SE-21 SE-54');
 
   // A pin to this computer goes with a ticket that moves.
   p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'triaged', lane: 'A', location: 'local', pinned: 'needs the local GPU' } });

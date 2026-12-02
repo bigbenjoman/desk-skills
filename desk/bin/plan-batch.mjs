@@ -15,7 +15,7 @@
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, blockerCall, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
@@ -256,9 +256,10 @@ function outsideBlocker(t, r, b, k, also = '') {
     (holdWhy[t] ??= {})[k] = `${status}, not in this batch; ${said}${also}`;
   } else if (hold?.needs === 'merge') {
     (mergeAfter[t] ??= []).push(k);
-    // Lifted on Done alone only where triage did not also call it 'merge': the step wins that tie while
-    // open, but once Done its labels are no longer read, and the triage call gates it on landing.
-    if (hold.by === 'step' && blockerCall(r, k)?.needs !== 'merge') (stepAfter[t] ??= new Set()).add(k);
+    // Lifted on Done alone where the pass, reading it Done, still sees the person's step: a Done blocker's
+    // labels are no longer read, so a step known only by its label falls to triage's call, which gates it
+    // on landing (as pass/parks.mjs decideMergeHolds asks).
+    if (hold.by === 'step' && !triageGate({ ...b, category: 'done', labels: undefined }, r, STEP_LABELS, INPUT_LABELS)) (stepAfter[t] ??= new Set()).add(k);
     note(t, `${hold.by === 'step' ? `built now, merged only once ${k} (your step) is Done` : `built now, merged only once ${k} is Done (${said})`}${also}`);
   } else if (hold && judgement) {
     note(t, `starts without blocker ${k} (${status}, not in this batch): triage found it is not needed (${hold.why})${also}`);
