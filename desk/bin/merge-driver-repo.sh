@@ -4,7 +4,9 @@
 #   - lists the repo's batches (batches.mjs runBatches: every batch, or only the one an explicit
 #     DESK_BATCH, DESK_QUEUE or DESK_AUTOPILOT_STATE names) and covers each that is handed over, has
 #     tickets and a merge grant, and has no driver of its own running; a batch the archive told its
-#     driver to stop for (batch.mjs archiveCheck) is left to be archived;
+#     driver to stop for (batch.mjs archiveCheck) is left to be archived; a named batch it leaves out
+#     is logged, with why, once until that changes. The list is read afresh each sweep, so a batch
+#     made before the driver started and one made while it runs are covered alike;
 #   - reads the author's open PRs on every base in one `gh pr list`, into <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
@@ -74,7 +76,8 @@ point(){
 }
 unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$1/merge-driver.lock.d"; fi; }
 
-# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`.
+# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`, and each
+# named batch it leaves out as `!\t<name>\t<why>`, so a batch is never left out unsaid.
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
 import { existsSync } from 'node:fs';
@@ -85,12 +88,18 @@ const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const E = await at('desk-env.mjs');
 const { runBatches } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
+// The standing batch is always listed, so only a named one left out is said.
+const out = (b, why) => { if (b.name) console.log(['!', b.name, why].join('\t')); };
 for (const b of runBatches()) {
   let q;
-  try { q = readQueue(b.queue); } catch { continue; }
+  try { q = readQueue(b.queue); } catch (e) { out(b, `its queue could not be read (${String(e?.message ?? e).split('\n')[0]})`); continue; }
   const keys = Object.keys(q.tickets ?? {});
-  if (q.supervised !== true || !keys.length || existsSync(join(b.state, 'archive-driver-stopped.json')) || !E.mergeGrant(q).by) continue;
-  console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
+  const grant = E.mergeGrant(q);
+  if (q.supervised !== true) out(b, 'not handed over (queue.mjs set-batch supervised=true)');
+  else if (!keys.length) out(b, 'no tickets');
+  else if (existsSync(join(b.state, 'archive-driver-stopped.json'))) out(b, 'left to be archived');
+  else if (!grant.by) out(b, `no merge grant: ${grant.why}`);
+  else console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
 }
 NODE
 }
@@ -117,6 +126,7 @@ while true; do
   COVER=""; kept=""; OTHERS=""; wakes=("${R_EXITS:-$R_STATE/no-exits}")
   while IFS="$TAB" read -r name state keys; do
     [ -n "$state" ] || continue
+    if [ "$name" = '!' ]; then say "batch $state: not covered, $keys"; continue; fi
     if ! point "$state"; then
       if [ -n "$LOCK_HOLDER" ]; then say "batch ${name/#:/standing}: its own merge driver (pid $LOCK_HOLDER) runs it, so this one leaves it"
       else say "batch ${name/#:/standing}: a merge driver of its own is starting, so this one leaves it"; fi
