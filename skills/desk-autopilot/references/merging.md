@@ -37,6 +37,10 @@ it with the rest and the pass and desk-q show it. Its key is an id from §4 Othe
 (with no tracker, `issue-<n>` or a slug). Never make one up in the tracker's pattern: the driver
 moves that ticket to Done when the PR merges, so a tracker key goes in only as the ticket filed for
 this PR, with `--filed`. The PR must be yours (§1 GitHub handle) and open into the batch's base.
+A PR by another author is taken over instead, `queue.mjs takeover <KEY> <PR>`: its head commit goes
+to a new branch `<its branch>-takeover`, a draft PR of yours opens from it with the same title and
+body and a line naming the PR it takes over, and that PR is adopted. Closing the original is the
+person's to approve, so needs-you asks them, naming both PRs.
 Adopted with its ticket (`--filed`, a tracker key or `issue-<n>`), it gets the pass's fix and review
 tries on its own branch for review findings, red checks and conflicts, within the same caps as any
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
