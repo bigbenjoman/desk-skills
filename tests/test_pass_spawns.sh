@@ -159,6 +159,7 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/gh-calls"
 [ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-prs.json" ] && cat "$T/cloud-prs.json"
+[ "\$1" = api ] && [ -e "$T/cloud-push-fail" ] && case "\$2" in */branches/*) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;; esac
 [ "\$1" = api ] && [ -e "$T/cloud-push" ] && case "\$2" in */branches/*) cat "$T/cloud-push" ;; esac
 # A cloud PR's commits, body and comments: none of them, unless a test writes its own.
 case "\$*" in "pr view "*body,commits,comments*) if [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; else echo '{"body":"","commits":[],"comments":[]}'; fi ;; esac
@@ -257,6 +258,10 @@ check "issue-1974 AC1 AC4 an idle session with no push past the window gets one 
 out=$(node "$B/pass.mjs" --cloud-idle widgets-ticket-CW-1 2>&1)
 check "issue-1974 AC4 it gets exactly one nudge inside the next window" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && [ "$(field CW-1 state)" = "\"running\"" ] && echo "$out" | grep -qF "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" '
 q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.nudged_at = new Date(Date.now() - 21 * 60e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-1 cloud)")"
+: > "$T/cloud-push-fail"
+out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
+check "issue-1974 a failed read of its branch (a GitHub outage) neither parks nor abandons it" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.abandoned_at)" = null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && echo "$out" | grep -qF "GitHub'"'"'s read of feat/CW-1 failed, so it is neither nudged nor parked this pass"'
+rm -f "$T/cloud-push-fail"
 out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
 check "issue-1974 AC2 AC4 a second idle window with no push parks it for needs-you as a stuck cloud start, with its session link" '[ "$(field CW-1 state)" = "\"parked\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && field CW-1 park.question | grep -F "stuck cloud start: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "queue.mjs requeue CW-1"'
 check "issue-1974 the stuck session is recorded abandoned and listed for archiving, as queue.mjs stop does" '[ "$(field CW-1 cloud.abandoned_at)" != null ] && grep -qF "session_01Vy49H7Z4T3CSgAhSxsuhqj" "$T/state-cl/cloud-archived.json"'

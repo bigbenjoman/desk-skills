@@ -2523,10 +2523,12 @@ function cloudEtaOf(t) {
 }
 
 // When ticket `t`'s branch on origin was last committed to (ISO), or null with no branch there, or none
-// read: cloudNudged and cloudStuck read a push from it.
-function branchPushedAt(t) {
-  const head = t.branch ? sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], { tolerant: true }) : '';
-  return /^\d{4}-\d\d-\d\dT/.test(head) ? head : null;
+// read: cloudNudged and cloudStuck read a push from it. `strict` tells a failed read from no branch: null
+// only where GitHub answered (a 404, or no commit date), undefined where the read itself failed.
+function branchPushedAt(t, { strict = false } = {}) {
+  const head = t.branch ? sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], strict ? {} : { tolerant: true }) : '';
+  if (/^\d{4}-\d\d-\d\dT/.test(head)) return head;
+  return strict && head.startsWith('ERROR: ') && !/\(HTTP 404\)/.test(head) ? undefined : null;
 }
 
 // issue-1974: a cloud session with no PR that the orchestrator names idle (--cloud-idle) and that has
@@ -2551,10 +2553,16 @@ function cloudNudged(t, c, where) {
   }
   const args = { started: c.started, nudged: c.nudged_at ?? null, windowMs: nudgeWindow.ms };
   if (!cloudIdleNudge(args)) return false;
-  const act = cloudIdleNudge({ ...args, pushed: branchPushedAt(t) != null });
-  if (!act) return false;
   const mins = `${Math.round(nudgeWindow.ms / 60_000)} min`;
   const branch = t.branch ?? 'its branch';
+  // A failed read is never "nothing pushed": in a GitHub outage a session that pushed would be parked.
+  const pushedAt = branchPushedAt(t, { strict: true });
+  if (pushedAt === undefined) {
+    report.quiet.push(`${t.key}: cloud session ${where} idle, but GitHub's read of ${branch} failed, so it is neither nudged nor parked this pass`);
+    return true;
+  }
+  const act = cloudIdleNudge({ ...args, pushed: pushedAt != null });
+  if (!act) return false;
   if (act === 'wait') {
     report.quiet.push(`${t.key}: cloud session ${where} idle with nothing pushed to ${branch}, nudged at ${c.nudged_at}; parked as a stuck cloud start if still so ${mins} after that`);
     return true;
