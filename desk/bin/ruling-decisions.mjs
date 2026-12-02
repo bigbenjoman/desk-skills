@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { answerEntry, withDecisions } from './decisions-change.mjs';
+import { answerEntry, criteriaNamed, withDecisions } from './decisions-change.mjs';
 
 const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status}`;
 const spawn = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 16 << 20 });
@@ -20,6 +20,19 @@ const words = (entry) => entry.replace(/^[-*]\s+/, '');
 export function asksDecisionsEntry(question) {
   const q = String(question ?? '');
   return (q.match(/\?/g) ?? []).length <= 1 && /\b(?:add|append|record|write|put)\b[^?]*\bDecisions\b/i.test(q);
+}
+
+// Whether a park asks for the Decisions entry of `ruling` (the person's kept ruling, {text, at}): it asks
+// only for an entry (asksDecisionsEntry), about a scope ruling (it says scope or ruling, or names a
+// criterion), and every criterion it names is one the ruling names. A park asking to record a call of
+// the worker's own, or a criterion the ruling never ruled on, is the person's.
+export function asksForRuling(question, ruling) {
+  const q = String(question ?? '');
+  if (!ruling?.text || !asksDecisionsEntry(q)) return false;
+  const named = criteriaNamed(q);
+  if (!named.length && !/\b(?:scope|ruling)\b/i.test(q)) return false;
+  const ruled = new Set(criteriaNamed(ruling.text));
+  return named.every((c) => ruled.has(c));
 }
 
 // The §3 row that lets desk edit a ticket of `kind` in its tracker, or null where its text is desk's own

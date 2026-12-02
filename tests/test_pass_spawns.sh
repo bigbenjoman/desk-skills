@@ -1449,6 +1449,7 @@ check "DS-1238 AC3 a park asking only for its scope ruling's Decisions entry is 
   '[ "$(field DC-1 state)" != "\"parked\"" ] && grep -qx "\* 2026-12-02 .* (answer.mjs): Scope ruling: the CSV export is out of scope" "$T/state-rc/tickets/DC-1.md" && echo "$out" | grep -qF "DC-1: its park asked only for a Decisions entry for the ruling of 2026-12-02: written into its ticket file, read back, and requeued"'
 check "DS-1238 AC3 and the requeued worker is told it is written" \
   '{ field DC-1 cleared.what; cat "$T/state-rc/briefings/DC-1.md" 2>/dev/null; } | grep -qF "the Decisions entry for the ruling of 2026-12-02 is in its ticket file, read back"'
+check "DS-1238 AC3 the ruling is used once: cleared from the ticket after it settled the park" '[ "$(field DC-1 ruling)" = null ] && [ "$(field T-60 ruling.text)" = "\"Scope ruling: the CSV export is out of scope\"" ]'
 check "DS-1238 AC3 one whose tracker desk may not edit stays the person's, saying why, and is not tried again" \
   '[ "$(field T-60 state)" = "\"parked\"" ] && field T-60 park.recovery | grep -qF "config §3 jira-edit is" && echo "$out" | grep -qF "T-60: its park asks only for a Decisions entry for the ruling of 2026-12-02, but the tracker"'
 first=$out; out=$(node "$B/pass.mjs" 2>&1)

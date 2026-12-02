@@ -14,7 +14,7 @@ const T = scratch('desk-ruling-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k) || k === 'CLAUDE_CODE_SESSION_ID') delete process.env[k];
 
 const { settlesScope, answerEntry, ticketDecisions } = await import('../desk/bin/decisions-change.mjs');
-const { asksDecisionsEntry, trackerRow, trackerDecision, recordRuling, rulingPlaced } = await import('../desk/bin/ruling-decisions.mjs');
+const { asksDecisionsEntry, asksForRuling, trackerRow, trackerDecision, recordRuling, rulingPlaced } = await import('../desk/bin/ruling-decisions.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -33,6 +33,15 @@ t('DS-1238 AC3 the park from issue-1920 asks only for a Decisions entry', asksDe
 t('DS-1238 AC3 a park on another question does not', asksDecisionsEntry('which colour should the badge be?'), false);
 t('DS-1238 AC3 nor one asking a second question beside it', asksDecisionsEntry('May I add the ruling as a Decisions entry? And should the badge be green?'), false);
 t('DS-1238 AC3 nor one with no question', asksDecisionsEntry(null), false);
+
+// A park settles only with the ruling it asks for: one about scope or a ruling, naming no criterion the
+// ruling did not rule on. Any other Decisions entry a worker wants is the person's call.
+const KEPT = { text: 'Scope ruling: AC2 covers the badge only; the CSV export is out of scope', at: '2026-12-02T00:55:00.000Z' };
+t('DS-1238 AC3 the issue-1920 park asks for the kept ruling', asksForRuling(ASK, KEPT), true);
+t('DS-1238 AC3 so does one naming only a criterion the ruling names', asksForRuling('May I add the AC2 ruling to the Decisions?', KEPT), true);
+t('DS-1238 AC3 a park naming a criterion the ruling never ruled on is the person\'s', asksForRuling('May I record in the Decisions that AC4\'s email digest is out of scope?', KEPT), false);
+t('DS-1238 AC3 so is one asking to record a call of the worker\'s own', asksForRuling('May I add a Decisions entry that we use the date-fns library?', KEPT), false);
+t('DS-1238 AC3 with no kept ruling there is nothing to settle it with', asksForRuling(ASK, null), false);
 
 // ---- AC2: the tracker's row, and its write read back --------------------------------------------------
 t('DS-1238 AC2 a GitHub issue is edited under gh-issue-edit', trackerRow('issue', 'none'), 'gh-issue-edit');
