@@ -497,6 +497,16 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rv = review();
     if (rv?.call === 'requeue') return rv;
   }
+  // A head a fix try pushed CI-first (atHead `owed`) with no clean verdict gets its review try before the
+  // feedback route: desk's own threads from the earlier review are settled only by a verdict at this head
+  // (readThreads), so a feedback wait or try first would wait on a review nothing sends.
+  if (feedback && !externalPassed(p.checks, s.stateChecks)) {
+    const at = atHead();
+    if (at?.owed && !at.clean) {
+      const rv = review();
+      if (rv?.call === 'requeue') return rv;
+    }
+  }
   // A thread a fix try's commit answered (answerAddressed), with nothing newer on it, waits on its
   // reviewer's re-review at the head: no try is spent on it, and it is no stuck reason. Only once every
   // thread left is so answered does the PR wait; any other goes to its feedback try as before.

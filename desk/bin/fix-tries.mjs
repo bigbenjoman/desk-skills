@@ -2139,11 +2139,13 @@ export function driverReviewTry(t, s, ctx) {
 const ciFirstTry = (x) => x?.ready === true && !x.withdrawn && !x.refunded && ((x.kind === 'review' && !x.person) || x.kind === 'diagnosis');
 export function ciReviewOwed(t, head) {
   const f = t?.fix, done = t?.fix_tries ?? [];
-  if (!f || !head) return false;
+  if (!head) return false;
   const i = done.findLastIndex(ciFirstTry);
   if (i < 0 || !done[i].head || done[i].head === head) return false;
   if (done.slice(i + 1).some((x) => x.kind === 'rereview' && x.head !== head)) return false;
-  if (f.no_worker) return true;
+  // No current try (a queued review try withdrawn, queue.mjs withdraw, clears it): nothing is running, and
+  // no review try ran at another head, so the history says the head is still owed its review.
+  if (!f || f.no_worker) return true;
   return f.kind === 'rereview' ? f.head === head : workerFinished(f);
 }
 

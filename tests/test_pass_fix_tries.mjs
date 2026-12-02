@@ -564,7 +564,12 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   // On a head a fix try pushed CI-first (atHead `owed`), the feedback route's stuck call holds the merge for
   // that head's review only while no clean verdict is at it.
   const owedReads = (at) => () => reads({ reads: { atHead: () => at, verdict: () => at, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => false }) } });
-  const owedOpen = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  // Desk's own old threads are settled only by a verdict at the owed head, so its review try goes first.
+  const owedFirst = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 an owed head with no clean verdict gets its review try before the feedback route', j([owedFirst?.call, owedFirst?.fix?.kind, owedFirst?.fix?.owed]), j(['requeue', 'rereview', true]));
+  // With its review tries at the head spent, the feedback route's stuck call keeps the review owed.
+  const reviewedT = { ...spentT, fix_tries: [...spentT.fix_tries, { try: 1, head: HEAD, kind: 'rereview', what: 'w' }, { try: 2, head: HEAD, kind: 'rereview', what: 'w' }] };
+  const owedOpen = applied(drive(snap([[reviewedT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
   t('DS-1133 AC4 a stuck feedback route on an owed head with no clean verdict keeps the review owed', j([owedOpen?.call, owedOpen?.feedback, owedOpen?.review_owed]), j(['stuck', true, true]));
   const owedClean = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ head: HEAD, clean: true, owed: true }) }))[0]?.call;
   t('DS-1133 AC4 one with a clean verdict at that head owes no review: the feedback\'s own line', j([owedClean?.call, owedClean?.feedback, owedClean?.review_owed]), j(['stuck', true, undefined]));
