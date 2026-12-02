@@ -88,12 +88,15 @@ export function reservations(events, now = Date.now()) {
 export const frozenToday = (events, repo, now = Date.now()) =>
   events.some((e) => e.kind === 'freeze' && e.repo === repoName(repo) && e.day === utcDay(now));
 
-// A settled cost may be a fraction of a cent, down to one UNITS_PER_CENT unit (settle refuses finer), so
-// totals are summed as whole units, never as floating cents: a float sum drifts past a limit the true
-// sum meets exactly.
-const UNITS_PER_CENT = 10_000;
+// A settled cost may be a fraction of a cent. Settle records it rounded up to a whole UNITS_PER_CENT unit
+// (a token-priced cost such as 0.01851 cents is kept as 0.0186: spend is never under-counted), so totals
+// are summed as whole units, never as floating cents: a float sum drifts past a limit the true sum meets
+// exactly.
+export const UNITS_PER_CENT = 10_000;
 const units = (cents) => Math.round(cents * UNITS_PER_CENT);
-const wholeUnits = (cents) => Math.abs(cents * UNITS_PER_CENT - units(cents)) < 1e-6;
+// The float noise allowance keeps a cost already in whole units (4.0001 is 40000.99999… units) from
+// rounding up a unit it does not have.
+export const upToUnit = (cents) => Math.ceil(cents * UNITS_PER_CENT - 1e-6) / UNITS_PER_CENT;
 
 // What each repo has spent, in cents, this UTC month and today: { [repo]: { month, today, rows } }, and
 // the machine's month total.
@@ -165,10 +168,11 @@ export function reserve({ repo, ticket, cents, dir = spendDir(), now = () => Dat
 }
 
 // Settle reservation `id` at its actual `cents`, under the ledger lock; one over FREEZE_RATIO times its
-// reservation freezes the repo for the rest of the day. -> { id, cents, counts, frozen } or { error }.
-export function settle({ id, cents, dir = spendDir(), now = () => Date.now() }) {
-  if (typeof cents !== 'number' || !Number.isFinite(cents) || cents < 0) return { error: `the actual cost ${JSON.stringify(cents)} is not a number of cents, 0 or more` };
-  if (!wholeUnits(cents)) return { error: `the actual cost ${cents} is finer than a ten-thousandth of a cent` };
+// reservation freezes the repo for the rest of the day, judged on the cost as given. The ledger keeps the
+// cost rounded up to a ten-thousandth of a cent (upToUnit). -> { id, cents, counts, frozen } or { error }.
+export function settle({ id, cents: actual, dir = spendDir(), now = () => Date.now() }) {
+  if (typeof actual !== 'number' || !Number.isFinite(actual) || actual < 0) return { error: `the actual cost ${JSON.stringify(actual)} is not a number of cents, 0 or more` };
+  const cents = upToUnit(actual);
   mkdirSync(dir, { recursive: true });
   return withDirLock(lockDir(dir), () => {
     const file = ledgerFile(dir);
@@ -178,7 +182,7 @@ export function settle({ id, cents, dir = spendDir(), now = () => Date.now() }) 
     if (r.settled != null) return { error: `reservation ${id} is already settled at ${r.settled} cents` };
     const at = now();
     append(file, { kind: 'settle', id, cents, at: new Date(at).toISOString() });
-    const frozen = cents > FREEZE_RATIO * r.reserved;
+    const frozen = actual > FREEZE_RATIO * r.reserved;
     if (frozen && !frozenToday(events, r.repo, at)) append(file, { kind: 'freeze', repo: r.repo, day: utcDay(at), id, at: new Date(at).toISOString() });
     const counts = reservations(readLedger(file), at).find((x) => x.id === id).counts;
     return { id, cents, counts, frozen };

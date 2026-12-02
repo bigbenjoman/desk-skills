@@ -138,8 +138,18 @@ t('spend-ceiling-usd refuses a $ sign', /`spend-ceiling-usd` is "\$10"/.test(ben
   t('a reservation over the exact remainder is refused', /would pass forewatt's daily brake/.test(reserve({ repo: 'forewatt', ticket: 'F-2', cents: 10, dir, now: clock(NOW), ceiling: '10' }).refused), true);
   t('a reservation meeting the brake exactly is granted', !!reserve({ repo: 'forewatt', ticket: 'F-2', cents: 9, dir, now: clock(NOW), ceiling: '10' }).id, true);
   const fine = reserve({ repo: 'voicepa', ticket: 'V-9', cents: 5, dir, now: clock(NOW), ceiling: '10' });
-  t('a cost finer than a ten-thousandth of a cent is refused', settle({ id: fine.id, cents: 4.00001, dir, now: clock(NOW) }).error, 'the actual cost 4.00001 is finer than a ten-thousandth of a cent');
-  t('a cost to a ten-thousandth of a cent is taken', settle({ id: fine.id, cents: 4.0001, dir, now: clock(NOW) }).counts, 4.0001);
+  t('a cost to a ten-thousandth of a cent is taken as given', settle({ id: fine.id, cents: 4.0001, dir, now: clock(NOW) }).counts, 4.0001);
+  // AC5: a token-priced cost (1,234 tokens at $0.15 per million is 0.01851 cents) settles, rounded up.
+  const tok = reserve({ repo: 'voicepa', ticket: 'V-10', cents: 1, dir, now: clock(NOW), ceiling: '10' });
+  const tokSettled = settle({ id: tok.id, cents: 0.01851, dir, now: clock(NOW) });
+  t('AC5 a cost finer than a ten-thousandth of a cent settles, rounded up', `${tokSettled.error ?? ''}${tokSettled.counts}`, '0.0186');
+  t('AC5 the rounded-up actual replaces the reserved amount', reservations(readLedger(ledgerFile(dir)), NOW).find((x) => x.id === tok.id).counts, 0.0186);
+  t('AC5 totals stay exact with it', totals(readLedger(ledgerFile(dir)), NOW).repos.voicepa.today, 4.0187);
+  // AC7: an overrun given finer than a ten-thousandth of a cent still freezes the repo.
+  const dir2 = fresh();
+  const over = reserve({ repo: 'voicepa', ticket: 'V-11', cents: 4, dir: dir2, now: clock(NOW), ceiling: '10' });
+  t('AC7 a fine-grained overrun settles and freezes', settle({ id: over.id, cents: 6.00001, dir: dir2, now: clock(NOW) }).frozen, true);
+  t('AC7 the repo is frozen after it', /voicepa is frozen/.test(reserve({ repo: 'voicepa', ticket: 'V-12', cents: 1, dir: dir2, now: clock(NOW), ceiling: '10' }).refused), true);
 }
 
 // The CLI, and AC4: parallel reservers under one lock.
