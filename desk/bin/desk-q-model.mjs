@@ -136,6 +136,7 @@ import {
   billingUrl,
   readCosts,
 } from './costs.mjs';
+import { tookForPerson } from './decisions.mjs';
 import {
   FALLBACK_AT_DEFAULT,
   availableGiB,
@@ -4910,6 +4911,17 @@ export function admitHead(r, now) {
   const at = Date.parse(run?.at);
   return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
 }
+// What desk took for the person in the last day (decisions.mjs tookForPerson), across the repo's
+// batches: a heading, then one line per call with the option it took. Nothing when it took none.
+export const TOOK_MS = 24 * 60 * 60 * 1000;
+export function tookHead(r, now) {
+  const dirs = [...new Set((r.batches ?? [r]).map((b) => b.stateDir).filter(Boolean))];
+  const calls = dirs.flatMap((d) => tookForPerson(d, now - TOOK_MS)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  if (!calls.length) return [];
+  const one = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+  return [`Desk took for you (last 24 h) · ${calls.length}`,
+    ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
+}
 function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
@@ -4942,6 +4954,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
+    ...tookHead(r, now),
     ...(r.unreadable ?? []).map(unreadableText),
     ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),
     ...(pinUsage ? [] : usageLines(usage ?? usageOf([r], now), { now, solid: solidBars(width) })),
