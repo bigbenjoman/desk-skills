@@ -44,6 +44,10 @@
 //   readPrFiles({ repo, n, base, head, run, git, sleep }) -> the PR's files from gh, retried
 //                            after each FILES_RETRY_MS wait, else from git's diff since the merge base; throws
 //                            when neither reads
+//   designDirOf(raw)         §2 Design canvases directory -> repo-relative dir, `docs/design` unset, null for none
+//   readPrChanges({ repo, n, base, head, run, git, sleep }) -> [{ status, path, from }], as readPrFiles reads
+//   localChanges({ base, git }) -> the same for HEAD against its merge base with origin/<base>
+//   designFiles(changes, dir) -> the files under dir the changes add or change (a delete-only diff gives none)
 //   matchHolds(files, holds, contents) -> [{ glob, why, routine, files }]
 //   personHolds(held, routinePerm) -> those holds that leave the merge to a person (§3 merge-hold-routine)
 //   readKeyedFiles({ repo, base, head, files, holds, run }) -> contents, for the `#<key>` holds
@@ -83,9 +87,13 @@
 //     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
-//     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
-//     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
-//     autoMerge, holdsApply, unevaluated: why }
+//     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive),
+//     designDir and designFiles (designFiles: the driver merges none on any base);
+//     or, when §4 Merge holds or a design directory are set and neither gh nor git gives the files,
+//     only { number, sha, base, autoMerge, holdsApply, unevaluated: why }
+//   node gate.mjs design-files <number> [--repo owner/name] | design-files --local [--base <branch>]
+//     the PR's (or HEAD's, against origin/<base>, §0 Default branch by default) files under §2 Design
+//     canvases directory it adds or changes: each printed, and exit 3; none (or the row `none`) exit 0
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -505,9 +513,9 @@ export const agentLast = (holds) => [...holds].sort((a, b) => (holdKind(a) === '
 export const PR_FILES_JQ = '.[] | .filename, (.previous_filename // empty)';
 // The files PR n changes at `head`, from `cache` (read-cache.mjs openCache) when it holds them for that
 // head, else from `read()` (which throws when it cannot read), kept for the next caller. A new head is
-// a new key, so it is read afresh.
-export function prFilesAt({ cache, repo, n, head, read }) {
-  const key = `${String(repo).toLowerCase()}#${n}@${head}`;
+// a new key, so it is read afresh. `kind` keeps a second list for the same head apart (designChanges).
+export function prFilesAt({ cache, repo, n, head, read, kind = '' }) {
+  const key = `${String(repo).toLowerCase()}#${n}@${head}${kind ? `:${kind}` : ''}`;
   const kept = head ? cache.get(key) : undefined;
   if (Array.isArray(kept)) return kept;
   const files = read();
@@ -540,6 +548,70 @@ export function readPrFiles({ repo, n, base, head, run = gh, git = gitRun, sleep
   const since = git(['merge-base', `origin/${base}`, head]).trim();
   return nameStatusFiles(git(['diff', '--name-status', '-M', '-z', since, head]));
 }
+
+// ---- design files: nothing new lands under §2 Design canvases directory ----------------------
+// Canvases live on refs/desk/designs, not on a branch, so a diff that adds or changes a file under the
+// directory is refused, by desk-pr before each push and by the merge driver. Deleting them passes.
+
+// §2 Design canvases directory, repo-relative with no trailing slash: `docs/design` where the row is
+// unset, null where it is `none` (nothing to refuse). Throws on a path outside the repo.
+export function designDirOf(raw) {
+  const v = String([].concat(raw ?? [])[0] ?? '').trim().replace(/^`|`$/g, '');
+  if (/^none\b/i.test(v)) return null;
+  const rel = (v && !/^todo\b/i.test(v) ? v : 'docs/design/').replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  if (!rel || rel === '.' || rel.startsWith('/') || /(^|\/)\.\.(\/|$)/.test(rel)) {
+    throw new Error(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
+  }
+  return rel;
+}
+// A PR's changes from `gh api pulls/<n>/files` as `<status>\t<file>\t<previous file>` lines.
+export const PR_CHANGES_JQ = '.[] | [.status, .filename, (.previous_filename // "")] | @tsv';
+// Those lines as [{ status, path, from }], status as GitHub gives it (added, modified, removed, renamed…).
+export function tsvChanges(out) {
+  return String(out ?? '').split('\n').filter(Boolean).map((l) => {
+    const [status, path, from] = l.split('\t');
+    return { status, path, from: from || null };
+  }).filter((c) => c.path);
+}
+const GIT_STATUS = { A: 'added', M: 'modified', D: 'removed', R: 'renamed', C: 'copied', T: 'changed', U: 'changed' };
+// `git diff --name-status -z` output as the same [{ status, path, from }].
+export function nameStatusChanges(out) {
+  const parts = String(out ?? '').split('\0').filter(Boolean), changes = [];
+  for (let i = 0; i < parts.length; i++) {
+    const status = GIT_STATUS[parts[i][0]] ?? 'changed';
+    if (status === 'renamed' || status === 'copied') { changes.push({ status, path: parts[i + 2], from: parts[i + 1] }); i += 2; }
+    else changes.push({ status, path: parts[++i], from: null });
+  }
+  return changes.filter((c) => c.path);
+}
+// The files under `dir` a diff adds or changes, sorted: a file renamed or copied into it counts, one
+// removed from it (or renamed out of it) does not. None where dir is null.
+export function designFiles(changes, dir) {
+  if (!dir) return [];
+  const under = (p) => p === dir || String(p).startsWith(`${dir}/`);
+  return [...new Set(changes.filter((c) => c.status !== 'removed' && c.status !== 'unchanged' && under(c.path)).map((c) => c.path))].sort();
+}
+// PR n's changes: gh's list, retried as readPrFiles retries, then git's diff from the merge base.
+export function readPrChanges({ repo, n, base, head, run = gh, git = gitRun, sleep = sleepSync }) {
+  for (let i = 0; ; i++) {
+    try { return tsvChanges(run(['api', '--paginate', `repos/${repo}/pulls/${n}/files?per_page=100`, '--jq', PR_CHANGES_JQ])); }
+    catch (e) { if (i >= FILES_RETRY_MS.length) { if (!head || !base) throw e; break; } }
+    sleep(FILES_RETRY_MS[i]);
+  }
+  git(['fetch', '-q', 'origin', base, `pull/${n}/head`]);
+  const since = git(['merge-base', `origin/${base}`, head]).trim();
+  return nameStatusChanges(git(['diff', '--name-status', '-M', '-z', since, head]));
+}
+// The checkout's changes from its merge base with origin/<base> to HEAD: what a push would put on the
+// PR. The fetch is best-effort; a stale origin/<base> only adds files, never hides one.
+export function localChanges({ base, git = gitRun }) {
+  try { git(['fetch', '-q', 'origin', base]); } catch { /* offline: compare with the last fetch */ }
+  const since = git(['merge-base', `origin/${base}`, 'HEAD']).trim();
+  return nameStatusChanges(git(['diff', '--name-status', '-M', '-z', since, 'HEAD']));
+}
+// The refusal, naming each file.
+export const designRefusal = (files, dir) =>
+  `adds or changes ${files.length} file(s) under ${dir}/, where design canvases are not committed (they live on refs/desk/designs): ${files.join(', ')}`;
 
 // gitignore-flavoured globs: `**` crosses directories, `*` and `?` do not, a trailing `/` means the
 // whole directory, and a pattern with no `/` matches that name at any depth.
@@ -808,6 +880,16 @@ async function prHolds({ repo, n, pr, holds, defaultBranch, cache, merger }) {
   const owned = await codeOwnerHolds(matchHolds(files, holds, contents), { repo, base: pr.baseRefName, merger: pr.baseRefName === defaultBranch ? merger : null, run: gh });
   return { files, ...owned };
 }
+// designFiles for PR n under `dir`, its changes kept in `cache` by head as prFilesAt keeps its files;
+// null when neither gh nor git gives them.
+function prDesignFiles({ repo, n, pr, dir, cache }) {
+  try {
+    return designFiles(prFilesAt({ cache: openCache(cache), repo, n, head: pr.headRefOid, kind: 'changes',
+      read: () => readPrChanges({ repo, n, base: pr.baseRefName, head: pr.headRefOid }) }), dir);
+  } catch {
+    return null;
+  }
+}
 // §4 Known flaky checks, refused whole when any item does not parse: unset or `none` waives nothing.
 function loadFlaky(E) {
   const { flaky, errors } = parseFlaky(E.configValues('flaky-checks'));
@@ -967,11 +1049,15 @@ if (isMain) {
         for (const r of byJob) ids.delete(r);
       }
       const owned = await prHolds({ repo, n, pr, holds, defaultBranch, cache: optOf(rest, '--files-cache'), merger: optOf(rest, '--merger') });
+      // Design files hold the merge on any base: no branch desk merges takes one.
+      const designDir = designDirOf(E.configValues('design-dir'));
+      const design = !designDir ? [] : owned.files == null ? null : prDesignFiles({ repo, n, pr, dir: designDir, cache: optOf(rest, '--files-cache') });
       // Never merged on an unknown file list, and never held for a person over one: the driver disarms
       // its auto-merge, logs it not evaluated and reads it again next loop.
-      if (owned.files == null && holds.length) {
+      if ((owned.files == null && holds.length) || design == null) {
+        const unchecked = [owned.files == null && holds.length ? '§4 Merge holds' : null, design == null ? `design files under ${designDir}/` : null].filter(Boolean).join(' and ');
         console.log(JSON.stringify({ number: pr.number, sha: pr.headRefOid, base: pr.baseRefName, autoMerge: !!pr.autoMergeRequest,
-          holdsApply: pr.baseRefName === defaultBranch, unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
+          holdsApply: pr.baseRefName === defaultBranch, unevaluated: `PR #${n}'s files could not be read from gh or git, so ${unchecked} were not checked` }));
       } else {
         const filesOk = owned.files != null;
         const files = owned.files ?? [];
@@ -990,6 +1076,7 @@ if (isMain) {
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           waiver, files: filesOk ? files : null,
+          designDir, designFiles: design,
         }));
       }
     } else if (cmd === 'held') {
@@ -1026,6 +1113,31 @@ if (isMain) {
       const why = failureMessage(repo, job);
       if (why === undefined) throw new Error(`job ${job}'s annotations could not be read`);
       if (why) console.log(why.slice(0, 300));
+    } else if (cmd === 'design-files') {
+      const usage = 'usage: gate.mjs design-files <number> [--repo owner/name] | gate.mjs design-files --local [--base <branch>]';
+      const E = await import('./desk-env.mjs');
+      const dir = designDirOf(E.configValues('design-dir'));
+      let changes = [], what;
+      if (rest[0] === '--local') {
+        const base = optOf(rest, '--base') ?? defaultOf(E);
+        what = `HEAD against origin/${base}`;
+        if (dir) changes = localChanges({ base });
+      } else {
+        const n = rest[0];
+        if (!/^\d+$/.test(n ?? '')) throw new Error(usage);
+        const repo = optOf(rest, '--repo') ?? E.ghRepo();
+        what = `PR #${n}`;
+        if (dir) {
+          const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', 'headRefOid,baseRefName']));
+          changes = readPrChanges({ repo, n, base: pr.baseRefName, head: pr.headRefOid });
+        }
+      }
+      const files = designFiles(changes, dir);
+      if (files.length) {
+        for (const f of files) console.log(f);
+        console.error(`gate: refused: ${what} ${designRefusal(files, dir)}`);
+        process.exit(3);
+      }
     } else if (cmd === 'offline-record') {
       const [state, file] = rest;
       if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file> [--keep]');
@@ -1043,7 +1155,7 @@ if (isMain) {
       if (rec) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, OFFLINE_FILE), `${JSON.stringify(rec)}\n`); }
       else rmSync(join(state, OFFLINE_FILE), { force: true });
     } else {
-      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs offline-record <state dir> <seen file>');
+      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs design-files <number>|--local [--base <branch>] | gate.mjs offline-record <state dir> <seen file>');
       process.exit(2);
     }
   } catch (e) {

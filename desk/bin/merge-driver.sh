@@ -34,7 +34,13 @@
 # Per loop, every ready (non-draft) batch PR is considered in turn, and the first that is mergeable
 # is merged; one merge per loop, because a merge moves the default branch under every other PR. A
 # PR that cannot merge is skipped with its reason logged and never blocks the others:
-#   - touches a §4 Merge holds path          held for a person, with the hold's reason, when its base
+#   - adds or changes a design file          on any base: a file under §2 Design canvases directory the
+#                                            diff adds, changes, or renames or copies in (gate.mjs
+#                                            designFiles; canvases live on refs/desk/designs). Each file
+#                                            is named in the log and as merge_blocked (`design files:
+#                                            …`), and an armed auto-merge is disarmed. A diff that only
+#                                            deletes them merges
+#   - touches a §4 Merge holds path         held for a person, with the hold's reason, when its base
 #                                            is §0 Default branch; into any other base it merges, and
 #                                            the hold falls on that base's own PR. A hold whose reason
 #                                            is a code-owner approval is met, and holds nothing, where
@@ -1421,6 +1427,17 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
+  # A diff adding or changing a file under §2 Design canvases directory merges on no base: canvases
+  # live on refs/desk/designs. Deleting them passes.
+  out=$(printf '%s' "$g" | jq -r '(.designFiles // []) | join(", ")')
+  if [ -n "$out" ]; then
+    disarm "$n" "$g"
+    out="adds or changes design files under $(printf '%s' "$g" | jq -r .designDir)/, which live on refs/desk/designs: $out"
+    log "#$n HELD: $out — not merging"
+    queue_note "$key" "design files: $out"
+    return 1
+  fi
+  blocked_clear "$key" "design files:"
   # First, so nothing updates or reruns a branch a worker is on, and an armed auto-merge is disarmed red or green.
   instruction_held "$n" "$key" "$g" && return 1
   unknown_age "$n" "$sha" "$key" "$ms"

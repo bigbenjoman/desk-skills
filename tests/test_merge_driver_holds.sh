@@ -275,4 +275,39 @@ check "DS-419 AC10: held a second loop, its feedback is recorded for the fix wor
 aloop
 check "DS-433: confirmed green on the next loop, it merges, pinned to its head, with no approval asked" '[ "$(merged)" = 171 ] && grep -qx "171 main $SHA71" "$T/merges.log" && [ "$(qf T-71 .merge_blocked)" = null ]'
 
+# ---- DS-1293: a PR adding or changing a file under §2 Design canvases directory is not merged --------
+SHA81=a811111111111111111111111111111111111111; SHA82=a822222222222222222222222222222222222222
+SHA83=a833333333333333333333333333333333333333; SHA84=a844444444444444444444444444444444444444
+cat > "$T/prs.json" <<EOF
+{ "181": { "head": "feat/T-81", "base": "feat/epics", "sha": "$SHA81", "state": "open", "draft": false, "autoMerge": true, "checks": [["test", "SUCCESS"]],
+           "changes": [["added", "docs/design/T-81/board.html"], ["modified", "docs/design/T-80/source.json"], ["modified", "src/a.ts"]] },
+  "182": { "head": "feat/T-82", "base": "feat/epics", "sha": "$SHA82", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]],
+           "changes": [["renamed", "docs/design/T-82/board.html", "notes/board.html"]] },
+  "183": { "head": "chore/T-83", "base": "feat/epics", "sha": "$SHA83", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]],
+           "changes": [["removed", "docs/design/T-70/board.html"], ["renamed", "archive/board.html", "docs/design/T-71/board.html"], ["modified", "docs/designs.md"]] },
+  "184": { "head": "feat/T-84", "base": "feat/epics", "sha": "$SHA84", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]],
+           "changes": [["added", "docs/design/T-84/board.html"]] } }
+EOF
+q init merge-design; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
+q add T-81 Story A; q set T-81 branch=feat/T-81 state=done result.pr=181
+q add T-82 Story A; q set T-82 branch=feat/T-82 state=done result.pr=182
+q add T-83 Task A; q set T-83 branch=chore/T-83 state=done result.pr=183
+: > "$T/merges.log"; : > "$T/gh.log"
+dloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$1" 2>&1); rc=$?; }
+dloop "T-81 T-82"; dloop "T-81 T-82"
+check "DS-1293 AC3: a PR adding and changing design files on a feature base is not merged, and the log names each file" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#181 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html — not merging"'
+check "DS-1293 AC3: the files are recorded as why it is blocked, and its armed auto-merge is disarmed" \
+  '[ "$(qf T-81 .merge_blocked)" = "design files: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html" ] && grep -q "^pr merge 181 --repo acme/widgets --disable-auto" "$T/gh.log"'
+check "DS-1293 AC3: a file renamed into the design directory is refused too" \
+  'echo "$out" | grep -q "#182 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-82/board.html"'
+dloop T-83; dloop T-83
+check "DS-1293 AC4: a PR that only deletes design files (or renames one out) merges" '[ "$(merged)" = 183 ] && [ "$(qf T-83 .merge_blocked)" = null ]'
+# §2 Design canvases directory `none`: the repo saves no canvases, so nothing is refused.
+sed -e 's/^| Primary repo root | .*$/&\n| Design canvases directory | `none` |/' "$T/config.md" > "$T/config-nodesign.md"
+q add T-84 Story A; q set T-84 branch=feat/T-84 state=done result.pr=184
+out=$(DESK_CONFIG="$T/config-nodesign.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
+out=$(DESK_CONFIG="$T/config-nodesign.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
+check "DS-1293 with the design directory none, a file under docs/design/ is not refused" '[ "$(merged)" = "183 184" ]'
+
 finish holds

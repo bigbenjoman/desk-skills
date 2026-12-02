@@ -185,7 +185,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const n = /pulls\/(\d+)\/files/.exec(a.join(' '))?.[1];
   // "files": "unreadable": a file list GitHub never returns.
   if (n && prs[n]?.files === 'unreadable') { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
-  out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
+  // Asked with each file's status (gate.mjs PR_CHANGES_JQ): "changes" ([[status, file, previous?]]), else
+  // every file in "files" modified.
+  if (a.some((x) => x.includes('@tsv'))) {
+    const ch = (n && prs[n]?.changes) || ((n && prs[n]?.files) || ['src/a.txt']).map((f) => ['modified', f]);
+    out(ch.map(([s, f, p]) => [s, f, p ?? ''].join('\t')).join('\n'));
+  } else out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
 } else if (a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'update-branch')) {
   // recorded in gh.log above
 } else if (a[0] === 'issue' && a[1] === 'view') {
