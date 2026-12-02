@@ -728,6 +728,17 @@ t('DS-501 AC1 a PR with review gaps and a plain open PR both offer resume, with 
 t('DS-501 AC1 negative: a closed PR does not', sg0['SG-6']?.actions.map((a) => a[0]).join(), 'drop,requeue,not-now');
 t('DS-501 AC1 its listed line says what resume does', here('list', 'instr').out.split('\n').some((l) => l.startsWith('instr SG-2 pr') && /\d\. resume \(resume "<instruction>" keeps it for the next worker/.test(l)), true);
 
+// DS-1208: answer on a pr item that takes no answer is refused naming resume and the exact command.
+const answersPre1208 = answers().length;
+const sgAns = here('record', 'instr', 'SG-2', 'answer', 'Fix the issues');
+t('DS-1208 AC1 AC3 answer on a pr item exits naming resume "<instruction>" and its exact command',
+  `${sgAns.code} ${(sgAns.out + sgAns.err).includes('answer is not an action for a pr item (done, resume, not-now). To hand it an instruction, use resume "<instruction>": needs-you.mjs record instr SG-2 resume "<instruction>"')} ${answers().length === answersPre1208} ${sq()['SG-2'].state}`,
+  '11 true true done');
+const sgClosedAns = N.record({ word: 'instr', ticket: 'SG-6', action: 'answer', text: 'x' });
+t('DS-1208 negative: a closed PR, which takes no resume, is not pointed at one', `${sgClosedAns.ok} ${/answer is not an action for a pr item \(drop, requeue, not-now\)\.$/.test(sgClosedAns.line)}`, 'false true');
+t('DS-1208 AC2 every listed pr item that takes resume names its instruction form beside it',
+  here('list', 'instr').out.split('\n').filter((l) => / pr\b/.test(l.split(' | ')[0]) && /\d\. resume\b/.test(l)).every((l) => l.includes('resume "<instruction>"')), true);
+
 // AC2: GitHub is read first, then the instruction is kept and the ticket goes back on its branch.
 const loggedBefore = readFileSync(GH_LOG, 'utf8').length;
 const told = 'Fix the issues, then send it back\nand keep the title';
@@ -1951,6 +1962,68 @@ const setNow = N.record({ word: 'nu', ticket: 'unset:worker-web-read', action: '
 t('DS-389 AC3 once it is set, done requeues every ticket parked on it, and only those', `${setNow.ok} ${['N-1', 'N-2', 'N-3'].map((k) => queueOf('nu').tickets[k].state).join()}`, 'true triaged,triaged,parked');
 t('DS-389 AC3 and the item leaves the list', nu().some((i) => i.kind === 'config'), false);
 
+// ---- DS-1134: parks on one refused §3 row the config has but not at yes are one item proposing the row
+// G-1 and G-2 carry the `none` clears-when harvest stores on a park with no condition (pass/advance.mjs);
+// G-2 also names git-push, a row already yes, so it groups under the row it was refused on.
+const harvested = (p) => ({ ...p, park: { ...p.park, clears_when: { kind: 'none' } } });
+put('gp', { port: 5301, beat: 1, supervised: true, rows: { 'git-push': 'yes', 'worker-local-services': 'no', 'ci-rerun': 'no' }, tickets: {
+  'G-1': harvested(parked('A', 40, 'CONFIG_DENIED: worker-local-services (no): I need the typesense service started. Not reached: the PR')),
+  'G-2': harvested(parked('A', 30, 'git-push is yes, but worker-local-services is `no`, so I could not start mailpit, awaiting approval')),
+  'G-3': parked('A', 20, 'Starting the queue service was refused: it needs worker-local-services'),
+  'G-4': parked('A', 10, 'CONFIG_DENIED: ci-rerun (no): rerun the flaky e2e check'),
+  'G-5': parked('A', 5, 'Which copy? worker-local-services is not relevant here'),
+  'G-6': harvested(parked('A', 3, 'PRODUCTION BROKEN: search is down; CONFIG_DENIED: worker-local-services (no) so I could not start typesense')),
+  'G-7': harvested(parked('A', 2, 'CONFIG_DENIED: worker-local-services (no): I need the redis service started')),
+} });
+const gp = () => N.collect({ word: 'gp' }).items;
+// G-7 parks on the same row, but the person puts it off: the list leaves it out before grouping.
+const gpOff = N.record({ word: 'gp', ticket: 'G-7', action: 'not-now' });
+const CG = await import('../desk/bin/config-gaps.mjs');
+const gpRow = () => gp().find((i) => i.gap);
+const GP_LINE = '| `worker-local-services` | Let a worker start a §4 Local services entry in the main checkout\'s compose project (`docker compose -f <main checkout>/compose.yaml up -d --no-recreate --no-deps <service>`); stopping, removing or recreating one stays refused | `ask` | `yes` |';
+t('DS-1134 AC1 three parks on one refused row are one item; one alone, one only naming the row, or a live outage, stays its own',
+  gp().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'G-4 parked,G-5 parked,G-6 parked,gap:worker-local-services config');
+t('DS-1134 AC1 the item lists the three tickets and the exact row proposed',
+  `${gpRow()?.need.startsWith("3 tickets (G-1, G-2 and G-3) parked on the same refused step: gp's desk config has §3 worker-local-services at \"no\"")} ${gpRow()?.need.includes(`Proposed row: ${GP_LINE}.`)} ${gpRow()?.actions.map((x) => x[0]).join()}`,
+  'true true approve,done,not-now');
+t('DS-1134 the signature is the refused §3 row; a step no row unlocks, a force-push, or a row already yes has none',
+  JSON.stringify([CG.gapRow('CONFIG_DENIED: worker-local-services (no)', () => 'no'), CG.gapRow('curl was refused; worker-local-services is `no`', () => 'no'),
+    CG.gapRow('force-push refused under git-force-with-lease (no)', () => 'no'), CG.gapRow('CONFIG_DENIED: worker-local-services (no)', () => 'yes')]),
+  '["worker-local-services",null,null,null]');
+t('DS-1134 the signature skips a row the config already has at yes',
+  CG.gapRow('git-push is yes, but worker-local-services is `no`', (k) => (k === 'git-push' ? 'yes' : 'no')), 'worker-local-services');
+t('DS-1134 the list shows it as one line', here('list', 'gp').out.split('\n').filter((l) => l.startsWith('gp gap:worker-local-services config')).length, 1);
+
+const gpConfig = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__gp', 'config.md');
+const gpBefore = readFileSync(gpConfig, 'utf8');
+const gpApprove = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'approve' });
+const gpQueued = CG.queuedRows('acme__gp');
+t('DS-1134 AC3 approve queues the proposed row for the next /desk-setup, naming its tickets',
+  `${gpApprove.ok} ${gpQueued.length} ${gpQueued[0]?.row} ${gpQueued[0]?.value} ${gpQueued[0]?.line === GP_LINE} ${gpQueued[0]?.tickets.join()}`, 'true 1 worker-local-services yes true G-1,G-2,G-3');
+t('DS-1134 AC3 and the pass writes nothing to the config', readFileSync(gpConfig, 'utf8') === gpBefore, true);
+t('DS-1134 AC3 the item then says it is queued, and offers no second approve',
+  `${/It is queued for your next \/desk-setup/.test(gpRow()?.need)} ${gpRow()?.actions.map((x) => x[0]).join()}`, 'true done,not-now');
+N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'approve' });
+t('DS-1134 AC3 approving again queues it once', CG.queuedRows('acme__gp').length, 1);
+const gpCli = spawnSync(process.execPath, [join(REAL_BIN, 'config-gaps.mjs'), 'queued', 'acme__gp'], { env: process.env, encoding: 'utf8' });
+t('DS-1134 desk-setup reads the queue', `${gpCli.status} ${JSON.parse(gpCli.stdout)[0]?.row}`, '0 worker-local-services');
+const gpStill = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
+t('DS-1134 AC2 done while the row is still no arms nothing',
+  `${gpStill.ok} ${/still "no"/.test(gpStill.line)} ${queueOf('gp').tickets['G-1'].park.clears_when?.kind ?? 'none'}`, 'false true none');
+writeFileSync(gpConfig, gpBefore.replace('| `worker-local-services` | worker-local-services | `ask` | `no` |', '| `worker-local-services` | worker-local-services | `ask` | `yes` |'));
+const gpDone = N.record({ word: 'gp', ticket: 'gap:worker-local-services', action: 'done' });
+const gpCw = ['G-1', 'G-2', 'G-3', 'G-4', 'G-6', 'G-7'].map((k) => JSON.stringify(queueOf('gp').tickets[k].park.clears_when ?? null));
+t('DS-1134 AC2 once the row says yes, done arms each of the three to clear on it, and only those, not the outage listed on its own nor one put off',
+  `${gpOff.ok} ${gpDone.ok} ${gpCw.join(' ')}`, 'true true {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} {"kind":"row-granted","row":"worker-local-services"} null {"kind":"none"} {"kind":"none"}');
+t('DS-1134 AC2 and the item leaves the list for the next pass to settle', gp().map((i) => i.t.key).sort().join(), 'G-4,G-5,G-6');
+const CW = await import('../desk/bin/clears-when.mjs');
+const rowCond = CW.parseClearsWhen('row worker-local-services yes').cond;
+t('DS-1134 AC2 the next pass reads the row again: it holds once the config says yes',
+  JSON.stringify([CW.checkCond(rowCond, { row: () => 'no' }), CW.checkCond(rowCond, { row: () => 'yes' }), CW.describeCond(rowCond)]),
+  '[{"holds":false,"note":"§3 worker-local-services is still no"},{"holds":true},"config §3 worker-local-services reads yes"]');
+CG.clearRow('acme__gp', 'worker-local-services');
+t('DS-1134 desk-setup clears a row once written', CG.queuedRows('acme__gp').length, 0);
+
 // ---- DS-389 AC7: committed copies of desk's templates the supervisor found behind are one repo item
 const nuTemplates = join(env.HOME, '.desk-autopilot', 'acme__nu', 'templates.json');
 writeFileSync(nuTemplates, JSON.stringify({ at: minsAgo(5), installed: null, ref: 'origin/main', root: join(T, 'repos', 'nu'), files: [
@@ -3059,6 +3132,23 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-717 a done ticket whose merge waits on the link still lists it', li().map((i) => i.t.key).join(), 'link:W-2:X-2');
 }
 
+// DS-1107 AC4: a blocker in no batch Done in Jira with its PR still open (pass.mjs open_blocker_pr) is
+// one triage item naming that PR, while the ticket is still held behind it.
+{
+  const held = (b, more = {}) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(30) }, ...more });
+  put('omega1107', { port: 4107, beat: 1, supervised: true, pattern: 'U-[0-9]+', tickets: {
+    // An older PR of X-1's merged into another branch is recorded too: the open PR is what is asked.
+    'U-1': held('X-1', { open_blocker_pr: { 'X-1': [12] }, unpromoted: { 'X-1': { branch: 'feat/other', pr: null, state: 'none', since: minsAgo(3000) } } }),
+    // Released from X-2 by hand since: the record left behind lists nothing.
+    'U-2': { state: 'triaged', lane: 'A', open_blocker_pr: { 'X-2': [14] } },
+  }, triage: { 'U-1': { blockers: [{ key: 'X-1', category: 'done', status: 'Done', resolution: 'Done', summary: 'Add the flag' }] } } });
+  const all = N.collect({ word: 'omega1107' }).items;
+  const li = all.filter((i) => i.blocker);
+  t('DS-1107 AC4 one item, for the ticket still held behind it', li.map((i) => `${i.t.key} ${i.kind}`).join(), 'link:U-1:X-1 triage');
+  t('DS-1107 AC4 and no promote item beside it for the same blocker', all.filter((i) => i.t.key.startsWith('unpromoted:')).map((i) => i.t.key).join(), '');
+  t('DS-1107 AC4 it names the open PR', /^U-1 is held behind X-1 \("Add the flag"\), which is Done in Jira, but PR #12 naming it is still open, so its code is not on main and U-1 does not start\. Merge it/.test(li[0]?.need ?? ''), true);
+}
+
 // DS-811: a DS-705-shaped hold. The blocker is Done, and its PR merged into a feature base with no
 // promotion PR, recorded by the pass (unpromoted). Once it has been Done a day it is one held item,
 // offering promote or start.
@@ -3949,6 +4039,19 @@ put('ds742', { port: 5742, beat: 1, tickets: {
   t('DS-742 AC3 start makes it triaged with its branch and stage kept, so the next pass starts it there', `${st.ok} ${p1.state} ${p1.park} ${p1.branch} ${p1.last_round?.stage}`, 'true triaged null fix/P-1 5/9');
 }
 
+// ---- issue-1955: a park names the stage a requeue resumes at, past the stage its handoff began.
+put('i1955', { port: 5955, beat: 1, tickets: {
+  'V-1': { state: 'parked', lane: 'A', held_by: null, branch: 'fix/V-1', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which colour does the badge take?', at: minsAgo(5) },
+    park: { question: 'which colour does the badge take?', since: minsAgo(5) } },
+} });
+{
+  const now = Date.now();
+  const it = N.collect({ word: 'i1955', now }).items.find((i) => i.t.key === 'V-1');
+  t('issue-1955 AC2 a park handed off at 4b and parked at 5 names Stage 5 as where a requeue resumes', `${it?.kind} ${it?.note}`, 'parked A requeue resumes it at Stage 5.');
+  const line = N.listText(N.collect({ word: 'i1955', now }), now).split('\n').find((l) => l.startsWith('i1955 V-1 '));
+  t('issue-1955 AC2 the needs-you line carries it', /A requeue resumes it at Stage 5\./.test(line ?? ''), true);
+}
+
 // A batch held as a chain of 30, each ticket behind every one before it as plan-batch holds tickets
 // sharing a file, lists in under a second more than the same 30 tickets unheld. What `needs-you list` runs, in
 // this process, timed against the unheld batch so the many fixture repos above are not counted.
@@ -4454,6 +4557,27 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1184 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once its head has a run')} ${noCi('noci1184', 4184, rec).length}`, 'true true 1');
 }
 
+// ---- DS-1213 AC2: a self-hosted runner that takes no job is one item, with the runs queued on it
+{
+  const offline = (word, port, rec) => {
+    put(word, { port, beat: 1, tickets: { 'V-1': { state: 'running', lane: 'A', stage: '3/9' } } });
+    if (rec) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'offline-runners.json'), JSON.stringify(rec));
+    return N.collect({ word }).items.filter((i) => i.kind === 'offline-runner');
+  };
+  const a = minsAgo(80), b = minsAgo(50);
+  const rec = { at: minsAgo(1), runners: [{ labels: 'self-hosted, vera', since: a, runs: [
+    { pr: 3968, check: 'VERA walks the preview', runId: '77', since: a }, { pr: 3970, check: 'VERA walks the preview', runId: null, since: b }] }] };
+  const s = offline('vera1213', 4213, rec);
+  t('DS-1213 AC2 one item for the runner, keyed by its labels', s.map((i) => i.t.key).join(), 'offline-runner:self-hosted, vera');
+  const m = (x) => `${x.slice(0, 16).replace('T', ' ')}Z`;
+  t('DS-1213 AC2 its need names the runner once, with the runs queued on it', s[0]?.need,
+    `the self-hosted runner labelled self-hosted, vera has started none of the jobs queued on it since ${m(a)}: "VERA walks the preview" on #3968 (run 77), queued since ${m(a)} and "VERA walks the preview" on #3970, queued since ${m(b)}. Whoever runs that runner brings it back online, or the workflow stops asking for it; each of those PRs holds until then, but the red base's repair. Then say done`);
+  t('DS-1213 AC2 it is aged from the earliest run queued there', s[0]?.since, Date.parse(a));
+  t('DS-1213 a stale record, or none, is no item', [offline('vera1213b', 4214, { ...rec, at: minsAgo(40) }), offline('vera1213c', 4215, null)].map((x) => x.length).join(), '0,0');
+  const done = N.record({ word: 'vera1213', ticket: 'offline-runner:self-hosted, vera', action: 'done' });
+  t('DS-1213 done records nothing and says what clears it', `${done.ok} ${done.line.includes('this item goes once none waits on that runner')} ${offline('vera1213', 4213, rec).length}`, 'true true 1');
+}
+
 // ---- DS-959 AC9: the end of the lease trial is one machine item, whose answer sets lease-kinds
 {
   const DAY = 86_400_000;
@@ -4823,6 +4947,62 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1063 not-now in the repo\'s list holds in its named batch, put off once',
     `${holds('pv1063').length} ${holds('pv1063:PV-3').length} ${putOff('pv1063') - pvOff}`, '0 0 1');
   delete sizing['person-use'];
+}
+
+// ---- issue-1933: a conflict desk already resolved is no step of the person's, and done clears one once it is gone.
+{
+  const conflicted = 'it has a merge conflict with its base';
+  const draftAt = (pr, head, undraft, more = {}) => { const d = draftPr(pr, passed, { action: `resolve the conflict on #${pr}; it then needs a fresh review`, pr, ...undraft }); return { ...d, ...more, pr_status: { ...d.pr_status, head, ...(more.pr_status ?? {}) } }; };
+  const dirty = { mergeable: 'CONFLICTING', mergeState: 'DIRTY' };
+  const spent = [{ try: 1, head: 'h0', kind: 'conflict' }, { try: 2, head: 'h1', kind: 'conflict' }];
+  put('c1933', { port: 5933, beat: 1, supervised: true, merge: 'yes', tickets: {
+    // The fixture PR: conflict try 1 of 2 pushed a new head, which GitHub reads MERGEABLE.
+    'C-1': draftAt(191, 'h191new', { call: 'conflict', why: conflicted, sha: 'h191old' }, { fix_tries: [{ try: 1, of: 2, pr: 191, head: 'h191old', kind: 'conflict' }] }),
+    // In conflict at its recorded head, §3 letting a conflict try go and none made yet.
+    'C-2': draftAt(192, 'h192', { call: 'conflict', why: conflicted, sha: 'h192' }, { pr_status: dirty }),
+    // In conflict where §3 lets no conflict try go: the person's.
+    'C-3': draftAt(193, 'h193', { call: 'person', why: conflicted, sha: 'h193' }, { pr_status: dirty }),
+    'C-4': draftAt(194, 'h194', { call: 'person', why: conflicted, sha: 'h194' }, { pr_status: dirty }),
+    // Out of draft and out of conflict tries.
+    'C-5': { ...greenPr(195, { fix_tries: spent }), pr_status: { ...greenPr(195).pr_status, ...dirty } },
+    // merge-tree found a conflict at the very head GitHub calls MERGEABLE.
+    'C-6': draftAt(196, 'h196', { call: 'person', why: conflicted, sha: 'h196' }, { pr_status: { ...dirty, base_head: 'b', tree_merge: { head: 'h196', base_head: 'b', files: ['a.js'] } } }),
+    // Its conflict try spent, the head moved and still in conflict: the person's still.
+    'C-7': draftAt(197, 'h197new', { call: 'conflict', why: conflicted, sha: 'h197' }, { pr_status: dirty, fix_tries: spent }),
+    // A record carrying a clean merge-tree read at its new head is read as resolved whatever GitHub's answer:
+    // the pass writes one only beside a MERGEABLE it confirms (fix-tries.mjs confirmMergeable), and this
+    // holds conflictGoneAt to merge-tree's answer rather than to that MERGEABLE.
+    'C-8': draftAt(198, 'h198new', { call: 'conflict', why: conflicted, sha: 'h198' }, { pr_status: { mergeable: 'UNKNOWN', mergeState: 'UNKNOWN', base_head: 'b', tree_merge: { head: 'h198new', base_head: 'b', files: [] } }, fix_tries: [{ try: 1, of: 2, pr: 198, head: 'h198', kind: 'conflict' }] }),
+  } });
+  const c1933 = () => Object.fromEntries(N.collect({ word: 'c1933' }).items.map((i) => [i.t.key, i]));
+  const listed = c1933();
+  t('issue-1933 AC1 a draft whose conflict a try resolved, its new head mergeable, is no item', 'C-1' in listed, false);
+  const cr = loadRepos().find((x) => x.slug === 'acme__c1933');
+  const row = (k) => { const x = [...cr.rows, ...cr.prs].find((y) => y.t.key === k); return `${x?.k} ${rowText(cr, x)}`; };
+  t('issue-1933 AC1 desk-q shows it moving, a review try next', row('C-1'), 'merging #191 · draft · conflict resolved at its new head, a review try is next');
+  t('issue-1933 AC1 one whose new head merge-tree read clean onto its base is no item, on merge-tree\'s answer alone', `${'C-8' in listed} ${row('C-8')}`, 'false merging #198 · draft · conflict resolved at its new head, a review try is next');
+  t('issue-1933 AC2 a draft in conflict with a conflict try left and allowed is no item', 'C-2' in listed, false);
+  t('issue-1933 AC2 desk-q shows the try going to a worker', row('C-2').startsWith('merging #192 · merge conflict with') && row('C-2').endsWith('the next pass sends it to a worker, try 1 of 2'), true);
+  t('issue-1933 AC2 none of its items says only you can do this step for a conflict while a try is left',
+    Object.values(listed).filter((i) => ['C-1', 'C-2'].includes(i.t.key) || (i.actions ?? []).some((a) => /only you can do this step/.test(a[1] ?? ''))).map((i) => i.t.key).sort().join(), 'C-3,C-4,C-5,C-6,C-7');
+  t('issue-1933 negative control: one §3 gives no conflict try, or whose tries are spent, is still the person\'s', ['C-3', 'C-5', 'C-7'].map((k) => `${k}:${listed[k]?.kind}`).join(), 'C-3:pr,C-5:pr,C-7:pr');
+  // AC3: done once the conflict is gone clears it, unmerged.
+  onGitHub(193, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h193new', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
+  const d193 = N.record({ word: 'c1933', ticket: 'C-3', action: 'done' });
+  const q193 = queueOf('c1933').tickets['C-3'];
+  t('issue-1933 AC3 done on a draft whose conflict is gone clears it while the PR is unmerged', `${d193.ok} ${d193.line}`,
+    'true c1933 C-3: GitHub reads PR #193 mergeable at h193new, so its conflict is gone and it is off your list; the next pass gives it a review try at its new head.');
+  t('issue-1933 AC3 it records the mergeable head and the resolved conflict', `${q193.pr_status.mergeable} ${q193.pr_status.head} ${q193.undraft.call} ${q193.undraft.sha}`, 'MERGEABLE h193new resolved h193new');
+  t('issue-1933 AC3 it is listed no more', 'C-3' in c1933(), false);
+  onGitHub(195, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h195b', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '' });
+  const d195 = N.record({ word: 'c1933', ticket: 'C-5', action: 'done' });
+  t('issue-1933 AC3 done on a ready PR out of conflict tries clears it once GitHub reads it mergeable', `${d195.ok} ${'C-5' in c1933()}`, 'true false');
+  onGitHub(194, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h194', mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', body: '' });
+  const d194 = N.record({ word: 'c1933', ticket: 'C-4', action: 'done' });
+  t('issue-1933 negative control: done while GitHub still reads a conflict is refused', `${d194.ok} ${/GitHub still shows PR #194 unmerged/.test(d194.line)} ${'C-4' in c1933()}`, 'false true true');
+  onGitHub(196, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: 'h196', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', body: '' });
+  const d196 = N.record({ word: 'c1933', ticket: 'C-6', action: 'done' });
+  t('issue-1933 negative control: done where merge-tree found a conflict at that head is refused', `${d196.ok} ${'C-6' in c1933()}`, 'false true');
 }
 
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
