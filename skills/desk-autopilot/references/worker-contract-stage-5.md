@@ -140,7 +140,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
 
   **A Dev server item and a Test sign-in item for the app?** Capture from your own dev server on your
   port, signed in as that user, by `desk-pr`'s `screenshot-surfaces.md` "Signed in with a sign-in
-  token", whether or not the PR has a preview: never park for a preview you cannot sign in to. Its
+  token", whether or not the PR has a preview: never park for a preview you cannot sign in to. An
+  item of `none` for the app means it needs no sign-in: capture from your dev server signed out. Its
   script refuses an env file whose key is not a development instance's: that is a park naming the
   env file and the reason (`AUTOPILOT_PARK: screenshots for <dir>: <env file> holds a CLERK_SECRET_KEY
   that is not a development instance's (sk_test_), so I will not sign in with it`), never a reason to

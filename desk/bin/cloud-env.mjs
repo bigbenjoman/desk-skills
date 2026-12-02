@@ -571,7 +571,7 @@ export async function runSmoke(args = []) {
   const d = detect(root);
   const checks = smokeChecks({
     services: rowValues(E, 'local-services'), migrate: rowValues(E, 'db-migrate-cmd'), seed: rowValues(E, 'seed-cmd'),
-    dev: rowValues(E, 'dev-cmd'), unit: rowValues(E, 'test-cmd'), e2e: rowValues(E, 'e2e-cmd'), signin: rowValues(E, 'test-signin'),
+    dev: rowValues(E, 'dev-cmd'), unit: rowValues(E, 'test-cmd'), e2e: rowValues(E, 'e2e-cmd'), signin: rowValues(E, 'test-signin').filter((x) => !E.isNone(E.parseCommandItem(x).cmd)),
   }, [...d.toolchain, ...d.other]);
   // Always started in Auto, whatever §3b "Cloud sessions start in Auto" says, so the smoke shows whether
   // claude --cloud honours the flag before the row is relied on.
