@@ -749,6 +749,7 @@ export const ROWS = Object.freeze([
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
+  v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
   v('batch-priority', '3b', 'Batch priority', 'batch-priority', 'normal', dflt('normal')),

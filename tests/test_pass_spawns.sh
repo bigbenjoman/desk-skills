@@ -159,6 +159,7 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/gh-calls"
 [ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-prs.json" ] && cat "$T/cloud-prs.json"
+[ "\$1" = api ] && [ -e "$T/cloud-push-fail" ] && case "\$2" in */branches/*) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;; esac
 [ "\$1" = api ] && [ -e "$T/cloud-push" ] && case "\$2" in */branches/*) cat "$T/cloud-push" ;; esac
 # A cloud PR's commits, body and comments: none of them, unless a test writes its own.
 case "\$*" in "pr view "*body,commits,comments*) if [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; else echo '{"body":"","commits":[],"comments":[]}'; fi ;; esac
@@ -246,6 +247,25 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1553 a retry follow-up that cannot be sent flags it at once, with why" 'echo "$out" | grep "CW-1: .*possibly stuck" | grep -qF "its retry follow-up could not be sent (Error: --cloud <session_id> does not support" && [ "$(field CW-1 cloud.retried_at)" = null ]'
 check "issue-1965 AC3 a retry follow-up that cannot be sent names the login it was tried on" 'echo "$out" | grep "CW-1: .*possibly stuck" | grep -q "its retry follow-up could not be sent (.*); tried on login [a-z]"'
 rm -f "$T/cloud-send-fail" "$T/cloud-sent" "$T/state-cl/eta.jsonl"; q set CW-1 "cloud=$cl_was"
+# issue-1974: a session the orchestrator's session list shows idle (--cloud-idle), with no branch on
+# origin, is nudged once past §3b "Nudge an idle cloud session after (minutes)" (unset is 20), then parked
+# for the person as a stuck cloud start a window after the nudge; a running one is left alone.
+q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.started = new Date(Date.now() - 25 * 60e3).toISOString(); console.log(JSON.stringify(c))' "$cl_was")"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1974 AC4 a running session (not named idle) is left alone" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-1 cloud.nudged_at)" = null ] && [ "$(field CW-1 state)" = "\"running\"" ]'
+out=$(node "$B/pass.mjs" --cloud-idle widgets-ticket-CW-1 2>&1)
+check "issue-1974 AC1 AC4 an idle session with no push past the window gets one nudge, and the pass line records it" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && grep -qF "desk sees this session idle with nothing pushed" "$T/cloud-sent-msg" && [ "$(field CW-1 cloud.nudged_at)" != null ] && echo "$out" | grep -F "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "idle with nothing pushed to feat/CW-1 for over 20 min: sent it one nudge"'
+out=$(node "$B/pass.mjs" --cloud-idle widgets-ticket-CW-1 2>&1)
+check "issue-1974 AC4 it gets exactly one nudge inside the next window" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && [ "$(field CW-1 state)" = "\"running\"" ] && echo "$out" | grep -qF "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" '
+q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.nudged_at = new Date(Date.now() - 21 * 60e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-1 cloud)")"
+: > "$T/cloud-push-fail"
+out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
+check "issue-1974 a failed read of its branch (a GitHub outage) neither parks nor abandons it" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.abandoned_at)" = null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && echo "$out" | grep -qF "GitHub'"'"'s read of feat/CW-1 failed, so it is neither nudged nor parked this pass"'
+rm -f "$T/cloud-push-fail"
+out=$(node "$B/pass.mjs" --cloud-idle session_01Vy49H7Z4T3CSgAhSxsuhqj 2>&1)
+check "issue-1974 AC2 AC4 a second idle window with no push parks it for needs-you as a stuck cloud start, with its session link" '[ "$(field CW-1 state)" = "\"parked\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && field CW-1 park.question | grep -F "stuck cloud start: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "queue.mjs requeue CW-1"'
+check "issue-1974 the stuck session is recorded abandoned and listed for archiving, as queue.mjs stop does" '[ "$(field CW-1 cloud.abandoned_at)" != null ] && grep -qF "session_01Vy49H7Z4T3CSgAhSxsuhqj" "$T/state-cl/cloud-archived.json"'
+rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/state-cl/cloud-archived.json"; q set CW-1 state=running park=null "cloud=$cl_was"
 # The session opens its PR 40 minutes after it started, on a branch of its own.
 node -e 'const s = Date.parse(JSON.parse(process.argv[1])); console.log(JSON.stringify([{ number: 31, title: "feat(w): CW-1 save", url: "u", headRefName: "claude/cw-1-abc", createdAt: new Date(s + 2400e3).toISOString() }]))' "$(field CW-1 cloud.started)" > "$T/cloud-prs.json"
 out=$(node "$B/pass.mjs" 2>&1)
@@ -537,6 +557,7 @@ q add CW-30; q set CW-30 state=done location=cloud branch=feat/CW-30 result.pr=7
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1965 AC1 AC4 a merged ticket's cloud session is sent no message, and the pass says so" '[ ! -e "$T/cloud-sent" ] && [ ! -e "$T/cloud-sent-msg" ] && echo "$out" | grep -qF "CW-30: cloud session https://claude.ai/code/session_cw30 is finished: sent no message, as a session with nothing left to do needs no stop; a push to feat/CW-30 after it goes on needs-you"'
 check "issue-1621 AC1 and recorded ended, with its branch's head on origin then" 'jq -e --arg h "$CW30_HEAD" ".ended | map(select(.key == \"CW-30\")) | length == 1 and .[0].head == \$h and .[0].via == \"none\" and .[0].branch == \"feat/CW-30\" and (.[0] | has(\"error\") | not)" "$T/state-cl/cloud-archived.json" >/dev/null'
+check "issue-1928 AC1 the ended record holds the session's token use, each figure and the model null with the reason" 'jq -e ".ended | map(select(.key == \"CW-30\"))[0].usage | .input == null and .output == null and .cache_read == null and .cache_write == null and .model == null and (.why | test(\"no tokens\"))" "$T/state-cl/cloud-archived.json" >/dev/null'
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1621 a later pass with nothing pushed sends nothing and records no push" '[ ! -e "$T/cloud-sent" ] && jq -e ".ended[0] | has(\"pushed_at\") | not" "$T/state-cl/cloud-archived.json" >/dev/null && ! echo "$out" | grep -q "CW-30: .*after desk read it finished"'
 git -C "$T/cw30" commit -q --allow-empty -m two; git -C "$T/cw30" push -q origin feat/CW-30; CW30_NEW=$(git -C "$T/cw30" rev-parse HEAD)
