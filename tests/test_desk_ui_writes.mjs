@@ -45,6 +45,7 @@ const SW_ROOT = repo('acme__studia-web', 3700, {
   'SV-3845': { key: 'SV-3845', state: 'parked', park: { question: 'awaiting approval: post this comment?',
     approve: { kind: 'jira-comment', target: 'SV-3845', body: 'The fix is in PR #12.' } } },
   'SV-3846': { key: 'SV-3846', state: 'queued' },
+  'SV-3847': { key: 'SV-3847', state: 'running', session_id: 's-3847', stage: '4/9 verify' },
 }, // Merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
 '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-merge` | x | `yes` | `ask` |\n| `pr-merge-green` | x | `yes` | `ask` |\n\n');
 repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'queued', open_questions: 1 } });
@@ -67,15 +68,17 @@ writeFileSync(E1_QUEUE, JSON.stringify({ version: 1, batch: 'E-1', concurrency: 
 
 // The stub for every allow-listed command: what it does is keyed by the ticket it names, in ctl.json.
 mkdirSync(STUBS, { recursive: true });
-const stub = `import { appendFileSync, readFileSync } from 'node:fs';
+const stub = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 const argv = process.argv.slice(2);
-const key = argv[0] === 'record' ? argv[2] : argv[0];
+const key = argv[0] === 'record' ? argv[2] : argv[0] === 'stop' ? argv[1] : argv[0];
 const dir = process.env.DESK_UI_STUB_DIR;
 let c = {};
 try { c = JSON.parse(readFileSync(dir + '/ctl.json', 'utf8'))[key] ?? {}; } catch {}
 const start = Date.now();
 if (c.sleep) await new Promise((r) => setTimeout(r, c.sleep));
-appendFileSync(dir + '/calls.jsonl', JSON.stringify({ file: process.argv[1].split('/').pop(), argv, cwd: process.cwd(), queue: process.env.DESK_QUEUE ?? null, state: process.env.DESK_AUTOPILOT_STATE ?? null, start, end: Date.now() }) + '\\n');
+appendFileSync(dir + '/calls.jsonl', JSON.stringify({ file: process.argv[1].split('/').pop(), argv, cwd: process.cwd(), queue: process.env.DESK_QUEUE ?? null, state: process.env.DESK_AUTOPILOT_STATE ?? null, wait: process.env.DESK_STOP_PASS_WAIT_MS ?? null, start, end: Date.now() }) + '\\n');
+// c.hold: hold the ticket in DESK_QUEUE as queue.mjs stop does.
+if (c.hold) { const q = JSON.parse(readFileSync(process.env.DESK_QUEUE, 'utf8')); q.tickets[key] = { ...q.tickets[key], state: 'parked', session_id: null, park: { question: 'held: stopped by queue.mjs stop', since: c.hold, kind: 'stopped' }, last_round: { stage: '4/9 verify', at: c.hold } }; writeFileSync(process.env.DESK_QUEUE, JSON.stringify(q)); }
 process.stdout.write(c.stdout ?? 'recorded\\n');
 process.stderr.write(c.stderr ?? '');
 process.exit(c.exit ?? 0);
@@ -363,6 +366,35 @@ t('DS-739 a base push approved with no confirm, or the wrong one, is 400 and run
 t('DS-739 a confirm on an answer that grants nothing is 400 too', [bpOther.status, bpOther.json?.error?.code], [400, 'confirm']);
 const bpOk = await bp({ confirm: 'desk-skills' });
 t('DS-739 AC5 with desk-skills typed it runs needs-you\'s approve for the base-push item of that batch', [bpOk.status, last()?.argv], [200, ['record', 'desk-skills:E-1', 'base-push', 'approve']]);
+
+// ---- DS-743: the stop route runs queue.mjs stop <KEY> on a running ticket's batch, and only then
+const stop = (slug, key, body = {}) => post(`/api/repos/${slug}/tickets/${key}/stop`, body);
+ctl({ 'SV-3847': { exit: 11, stdout: '', stderr: "queue: SV-3847's worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed\n" } });
+const s3 = await stop('acme__studia-web', 'SV-3847');
+t('DS-743 AC1 a stop runs queue.mjs stop SV-3847', [last()?.file, last()?.argv], ['queue.mjs', ['stop', 'SV-3847']]);
+t('DS-743 AC1 it runs in studia-web\'s checkout on its batch\'s queue, waiting for a pass at most 2 minutes',
+  [realpathSync(last()?.cwd ?? T), realpathSync(last()?.queue ?? T), last()?.wait], [realpathSync(SW_ROOT), realpathSync(SW_QUEUE), '120000']);
+t('DS-743 AC3 exit 11 is 409 with the refusal as written and the state unchanged before and after',
+  [s3.status, s3.json?.exit, s3.json?.stderr, s3.json?.before?.state, s3.json?.after?.state, s3.json?.after?.held], [409, 11, "queue: SV-3847's worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed\n", 'running', 'running', false]);
+const HELD_AT = new Date().toISOString();
+ctl({ 'SV-3847': { exit: 0, stdout: 'SV-3847 stopped: its worker (pid 1) ended; nothing to commit (its worktree was clean); SV-3847 is held, and starts again only once you let it (needs-you: start)\n', hold: HELD_AT } });
+const s0 = await stop('acme__studia-web', 'SV-3847');
+t('DS-743 AC1 exit 0 is 200 with the output as written, and the ticket read back held', [s0.status, s0.json?.stdout.startsWith('SV-3847 stopped:'), s0.json?.before?.state, s0.json?.after],
+  [200, true, 'running', { state: 'parked', held: true, stage: '4/9 verify', at: HELD_AT }]);
+ctl({});
+const before743 = calls().length;
+for (const [name, slug, key, body, status] of [
+  ['AC5 a ticket that is not running (it is now held)', 'acme__studia-web', 'SV-3847', {}, 409],
+  ['AC5 a ticket that is queued', 'acme__studia-web', 'SV-3846', {}, 409],
+  ['AC5 a ticket in no batch of the repo', 'acme__studia-web', 'SV-9999', {}, 409],
+  ['AC5 a ticket of another repo', 'acme__desk-skills', 'SV-3846', {}, 409],
+  ['a body with anything in it', 'acme__studia-web', 'SV-3846', { force: true }, 400],
+  ['a key that is a flag', 'acme__studia-web', '--all', {}, 400],
+  ['a key with a path in it', 'acme__studia-web', '..%2FSV-1', {}, 400],
+  ['a repo that is not configured', 'nope', 'SV-3846', {}, 400],
+]) t(`DS-743 ${name} is refused with ${status}`, (await stop(slug, key, body)).status, status);
+t('DS-743 AC5 no command ran for any of them', calls().length - before743, 0);
+t('DS-743 a stop read with GET is refused', (await call('GET', '/api/repos/acme__studia-web/tickets/SV-3846/stop', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).status, 405);
 
 // ---- any text the length limit allows gets an HTTP answer, however many bytes it takes
 const wide = '漢'.repeat(2000);

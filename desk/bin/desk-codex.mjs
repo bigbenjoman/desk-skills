@@ -2,13 +2,16 @@
 // The one way a review runs codex with the codex lever on (config §3b Phase 0 levers).
 //
 //   desk-codex probe                         CODEX_OK, from a passing probe under an hour old or a new one
-//   desk-codex finder  [--cd <dir>] <prompt>  the cold finder's call
-//   desk-codex refuter [--cd <dir>] <prompt>  one refutation
-//   desk-codex settings                      the model, effort and timeout each role runs at
+//   desk-codex finder  [--cd <dir>] [--base <ref>] <prompt>  the cold finder's call
+//   desk-codex refuter [--cd <dir>] <prompt>                 one refutation
+//   desk-codex settings [--cd <dir>] [--base <ref>]          the model, effort and timeout each role runs at
 //
 // Every call is `codex exec --sandbox read-only --skip-git-repo-check` with the model and effort config
 // §3b "Codex review" names for its role, passed on the command line so ~/.codex/config.toml's own
-// model and effort never apply. Its stdin is /dev/null, so it never waits on a terminal. Stdout is
+// model and effort never apply. Where §3b "Codex risky paths" names globs, the finder runs at the row's
+// `risky` effort when the diff from --base's merge base to HEAD in --cd touches one; settings then adds
+// `risky=<the file that chose it>` or `risky=no`, and the finder says which on stderr. Without --base
+// no diff is read and the finder runs at its own effort. Its stdin is /dev/null, so it never waits on a terminal. Stdout is
 // codex's final message alone, read from its --output-last-message file: the progress codex prints
 // is dropped. A call still running at the row's timeout is ended, with its process group, and prints
 // `desk-codex: timed out after <n>s` on stderr, exit 124: the review records that seat as died.
@@ -26,19 +29,30 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
-import { cdAndPrompt, readOnlyCall, reportCall } from './codex-exec.mjs';
+import { cdAndPrompt, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 
 const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);
-const usage = () => { say('usage: desk-codex probe | finder [--cd <dir>] <prompt> | refuter [--cd <dir>] <prompt> | settings'); process.exit(2); };
+const usage = () => { say('usage: desk-codex probe | finder [--cd <dir>] [--base <ref>] <prompt> | refuter [--cd <dir>] <prompt> | settings [--cd <dir>] [--base <ref>]'); process.exit(2); };
 
-let cfg;
+let cfg, riskyGlobs;
 try {
   if (!E.leverOn('codex')) { say('the codex lever is off (config §3b Phase 0 levers): run codex as the review skill says for the lever off'); process.exit(3); }
   if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no: nothing is sent to codex'); process.exit(3); }
   cfg = E.codexReview();
+  riskyGlobs = E.codexRiskyPaths();
 } catch (e) { say(e.message); process.exit(3); }
+
+// The finder's model and effort for the diff from `base` in `cd`, and the file that chose the risky
+// effort (null for none). `risky` is undefined where no risky paths are named: nothing to record.
+function finderFor(cd, base) {
+  if (!riskyGlobs.length) return { ...cfg.finder, risky: undefined };
+  if (!base) return { ...cfg.finder, risky: null };
+  let files;
+  try { files = diffFiles(base, cd); } catch (e) { say(`git diff ${base}...HEAD failed in ${cd ?? 'the current directory'}: ${String(e.stderr || e.message).trim().split('\n')[0]}`); process.exit(2); }
+  return finderRun(cfg, riskyGlobs, files);
+}
 
 const describe = () => `finder ${cfg.finder.model} at ${cfg.finder.effort} · refuter ${cfg.refuter.model} at ${cfg.refuter.effort} · timeout ${cfg.timeout}s`;
 
@@ -62,8 +76,8 @@ const writeRecord = (ok) => {
   try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
 };
 
-function run(role, prompt, cd) {
-  const { model, effort } = role === 'probe' ? cfg.refuter : cfg[role];
+function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role]) {
+  const { model, effort } = at;
   if (onLogin()) say(`on Codex login ${onLogin()}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
   readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout }).then((r) => {
@@ -74,9 +88,11 @@ function run(role, prompt, cd) {
 }
 
 const [role, ...rest] = process.argv.slice(2);
+const riskyNote = (at) => (at.risky === undefined ? '' : ` risky=${at.risky ?? 'no'}`);
 if (role === 'settings') {
-  if (rest.length) usage();
-  console.log(`finder=${cfg.finder.model}:${cfg.finder.effort} refuter=${cfg.refuter.model}:${cfg.refuter.effort} timeout=${cfg.timeout}`);
+  const { cd, base } = cdAndPrompt(rest, say, usage, { base: true, prompt: false });
+  const at = finderFor(cd, base);
+  console.log(`finder=${at.model}:${at.effort} refuter=${cfg.refuter.model}:${cfg.refuter.effort} timeout=${cfg.timeout}${riskyNote(at)}`);
 } else if (role === 'probe') {
   if (rest.length) usage();
   choose();
@@ -86,7 +102,13 @@ if (role === 'settings') {
     console.log('CODEX_OK');
     say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
   } else run('probe', PROBE_PROMPT);
-} else if (E.CODEX_ROLES.includes(role)) {
+} else if (role === 'finder') {
+  const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
+  const at = finderFor(cd, base);
+  if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
+  choose();
+  run(role, prompt, cd, at);
+} else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
   choose();
   run(role, prompt, cd);

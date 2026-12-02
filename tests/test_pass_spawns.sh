@@ -1503,7 +1503,41 @@ check "#1532 AC4 a red spell's repair left with an unpushed fix is pushed and op
   '[ "$(git -C "$T/rc-origin.git" rev-parse "refs/heads/fix/$RK")" = "$(git -C "$T/wt/$RK" rev-parse HEAD)" ] && grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK --title fix\(guards\): $RK add the missing guard --body-file .*/state-rc/pr-bodies/$RK.md$" "$T/rc-gh.log" && grep -qF "Repairs the red main: \"tests\" failed on its latest run there." "$T/state-rc/pr-bodies/$RK.md"'
 check "#1532 AC4 and it is recorded done on that draft, and the pass says so" \
   '[ "$(field "$RK" state)" = "\"done\"" ] && [ "$(field "$RK" result.pr)" = 91 ] && [ "$(field "$RK" draft_pr)" = 91 ] && echo "$out" | grep -qF "$RK: its worker left an unpushed fix while main is still red: pushed fix/$RK and opened draft PR #91"'
+# DS-1212 AC4: with §4 Ticketless PR label set and §3 pr-edit yes, the next spell's repair opens its draft
+# carrying the label from gh pr create, titled in §5 PR title's conventional form with no key.
+RK2="base-red-main-20261127090000"
+git -C "$T/repo" worktree add -q -b "fix/$RK2" "$T/wt/$RK2" main
+echo h > "$T/wt/$RK2/clock.txt"; git -C "$T/wt/$RK2" add clock.txt; git -C "$T/wt/$RK2" commit -q -m "pin the clock in the date spec"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-27T09:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK2" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q add "$RK2"; q set "$RK2" state=failed lane=A "branch=fix/$RK2" "worktree=$T/wt/$RK2"
+node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileSync(g, fs.readFileSync(f, "utf8").replace(/^(\| `pr-open` .*\n)/m, "$1| `pr-edit` | Edit PRs | `yes` | `yes` |\n") + "\n## 4. Labels\n| Field | Value |\n|---|---|\n| Ticketless PR label | `no-jira` |\n\n## 5. Conventions\n| Field | Value |\n|---|---|\n| PR title | `type(scope): <TICKET> description` |\n")' "$T/config.md" "$T/config-tl.md"
+: > "$T/rc-gh.log"; out=$(DESK_CONFIG="$T/config-tl.md" node "$B/pass.mjs" 2>&1)
+check "DS-1212 AC4 a red-base repair in a repo with the row set opens its draft with the ticketless label, in conventional form" \
+  'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK2 --title fix: pin the clock in the date spec --body-file .*/state-rc/pr-bodies/$RK2.md --label no-jira$" "$T/rc-gh.log" && [ "$(field "$RK2" result.pr)" = 91 ]'
 rm -f "$T/state-rc/base-red.json"
+
+# DS-1214 AC3: the driver's red record is live and the batch has escalated it, but main's required
+# gate has passed on the tip since the driver's last loop. The pass reads the base itself: no RED BASE
+# line, the batch's base_red cleared, and a line saying so.
+{ cat "$T/config.md"; printf '\n## 4. Checks\n| Field | Value |\n|---|---|\n| Required checks | `tests` |\n'; } > "$T/config-rb.md"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"base-red-main-20261201002434","since":"2026-12-01T00:24:34Z","at":"%s"}\n' "$MS" "$MS" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q set-batch 'base_red={"branch":"main","check":"tests","checks":["tests"],"since":"2026-12-01T00:24:34Z","deadline":"2026-12-01T01:24:34Z","merges":[],"escalated":"2026-12-01T01:25:00Z"}'
+cp "$T/stub/gh" "$T/stub/gh.rc"
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/rc-gh.log"
+case "\$*" in
+  "api repos/acme/widgets/commits/$MS/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\n{"check_runs":[{"name":"tests","status":"completed","conclusion":"success","details_url":null}]}\n' ;;
+  "api repos/acme/widgets/commits/"*" -i"*) printf 'HTTP/2.0 200 OK\r\n\r\n{"sha":"$MS","parents":[]}\n' ;;
+esac
+exit 0
+EOF
+check "DS-1214 setup: the batch holds the red base" '[ "$(bfield base_red.check)" = "\"tests\"" ]'
+out=$(DESK_CONFIG="$T/config-rb.md" node "$B/pass.mjs" 2>&1)
+check "DS-1214 AC3 a required gate that turns green between the driver's red read and the pass shows no RED BASE line" \
+  '! echo "$out" | grep -qE "RED BASE —|main is red:" && echo "$out" | grep -qF "main: RED BASE cleared — it reads green on the latest completed runs of its required checks"'
+check "DS-1214 AC1 and the batch's base_red is cleared in that same pass" '[ "$(bfield base_red)" = null ]'
+mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/state-rc/base-red.json"
 
 # ---- DS-431: the clones behind §4 Worker read-only repos ------------------------------------------
 # acme/web's default branch is not main, and this repo's origin says where its neighbours are. Each

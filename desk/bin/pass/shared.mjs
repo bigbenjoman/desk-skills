@@ -165,8 +165,9 @@ export function conflictFilesIn(o) {
 // reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
 // reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
 // keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
-// (fix-tries.mjs budgetSpent).
-export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+// (fix-tries.mjs budgetSpent), and an escalation try its step (`escalate`), so a step is made once
+// (fix-tries.mjs escalationStep).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}), ...(f.escalate ? { escalate: f.escalate } : {}) });
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
@@ -180,7 +181,16 @@ export const BUDGET_RESUME_USD = 5;
 export const WORKER_BUDGET_ROW = `config §${CONFIG_ROWS['worker-budget'].section} "${CONFIG_ROWS['worker-budget'].row}"`;
 // The stages a session hands off to, in stage order: Object.keys lists an integer-like key (7) before '4b'.
 export const HANDOFF_ORDER = Object.keys(HANDOFF_STAGES).sort((a, b) => parseFloat(a) - parseFloat(b));
-export const FROM_ZERO = (t) => `To start it again from Stage 0 instead: queue.mjs set ${t.key} handoff_stage=null, then queue.mjs requeue ${t.key}`;
+// The commands that start a ticket again from Stage 0, for FROM_ZERO and RESUME_OR_ZERO.
+const RESTART_ZERO = (t) => `queue.mjs set ${t.key} handoff_stage=null, then queue.mjs requeue ${t.key}`;
+export const FROM_ZERO = (t) => `To start it again from Stage 0 instead: ${RESTART_ZERO(t)}`;
+// A park after repeated mid-stage handoffs: resuming at `stage` with handoff_pct `next` first, and Stage
+// 0, which throws the branch's work away, second. `cap` is the threshold when it cannot be raised any
+// further: an interactive session at the stage is recommended then. `next` null names no value.
+export const RESUME_OR_ZERO = (t, stage, { next = null, cap = null } = {}) => `${cap != null
+  ? `Its handoff threshold is already at the cap (${cap}%), so a higher one cannot help. Recommended: carry Stage ${stage} on in an interactive session in its worktree${t.worktree ? ` ${t.worktree}` : ''}`
+  : `Recommended: resume it at Stage ${stage} with a higher handoff threshold: queue.mjs set ${t.key} handoff_pct=${next ?? '<higher %>'}, then queue.mjs requeue ${t.key}`}. `
+  + `Or start it again from Stage 0, which discards the work on its branch and open PR: ${RESTART_ZERO(t)}`;
 // Config §3b "Resume a killed worker (times)", from its raw value and row name: unset is 2; anything but
 // a whole number is said (`bad`) and read as 0, which marks a killed worker failed.
 export function resumeSetting(raw, row) {
