@@ -802,7 +802,7 @@ const shows = (s) => {
   return f.some((l) => /^ +# {2}TICKET/.test(l) || /^ {2}REPO {2,}LAST PASS/.test(l)) ? 'queue' : f.some((l) => l.startsWith('Scale: ')) ? 'timeline'
     : f.some((l) => /^ {4}( {12})?TICKET +STATE +STARTS +SHIPS +TITLE$/.test(l)) ? 'days' : f.some((l) => /^ {2}(REPO {8})?EPIC +TITLE +CHILDREN +SHIPS$/.test(l) || l === 'No queued ticket here belongs to an epic.') ? 'epics'
       : f.some((l) => l.startsWith('No cost sources for ') || /^ {2}SUPPLIER +FOR +CHARGED$/.test(l)) ? 'costs'
-        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +7D +WORKERS$/.test(l)) ? 'usage'
+        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +Limit +WORKERS$/.test(l)) ? 'usage'
           : f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l) || l.startsWith('Nothing new since')) ? 'whatsnew' : 'none';
 };
 // Wide enough that every keys line is one line.
@@ -1415,13 +1415,13 @@ const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/a
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 // LD-1 landing; LD-2 held by it alone; LD-3 by it and the running LD-4; LD-0 merged, LD-9 done unread.
 // Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself.
-function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {} } = {}) {
+function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {}, tri1 = {} } = {}) {
   put(I.T, I.env, 'land', { port: 4900, conc: '2 / 3', beat, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'land', concurrency: 2, supervised: true, tickets: {
     'LD-1': { state: 'done', result: { pr: 164 }, pr_status: ps, ...ld1 },
     'LD-2': heldBy('LD-1'), 'LD-3': heldBy('LD-1|LD-4'), 'LD-4': { state: 'running', stage: '3/9' },
     'LD-0': { state: 'done', result: { pr: 160 }, pr_status: { pr: 160, state: 'MERGED', url: null, checks: [], at: ago194(30) } },
     'LD-9': { state: 'done', result: { pr: 161 } },
-  } }, triage: { 'LD-1': { summary: 'resume from the last round' }, 'LD-2': { summary: 'separate models' } } });
+  } }, triage: { 'LD-1': { summary: 'resume from the last round', ...tri1 }, 'LD-2': { summary: 'separate models' } } });
   return Q.loadRepos(NOW).find((r) => r.name === 'land');
 }
 const landQueue = (r) => lines(Q.repoScreen(r, { now: NOW }));
@@ -1452,6 +1452,18 @@ const ordered1031 = landRow(landQueue(landRepo([build], { ld1: { merge_order: 'L
 landRepo([ubuntu, macos]);
 t('DS-1031 a green PR merge-ordered behind another ticket\'s PR reads held by the merge order, not merges at the next pass',
   `${ordered1031.includes('#164 · merges after the PR of LD-4')} ${ordered1031.includes('merges at the next pass')}`, 'true false');
+// DS-1221 AC1: a merge_after key that is a ticket of the batch is merge order, not the person's step; one
+// in no batch still reads as their step.
+const after1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'LD-4' } })), 'LD-1');
+const step1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' } })), 'LD-1');
+// AC2: a blocker in no batch the triage record lists, no step by its label or wording, is to admit.
+const admit1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' },
+  tri1: { blockers: [{ key: 'OPS-9', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } })), 'LD-1');
+landRepo([ubuntu, macos]);
+t('DS-1221 AC1 a PR merging after a ticket of its batch reads merge order, not your step',
+  `${after1221.includes('#164 · merges after LD-4')} ${after1221.includes('your step')} ${step1221.includes('#164 · waits on your step OPS-9')}`, 'true false true');
+t('DS-1221 AC2 a PR merging after a code ticket in no batch reads admit it, not your step',
+  `${admit1221.includes('#164 · merges after OPS-9, in no batch')} ${admit1221.includes('your step')}`, 'true false');
 // AC5: the header counts the merging PR, in cyan.
 t('DS-194 AC5 (DS-215, DS-279) the counts line counts the PRs merging and the merged tickets', lq[1], '◆ nothing needs you  ● 1 running  ▸ 1 merging  · 2 waiting │ ✓ 2 done today, not shown');
 t('DS-194 AC5 the merging count is cyan', coloured(raw194.head).includes('38;5;73:▸ 1 merging'), true);
@@ -1717,26 +1729,16 @@ t('DS-215 AC16 (DS-279 AC14) at 104 columns home drops DONE and MERGING, no line
 t('DS-215 AC16 (DS-279 AC14) at 120 columns the done column comes back, no line wider; at 160 the row says it has a ready ticket with no free slot',
   `${cols215(f120)} ${wider(f120, 120)} | ${f160.find((l) => l.startsWith('  mixed '))?.endsWith(' of 2 · cap 3 · 1 ready with no free slot')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS 0 | true');
-// DS-1192 AC6: a repo's row counts the lines its last pass listed under WAITING ON YOU (passes.jsonl
-// waiting_on_you), apart from NEEDS YOU, which counts tickets.
-put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'triaged', open_questions: 0 } } } });
+// DS-1242: a repo's row leaves out the lines its last pass listed under WAITING ON YOU (passes.jsonl
+// waiting_on_you), which count items put off; NEEDS YOU alone counts what waits on the person.
+put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'parked', park: { question: 'which copy?' } } } } });
 writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3 })}\n`);
 const ov1192 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30 }));
-t('DS-1192 AC6 the repo row gives its last pass\'s WAITING ON YOU count, and NEEDS YOU still counts tickets',
+t('DS-1242 the repo row leaves out its last pass\'s WAITING ON YOU lines, and NEEDS YOU counts its one ticket',
   (() => {
     const row = ov1192.find((l) => l.startsWith('  onyou ')) ?? '', at = (ov1192.find((l) => l.startsWith('  REPO ')) ?? '').indexOf('NEEDS YOU');
-    return `${row.includes(' · 3 waiting on you')} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
-  })(), 'true 0');
-{
-  const narrow = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30, width: 96 }));
-  const row = narrow.find((l) => l.startsWith('  onyou ')) ?? '';
-  t('DS-1192 AC6 too narrow for the count, the compact WORKERS cell leaves it out rather than be cut away whole',
-    `${wider(narrow, 96)} ${/cap 3$/.test(row)} ${row.includes('waiting on you')}`, '0 true false');
-}
-t('DS-1192 AC6 a repo\'s batches add up, and a pass line without the count adds nothing',
-  Q.waitingOnYou({ batches: [{ passLine: { waiting_on_you: 2 } }, { passLine: { waiting_on_you: 1 } }, { passLine: { running: 1 } }] }), 3);
-t('DS-1192 AC6 with no pass line recording it there is no count, and the row says nothing of it',
-  `${Q.waitingOnYou({ passLine: null })} ${Q.waitingOnYou({ passLine: { waiting_on_you: 0 } })}`, 'null 0');
+    return `${row.includes('waiting on you')} ${/cap 3$/.test(row)} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
+  })(), 'false true 1');
 put(I.T, I.env, 'capped', { port: 5300, conc: '12 / 12', beat: 1, queue: { batch: 'capped', concurrency: 12,
   tickets: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`CA-${i + 1}`, { state: 'running', stage: '4/9' }])) } });
 const repos990 = Q.loadRepos(NOW).filter((r) => r.name === 'capped');
@@ -2893,14 +2895,21 @@ put454('tld', 5880, 'B2', 'the batch base sync holds every spawn', 185, { cause:
 const tld1048 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tld'), { now: NOW, avail: 30, hidden: new Map([['· tld hold memory machine', NOW]]) });
 t('DS-1048 AC3 / DS-1049 AC2 a hidden hold note stays hidden when a sibling batch stalls for another reason; a base it cannot sync is amber with the command',
   `${notesIn(lines(tld1048), 'tld').join(' / ')} | ${greyIn(lines(tld1048), 'tld').length}`,
-  "batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
+  "batch B2: nothing started or merged for 3h 5m: batch B2's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
 // Two batches of one repo each held on its own base keep a note each, each naming its batch and lag.
 const baseHold1048 = { cause: 'base', scope: 'batch', numbers: null, holders: [], tickets: [], action: null };
 put454('tle', 5890, null, 'the batch base sync holds every spawn: main is 3 behind', 185, baseHold1048);
 put454('tle', 5890, 'B2', 'the batch base sync holds every spawn: feat-x is 5 behind', 185, baseHold1048);
 t('DS-1048 two batches held on different bases keep a note each',
   notesIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tle'), { now: NOW, avail: 30 })), 'tle').join(' / '),
-  "the default batch: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
+  "the default batch: nothing started or merged for 3h 5m: the default batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: batch B2's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
+// DS-1225 AC4: a base sync waiting for the preview-build slot says which batch stalled and why, in grey.
+put454('tlf', 5895, null, null, 5);
+put454('tlf', 5895, 'SV-4396', 'the batch base sync holds every spawn: waits for the preview-build slot (the push to feat/SV-4396 waits on the preview build for acme: held)', 185,
+  { ...baseHold1048, detail: 'waits for the preview-build slot (the push to feat/SV-4396 waits on the preview build for acme: held)' });
+t('DS-1225 AC4 a base waiting for the preview-build slot names its batch and why, and is nothing to do',
+  greyIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tlf'), { now: NOW, avail: 30 })), 'tlf').join(' / '),
+  "nothing started or merged for 3h 5m: batch SV-4396's base sync is waiting for the preview-build slot. Nothing to do: it syncs once the slot frees, and claims the next free one after 30 minutes.");
 t('DS-1048 AC3 a note from a pass that wrote no structured hold keeps the key its wording gives', Q.noteKey({ tag: '▲ x', text: [['nothing started for 2h.', null]] }), '▲ x nothing started for #.');
 
 // ---- DS-1049: every note says whether it is a problem and what to do.

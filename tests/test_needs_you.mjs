@@ -69,7 +69,7 @@ const ANSWERS = join(T, 'answers.log');
 writeFileSync(join(BIN, 'answer.mjs'), `import { appendFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 const require = createRequire(import.meta.url);
-appendFileSync(${JSON.stringify(ANSWERS)}, JSON.stringify({ args: process.argv.slice(2), queue: process.env.DESK_QUEUE }) + '\\n');
+appendFileSync(${JSON.stringify(ANSWERS)}, JSON.stringify({ args: process.argv.slice(2), queue: process.env.DESK_QUEUE, by: process.env.DESK_ASK_BY }) + '\\n');
 const launchctlPrint = ${launchctlPrint};
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
@@ -567,6 +567,27 @@ t('DS-323 AC2 and requeued for a worker on the PR, carrying the call', `${i1q.st
 const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
 t('DS-323 AC2 desk-q no longer counts it as needing you', N.collect({ word: 'iota' }).items.some((i) => i.t.key === 'I-1'), false);
+
+// ---- DS-1241 AC3: the decider's take on a PR's gaps (record answer --by decider) is marked as desk's, not the person's.
+put('dkr', { port: 3910, beat: 1, supervised: true, tickets: {
+  'D-1': draftPr(81, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the findings or gaps on #81' }),
+} });
+const dkState = join(env.HOME, '.desk-autopilot', 'acme__dkr');
+mkdirSync(join(dkState, 'tickets'), { recursive: true });
+const dkTicket = '# D-1\n\n## Decisions\n\n* 2026-12-01 Avi: AC1 stays as written\n';
+writeFileSync(join(dkState, 'tickets', 'D-1.md'), dkTicket);
+const call1241 = 'AC3: drop the two extra routes from this ticket, as the narrowing comment reads';
+t('DS-1241 AC3 --by takes decider only', `${here('record', 'dkr', 'D-1', 'answer', call1241, '--by', 'person').code} ${queueOf('dkr').tickets['D-1'].state}`, '11 done');
+const dkr = here('record', 'dkr', 'D-1', 'answer', call1241, '--by', 'decider');
+const dkLog = readFileSync(GH_LOG, 'utf8');
+const dkComment = dkLog.slice(dkLog.lastIndexOf('pr comment 81 --repo acme/dkr --body'));
+t('DS-1241 AC3 the PR comment says it is desk\'s take under autopilot-judgement, not the person\'s call', `${dkr.code} ${dkComment.includes("Desk's take on this PR's review gaps, not the person's call: the review's own recommendation, taken by the decider under config §3 autopilot-judgement")} ${dkComment.includes(`> ${call1241}`)} ${dkComment.includes("The person's call on this PR")}`, '0 true true false');
+t('DS-1241 AC3 answer.mjs is told the decider answered', `${answers().at(-1).by} ${answers().at(-1).args.join(' ')}`, `decider D-1 --all --decision ${call1241}`);
+t('DS-1241 AC3 the ticket\'s Decisions keep only the person\'s rulings: the decider\'s take is not written there', readFileSync(join(dkState, 'tickets', 'D-1.md'), 'utf8'), dkTicket);
+const d1q = queueOf('dkr').tickets['D-1'];
+t('DS-1241 AC3 its fix is marked as the decider\'s, and requeued for a worker on the PR', `${d1q.state} ${d1q.fix?.kind} ${d1q.fix?.by} ${d1q.fix?.answer === call1241}`, 'triaged gaps decider true');
+t('DS-1241 AC3 the fix worker\'s briefing and task name it as desk\'s take, not the person\'s ruling', `${fixBrief(d1q).includes("Desk took the review's own recommendation on them for the person, under config §3 autopilot-judgement")} ${fixBrief(d1q).includes('The person has ruled')} ${/carry out the call desk took for the person on the review gaps of PR #81/.test(fixTask(d1q))}`, 'true false true');
+t('DS-1241 AC3 the person\'s own answer still reads as theirs', `${fixBrief(i1q).includes('The person has ruled on them')} ${NY.prComment('x').startsWith("The person's call on this PR's review gaps")}`, 'true true');
 
 // ---- DS-327: a draft whose §4 Check builds build is running, or whose check was re-run after it, is not the person's.
 const flowsRed = [{ name: 'Flows image', status: 'completed', conclusion: 'failure' }, ...passed];
@@ -2451,6 +2472,37 @@ put('kappa687', { port: 5687, beat: 1, supervised: true, tickets: { 'K-7': { ...
     'K-8': gate687('K-8', { key: 'OPS-8', category: 'new', type: 'Task', summary: 'Apply the billing migration' }),
     'K-9': gate687('K-9', { key: 'OPS-9', category: 'new', type: 'Task', summary: 'Apply the search migration' }, 'build') } });
 t('DS-687 a merge-only gate triage called is no step item; a step called merge or build still is', N.collect({ word: 'kappa687' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key).sort().join(), 'step:OPS-8,step:OPS-9');
+// DS-1221: a merge_after key that is a ticket in any of the repo's batches is merge order, built by a
+// worker, so it is no step item; one parked there on a Person-step label no worker builds still is.
+{
+  const { labelPark } = BSs;
+  const stepPark = { question: labelPark({ labels: ['ben-step'] }, ['ben-step']) };
+  put('sigma1221', { port: 5221, beat: 1, supervised: true, stepLabels: 'ben-step', tickets: {
+    'SV-4163': { state: 'triaged', lane: 'A' },
+    'SV-4172': { state: 'triaged', lane: 'A', merge_after: 'SV-4163' },
+    'SV-4180': { state: 'triaged', lane: 'A', merge_after: 'SV-4190' },
+    'SV-4185': { state: 'triaged', lane: 'A', merge_after: 'SV-4170' },
+    'SV-4170': { state: 'parked', lane: 'A', park: stepPark },
+    'SV-4195': { state: 'triaged', lane: 'A', merge_after: 'SV-4199' } },
+    triage: { 'SV-4195': { blockers: [{ key: 'SV-4199', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } } });
+  const sq = join(env.DESK_HOME, 'repos', 'acme__sigma1221', 'batches', 'SB', 'queue.json');
+  const ss = join(env.HOME, '.desk-autopilot', 'acme__sigma1221', 'batches', 'SB');
+  mkdirSync(dirname(sq), { recursive: true });
+  mkdirSync(join(ss, 'orchestrators'), { recursive: true });
+  writeFileSync(sq, JSON.stringify({ version: 1, batch: 'sb-batch', base: 'feat/s', concurrency: 1, supervised: true, tickets: { 'SV-4190': { key: 'SV-4190', added_at: minsAgo(600), state: 'triaged', lane: 'A' } } }));
+  writeFileSync(join(ss, 'orchestrators', 'q.json'), JSON.stringify({ queue: sq, batch: 'sb-batch', pid: 1, at: minsAgo(1) }));
+  const steps = N.collect({ word: 'sigma1221' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key);
+  t('DS-1221 AC1+AC3 a ticket merging after a queued ticket of its batch lists no step item for it', steps.includes('step:SV-4163'), false);
+  t('DS-1221 AC1 nor after a ticket queued in another of the repo\'s batches', steps.includes('step:SV-4190'), false);
+  t('DS-1221 AC2 a ticket parked in the batch on a Person-step label is still a step item', steps.filter((k) => k !== 'step:SV-4199').join(), 'step:SV-4170');
+  // AC2: a merge_after key in no batch that is no step of the person's (a dropped code ticket) is offered as admit.
+  const adm = N.collect({ word: 'sigma1221' }).items.find((i) => i.t.key === 'step:SV-4199');
+  t('DS-1221 AC2 a code ticket in no batch is offered as admit, not as a step only you can take',
+    `${adm?.admit} ${adm?.actions.map((a) => a[0]).join()} ${/is in no batch, so nothing builds it, and one ticket waits to merge on it: SV-4195 \(not built yet\)\. Admit it with \/desk-admit SV-4199 in /.test(adm?.need)} ${/step only you can take/.test(adm?.need)}`,
+    'true admit,not-now true false');
+  const admAns = N.record({ word: 'sigma1221', ticket: 'step:SV-4199', action: 'admit' });
+  t('DS-1221 AC2 admit records nothing and names /desk-admit', `${admAns.ok} ${/Run \/desk-admit SV-4199 in /.test(admAns.line)}`, 'true true');
+}
 // A step two of the repo's batches wait on is still one item, naming the PRs in both.
 const kfq = join(env.DESK_HOME, 'repos', 'acme__kappa407', 'batches', 'KF', 'queue.json');
 const kfs = join(env.HOME, '.desk-autopilot', 'acme__kappa407', 'batches', 'KF');

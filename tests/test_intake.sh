@@ -799,8 +799,8 @@ search X-2; out=$(intake)
 check "DS-307 AC2: a ticket in another batch is not triaged, admitted or handed on" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$(qget tickets.X-2)" = undefined ] && [ "$(handed X-2)" = none ]'
 search X-3; out=$(intake)
 check "DS-307 AC3: a new child of an epic with a live feature batch is not admitted" '[ "$(qget tickets.X-3)" = undefined ] && grep -q "^elsewhere: " <<< "$(handed X-3)"'
-check "DS-307 AC3: the intake line names the feature batch" 'grep -q "intake: X-3 not admitted: X-3 is a child of epic X-1, whose feature batch X-1 is running" <<< "$out"'
-check "DS-300 AC5: the intake line for a running epic's child points at /desk-admit" 'grep -q "intake: X-3 not admitted: .*: /desk-admit X-3 adds it to that batch$" <<< "$out"'
+check "DS-307 AC3: the intake line names the feature batch" 'grep -q "intake: X-3 not admitted yet: X-3 is a child of epic X-1, whose feature batch X-1 is running" <<< "$out"'
+check "DS-300 AC5 DS-1222 AC2: the intake line for a child of a running epic not handed over waits for the handover, and points at /desk-admit" 'grep -q "intake: X-3 not admitted yet: .*, once a session hands batch X-1 to the supervisor (queue.mjs set-batch supervised=true): /desk-admit X-3 adds it now$" <<< "$out"'
 n=$(count "$T/triage.calls"); out=$(intake)
 check "DS-307 AC3: it is not triaged again while that batch is live" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$out" = "intake: nothing new" ]'
 before=$(cat "$DESK_QUEUE")
@@ -877,8 +877,33 @@ check "DS-523 AC2: a ticket blocked by one in that batch is placed in the standi
 wq '{"pr":7}'
 rec W-4 A '"epic":{"key":"W-1","summary":"a feature"}'
 search W-4; out=$(intake)
-check "DS-523 AC4: with the promotion PR open, the epic's child is not admitted into the standing batch" '[ "$(qget tickets.W-4)" = undefined ] && grep -q "intake: W-4 not admitted: W-4 is a child of epic W-1, whose feature batch W-1 is running" <<< "$out"'
+check "DS-523 AC4: with the promotion PR open, the epic's child is not admitted into the standing batch" '[ "$(qget tickets.W-4)" = undefined ]'
+check "DS-1222 AC1: a new child of a running, supervised feature batch is admitted into it" '[ "$(jget "$WB/queue.json" tickets.W-4.state)" = triaged ] && grep -q "^intake: admitted W-4 by intake into batch W-1 (lane A, size S).*: W-4 is a child of epic W-1, whose feature batch W-1 is running" <<< "$out"'
+check "DS-1222 AC1: intake.json records it admitted into that batch" '[ "$(jget "$T/state/intake.json" tickets.W-4.outcome)" = admitted ] && [ "$(jget "$T/state/intake.json" tickets.W-4.batch)" = W-1 ]'
 rm -rf "$WB"
+
+# ---- DS-1222: a child of a running feature batch waits for its handover, and a refused join is on needs-you
+VB="$DESK_HOME/repos/acme__widgets/batches/V-1"; mkdir -p "$VB"
+vq(){ printf '{"version":1,"batch":"V-1","epic":"V-1","supervised":%s,"tickets":{"V-0":{"key":"V-0","state":"running"}}}\n' "$1" > "$VB/queue.json"; }
+vget(){ jget "$VB/queue.json" "$1"; }
+vq false; rec V-2 A '"epic":{"key":"V-1","summary":"a feature"}'
+search V-2; out=$(intake)
+check "DS-1222 AC2: a child of a feature batch not handed over is recorded as waiting for the handover" '[ "$(vget tickets.V-2)" = undefined ] && [ "$(qget tickets.V-2)" = undefined ] && [ "$(jget "$T/state/intake.json" tickets.V-2.outcome)" = elsewhere ] && [ "$(jget "$T/state/intake.json" tickets.V-2.batch)" = V-1 ] && grep -q "^intake: V-2 not admitted yet: .*once a session hands batch V-1 to the supervisor" <<< "$out"'
+n=$(count "$T/triage.calls"); out=$(intake)
+check "DS-1222 AC2: it is not triaged again before the handover" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$(vget tickets.V-2)" = undefined ]'
+vq true; out=$(intake)
+check "DS-1222 AC2: once the batch is handed over, the next intake admits it there" '[ "$(vget tickets.V-2.state)" = triaged ] && [ "$(jget "$T/state/intake.json" tickets.V-2.outcome)" = admitted ] && [ "$(jget "$T/state/intake.json" tickets.V-2.batch)" = V-1 ]'
+# An entry an earlier intake wrote for the epic's child, pointing at /desk-admit.
+rec V-3 A '"epic":{"key":"V-1","summary":"a feature"}'
+node -e 'const f=require("fs"),p=process.argv[1],r=JSON.parse(f.readFileSync(p,"utf8")); r.tickets["V-3"]={at:"2026-11-25T16:37:00Z",outcome:"elsewhere",batch:"V-1",text:"V-3 is a child of epic V-1, whose feature batch V-1 is running: it joins that batch, never another: /desk-admit V-3 adds it to that batch"}; f.writeFileSync(p,JSON.stringify(r))' "$T/state/intake.json"
+search V-3; out=$(intake)
+check "DS-1222 AC3: a child an earlier intake recorded elsewhere is tried again and admitted into the supervised batch" '[ "$(vget tickets.V-3.state)" = triaged ] && [ "$(jget "$T/state/intake.json" tickets.V-3.outcome)" = admitted ]'
+# V-4's triage in the batch reads lane C, which no batch admits.
+rec V-4 C '"epic":{"key":"V-1","summary":"a feature"}'; rm -f "$T/state/asks.json"
+search V-4; out=$(intake)
+check "DS-1222 AC4: a child whose join is refused is handed on with the reason" '[ "$(vget tickets.V-4)" = undefined ] && [ "$(handed V-4)" = "handed: V-4 is a child of epic V-1, whose feature batch V-1 is running: it joins that batch, never another, but it was not admitted there: lane C: needs a plan" ]'
+check "DS-1222 AC4: needs-you lists it with that reason until it is admitted" '[ "$(jq -c ".asks[] | select(.text == \"settle why V-4 could not join batch V-1, then /desk-admit V-4: lane C: needs a plan\") | [.until, .settles]" "$T/state/asks.json")" = "[[\"V-4\"],\"admit\"]" ] && grep -q "^needs-you: recorded V-4.s refusal from batch V-1$" <<< "$out"'
+rm -rf "$VB" "$T/state/asks.json"
 
 # ---- DS-351: an epic admitted with no session ------------------------------------------------------
 # The checkout gets an origin to push the feature branch to. expand-parent and plan-batch are fakes in

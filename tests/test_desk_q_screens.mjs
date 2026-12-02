@@ -343,6 +343,30 @@ const home1783 = (names) => {
   return { parts, cell, key, header: parts.head.find((l) => l.startsWith('◆ ')) ?? '', json: j.needs_you.count,
     audit: A.auditViews({ homeNeeds: A.homeNeedsOf(parts) }).map((b) => b.text).join() };
 };
+
+// ---- DS-1242: what the home row says waits on the person is NEEDS YOU's count, the repo screen's
+// Needs you count, never the last pass's WAITING ON YOU lines, which count an item put off with not-now.
+const passSaid = (n) => ({ 'passes.jsonl': jsonl([{ at: iso(NOW - MIN), waiting_on_you: n }]) });
+const offOnly = repo('offonly', { conc: '2 / 3', files: passSaid(1), tickets: { 'F-1': parked('which tone?') } });
+NN.addPutOff(NN.putOffEntry({ question: 'which tone?', ticket: 'F-1', inputs: {}, at: iso(NOW) }), offOnly);
+const liveOne = repo('liveone', { conc: '2 / 3', files: passSaid(3), tickets: { 'L-1': parked('which shade?'), 'L-2': parked('which width?') } });
+NN.addPutOff(NN.putOffEntry({ question: 'which width?', ticket: 'L-2', inputs: {}, at: iso(NOW) }), liveOne);
+// A repo's home row: its NEEDS YOU count, and whether the row says "waiting on you".
+const home1242 = (name) => {
+  const h = home1783([name]);
+  return { cell: h.cell(name)?.replace(/ \(\+\d+ put off\)$/, '') ?? null, says: /waiting on you/.test(h.parts.rows.find((l) => l.startsWith(`  ${name} `)) ?? '') };
+};
+// The repo screen's Needs you count, from its header: 0 for "nothing needs you".
+const screen1242 = async (name) => {
+  const top = headOf((await tabs(`acme__${name}`, 200)).Queue)[0] ?? '';
+  return top.startsWith('◆ nothing needs you') ? '0' : /^◆ (\d+) tickets? needs? you/.exec(top)?.[1] ?? null;
+};
+const off1242 = home1242('offonly');
+t('DS-1242 AC1 a repo whose only person item is put off, though its last pass listed it: home counts 0 and says nothing waits on you, as its screen does',
+  [off1242.cell, off1242.says, await screen1242('offonly')], ['0', false, '0']);
+const live1242 = home1242('liveone');
+t('DS-1242 AC2 one live and one put off: the home row counts what the repo screen\'s Needs you does, not the pass\'s 3',
+  [live1242.cell, live1242.says, await screen1242('liveone')], ['1', false, '1']);
 const H1 = home1783(['oneoff']);
 t('issue-1783 AC3 one live and one put off: the cell shows 1, the put-off one beside it', H1.cell('oneoff'), '1 (+1 put off)');
 t('issue-1783 AC3 and the header and the key line count 1', [/^◆ 1 ticket needs you │ oneoff 1$/.test(H1.header.replace(/  oldest .*? │/, ' │')), H1.key], [true, 'the 1 ticket']);
