@@ -855,9 +855,9 @@ import {
   whyOf,
 } from './pass/spawn-loop.mjs';
 import {
+  limitPreflight,
   loginVars,
   preflight,
-  limitPreflight,
   preflightHitLimit,
   preflightNote,
   refusedOf,
