@@ -43,6 +43,21 @@ vp 201 "$SHA201" "$CLEAN"
 rvloop; rvloop
 check "DS-433 AC2: once a clean verdict is posted at the head, it merges with no other answer" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log"'
 
+# ---- DS-1247: a PR's review threads are read once in a loop, and afresh on the next -----------------
+# threads_reads <n>: how many times gh.log sent PR #n's review-threads query.
+threads_reads(){ grep -cF -- "-F n=$1 -f query=" "$T/gh.log"; }
+vp 201 "$SHA202" "$CLEAN"
+rv_prs reads "201|feat/T-201|$SHA201|feat(rail): T-201 live classes|"
+rvloop
+check "DS-1247 AC1: a green PR's feedback and verdict reads send its review-threads query once in the loop" '[ "$(threads_reads 201)" = 1 ] && echo "$out" | grep -q "#201 green at d20111111, HELD with no clean review at its head: its review verdict is for d20222222"'
+vp 201 "$SHA201" "$CLEAN"
+jq --arg n 201 '.[$n].extra = [{ id: "X", isResolved: false, path: "src/a.txt", line: 1, comments: { nodes: [{ author: { login: "someone" }, body: "a comment", pullRequestReview: null }] } }]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+: > "$T/gh.log"; rvloop
+check "DS-1247 AC2: a thread opened since the last loop is read on the next, and holds it" '[ -z "$(merged)" ] && [ "$(threads_reads 201)" = 1 ] && echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)"'
+jq --arg n 201 'del(.[$n].extra)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+: > "$T/gh.log"; rvloop; rvloop
+check "DS-1247 AC2: once it is resolved and the verdict is at the head, the next loops read both and it merges, one read a loop" '[ "$(merged)" = 201 ] && [ "$(threads_reads 201)" = 2 ]'
+
 vp 201 "$SHA201" -
 vp 202 "$SHA202" 'p0=0 p1=0 p2=1 deferred=0 gaps=0 unrefuted=0 partial=0'
 vp 203 "$SHA203" 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0' '<!-- desk-review:carried v=1 p2=2 since=d200000000000000000000000000000000000000 -->'
