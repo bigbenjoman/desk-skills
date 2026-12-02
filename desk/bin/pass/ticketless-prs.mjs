@@ -31,17 +31,18 @@ export function ownerOf(pr, tickets) {
 }
 
 // The snapshot's `tickets` and `heads`: `start`'s, then those of each batch in `batches` ({ queue }),
-// read with `read`. A batch whose queue cannot be read owns nothing it can show.
+// read with `read`. A batch whose queue cannot be read owns nothing it can show, and its queue is in
+// `unread`: a caller that would merge what no ticket owns stops on it.
 export function repoOwners(batches, read, start = { tickets: [], heads: [] }) {
-  const tickets = [...start.tickets]; const heads = [...start.heads];
+  const tickets = [...start.tickets]; const heads = [...start.heads]; const unread = [];
   for (const b of batches) {
     try {
       const o = read(b.queue);
       tickets.push(...Object.values(o.tickets ?? {}));
       if (o.base) heads.push(o.base);
-    } catch { /* owns nothing it can show */ }
+    } catch { unread.push(b.queue); }
   }
-  return { tickets, heads };
+  return { tickets, heads, unread };
 }
 
 // Who PR `p` waits on for a review, other than `handle`: its pending review requests as gh lists them

@@ -212,6 +212,13 @@ rvsweep; rvsweep
 check "DS-1154 AC2: with no batch to cover, a desk PR into a base no live batch owns still merges" 'grep -qx "209 feat/w $SHA9" "$T/merges.log" && ! echo "$out" | grep -q "no batch has tickets to merge"'
 check "DS-1154: a batch with tickets not handed over keeps its base from the light loop" '! grep -q "^210 " "$T/merges.log" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
 for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done
+# A batch's queue that cannot be read hides which PRs its tickets own, so the light loop judges none unowned.
+SHA11=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+addpr 211 fix/stray-211 feat/v "$SHA11" "$FENCE"
+cp "$YQ" "$YQ.kept"; printf '{ not json' > "$YQ"
+rvsweep; rvsweep
+check "DS-1154: an unreadable batch queue keeps the light loop from merging, saying why" '! grep -q "^211 " "$T/merges.log" && echo "$out" | grep -q "cannot be read, so which PRs its tickets own is unknown"'
+mv "$YQ.kept" "$YQ"; cp "$T/prs.json" "$T/prs.211"; jq '.["211"].state = "closed"' "$T/prs.211" > "$T/prs.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"

@@ -1186,7 +1186,7 @@ base_prs(){
       --json number,title,headRefName,baseRefName,isDraft,body,createdAt,author 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" <<'NODE'
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [bin, file, handle, base, home] = process.argv.slice(2);
@@ -1194,7 +1194,9 @@ const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const { ticketlessPrs, repoOwners } = await at('pass/ticketless-prs.mjs');
 const { listBatches } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
-const { tickets, heads } = repoOwners(listBatches(), readQueue, { tickets: [], heads: [home] });
+const { tickets, heads, unread } = repoOwners(listBatches().filter((b) => existsSync(b.queue)), readQueue, { tickets: [], heads: [home] });
+// A queue that cannot be read hides which PRs its tickets own, so nothing here is judged unowned.
+if (unread.length) { console.error(`the queue ${unread.join(', ')} cannot be read, so which PRs its tickets own is unknown`); process.exit(3); }
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
 for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
 NODE
@@ -1952,10 +1954,15 @@ outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # light loop (--base) reads only its base's PRs, so it always keeps: the record is the batch driver's too.
 # Where it read every PR into its base, it replaces that base's runs, so a recovered check leaves the record;
 # where its list of them, or a PR's checks, could not be read (base_prs, try_pr), it keeps them.
+# A batch loop's full read reads none of the light loops' PRs, so the runs of each base the sweep gave a
+# light loop (light-bases) stay.
 offline_record(){
+  local b
   if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then
     if [ -n "$OFFLINE_PARTIAL" ] || [ -s "$SD/light-unread" ]; then set -- --keep "$@"
     else set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
+  elif [ -z "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ] && [ -s "$SD/light-bases" ]; then
+    while IFS= read -r b; do [ -z "$b" ] || set -- "$@" --keep-base "$b"; done < "$SD/light-bases"
   fi
   node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true
 }

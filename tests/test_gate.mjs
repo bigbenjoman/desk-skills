@@ -749,5 +749,8 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1154 --replace-base drops that base\'s kept runs, keeps the batch\'s and other bases\', adds what it saw',
     orec('--keep', '--replace-base', 'feat/z'), '2 3@feat/w 4@feat/z');
   t('DS-1154 --keep alone keeps every run, its base with it', orec('--keep'), '2 3@feat/w 4@feat/z');
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 5 })}\n`);
+  t('DS-1154 a batch loop\'s full read keeps only the --keep-base bases\' runs, and replaces its own',
+    orec('--keep-base', 'feat/w'), '3@feat/w 5');
 }
 process.exit(fails ? 1 : 0);

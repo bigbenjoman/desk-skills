@@ -75,6 +75,7 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   const got = repoOwners([{ queue: 'a' }, { queue: 'gone' }, { queue: 'b' }], read, { tickets: [{ key: 'DS-0' }], heads: ['main'] });
   t('DS-1154 every readable batch adds its tickets after the start ones', j(got.tickets.map((x) => x.key)), '["DS-0","DS-1","DS-2"]');
   t('DS-1154 a batch adds its base when it has one, and an unreadable one adds nothing', j(got.heads), '["main","feat/a"]');
+  t('DS-1154 an unreadable queue is named in unread', j(got.unread), '["gone"]');
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
