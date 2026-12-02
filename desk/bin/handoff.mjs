@@ -317,6 +317,21 @@ export function roundStage(v) {
   return RESUME_STAGES.includes(s) ? s : null;
 }
 
+// The stage a respawn resumes ticket `t`'s last round at, or null: no round to resume, or an unfinished
+// fix try, whose next worker gets the try's own task (pass.mjs fixTask).
+export const resumedStage = (t) => (t?.fix && !t.fix.finished ? null : roundStage(t?.last_round?.stage));
+
+// Where a plain requeue of ticket `t` starts its next session: { stage, from }, `from` being 'round' (the
+// stage its last round parked at, resumedStage) or 'handoff' (the stage its last handoff named), or null
+// for Stage 0. A round past its handoff's stage resumes there, since the handoff's stage is finished
+// (pass.mjs spawnHandoff); a round it cannot resume falls back to the handoff's stage.
+export function requeueStage(t) {
+  const handed = t?.handoff_stage == null ? null : String(t.handoff_stage);
+  const round = resumedStage(t);
+  if (round && (!handed || STAGE_ORDER.indexOf(round) > STAGE_ORDER.indexOf(handed))) return { stage: round, from: 'round' };
+  return handed ? { stage: handed, from: 'handoff' } : null;
+}
+
 export const resumeFilePath = (worktree, key) => join(worktree, '.claude', `desk-ticket-${key}.json`);
 
 // A worker's resume file. The harness write-protects a worktree's `.claude/`, so a worker keeps its

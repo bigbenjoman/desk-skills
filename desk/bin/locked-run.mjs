@@ -8,7 +8,9 @@
 //
 // Jest's bound is the test cap (config §3b, else the machine profile's test-cap), turbo's the
 // profile's turbo-concurrency, 1 on WSL where that row is unset; each says so on stderr when added.
-// A test run whose Jest cannot be given the flag runs with JEST_WORKER_CAP set, and says so.
+// A test run whose Jest cannot be given the flag runs with JEST_WORKER_CAP set, and says so, and says
+// why the variable will not reach Jest where turbo's strict env mode or the Jest config stops it
+// (jest-cap-reach.mjs).
 //
 // The run's peak is the guest's used memory (MemTotal - MemAvailable, the reading `desk-env mem`
 // calls avail), sampled every second, logged once the command exits as a `release` line in the lease
@@ -18,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { bound } from './run-bounds.mjs';
+import { CONFIG_READ, capReach, reachText } from './jest-cap-reach.mjs';
 
 const GIB = 2 ** 30;
 const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) >= 1 ? Number(v) : null);
@@ -135,7 +138,9 @@ async function cli(argv) {
   let out = r.words;
   if (r.env && lock === 'test' && !process.env.JEST_WORKER_CAP) {
     out = ['env', `JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}`, ...out];
-    console.error(`with-lock.sh: set JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}, the test cap, as ${r.why}; a Jest config reads it as maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'`);
+    const drops = capReach(ws);
+    console.error(`with-lock.sh: set JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}, the test cap, as ${r.why}; ${drops.length
+      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ}`}`);
   }
   process.stdout.write(out.map((w) => `${w}\0`).join(''));
   return 0;
