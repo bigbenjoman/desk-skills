@@ -183,7 +183,6 @@ import {
   spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
-import { statusLines as findingsStatus } from './desk-findings.mjs';
 import {
   auditViews,
   baseFixLive,
@@ -217,6 +216,7 @@ import {
 } from './desk-q-eta.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
   PROGRESS_CEILING,
