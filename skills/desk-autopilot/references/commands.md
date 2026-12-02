@@ -14,7 +14,8 @@ the core's reference table names.
 node ~/.claude/desk/bin/batch.mjs start ABC-900 feat/ABC-900-<slug> --batch ABC-900   # an epic's own feature batch beside the standing one; refused while another is live on its branch
 node ~/.claude/desk/bin/batch.mjs discard ABC-900 --batch ABC-900    # its plan declined: removes the batch, and its branch when main has all of it
 node ~/.claude/desk/bin/expand-parent.mjs ABC-900 --batch ABC-900     # an epic -> its batch keys (stdout), drops on stderr
-~/.claude/desk/bin/triage.sh ABC-123                                  # read-only, no worktree
+~/.claude/desk/bin/triage.sh ABC-123                                  # read-only, no worktree; inputs unchanged since its last triage: record kept, no pass
+~/.claude/desk/bin/triage.sh --force ABC-123                          # triage anyway, for a change its inputs hash misses (a canvas saved, a config row)
 AUTOPILOT_WRITE_QUEUE=1 node ~/.claude/desk/bin/plan-batch.mjs --json ABC-GATE ABC-123 ABC-124   # prints SPAWN ORDER under its rule (order-and-holds.md)
 # Seeding assigns each unassigned ticket to you first (§3 jira-assign-self; a GitHub issue: gh-issue-edit), never one someone
 # else has. At ask, needs_person carries one question per unassigned ticket, all the same text: ask it once at Stage 3, then
@@ -22,6 +23,7 @@ AUTOPILOT_WRITE_QUEUE=1 node ~/.claude/desk/bin/plan-batch.mjs --json ABC-GATE A
 node ~/.claude/desk/bin/answer.mjs ABC-123 "<answer>"                # settles one open question (the first, or triage question n with --question <n>); --all before the answer settles every one
 node ~/.claude/desk/bin/answer.mjs ABC-123 --decision "<ruling>"     # a note naming a criterion (AC3) goes into the ticket file's Decisions only when it answers a parked or triage question, or carries --decision; a fix or conflict try's hint goes without it, so it stays in the briefing
 node ~/.claude/desk/bin/pass.mjs --json                               # one pass; drive with /loop unless the supervisor runs passes; exit 0 go on, 10 nothing yet, 11 show the person
+node ~/.claude/desk/bin/pass.mjs --json --cloud-idle session_01AbC   # at Worker location cloud: name the cloud sessions ListAgents shows idle (id, else name), so one with nothing pushed is nudged, then parked as a stuck cloud start (stalls-and-spend.md)
 node ~/.claude/desk/bin/queue.mjs next-pass +1500                     # after scheduling the next pass: when it runs (here 25 minutes), so desk-q counts the batch live until then
 node ~/.claude/desk/bin/loop-tick.mjs could-not "<why>"             # told to re-arm a lost loop and cannot: needs-you's stalled item says why
 node ~/.claude/desk/bin/supervisor.mjs install                        # passes and the merge driver from launchd or systemd, at login and every 3 minutes
@@ -37,9 +39,13 @@ node ~/.claude/desk/bin/ask-ledger.mjs                                # ledger l
 node ~/.claude/desk/bin/queue.mjs front ABC-123                       # move a released ticket to the front of the spawn order (one the user placed stays put); with --placed, marks it placed, as /desk-admit --front does
 node ~/.claude/desk/bin/queue.mjs move ABC-123 2                      # the user's order: position among unfinished tickets, or `last`; marks it placed
 node ~/.claude/desk/bin/queue.mjs hold ABC-124 ABC-123               # hold a ticket behind a blocker (recorded; released on its merge)
+node ~/.claude/desk/bin/queue.mjs hold ABC-126 --until "acme/web has 2 running" --reason "held for web"   # hold it on purpose until another repo has N running, or `after <ISO time>`: the pass releases it, nobody is asked
+node ~/.claude/desk/bin/queue.mjs hold ABC-125 --for "<why, and until when>"   # hold a queued or triaged ticket back to free capacity for other work, released only by hand: listed as held, never as the person's; run again to update the reason
+node ~/.claude/desk/bin/queue.mjs release ABC-125                     # end that capacity hold: back to the state it was held from, so the next pass starts it
 node ~/.claude/desk/bin/queue.mjs backfill-holds --dry-run           # once, by hand: lane, size and design parks with no held_by gain their blockers' holds (drop --dry-run to write)
 node ~/.claude/desk/bin/queue.mjs admit ABC-125                      # add one triaged ticket mid-batch (never re-run plan-batch to do it)
 node ~/.claude/desk/bin/queue.mjs adopt flaky-spec-fix 512           # a PR you opened in the batch with no ticket (a flaky-test fix), keyed by a §4 work id or slug: taken in as done on that PR, so the merge driver merges it and the pass and desk-q list it (--filed for the tracker ticket filed for it)
+node ~/.claude/desk/bin/queue.mjs takeover ABC-130 3478 --filed     # a teammate's PR to finish: its head goes to <branch>-takeover, a draft PR of yours opens from it (same title and body, "Takes over #3478"), that PR is adopted, and needs-you asks you to close the original; a PR of yours is adopted as adopt does
 node ~/.claude/desk/bin/intake.mjs run --force                        # standing intake now (§3b Intake query); the supervisor runs it every 15 minutes
 node ~/.claude/desk/bin/intake.mjs admit ABC-128 --by ben --front     # /desk-admit: intake's checks on named tickets, into the supervisor's batch; exit 11 refused
 node ~/.claude/desk/bin/intake.mjs admit ABC-129 --session            # the same, into the batch this session runs (not handed to the supervisor)
@@ -89,6 +95,8 @@ node ~/.claude/desk/bin/queue.mjs set-batch concurrency=4 concurrency_by=user
 ```
 
 The keys above can be any of the three kinds: a tracker key, an §4 Other work id patterns id, or (Tracker `none`) `issue-<n>` or the slug stated at Stage 2.
+
+With Tracker `jira`, an `issue-<n>` or slug from before the row changed is still one (`desk-env ticket-kind` says so): one this repo's batches hold, or an issue still open.
 
 For an epic's batch, every command above takes `--batch <EPIC>` (*An epic as a batch*); without it
 a command acts on the standing batch.

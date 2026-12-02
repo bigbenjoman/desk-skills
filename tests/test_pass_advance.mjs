@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideAdvance, decideUsageLimit, logMarkers, REBOOT } from '../desk/bin/pass/advance.mjs';
-import { registryView, BUDGET_RESUME_USD } from '../desk/bin/pass/shared.mjs';
+import { registryView, BUDGET_RESUME_USD, UPLOAD_STEP } from '../desk/bin/pass/shared.mjs';
 import { budgetStop } from '../desk/bin/harvest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
@@ -14,6 +14,7 @@ import { saveAnswer } from '../desk/bin/briefing.mjs';
 import { answers } from '../desk/bin/decider.mjs';
 import { waitOnly } from '../desk/bin/worker-cost.mjs';
 import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { listOf } from '../desk/bin/pass/causes.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -44,7 +45,7 @@ const snap = (tk, log, { sessions = [], read = true, upload = true } = {}) => ({
 // action), else from what the pass reads when nothing is there.
 const READS = {
   'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
-  'settle-links': [], 'live-read': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
+  'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
   'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
   'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'step-label': null,
 };
@@ -60,7 +61,9 @@ function drive(decide, s, answers = {}) {
 }
 const advance = (s, answers) => drive(decideAdvance, s, answers).actions;
 const types = (as) => as.map((a) => a.type);
-const lines = (as, list) => as.filter((a) => a.type === 'report' && (!list || a.list === list)).map((a) => a.line);
+// A waiting line's list is the one its cause says, as pass.mjs's report handler puts it (pass/causes.mjs).
+const listIs = (a) => (a.list === 'waiting' || a.list === 'waits' ? listOf(a.cause) : a.list);
+const lines = (as, list) => as.filter((a) => a.type === 'report' && (!list || listIs(a) === list)).map((a) => a.line);
 const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields);
 // What moves a ticket on: anything but a read, or the liveness count (log_bytes, idle_passes).
 const LIVENESS = /^(log_bytes|idle_passes|suite_wait_since)=/;
@@ -129,6 +132,14 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     j(['F-1: repaired follow_on on its DONE marker (not a JSON array, read as [{"step":"studia-web-peak-check","row":null}]): "studia-web-peak-check"']));
   const list = run('F-2', 'AUTOPILOT_DONE: pr=12 jira=none follow_on="a, b"');
   t('issue-1549 AC1 a comma-separated list is kept as a step a name', j(doneSets(list)), j(['follow_on=[{"step":"a","row":null},{"step":"b","row":null}]']));
+  // DS-1124: an upload step kept for an earlier PR of the ticket is dropped once it finishes on another.
+  const up = (n) => ({ step: `${UPLOAD_STEP}${n}'s body: run it`, row: 'pr-edit' });
+  const fresh = run('F-4', 'AUTOPILOT_DONE: pr=12 jira=none', { follow_on: [up(9), up(12), { step: 'other', row: null }] });
+  t('DS-1124 an upload step for an earlier PR is dropped on done, the rest kept', j(doneSets(fresh)), j([`follow_on=${j([up(12), { step: 'other', row: null }])}`]));
+  const declared = run('F-5', 'AUTOPILOT_DONE: pr=12 jira=none follow_on=[{"step":"mine","row":null}]', { follow_on: [up(9), up(12)] });
+  t('DS-1124 and beside the worker\'s own steps, only its own PR\'s upload step is kept', j(doneSets(declared)), j([`follow_on=${j([up(12), { step: 'mine', row: null }])}`]));
+  const silent = advance(snap(ticket('F-6', { follow_on: [up(9), { step: 'other', row: null }] }), logOf('F-6', '', [said('working'), RESULT])), { 'open-pr': '12' });
+  t('DS-1124 and so with no marker, done on the PR GitHub shows', j(silent.find((a) => a.type === 'done')?.sets), j([`follow_on=${j([{ step: 'other', row: null }])}`]));
   const obj = run('F-3', 'AUTOPILOT_DONE: pr=12 jira=none follow_on={} said=x');
   t('issue-1549 AC2 an object is recorded unreadable on the ticket, its raw text kept', j(doneSets(obj)),
     j([`result.done=${j({ said: 'x' })}`, `follow_on_unreadable=${j({ raw: '{}', error: 'not a JSON array', at: new Date(NOW).toISOString() })}`]));
@@ -527,7 +538,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const as = advance(s, { 'settle-links': [{ why: 'no grant', link: null }] });
   t('a park\'s question carries the links not made', as.find((a) => a.type === 'park')?.question, 'which colour?. Issue links not made: no grant');
   t('its reads and writes run in the pass\'s order', j(types(as).slice(types(as).indexOf('worker-head'))),
-    '["worker-head","settle-links","step-label","park","set","live-read","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
+    '["worker-head","settle-links","step-label","park","set","live-read","host-action","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
   t('#775 the text a park awaits approval of is read for the question the worker parked on', j(as.find((a) => a.type === 'approval')), j({ type: 'approval', key: 'Q-1', question: 'which colour?' }));
   t('and it is reported parked', j(lines(as, 'parked')), j(['Q-1: which colour?. Issue links not made: no grant']));
   const off = advance(s, { register: { inputs: {}, status: 'put_off', entry: { at: '2026-11-01T00:00:00Z' } } });
@@ -733,6 +744,18 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const plain = advance(snap(ticket('SL'), log()));
   t('AC3 a park naming nothing keeps its own kind and gets no relabel',
     j([plain.find((a) => a.type === 'park')?.kind ?? null, sets(plain).some((f) => f.startsWith('park.relabel='))]), j([null, false]));
+}
+
+// A park asking only for a §4 Host actions request waits on the pass, which runs the handler: its
+// clears-when is the request, and no condition is read from the worker's words.
+{
+  const Q = 'host action fixture-echo {"text": "a; b"}. Not reached: the PR';
+  const host = { handler: 'fixture-echo', params: { text: 'a; b' }, head: HEAD };
+  const as = advance(snap(ticket('HA-1'), logOf('HA-1', `AUTOPILOT_PARK: ${Q}`, [said(`AUTOPILOT_PARK: ${Q}`), RESULT])), { 'host-action': host, 'clears-when': () => { throw new Error('clears-when read for a host action park'); } });
+  t('DS-1143 a host action park records the request as what clears it', sets(as).find((f) => f.startsWith('park.clears_when=')), `park.clears_when=${j({ kind: 'host-action', ...host })}`);
+  t('DS-1143 and says the pass runs it', lines(as).some((l) => l.includes('parked only on §4 Host actions fixture-echo')), true);
+  const live = advance(snap(ticket('HA-2'), logOf('HA-2', 'AUTOPILOT_PARK: need gateway-models', [said('AUTOPILOT_PARK: need gateway-models'), RESULT])), { 'live-read': { reads: ['gateway-models'], head: HEAD }, 'host-action': () => { throw new Error('host action read for a live read park'); } });
+  t('DS-1143 a live read park is not also read as a host action', JSON.parse(sets(live).find((f) => f.startsWith('park.clears_when=')).slice('park.clears_when='.length)).kind, 'live-read');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

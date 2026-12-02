@@ -48,6 +48,7 @@
 //   settle-links {key}             -> the issue links the worker asked for that were not made
 //   park-links {key, needs, pr}    park a done ticket on the links not made
 //   live-read {key, question}      -> {reads, head} where the park asks only for §4 Live reads, or null
+//   host-action {key, question}    -> {handler, params, head} where the park asks only for a §4 Host actions request that checks out, or null
 //   clears-when {key}              -> the park's clears-when
 //   register {key, question, cond} -> the park against the "not now" register: {inputs, status, entry, line}
 //   recommends {key, question}     -> the call the park recommends, or null
@@ -62,7 +63,7 @@
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
-import { LIVE_READ, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
+import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
@@ -72,7 +73,12 @@ import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, linkSteps, parkFollowOn, resumeRefusal, set, say, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+
+// A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
+// unmerged before a requeue): that PR will never merge, so its step would never be due.
+const staleUploadsOff = (t, pr) => (pr && (t.follow_on ?? []).some((x) => staleUpload(x, pr))
+  ? [`follow_on=${JSON.stringify(t.follow_on.filter((x) => !staleUpload(x, pr)))}`] : []);
 
 // Why a worker that is not in the registry, and ended with no marker and no result, stopped.
 export const REBOOT = 'the computer restarted after its last log write';
@@ -208,7 +214,7 @@ export function* decideAdvance(s) {
   } else if (wrote) {
     // Only where the lever, on, would still hold it: up to its hold past the deadline.
     if (lockHeld && sinceProgress >= progressMs(t.stage) && sinceProgress < progressMs(t.stage) + suiteHoldMs(t.stage)) {
-      yield say(t.key, 'waits', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
+      yield waitOn(t.key, 'test-lock', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
     }
     if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
@@ -291,7 +297,8 @@ export function* decideAdvance(s) {
       // runUpload `passed`); the cells it leaves go to the undraft step, which sends them to a capture worker.
       yield { type: 'upload', key: t.key, pr: prNo, dir: imgDir };
     } else if (!t.images_reported) {
-      yield* setAndSay(t.key, ['images_reported=true'], 'waiting', `${t.key}: screenshots for PR #${prNo} are in ${imgDir} — config §3 ${s.upload.key} is "${s.upload.perm}". ` +
+      yield set(t.key, 'images_reported=true');
+      yield waitOn(t.key, 'grant', `${t.key}: screenshots for PR #${prNo} are in ${imgDir} — config §3 ${s.upload.key} is "${s.upload.perm}". ` +
         `Ask, then: DESK_UPLOAD_APPROVED=1 node ${s.upload.command} ${prNo} ${imgDir}`);
     }
   }
@@ -309,7 +316,7 @@ export function* decideAdvance(s) {
   } else if (live) {
     // A worker sitting on an unanswered question is waiting, not working.
     const asked = yield { type: 'open-question', key: t.key };
-    if (asked) yield say(t.key, 'waiting', `${t.key}: ${asked}`);
+    if (asked) yield waitOn(t.key, 'answer', `${t.key}: ${asked}`);
     return;
   }
   if (!registry.read) return; // cannot tell — leave it alone rather than guess
@@ -360,7 +367,8 @@ export function* decideAdvance(s) {
     // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
     // label it had beside it (park.relabel), which an undo in the digest puts back. A merge question is theirs.
     const label = wedged || merging?.call === 'ask' ? null : yield { type: 'step-label', key: t.key, question };
-    yield { type: 'park', key: t.key, question: asked, ...(label ? { kind: label.kind } : {}) };
+    // `from`: the worker's own question, which its park file is on (the `lacks` it may give).
+    yield { type: 'park', key: t.key, question: asked, from: question, ...(label ? { kind: label.kind } : {}) };
     if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was })}`);
     // The park and the round a requeue's fresh spawn may resume (resumeRound) are both dated by the
     // log's last write, when the worker parked, not by this pass: an answer given after the worker
@@ -371,8 +379,11 @@ export function* decideAdvance(s) {
     yield set(t.key, `park.since=${parkedAt}`, `last_round=${JSON.stringify({ stage: stage ?? t.stage ?? null, question, at: parkedAt })}`);
     // A park asking only for §4 Live reads waits on the pass, which starts them in its "live reads"
     // section and settles it there.
+    // So does one asking only for a §4 Host actions handler, with parameters its schema accepts.
     const read = wedged ? null : yield { type: 'live-read', key: t.key, question };
-    const cleared = read ? { kind: LIVE_READ, ...read } : yield { type: 'clears-when', key: t.key, question };
+    const host = wedged || read ? null : yield { type: 'host-action', key: t.key, question };
+    const cleared = read ? { kind: LIVE_READ, ...read } : host ? { kind: HOST_ACTION, ...host }
+      : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
@@ -397,9 +408,10 @@ export function* decideAdvance(s) {
     yield { type: 'keep-links', key: t.key, needs: linkNeeds.map((n) => n.why), pr: t.result?.pr };
     // Before the requeue, which moves this round's log aside.
     yield { type: 'decisions', key: t.key, pr: null };
-    if (!wedged && !read && !needsSession({ ...t, park: { question } }) && unnamedForcePush({ question, inputs: reg.inputs }, t.branch)
+    if (!wedged && !read && !host && !needsSession({ ...t, park: { question } }) && unnamedForcePush({ question, inputs: reg.inputs }, t.branch)
       && (yield { type: 'refuse-lease', key: t.key, question })) return;
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
+    else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };
@@ -452,7 +464,8 @@ export function* decideAdvance(s) {
     }
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
       ...(said ? [`result.done=${JSON.stringify({ said: said.slice(0, 2000) })}`] : []),
-      ...(follow.steps.length ? [`follow_on=${JSON.stringify([...linkSteps(t.follow_on), ...follow.steps])}`] : []),
+      // An upload step kept for an earlier PR of this ticket is dropped: it names a PR that will not merge.
+      ...(follow.steps.length ? [`follow_on=${JSON.stringify([...deskSteps(t.follow_on, pr), ...follow.steps])}`] : staleUploadsOff(t, pr)),
       ...unreadable,
     ] };
     yield* linksOnDone(t, pr);
@@ -517,7 +530,7 @@ export function* decideAdvance(s) {
     const held = !t.fix?.finished && ['instruction', 'renames'].includes(t.fix?.kind) ? t.fix.kind : null;
     if (prOpen && !held) {
       const review = yield { type: 'pr-verdict', key: t.key, pr };
-      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: [] };
+      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: staleUploadsOff(t, pr) };
     } else {
       yield { type: 'decisions', key: t.key, pr: null };
       if (prOpen) {
@@ -586,8 +599,8 @@ function* linksOnDone(t, pr) {
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   moves      false in a repo with a fallback login: there nothing moves, each worker waiting on its
-//              own login as before, since the login new sessions start on may change mid-pass (a limit,
+//   moves      false unless the machine profile's paused-login-move is on, and false in a repo with a
+//              fallback login: there nothing moves, each worker waiting on its own login as before, since the login new sessions start on may change mid-pass (a limit,
 //              a pacing reading or a refused preflight on the default, pass.mjs fallBackMidPass) and a
 //              moved worker's fresh session could start back on the login it was moved off
 //   stored     the queue's usage_hold, or null

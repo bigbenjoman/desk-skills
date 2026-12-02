@@ -310,7 +310,9 @@ t('issue-1894 AC2 one line says why', out.split('cloud sessions: none starts thi
 env = cloudWorld({ 'CL-3': CLOUD('CL-3'), 'CL-4': CLOUD('CL-4') });
 writeFileSync(CLOUD_FAIL, `${dirOf('c')}\n`);
 out = pass(env);
-t('issue-1894 AC2 a failed cloud start on the fallback is tried once, on the fallback only', cloudCalls().join(' '), dirOf('c'));
+// The start goes in Auto (§3b "Cloud sessions start in Auto", on by default), and a refused Auto start is
+// made once more without the mode (#1976): two calls, both on c, none on b.
+t('issue-1894 AC2 a failed cloud start on the fallback is tried on the fallback only', cloudCalls().join(' '), `${dirOf('c')} ${dirOf('c')}`);
 t('issue-1894 AC2 the failed ticket is not parked, and waits for a local worker', `${row('CL-3').state} ${row('CL-3').stage ?? null} ${row('CL-3').start_place?.where} ${row('CL-3').location ?? null}`, 'triaged null local null');
 t('issue-1894 AC2 the failed start is said in one line', /CL-3: cloud worker did not start on fallback login c, where new work runs: .*--cloud cannot be combined with --print.*It runs on this computer on c instead, not in the cloud on the default/.test(out), true);
 t('issue-1894 AC2 the next cloud-able ticket runs on this computer on the fallback', `${row('CL-4').state} ${on('CL-4')} ${row('CL-4').start_place?.where}`, 'running c local');
@@ -517,6 +519,81 @@ out = pass(env);
 t('DS-630 AC2 the login_move is gone from the queue', `${row('K-1').login_move ?? null} ${row('D-1').login_move ?? null} ${row('D-1').state}`, 'null null done');
 t('DS-630 AC2 it resumes its own session on the login it started on', calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
 t('DS-630 AC2 the report says so', out.includes('K-1: no longer moved off login b: it resumes its own session there'), true);
+// issue-1961: the pass's own model calls (triage and its challenge, the decider, epic planning) start
+// where new workers do: on the fallback login while the fallback rule has moved new work there.
+const FB = [['b', 'default', 98, 10], ['c', 'fallback', 10, 14]];
+// triage.sh's own call: limitNote, imported (DS-1209 AC3: call-login.mjs has no limit-note subcommand).
+const limitNote = (env2, type = 'seven_day', at = RESET) => spawnSync('node', ['--input-type=module', '-e',
+  `console.log((await import(${JSON.stringify(join(BIN, 'call-login.mjs'))})).limitNote({ type: ${JSON.stringify(type)}, resetsAt: ${at} }))`],
+{ env: env2, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout.trim();
+// `c` has answered the first-run prompts for the checkout, as the pass asks of a fallback taking work
+// from a default only past its share (fallback-login.mjs fallbackUnusable).
+const trustC = () => writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
+// AC3: the default b past its 95% switch share, no pass having switched yet.
+env = world(FB, {}, { switchAt: '95' });
+trustC();
+got = calling(env);
+t('issue-1961 AC3 with the default over its fallback share, triage runs with the fallback\'s config folder', got.triage, dirOf('c'));
+t('issue-1961 AC1 so do the decider and epic planning', `${got.decider} ${got.line} ${got.epic}`, `${dirOf('c')} c ${dirOf('c')}`);
+// Short of the share, everything stays on the default.
+env = world([['b', 'default', 50, 10], ['c', 'fallback', 10, 14]], {}, { switchAt: '95' });
+got = calling(env);
+t('issue-1961 short of the share every call stays on the default', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
+// The switch a pass recorded stands, though the default's newest reading has room, until its limit resets.
+const SWITCH = (at = RESET) => ({ login_fallback: { since: new Date().toISOString(), login: 'c', why: 'at the weekly usage limit', type: 'seven_day', resets_at: at } });
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+preset(SWITCH());
+got = calling(env);
+t('issue-1961 AC1 while a pass has moved new work to the fallback, triage and the decider run there', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
+preset(SWITCH(Math.round(Date.now() / 1000) - 60));
+t('issue-1961 a switch whose limit has reset moves nothing', calling(env).triage, dirOf('b'));
+// DS-1209 AC1/AC4: a pacing switch (resets_at null) left on an idle batch, the workers back on the
+// default: triage, the decider and epic planning run on the default, as the workers do.
+const PACED = { login_fallback: { since: new Date().toISOString(), login: 'c', why: 'past the usage pacing headroom', type: 'pace', resets_at: null } };
+const IDLE = join(dirname(QF), 'batches', 'IDLE-1', 'queue.json');
+mkdirSync(dirname(IDLE), { recursive: true });
+writeFileSync(IDLE, JSON.stringify({ version: 1, batch: 'IDLE-1', tickets: {}, ...PACED }));
+got = calling({ ...env, DESK_REPO_OVERRIDE: 'acme/widgets' });
+t('DS-1209 AC4 a stale pacing switch on an idle batch: triage runs on the default', got.triage, dirOf('b'));
+t('DS-1209 AC1 and so do the decider and epic planning', `${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')}`);
+rmSync(dirname(IDLE), { recursive: true, force: true });
+preset(PACED);
+t('DS-1209 AC1 a pacing switch on the pinned batch pins nothing either', calling(env).triage, dirOf('b'));
+// A switch for a limit whose reset was unread (a mid-pass fallback the probe could not name, with no
+// usage_hold written) still stands, as the pass holds it until a probe finds it lifted.
+preset({ login_fallback: { ...SWITCH().login_fallback, type: 'unknown', resets_at: null } });
+got = calling(env);
+t('DS-1209 a switch for a limit with no reset time still moves the calls, as the pass holds it', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
+// The default's limit held in the queue (a refused preflight): new work and the calls go to the fallback.
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+preset({ usage_hold: holdRow(RESET, 'b') });
+got = calling(env);
+t('issue-1961 with the default held at its limit the calls run on the fallback, and the decider starts', `${got.triage} ${got.decider} ${got.wait}`, `${dirOf('c')} ${dirOf('c')} null`);
+// A fallback that could take no new work: the calls stay on the default, as workers do.
+env = world(FB, {}, { switchAt: '95' });
+trustC();
+signOut(dirOf('c'));
+t('issue-1961 a signed-out fallback takes no call', calling(env).triage, dirOf('b'));
+env = world(FB, {}, { switchAt: '95' });
+trustC();
+writeFileSync(join(dirOf('c'), '.account'), 'b');
+t('issue-1961 a fallback on the default\'s own account takes no call', calling(env).triage, dirOf('b'));
+env = world([['b', 'default', 98, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
+trustC();
+t('issue-1961 a fallback itself past the share takes no call', calling(env).triage, dirOf('b'));
+// As the pass: a default only past its share keeps the work while the fallback has first-run prompts
+// unanswered for this checkout, so the calls stay on the default with the workers.
+env = world(FB, {}, { switchAt: '95' });
+t('issue-1961 a fallback with prompts unanswered for the checkout takes no call from a default past its share', calling(env).triage, dirOf('b'));
+// A repo pinned to its subscription never moves.
+env = world(FB, {}, { sub: 'b@example.com', switchAt: '95' });
+t('issue-1961 AC4 a repo pinned to an email stays on it', calling(env).triage, dirOf('b'));
+// AC2: a call stopped at a limit names the login it ran on and the one the fallback rule picks.
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+t('issue-1961 AC2 a limit on the default names it and the fallback the rule now picks',
+  limitNote({ ...env, CLAUDE_CONFIG_DIR: dirOf('b') }), `on login b; the fallback rule now picks fallback login c, as default login b is at the weekly usage limit until ${resetText(RESET)}`);
+preset(SWITCH());
+t('issue-1961 AC2 a limit on the fallback itself says the rule picks it', limitNote({ ...env, CLAUDE_CONFIG_DIR: dirOf('c') }).startsWith('on login c, the login the fallback rule picks (default login b is'), true);
 // AC7 to AC9: one login and no subscriptions file, from a caller on ~/.claude and on a folder of its own.
 env = world(null, {});
 got = calling(env);

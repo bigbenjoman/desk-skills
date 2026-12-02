@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
-import { readQueue, prStatusOf } from './batch-state.mjs';
+import { personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -58,6 +58,48 @@ export function repoTickets(slug, batches = allBatches(slug)) {
     try { return Object.entries(everyTicket(readQueue(b.queue))).map(([key, t]) => ({ ...t, key: t?.key ?? key })); } catch { return []; }
   });
 }
+
+// The keys of the tickets in repo `slug`'s live batches (read from disk, each unreadable queue skipped)
+// and in `queues` (ones the caller holds in memory) that a worker builds: every ticket but one parked as
+// the person's step (personStepPark: a Person-step or Person-input label), which no worker builds. A
+// merge_after key among them is another ticket's code that the plan or a move ordered a merge behind,
+// lifted as that ticket is done (pass/parks.mjs decideMergeHolds), so never the person's step (DS-1221).
+export function builtKeys(slug, queues = []) {
+  return batchKeys(slug, queues).built;
+}
+// builtKeys' read, with the keys it leaves out as the person's steps (`parked`).
+function batchKeys(slug, queues) {
+  let disk = [];
+  try { disk = slug ? repoTickets(slug, listBatches(slug)) : []; } catch { /* no batches listed: the queues passed */ }
+  const tickets = [...queues.flatMap((q) => Object.entries(q?.tickets ?? {}).map(([key, t]) => ({ ...t, key: t?.key ?? key }))), ...disk];
+  const parked = new Set(tickets.filter((t) => personStepPark(t)).map((t) => t.key));
+  return { built: new Set(tickets.filter((t) => !personStepPark(t)).map((t) => t.key)), parked };
+}
+// Ticket `t`'s merge_after keys by what holds them, so needs-you, the pass, desk-q and the merge driver
+// word each alike (DS-1221): `order`, a ticket a worker builds in one of the repo's batches; `gate`,
+// another ticket's code in no batch that triage called needed only to merge (triageGate); `steps`, the
+// person's step (parked in a batch on a Person-step label, read as one from `t`'s triage record `rec` by
+// personStep, as plan-batch and intake read it, or a key the record does not list: one queue.mjs admit
+// --hold-merge was told is a step, or one the pass lifts as unlinked); `admit`, a blocker the record
+// lists that is none of these: a ticket in no batch that nothing builds, which the person admits.
+// `keys` (repo `slug`, in-memory `queues`) is batchKeys' read where the caller has one.
+export function mergeAfterKinds(t, { slug = null, queues = [], rec = null, stepLabels = [], inputLabels = [], keys = null } = {}) {
+  const out = { order: [], gate: [], steps: [], admit: [] };
+  const after = String(t?.merge_after ?? '').split('|').filter(Boolean);
+  if (!after.length) return out;
+  const { built, parked } = keys ?? batchKeys(slug, queues);
+  const blockers = Array.isArray(rec?.blockers) ? rec.blockers : [];
+  for (const k of after) {
+    const bl = blockers.find((x) => x?.key === k);
+    if (built.has(k)) out.order.push(k);
+    else if (bl && triageGate(bl, rec, stepLabels, inputLabels)) out.gate.push(k);
+    else if (parked.has(k) || !bl || personStep(bl, rec, stepLabels, inputLabels)) out.steps.push(k);
+    else out.admit.push(k);
+  }
+  return out;
+}
+// batchKeys for callers that read several tickets' kinds in one go.
+export const repoBatchKeys = (slug, queues = []) => batchKeys(slug, queues);
 
 // The batch whose queue holds `key`: its entry from listBatches, or null when none does. A key in two
 // batches is a broken invariant, and refused naming both rather than picking one.
@@ -269,6 +311,23 @@ export function promotedEpicBatch(rec) {
   return q && promoted(q) ? { batch: epic, pr: q.promotion.pr } : null;
 }
 
+// The sibling epic batch holding `key`: another named batch of the repo than the one whose queue is
+// `own`, whose queue names an epic, that is not finished and not past its last promotion, and that has
+// `key` as a row of its own. A ticket there merges to that epic's base, so it reaches any other base only
+// through the default branch. -> { name, epic, base }, or null. Never throws: one unreadable queue is
+// no sibling, and outside a repo there are none.
+export function siblingEpicBatch(key, own = E.queueFile()) {
+  let batches;
+  try { batches = listBatches().filter((b) => b.name && resolve(b.queue) !== resolve(own) && existsSync(b.queue)); } catch { return null; }
+  for (const b of batches) {
+    const { q } = peek(b);
+    if (!q?.epic || !q.tickets || !Object.hasOwn(q.tickets, key) || 'carried_from' in q.tickets[key]) continue;
+    if (finished(q) || promoted(q)) continue;
+    return { name: b.name, epic: String(q.epic), base: q.base ?? null };
+  }
+  return null;
+}
+
 // Why `key` may not join the batch whose queue is `own`, or null: another unfinished batch holds it
 // (`held` then names that batch, its state directory and the ticket's state there), a batch of another
 // configured repo has it queued (`repo` then names that repo), or its triage record `rec` names an epic whose feature batch is unfinished and not past its last
@@ -298,6 +357,9 @@ export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
     return { batch: `${there.ghRepo}:${label(there)}`, repo: there.ghRepo,
       why: `${key} is already queued in ${copyWhere(there)} (${there.t.state}): a ticket is queued in one repo at most; if it belongs here, drop it there first (queue.mjs drop ${key}, in ${there.ghRepo}'s checkout)` };
   }
+  // A child of another epic moved into this queue to sit behind its blocker (queue.mjs transfer
+  // --sibling) belongs here, while its own epic's batch still runs.
+  if (existsSync(own) && peek({ queue: own }).q?.tickets?.[key]?.moved_from?.sibling) return null;
   const epic = rec?.epic?.key;
   const feature = epic && live.find((x) => x.b.name === epic && !promoted(x.q));
   if (feature) return { batch: epic, epic, why: `${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another` };

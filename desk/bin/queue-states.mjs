@@ -2,9 +2,11 @@
 // the ticket ledger can read them while the queue store, which appends to that ledger, is still loading.
 export const STATES = ['queued', 'triaged', 'running', 'parked', 'done', 'failed'];
 export const FINISHED = ['done', 'failed'];
-// What a park waits on: a step only the person takes, a question, a blocker, a stop, a date, a failure,
-// or a step desk runs itself that a worker parked as the person's (step-label.mjs: host, follow).
-export const PARK_KINDS = ['person-step', 'question', 'hold', 'stopped', 'date', 'failure', 'host', 'follow'];
+// What a park waits on: a step only the person takes, a question, a blocker, a stop, a date, a
+// condition the pass reads (queue.mjs hold --until), a failure, a step desk runs itself that a worker
+// parked as the person's (step-label.mjs: host, follow), or the orchestrator holding it back to free
+// capacity for other work (queue.mjs hold --for).
+export const PARK_KINDS = ['person-step', 'question', 'hold', 'stopped', 'date', 'until', 'failure', 'host', 'follow', 'capacity'];
 
 // Ticket `t`'s blockers, in the order they were added. held_by, the pipe-joined string every writer
 // still sets (null once released), is read wherever the ticket has the field, so a writer that changes

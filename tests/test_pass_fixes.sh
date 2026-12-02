@@ -81,10 +81,16 @@ check "DS-278 AC2 its briefing names each failing check and its run URL" \
 check "DS-278 AC3 the conflict worker's briefing says it conflicts with the base" 'grep -q "it conflicts with main" "$T/state-f/briefings/F-2.md"'
 check "DS-278 AC7 the briefing says the other check is not the worker's to fix" 'grep -q "^- Flows image missing is red too, and it is not yours to fix: build it: ensure-flows-image.sh" "$T/state-f/briefings/F-4.md"'
 check "DS-278 AC4 a running fix worker's PR is not requeued again" '[ "$(field F-1 fix_tries | jq length)" = 1 ] && [ "$(grep -c "^F-1 " "$T/spawns")" = 1 ]'
+# F-4 is done with too. Left running, each later pass reads its worker as live or killed by whether
+# its log is under two minutes old, so a slow run differs from a fast one (compare_pass DS-763 AC4).
+q set F-4 state=done session_id=null fix=null fix_tries=null; fx 698 "$H1" MERGEABLE tests:SUCCESS
 
 # F-1's worker pushes a new head that is still red after its reruns: try 2. F-2's left its head where it was.
 q set F-1 state=done session_id=null result.pr=697; fx 697 "$H2" MERGEABLE tests:SUCCESS Lint:FAILURE:906; reran 697 "$H2" Lint
 q set F-2 state=done session_id=null result.pr=704
+# F-4's worker is finished too. Left running, each later pass would read its log's age against the
+# clock (two minutes fresh, else resumed), so a slow run reads it differently from a fast one.
+q set F-4 state=done session_id=null result.pr=698
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC2 a new head still red after its reruns gets try 2" '[ "$(field F-1 fix.try)" = 2 ] && [ "$(field F-1 fix_tries | jq length)" = 2 ] && [ "$(field F-1 fix_tries | jq -r ".[1].head")" = "$H2" ]'
 check "DS-278 AC4 a try already made for this head is not made again: stuck" \
@@ -182,6 +188,49 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-500 AC1 its worker's task and briefing name the file and the criteria test" \
   'grep -q "^G5-1 .*Your task is protected files try 1 of 2 on PR #950" "$T/spawns" && grep -q "^- apps/portal/apps/web/package.json$" "$T/state-g500/briefings/G5-1.md" && grep -q "acceptance criteria" "$T/state-g500/briefings/G5-1.md"'
 IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$was500"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
+
+# ---- DS-1212: the pass's label backstop. A PR desk opened with no ticket key, red only on a PR-title gate
+# that wants a key or the waiver label, gets §4 Ticketless PR label from the pass under §3 pr-edit, once per
+# head; a ticketed key, or the same head again, is stuck as before.
+cp "$T/stub/gh" "$T/stub/gh-before-1212"
+cat > "$T/stub/gh" <<EOF
+#!$NODE
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync('$T/gh-calls', a.join(' ') + '\n');
+const job = a[0] === 'api' && /check-runs\/(\d+)\/annotations(?:\?per_page=100)?$/.exec(a[1] ?? '');
+if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync('$T/fx/' + a[2] + '.json', 'utf8')); } catch { process.exit(1); } }
+else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
+else if (a[0] === 'pr' && a[1] === 'edit') process.exit(0);
+else if (job) { try { process.stdout.write(fs.readFileSync('$T/fx/notes-' + job[1] + '.json', 'utf8')); } catch { process.exit(1); } }
+else process.exit(1);
+EOF
+node -e 'const fs = require("fs"); const [from, to] = process.argv.slice(1); fs.writeFileSync(to, fs.readFileSync(from, "utf8").replace(/^\| Checks workers can.t fix .*$/m, "| State checks | `PR title` |").replace(/^(\| `autopilot-workers` .*)$/m, "$1\n| `pr-edit` | Edit PRs | `yes` | `yes` |") + "\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `T-[0-9]+` |\n| Ticketless PR label | `no-jira` |\n")' "$T/config-f.md" "$T/config-wl.md"
+was1212="$DESK_CONFIG|$DESK_QUEUE|$DESK_AUTOPILOT_STATE"
+export DESK_CONFIG="$T/config-wl.md" DESK_QUEUE="$T/queue-wl.json" DESK_AUTOPILOT_STATE="$T/state-wl"
+mkdir -p "$T/state-wl/logs" "$T/state-wl/merge-driver"
+# titlegate <n> <head> <job>: PR #n open, out of draft, red only on PR title, whose job says no key was found.
+titlegate(){
+  node -e 'const [dir, n, head, job] = process.argv.slice(1); const fs = require("fs");
+    const checks = [{ __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "" },
+      { __typename: "CheckRun", name: "PR title", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: `https://github.com/acme/widgets/actions/runs/${job}/job/${job}` }];
+    fs.writeFileSync(`${dir}/${n}.json`, JSON.stringify({ state: "OPEN", url: `https://github.com/acme/widgets/pull/${n}`, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", headRefOid: head, statusCheckRollup: checks, commits: [{ oid: head, committedDate: "2025-10-20T09:00:00Z" }] }));
+    fs.writeFileSync(`${dir}/notes-${job}.json`, JSON.stringify([{ annotation_level: "failure", message: "No Jira key found. Add one, or apply the no-jira label" }]));' "$T/fx" "$@"
+}
+RKW="base-red-main-20261201090000"
+q init wl; q set-batch concurrency=5
+q add "$RKW"; q set "$RKW" state=done lane=A "branch=fix/$RKW" result.pr=960; titlegate 960 "$H1" 96001
+q add T-77; q set T-77 state=done lane=A branch=fix/T-77 result.pr=961; titlegate 961 "$H1" 96101
+: > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1212 AC2 a ticketless repair red on a title gate wanting a key gets the waiver label from the pass, under §3 pr-edit" \
+  'grep -qx "pr edit 960 --repo acme/widgets --add-label no-jira" "$T/gh-calls" && [ "$(field "$RKW" waiver_label | jq -c "[.pr, .head, .label]")" = "[960,\"$H1\",\"no-jira\"]" ] && echo "$out" | grep -qF "$RKW: PR #960 was red on \"PR title\" for want of a ticket key: added §4 Ticketless PR label no-jira under §3 pr-edit" && ! echo "$out" | grep -q "$RKW: STUCK"'
+check "DS-1212 AC2 a ticketed key gets no label and is stuck naming the cause, as before" \
+  '! grep -q "pr edit 961" "$T/gh-calls" && echo "$out" | grep -qF "T-77: STUCK — PR #961: red on \"PR title\", a PR-title gate wanting a ticket key or a waiver label"'
+: > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1212 AC2 still red at the same head, the label is not added again: it is stuck naming the cause" \
+  '! grep -q "pr edit" "$T/gh-calls" && echo "$out" | grep -qF "$RKW: STUCK — PR #960: red on \"PR title\", a PR-title gate wanting a ticket key or a waiver label, with §4 Ticketless PR label no-jira"'
+IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$was1212"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
+cp "$T/stub/gh-before-1212" "$T/stub/gh"
 
 # ---- DS-280: the pass records the driver's reruns and its last, when the PR last changed, and when each
 # row entered its group. F-5's PR is red on Lint after one rerun with its fix tries spent; nothing merges
@@ -298,6 +347,41 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.
 check "DS-850 AC3 a repair merged in an earlier red spell does not stop the next spell's repair, and keeps its own row and steps" \
   '[ "$(field base-red-main-20261121090000 state)" = "\"running\"" ] && echo "$out" | grep -q "base-red-main-20261121090000 port=" && [ "$(field base-red-main state)" = "\"done\"" ] && [ "$(field base-red-main merged_at)" != null ] && [ "$(field base-red-main follow_on | jq -r ".[0].step")" = "check main is green" ]'
 q set base-red-main-20261121090000 state=done session_id=null; q drop base-red-main-20261121090000
+# DS-1223: this spell's own repair merged (merge commit M0) with main still red. A failed run from before
+# its merge waits; one on a commit holding it admits a repair keyed from its merge time; past two repairs
+# merged in a day, no third starts and the person is asked once.
+keyat(){ node -e 'console.log("base-red-main-" + new Date(process.argv[1]).toISOString().replace(/\D/g, "").slice(0, 14))' "$1"; }
+M0=9090909090909090909090909090909090909090; M1=9191919191919191919191919191919191919191
+K0=base-red-main-20261201000000; AT0=$(isoago 3600); K1=$(keyat "$AT0")
+# The earlier spell's repair above merged more than a day ago here, so the cap counts only these.
+q set base-red-main merged_at="$(isoago 90000)"
+q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}"
+redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+api "repos/acme/widgets/compare/$M0...$MB5" behind
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
+  '[ "$(field "$K1" state)" = null ] && echo "$red" | grep -qF "Repair ticket $K0 (PR #950) merged at $AT0" && echo "$red" | grep -qF "waiting for a run that includes the repair"'
+api "repos/acme/widgets/compare/$M0...$MB5" ahead
+# The same spell as the pass before, so its line is said again only because the repair it is on changed.
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1223 AC1 a merged repair, main's newest failed run on a commit holding its merge: a repair with a new key is admitted, and the batch line names it" \
+  '[ "$(field "$K1" state)" = "\"running\"" ] && echo "$out" | grep -q "$K1 port=" && echo "$red" | grep -qF "Repair ticket $K1 is admitted to start as a slot frees, after $K0 merged with main still red on a run that includes it" && grep -qF "An earlier repair of this red, $K0 (PR #950)" "$T/state-fb/tickets/$K1.md" && [ "$(field "$K0" state)" = "\"done\"" ]'
+AT1=$(isoago 600)
+q set "$K1" state=done session_id=null result.pr=951 merged_at="$AT1" "pr_status={\"pr\":951,\"state\":\"MERGED\",\"merge_commit\":\"$M1\"}"
+api "repos/acme/widgets/compare/$M1...$MB5" ahead
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+out2=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1223 AC3 two repairs merged within the day and main still red: no third is admitted, and needs-you holds one item naming the failing check and both repairs" \
+  '[ "$(field "$(keyat "$AT1")" state)" = null ] && [ "$(jq --arg a "$K0 (PR #950), $K1 (PR #951)" "[.asks[] | select(.text | contains(\$a) and contains(\"still red on \\\"Lint\\\"\"))] | length" "$T/state-fb/asks.json")" = 1 ] && [ "$(field "$K1" cap_asked)" != null ] && printf "%s\n" "$out2" | sed -n "/^WAITING ON YOU:/,\$p" | grep -qF "main: RED BASE REPAIR — 2 repairs of main merged within 24 hours ($K0 (PR #950), $K1 (PR #951))"'
+# Dropped and archived rows are still read for the cap, so their merges are moved past the day for the
+# cases below. The pass has archived both by now (done, PR merged), where `q set` refuses them, so the
+# archive is re-dated in place too.
+OLD=$(isoago 90000); ARC="${DESK_QUEUE%.json}.archive.json"
+q set "$K0" merged_at="$OLD"; q set "$K1" merged_at="$OLD"
+if [ -f "$ARC" ]; then
+  jq --arg at "$OLD" --arg k0 "$K0" --arg k1 "$K1" 'reduce ($k0, $k1) as $k (.; if .tickets[$k] then .tickets[$k].merged_at = $at else . end)' "$ARC" > "$ARC.tmp" && mv "$ARC.tmp" "$ARC"
+fi
+q drop "$K0"; q drop "$K1"; q set-batch base_red=null
 # A red main whose run failed only at an install step is the runner's: its failed run is re-run once
 # and no repair admitted, nothing more while the rerun goes, and the repair once it fails again.
 sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-frr.md"
@@ -361,20 +445,28 @@ q drop base-red-main-20261123070000; rm -f "$T/state-fb/base-green.json"
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-850 AC6 once the driver reads main green, the pass drops the line" '! echo "$out" | grep -q "^RED BASE:" && echo "$out" | grep -q "FB-4: BASE RED"'
 runs "$MB5" Lint '[{"status":"completed","conclusion":"success"}]'
-# #1327: where §3 pr-update-branch is yes, a PR red only where its base was red, the base green since,
-# has its branch updated from the base instead: no re-run, no fix try. Once per head: the next pass,
-# at the same head, goes on as before.
 awk '{ print } /^\| `pr-conflict-unreviewed`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$T/config-f.md" > "$T/config-fu.md"
+# #1327: where §3 pr-update-branch is yes, a PR red only on a check that was red at its merge base, never
+# held, the base green since, has its branch updated from the base instead: no re-run, no fix try. Once
+# per head: the next pass, at the same head, goes on as before.
+held4=$(field FB-4 base_red)
+q set FB-4 base_red=null stuck=null; runs "$MB4" Lint '[{"status":"completed","conclusion":"failure"}]'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
-check "#1327 once its held check passes on the base, the PR's branch is updated from it, with no re-run and no fix try" \
+check "#1327 once a check red at its merge base passes on the base, the PR's branch is updated from it, with no re-run and no fix try" \
   '[ "$(grep -c "^pr update-branch 813 --repo acme/widgets$" "$T/gh-calls")" = 1 ] && ! grep -q "^run rerun" "$T/gh-calls" && [ "$(field FB-4 state)" = "\"done\"" ] && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && [ "$(field FB-4 base_refresh | jq -c "[.head, .ok, .checks]")" = "[\"$H4\",true,[\"Lint\"]]" ]'
 check "#1327 and the pass says why" 'echo "$out" | grep -qF "fix tries: PR #813 (FB-4) had its branch updated from main (gh pr update-branch): Lint was red on main too and has passed on main since"'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "#1330 a pass at the same head, its update made, waits for the new head: no second update and no fix try" \
   '! grep -q "^pr update-branch" "$T/gh-calls" && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && echo "$out" | grep -qF "fix tries: PR #813 (FB-4) is out of draft: its branch was updated from main at" && echo "$out" | grep -qF "it waits for the run at its new head, with no re-run and no fix try"'
-out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+# DS-1206: once a held check passes on the base, the pass releases the hold and sends a fix try at the
+# same head, even where §3 pr-update-branch is yes: no branch update.
+q set FB-4 base_refresh=null "base_red=$held4"; runs "$MB4" Lint '[{"status":"completed","conclusion":"success"}]'
+: > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "DS-614 AC2 once the job passes on the base, the hold clears and a fix try proceeds as today" \
   '[ "$(field FB-4 state)" = "\"triaged\"" ] && [ "$(field FB-4 fix.what)" = "\"red: Lint\"" ] && [ "$(field FB-4 fix.class)" = "\"application defect\"" ] && [ "$(field FB-4 base_red | jq -c "[.checks, .cleared]")" = "[[],[\"Lint\"]]" ]'
+check "DS-1206 AC1 the try is at the same head, with no branch update, and the hold no longer holds the PR" \
+  '! grep -q "^pr update-branch 813 " "$T/gh-calls" && [ "$(field FB-4 fix.head)" = "\"$H4\"" ] && [ "$(field FB-4 base_red.held)" = false ]'
+check "DS-1206 AC1 and the pass says it released the hold" 'echo "$out" | grep -qF "base red: released PR #813 (FB-4) from its hold on \"Lint\", which has passed on its base since"'
 H9=8888888888888888888888888888888888888888; TIP9=9999999999999999999999999999999999999999
 api "repos/acme/widgets/compare/main...$H9" "$TIP9"$'\t'"$MB"
 q add FB-9; q set FB-9 state=done lane=A branch=fix/FB-9 result.pr=819; fx 819 "$H9" CONFLICTING tests:SUCCESS

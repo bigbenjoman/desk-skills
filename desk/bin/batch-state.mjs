@@ -8,6 +8,7 @@ import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
 import { isRealDay, localDay } from './machine.mjs';
+import { describeUntil, parseUntil } from './hold-until.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
@@ -216,8 +217,16 @@ export function parkApproval(stateDir, key, question) {
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
 
-// The fields a worker's park file declares: its question, and the write it awaits approval of.
-const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]) });
+// The fields a worker's park file declares: its question, the write it awaits approval of, and the
+// command or permission it lacked, where a human capability is what it parked on.
+const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null });
+
+// The command or permission ticket `key`'s park file says its worker lacked, or null: none given, or a
+// file on another question than the one parked on.
+export function parkLacks(stateDir, key, question) {
+  const v = currentPark(stateDir, key, question).rec?.lacks;
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
 // What a park file holds that it does not declare, as the pass logs it, or null where it holds nothing
 // else. It never refuses a park: a worker written before a field changed still parks.
 export function validatePark(rec) {
@@ -255,16 +264,24 @@ export const IDLE_RECHECK_MS = Number(process.env.DESK_IDLE_RECHECK_MS) || 30 * 
 export const HELD_PREFIX = 'held by orchestrator';
 // A held ticket whose worker queue.mjs stop ended: held behind no blocker, so only the person starts it.
 export const STOPPED_PREFIX = `${HELD_PREFIX}: stopped by queue.mjs stop`;
-// The park kinds the orchestrator holds a ticket on, rather than its own step: a blocker, a stop, a date.
-const HELD_KINDS = ['hold', 'stopped', 'date'];
+// A ticket held on a condition (queue.mjs hold --until): its question opens `held by orchestrator: held: <reason>`.
+export const UNTIL_PREFIX = `${HELD_PREFIX}: held: `;
+// A ticket the orchestrator holds back to free capacity for other work (queue.mjs hold --for). Not
+// HELD_PREFIX, which failure-class.mjs reads as a wait on a blocker's merge.
+export const CAPACITY_PREFIX = 'held for capacity';
+// The park kinds the orchestrator holds a ticket on, rather than its own step: a blocker, a stop, a
+// date, a condition, or capacity.
+const HELD_KINDS = ['hold', 'stopped', 'date', 'until', 'capacity'];
 
 // The kind of park `question` opens as: what a park recorded before parks carried their kind is read
 // as, and what a new park whose writer names none is recorded as.
 export function parkKindOf(question) {
   const q = String(question ?? '');
   if (q.startsWith(STOPPED_PREFIX)) return 'stopped';
+  if (q.startsWith(CAPACITY_PREFIX)) return 'capacity';
   // A blocked-until label's hold (pass/parks.mjs), its date read or not (badLabelText).
   if (q.startsWith(`${HELD_PREFIX}: blocked until `) || q.startsWith(`${HELD_PREFIX}: its label `)) return 'date';
+  if (q.startsWith(UNTIL_PREFIX)) return 'until';
   if (q.startsWith(HELD_PREFIX)) return 'hold';
   if (q.startsWith(PERSON_STEP_PREFIX)) return 'person-step';
   return 'question';
@@ -273,6 +290,11 @@ export function parkKindOf(question) {
 export const parkKind = (t) => (PARK_KINDS.includes(t?.park?.kind) ? t.park.kind : parkKindOf(t?.park?.question));
 
 export const stoppedHold = (t) => t?.state === 'parked' && !blockersOf(t).length && parkKind(t) === 'stopped';
+// Held back by the orchestrator to free capacity for other work (queue.mjs hold --for): nothing in it is
+// the person's, and queue.mjs release returns it to the state it was held from (park.from).
+export const capacityHold = (t) => t?.state === 'parked' && parkKind(t) === 'capacity';
+// A capacity hold's line wherever one is shown: who holds it, why and until when, and what releases it.
+export const capacityText = (t) => `held by ${t.park?.holder || 'the orchestrator'} for capacity: ${t.park?.held_for || 'no reason recorded'} · released by queue.mjs release ${t.key}`;
 
 // Parked on a hold, a stop or a date (a dependency chain, released by merge-driver.sh release_chain or by
 // the one sanctioned manual release once every predecessor's PR has merged).
@@ -334,7 +356,19 @@ export function dateHoldOf(labels) {
 // ticket held behind blockers too waits on them first (queue.mjs hold clears held_label), and the pass
 // reads its label again once they release it. A stopped ticket is held on no date: the held_label a
 // release left behind stays, so its start is not held again on that label, but never starts it.
-export const dateHeld = (t) => (isHeld(t) && !stoppedHold(t) && t.held_label && !blockersOf(t).length ? dateHoldOf([t.held_label]) : null);
+export const dateHeld = (t) => (isHeld(t) && !stoppedHold(t) && !capacityHold(t) && parkKind(t) !== 'until' && t.held_label && !blockersOf(t).length ? dateHoldOf([t.held_label]) : null);
+// A ticket held on a condition (queue.mjs hold --until, hold-until.mjs) as { raw, reason, cond } or, for
+// a condition desk cannot read, { raw, reason, bad: why }; else null. The pass releases it once its
+// condition is met, so it waits on nobody.
+export function untilHeld(t) {
+  if (!isHeld(t) || parkKind(t) !== 'until' || blockersOf(t).length) return null;
+  const raw = String(t.held_until ?? ''), reason = String(t.held_reason ?? '');
+  const p = parseUntil(raw);
+  return p.ok ? { raw, reason, cond: p.cond } : { raw, reason, bad: p.why };
+}
+// The words for an untilHeld hold `h` wherever one is shown: `held: <reason>`, then what releases it.
+export const untilWords = (h) => (h.bad ? `held: ${h.reason}, on a condition desk cannot read (${h.bad}): let it start, or hold it again with queue.mjs hold --until`
+  : `held: ${h.reason} · starts once ${describeUntil(h.cond)}`);
 // Held behind blockers, with none left in its held_by and no other reason to hold it (not stopped, no
 // date): nothing will ever release it but a release, so `set held_by=null` and the pass both release it.
 export const bareHold = (t) => isHeld(t) && parkKind(t) === 'hold' && !blockersOf(t).length && !dateHeld(t);
@@ -366,10 +400,13 @@ export const planPark = (t) => t?.state === 'parked' && String(t.park?.question 
 export const LEFT_PREFIX = 'left in batch ';
 export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(LEFT_PREFIX);
 
-// A park waiting on the §4 Live reads it named (live-read.mjs), which a pass runs on the host and
-// settles: it waits on the pass, not on the person.
+// A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
+// asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
+// the person.
 export const LIVE_READ = 'live-read';
-export const waitingOnRead = (t) => t?.state === 'parked' && t.park?.clears_when?.kind === LIVE_READ;
+export const HOST_ACTION = 'host-action';
+export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
@@ -784,8 +821,8 @@ function holdLeadsTo(q, t, prState, seen, memo = new Map()) {
   // can never release. Two paths meeting at one held ticket (a diamond) is normal and is followed.
   if (!holdsKept(t) || seen.has(t)) return null;
   // Held on its label, it starts on its day by itself, and a fixed label is only read by a pass, so
-  // the batch is not settled while either waits.
-  if (dateHeld(t)) return [];
+  // the batch is not settled while either waits. So does one held on a condition the pass reads.
+  if (dateHeld(t) || untilHeld(t)) return [];
   // A ticket's answer is the same by whichever path the walk reaches it (one cut short by the path is
   // on a cycle, which answers null from anywhere), so it is read once per walk: a dense held_by graph
   // (each ticket naming every one before it) has exponentially many paths.

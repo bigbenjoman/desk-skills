@@ -59,9 +59,9 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
-import { fromReview, reviewStep } from '../undraft.mjs';
-import { LINK_STEP, notOwnPr, foreignQuestion } from './shared.mjs';
-import { owesReopen } from '../queue-store.mjs';
+import { fromReview, reviewStep, STEP_TYPES } from '../undraft.mjs';
+import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
+import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
@@ -171,16 +171,26 @@ export function* decidePrStatus(s) {
   // live, still has them under the lock.
   function* readPostMerge(o, n, st, url, by = null) {
     const have = o.follow_on_done ? [] : o.follow_on ?? [];
-    const declared = have.some((h) => !fromReview(h) && !String(h?.step ?? '').startsWith(LINK_STEP));
-    const later = declared || by ? [] : st.post_merge.map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.after ? { after: x.after } : {}) })).filter((x) => !have.some((h) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null)));
-    const steps = later.length ? [`follow_on=${JSON.stringify([...have, ...later])}`, ...(o.follow_on_done ? ['follow_on_done=null'] : [])] : [];
+    const declared = have.some((h) => !fromReview(h) && !deskStep(h));
+    // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it:
+    // it is added beside them, and a step already worded the same under the same gate takes its type, criterion and PR.
+    const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
+    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
+    const later = fresh.filter((x) => !have.some((h) => same(h, x)));
+    const kept = have.map((h) => {
+      const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));
+      return x ? { ...h, type: x.type, ...(x.gap ? { gap: x.gap, pr: x.pr } : {}) } : h;
+    });
+    const typedOn = kept.filter((h, i) => h !== have[i]).length;
+    const steps = later.length || typedOn ? [`follow_on=${JSON.stringify([...kept, ...later])}`, ...(o.follow_on_done ? ['follow_on_done=null'] : [])] : [];
     // As read, or as this write leaves them, which is what the check under the lock sees when nobody else wrote.
-    const expect = [followState(o), later.length ? followState({ follow_on: [...have, ...later], follow_on_done: null }) : followState(o)];
+    const expect = [followState(o), steps.length ? followState({ follow_on: [...kept, ...later], follow_on_done: null }) : followState(o)];
     const named = by ? [`post_merge_by=${by.key}`] : o.post_merge_by ? ['post_merge_by=null'] : [];
     const w = yield { type: 'follow-on', key: o.key, fields: [...steps, `post_merge_read=${n}`, ...named], expect, pr: n, url, ...(by ? { by } : {}) };
     if (w?.ok && !w.skipped) postMergeWritten.add(o.key);
-    if (w?.ok && !w.skipped && later.length) {
-      merges.push(`${o.key} (PR #${n}): ${later.length} ${later.length === 1 ? 'criterion' : 'criteria'} its review left for after the merge, now follow-on steps`);
+    const made = later.length + typedOn;
+    if (w?.ok && !w.skipped && made) {
+      merges.push(`${o.key} (PR #${n}): ${made} ${made === 1 ? 'criterion' : 'criteria'} its review left for after the merge, now follow-on steps`);
     }
   }
   for (const t of Object.values(s.tickets)) {
@@ -211,7 +221,7 @@ export function* decidePrStatus(s) {
       // prStates is this repo's PRs by number: a status naming another repo's PR (needs-you's
       // elsewhereDone) never fills the slot of this repo's PR of the same number.
       if (!t.pr_status.url || !s.repo || repoOfPr(t.pr_status.url) === repoOfPr(`https://github.com/${s.repo}/pull/${n}`)) prStates[n] = t.pr_status.state;
-      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t))) { yield* fold(); continue; }
+      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t) && !laterMerge(t, n, t.pr_status))) { yield* fold(); continue; }
       if (t.pr_status.merged_at && !commitOwed(t)) st = t.pr_status;
     }
     if (!st) {
@@ -249,8 +259,9 @@ export function* decidePrStatus(s) {
     yield* fold();
     // merged_at on the ticket and its eta-history line (queue.mjs merged keeps the first merge time and
     // appends a key once), with who merged it, which the ledger records as one merged event. The merge log
-    // is read again here, after the PR's read: a merger records its line only once it has merged.
-    if (st.state === 'MERGED' && !t.merged_at && !s.dry) {
+    // is read again here, after the PR's read: a merger records its line only once it has merged. A later
+    // PR's merge is recorded too (laterMerge).
+    if (st.state === 'MERGED' && (!t.merged_at || laterMerge(t, n, st)) && !s.dry) {
       const own = s.ledger && ownRepoPr(s, t, n);
       const log = own ? ((yield { type: 'merge-log' }) ?? { events: s.mergeLog }).events : null;
       const merge = own ? mergerOf(s, n, st, log) : null;

@@ -29,6 +29,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
+import { logFresh, workerLive } from './desk-q-audit.mjs';
+import { alive } from './dir-lock.mjs';
+import { ghMerged } from './merge-log.mjs';
 import { takeBorrowLock, tryBorrowLock, otherQueues } from './borrow.mjs';
 import { readInstalled } from './installed.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
@@ -126,9 +129,11 @@ function othersRunning(selfQueue, { self = false, selfView = null, where = () =>
     try { queues.unshift({ slug: selfSlug(), q: JSON.parse(readFileSync(selfQueue, 'utf8')) }); } catch (e) { queues.unshift({ slug: selfSlug(), error: e.message }); }
   }
   const running = []; const unreadable = [];
-  for (const { slug, q, error } of queues) {
+  for (const { slug, batch, q, error } of queues) {
     if (error) unreadable.push(`${slug}'s queue cannot be read, so its workers cannot be counted (${error})`);
-    for (const t of rows(q)) if (where(t)) running.push(`${slug} ${t.key}${label(t)}`);
+    // The queue's state folder, where its workers' logs are: this pass's own, or the batch's.
+    const state = slug === selfSlug() && batch === undefined ? E.stateDir() : E.batchPaths(slug, batch ?? null).state;
+    for (const t of rows(q)) if (where(t, slug, state)) running.push(`${slug} ${t.key}${label(t)}`);
   }
   return { running, unreadable };
 }
@@ -158,10 +163,11 @@ const shell = (cmd, opts) => run('sh', ['-c', cmd], opts);
 const lastLine = (s) => String(s ?? '').split('\n').filter(Boolean).pop() ?? '';
 const said = (r) => lastLine(r.out) || r.error || `exit ${r.status}`;
 
-export function sourceCheckout() {
-  if (process.env.DESK_SOURCE_CHECKOUT) return E.expandHome(process.env.DESK_SOURCE_CHECKOUT);
-  try { return readFileSync(join(E.deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
-}
+// The clean clone install.sh installs from (<desk home>/src), which holds only committed work, so a
+// change left uncommitted in the source checkout never reaches an install. The release fetches,
+// fast-forwards and installs it; with no clone yet (desk installed before it), the source checkout.
+export const installClone = () => join(E.deskHome(), 'src');
+export const releaseSource = () => (existsSync(join(installClone(), '.git')) ? installClone() : E.sourceCheckout());
 
 // Why the checkout cannot fast-forward to `to` as it stands, or null: commits `to` does not have (an
 // install would carry them unchecked), changes to tracked files, or untracked files at a path the incoming commits write (a file there, or one under a directory they
@@ -184,7 +190,7 @@ function incomingBlock(git, dir, to) {
 // -> {ok, old, from, new, merges, restarted} | {ok: false, why, old}
 // main's own commits after `from`, up to `to` (first parent only).
 const pendingMerges = (git, from, to) => Number(git('rev-list', '--first-parent', '--count', `${from}..${to}`).out) || 0;
-export function updateDesk(dir = sourceCheckout(), { to = null } = {}) {
+export function updateDesk(dir = releaseSource(), { to = null } = {}) {
   if (!dir || !existsSync(dir)) return { ok: false, why: `no desk-skills checkout (${dir ?? `${join(E.deskHome(), 'source-checkout')} names none`})` };
   const git = (...a) => run('git', ['-C', dir, ...a]);
   const old = git('rev-parse', 'HEAD').out;
@@ -249,7 +255,8 @@ const restart = () => (process.env.DESK_RESTART_CMD
 // Between windows, a pass installs desk-skills main once origin/main has moved past the installed
 // commit and main's `tests` check passed on it, so merged work runs within minutes. While the head's
 // check has not passed, it installs the newest commit between the two whose check has. It waits while
-// any repo has a worker at Stage 7 (opening its PR), up to a bound (stage7Wait), and does nothing while
+// any repo has a worker at Stage 7 (opening its PR) that can still push (stage7Gone), up to a bound
+// (stage7Wait), and does nothing while
 // a window is open. Its state is release.json beside the window's: when origin was last fetched, the
 // last reason recorded for a commit, the last commit whose check failed with the repo that pushes it,
 // and the wait on Stage 7 sessions. Tests stand in for
@@ -296,6 +303,34 @@ const atStage7 = (t) => /^7(\/|$)/.test(String(t.stage ?? '')) || (t.stage == nu
 const awaitingStage7 = (t) => t?.handoff === 'pending' && String(t.handoff_stage) === '7' && !runsInCloud(t);
 const stage7Rows = (q) => [...runningWorkers(q), ...Object.values(q?.tickets ?? {}).filter((t) => !runningHere(t) && awaitingStage7(t))];
 
+// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not.
+function prMerged(slug, n) {
+  let repo = null;
+  try { repo = E.repoConfigValue(slug, 'gh-repo'); } catch { /* no config: the slug names it */ }
+  repo ??= slug.includes('__') ? slug.replace('__', '/') : null;
+  return !!repo && ghMerged(repo, n)?.merged === true;
+}
+// Why a Stage 7 row can no longer push, so the release does not wait on it, or null: its PR has merged,
+// or it runs here and holds no worker by the rule desk-q and the audit share (workerLive: the registry
+// does not list its session and its log in `state` is not still being written), or the registry lists
+// its session with a pid that has exited. The registry is read once, and only for a running row; one
+// that cannot be read keeps every running row.
+export function stage7Gone() {
+  let reg; let sids;
+  return (t, slug, state) => {
+    const pr = t.result?.pr ?? t.draft_pr ?? t.pr;
+    if (pr != null && prMerged(slug, pr)) return `PR #${pr} merged`;
+    if (!runningHere(t) && !t.base_fix) return null;
+    reg ??= readRegistry();
+    if (!Array.isArray(reg?.live)) return null;
+    sids ??= new Set(reg.live.map((a) => a.sessionId));
+    const fresh = !!state && logFresh(state, t.key);
+    if (workerLive(t, sids, fresh) === false) return 'no live session';
+    const a = !fresh && t.session_id ? reg.live.find((x) => x.sessionId === t.session_id) : null;
+    return a?.pid && !alive(Number(a.pid)) ? `session pid ${a.pid} exited` : null;
+  };
+}
+
 // How long the install waits on Stage 7 sessions: once any one repo's passes have waited WAIT_PASSES
 // times, or WAIT_MERGES merges are pending, it installs with them running.
 export const WAIT_PASSES = 2;
@@ -318,7 +353,7 @@ const waitedText = (w, at) =>
 // it fail. That repo returns it from every pass while origin/main is still at that commit, whatever
 // else the pass did (the lock held elsewhere, a fetch or check read failing, a window open), so
 // whoever sends the pass's pushes keeps its key, sends it once, and tries again when sending failed.
-export function releasePush({ dir = maintDir(), src = sourceCheckout() } = {}) {
+export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
   const n = readRelease(dir).notified;
   if (!n?.sha || !n.text || n.by !== selfSlug() || !src || !existsSync(src)) return [];
   const head = run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']).out;
@@ -326,7 +361,7 @@ export function releasePush({ dir = maintDir(), src = sourceCheckout() } = {}) {
 }
 
 // One step of the auto-release. -> {lines}
-export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = sourceCheckout() } = {}) {
+export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource() } = {}) {
   const none = { lines: [] };
   if (!src || !existsSync(src)) return none;
   mkdirSync(dir, { recursive: true });
@@ -395,22 +430,33 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     const pinned = watch.pinBlocks({ dir, src, to });
     if (pinned) return blocked(pinned, to);
 
-    const o = othersRunning(selfQueue, { self: true, selfView, where: (t) => atStage7(t) || awaitingStage7(t), rows: stage7Rows,
-      label: (t) => (runningHere(t) || t.base_fix ? ' at Stage 7' : ' waiting on its Stage 7 session') });
+    const gone = stage7Gone();
+    const ignored = [];
+    const o = othersRunning(selfQueue, {
+      self: true, selfView, rows: stage7Rows,
+      where: (t, slug, state) => {
+        if (!atStage7(t) && !awaitingStage7(t)) return false;
+        const why = gone(t, slug, state);
+        if (why) ignored.push(`${slug} ${t.key} (${why})`);
+        return !why;
+      },
+      label: (t) => (runningHere(t) || t.base_fix ? ' at Stage 7' : ' waiting on its Stage 7 session'),
+    });
     const pushing = [...o.running, ...o.unreadable];
-    let past = '';
+    const notWaited = ignored.length ? `; not waited on, as nothing of theirs can still push: ${ignored.join(', ')}` : '';
+    let past = notWaited;
     if (pushing.length) {
       const w = stage7Wait(s.waiting, { base, merges: pendingMerges(git, base, to), at });
       if (!w.over) {
         s.waiting = w.next;
         save();
-        lines.push(`release: desk-skills main ${short(to)} passed its ${RELEASE_CHECK} check${why}; waiting to install it for ${pushing.join(', ')} (${waitedText(w.next, at)}; installs anyway past ${WAIT_PASSES} passes or ${WAIT_MERGES} pending merges)`);
+        lines.push(`release: desk-skills main ${short(to)} passed its ${RELEASE_CHECK} check${why}; waiting to install it for ${pushing.join(', ')} (${waitedText(w.next, at)}; installs anyway past ${WAIT_PASSES} passes or ${WAIT_MERGES} pending merges)${notWaited}`);
         return { lines };
       }
       // `current` moves under the session: the scripts it has running keep their release folder (runBin),
       // which install.sh's record step holds from pruning while the release watch may roll back to it,
       // and its next call to the bin runs the new release.
-      past = `; installed past the Stage 7 wait (${waitedText(w.next, at)}) with ${pushing.join(', ')} running: the scripts it has running stay on their release, and its next call to the bin runs this one`;
+      past += `; installed past the Stage 7 wait (${waitedText(w.next, at)}) with ${pushing.join(', ')} running: the scripts it has running stay on their release, and its next call to the bin runs this one`;
     }
 
     // The workers still running here pick the new bin up on their next call to it.
@@ -435,7 +481,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
 // modules import this one.
 const releaseWatch = () => import('./release-watch.mjs');
 // Why the release watch's pin holds an install of origin/main, or null. Fetched only while a pin is set.
-function pinHolds(watch, dir, src = sourceCheckout()) {
+function pinHolds(watch, dir, src = releaseSource()) {
   if (!watch.readWatch(dir).pinned || !src || !existsSync(src)) return null;
   const git = (...a) => run('git', ['-C', src, ...a], { timeout: FETCH_TIMEOUT_MS });
   git('fetch', '-q', 'origin', 'main');
@@ -452,7 +498,7 @@ export async function maintenance(opts = {}) {
   const lines = [...m.lines];
   if (!m.hold && !HOLDING.includes(readState(dir)?.phase)) {
     lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null })).lines);
-    lines.push(...(await releaseWatch()).watchRelease({ dir, src: sourceCheckout(), at }).lines);
+    lines.push(...(await releaseWatch()).watchRelease({ dir, src: releaseSource(), at }).lines);
   }
   return { ...m, lines, push: releasePush({ dir }) };
 }

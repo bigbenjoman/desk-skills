@@ -213,7 +213,8 @@ export async function runUpload({ dir, readBody, writeBody, openPage, record = (
       try {
         ({ got, stalled } = await uploadBatch(page, batch, { stallMs, pollMs, now, sleep, onLink }));
       } catch (e) {
-        record((batch.find((u) => !linked.has(u.sha256)) ?? batch[0]).names[0], 'throttled', new Date(now()));
+        // A stop (the page took no file by any route) uploaded nothing and is no throttle.
+        if (!(e instanceof UploadStop)) record((batch.find((u) => !linked.has(u.sha256)) ?? batch[0]).names[0], 'throttled', new Date(now()));
         throw e;
       }
       const at = new Date(now()).toISOString();

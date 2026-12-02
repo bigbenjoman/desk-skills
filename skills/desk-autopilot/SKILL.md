@@ -129,7 +129,7 @@ key drops the Jira rows (`references/batch-arguments.md`).
 | `pr-self-review-comment` | worker posts the §4 Local review command's report (`gh pr review`, `gh pr comment`) | worker parks with the report; you ask, then post it |
 | `pr-reply` | a worker may reply with `gh pr comment`; resolving threads (GraphQL, `gh api`) is yours, since workers never get `gh api` whatever this row says | the worker parks with its replies; you post them or report the threads to the user |
 | `pr-update-branch`, `ci-rerun` | worker may `gh pr update-branch` / `gh run rerun`; the merge driver reruns completed red runs | denied to the worker; the driver logs the red run and leaves it for you |
-| `worker-workflow-dispatch` | worker may start each §4 Worker workflows entry exactly, on its own branch, then parks on `run <id> completed`; the first pass after the run finishes requeues it with the conclusion | `gh workflow` is denied; a ticket that needs the run parks with the command for you |
+| `worker-workflow-dispatch` | worker may start each §4 Worker workflows entry as listed, on its own branch, then parks on `run <id> completed`; the first pass after the run finishes requeues it with the conclusion | `gh workflow` is denied; a ticket that needs the run parks with the command for you |
 | `jira-comment`, `jira-transition`, `jira-create`, `jira-edit` (Tracker `jira` only) | worker posts / moves / creates / edits (`edit`, `labels`, `attach`) itself; `desk-jira link` and `unlink` are never a worker's | worker parks with `desk-jira`'s block; relay it verbatim (Stage 6c) |
 | `codex-review` | workers get `codex`; the preflight asserts `CODEX=OK` (fails if codex is missing, unless `AUTOPILOT_ALLOW_NO_CODEX=1`) | `codex` is denied and the preflight asserts `CODEX=BLOCKED`; refutations are same-vendor, and where a required check demands a cross-vendor verdict those PRs cannot pass it: say so |
 | `pr-images` | `pass.mjs` uploads automatically | `pass.mjs` reports the directory; ask, then run the uploader with `DESK_UPLOAD_APPROVED=1` |
@@ -170,8 +170,8 @@ You are a reader. Each pass re-derives state from disk and forgets it.
 Idle = every ticket merged, parked or failed, none held waiting on a merge, and in feature mode no
 base gate waiting on a merge or running (`pass.mjs` exits 11 with `status` `idle` only then). Say so and stop; for an epic, run the close-out first. Do not invent work. **Never
 transition a ticket to §4 Done state yourself** (and with no tracker, never close an issue): the
-merge driver moves a ticket whose last open PR it merged, under §3 `jira-close-own-merged`, and
-nothing else in the batch does. Never treat a triage "already fixed" as grounds to close one: a per-criterion
+merge driver moves a ticket whose last open PR it merged, the pass the rest (§3
+`jira-close-own-merged`); nothing else does. Never treat a triage "already fixed" as grounds to close one: a per-criterion
 check once overturned four of six such verdicts.
 
 ### What a script's exit tells you

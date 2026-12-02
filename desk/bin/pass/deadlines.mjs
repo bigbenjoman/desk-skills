@@ -18,7 +18,10 @@
 //                 owner makes it the person's: a draft's undraft call, said by the undraft step as its
 //                 DRAFT line, or a ready PR's `merge ref:` note, said here. Past its deadline with
 //                 neither owner on it (no undraft record keeps the spell, or no merge driver runs), it
-//                 is said here. It ends once GitHub answers or the PR closes.
+//                 is said here. It ends once GitHub answers or the PR closes. A wait about to be said,
+//                 or said already, is read again from GitHub first (`mergeAnswers`, mergeRecheck): a
+//                 PR GitHub now reads MERGEABLE or CONFLICTING (or DIRTY) ends it, unsaid, as the
+//                 pass's own read of the PR can be an UNKNOWN GitHub has answered since.
 //   handoff       a ticket handed off between sessions whose next session has not started: it starts
 //                 at the pass that first sees the handoff pending, and ends once the session starts.
 //                 While every slot it could use is held (`held_by`, the tickets holding them) it has no
@@ -43,12 +46,14 @@
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
 // running ticket's files hold back), handoffRequeue (config §3b "Requeue an unstarted handoff" on; unset
 // is off), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
-// keeps this pass) }. The actions are the shared `set` and `report` (pass/shared.mjs), and `requeue`.
-import { set, say, SUITE_WAIT_CEILING_MS } from './shared.mjs';
+// keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState } }, GitHub's answer read again
+// this pass for each ticket mergeRecheck names; a read that failed is left out) }. The actions are the shared `set` and `report` (pass/shared.mjs), and `requeue`.
+import { set, say, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
 import { mergeWords } from '../base-red.mjs';
+import { prInConflict } from '../fix-tries.mjs';
 
 const MIN = 60 * 1000;
 // How long each wait may last before it escalates, and where to: the person, or a requeue. A PR with no
@@ -65,17 +70,21 @@ export const progressMs = (stage) => (parseInt(stage, 10) === 5 ? EVIDENCE_PROGR
 // deadline where that is longer, so a worker that only waits is never flagged within its deadline.
 export const suiteHoldMs = (stage) => Math.max(SUITE_WAIT_CEILING_MS, progressMs(stage));
 
+// Config §3b "Requeue an unstarted handoff" as read: on only where the row says `on`.
+export const handoffRequeueOn = (v) => String(v ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'on';
+
 const MERGE_REF = /^merge ref: (.+)$/;
 
 // What ticket `t` waits on at `at`: { <on>: { id (what identifies that wait), since (where another step
 // first saw it), ms (its deadline, where not WAITS'), owner (whether another step decides when it is the person's), said (that step's
 // words once it has: '' where that step says them itself), held (the tickets holding every slot it
 // could use, or null), collision (the files and tickets holding it back, or null) } }. `heldBy` and
-// `collision` are those for t, or null.
-export function waitsOf(t, at, heldBy = null, collision = null) {
+// `collision` are those for t, or null. `answer` is GitHub's mergeability read again this pass
+// ({ mergeable, mergeState }), or null unread.
+export function waitsOf(t, at, heldBy = null, collision = null, answer = null) {
   const now = {};
   const s = prStatusOf(t);
-  if (s?.state === 'OPEN' && s.mergeable === 'UNKNOWN') {
+  if (s?.state === 'OPEN' && s.mergeable === 'UNKNOWN' && !answered(s) && !answered(answer)) {
     const spell = s.isDraft === true ? unknownSpell(t.undraft, s.pr, s.head) : null;
     const note = s.isDraft === true ? null : MERGE_REF.exec(String(t.merge_blocked ?? ''));
     now.mergeability = {
@@ -102,6 +111,17 @@ export function waitsOf(t, at, heldBy = null, collision = null) {
       ms: progressMs(stage) + (pastHold ? hold : 0), owner: held && !pastHold, said: null };
   }
   return now;
+}
+
+// Whether GitHub has answered whether a PR conflicts with its base, from its status or a read of it
+// ({ mergeable, mergeState }). A PR that is MERGEABLE with checks still running waits on those checks.
+const answered = (r) => r?.mergeable === 'MERGEABLE' || prInConflict(r);
+
+// The PR whose mergeability pass.mjs reads again for ticket `t` before this sweep at `at`: one whose
+// mergeability wait the sweep would say this pass (escalated now or before), or null.
+export function mergeRecheck(t, at) {
+  const w = nextWaits(t, at).waits.mergeability;
+  return w?.escalated ? w.pr : null;
 }
 
 const minsSince = (since, at) => Math.max(0, Math.floor((Date.parse(at) - Date.parse(since)) / MIN));
@@ -148,13 +168,14 @@ const collisionLine = (t, w) => `${t.key}: ${collisionWaitWords(w.collision)} �
 // past its deadline is requeued once instead (`requeues`, its line, and `requeued` kept on the wait across
 // any slot or collision hold, so a handoff is requeued once however often it is held), unless `hold` (why
 // a memory, usage, lock or maintenance hold keeps it this pass) is set: then it waits, unescalated.
-export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null } = {}) {
+// `answer` is GitHub's mergeability read again for t this pass (waitsOf), or null.
+export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null, answer = null } = {}) {
   const was = t.waits && typeof t.waits === 'object' ? t.waits : {};
   const next = {};
   const lines = [];
   const held = [];
   const requeues = [];
-  for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null }] of Object.entries(waitsOf(t, at, heldBy, collision))) {
+  for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null }] of Object.entries(waitsOf(t, at, heldBy, collision, answer))) {
     const matched = was[on] && Object.entries(id).every(([k, v]) => was[on][k] === v) ? was[on] : null;
     const kept = matched?.requeued ? { requeued: matched.requeued } : {};
     // A wait that follows its start keeps it only once escalated: until then its start and deadline move with it.
@@ -220,9 +241,10 @@ export function decideDeadlines(snap) {
   const actions = [];
   for (const t of Object.values(snap.tickets)) {
     const { waits, lines, held, requeues } = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
-      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null });
-    for (const line of lines) actions.push(say(t.key, 'waiting', line));
-    for (const line of held) actions.push(say(t.key, 'waits', line));
+      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, answer: snap.mergeAnswers?.[t.key] ?? null });
+    // An escalated wait is made the person's; one held by full slots or a file's budget waits on a slot.
+    for (const line of lines) actions.push(waitOn(t.key, 'step', line));
+    for (const line of held) actions.push(waitOn(t.key, 'slot', line));
     const open = Object.keys(waits).length ? waits : null;
     const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
     // The requeue, its line said and its wait written (`then`) by its handler only once it is made, so a

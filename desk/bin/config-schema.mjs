@@ -17,8 +17,12 @@
 //   unread   true for a row no script reads through desk-env yet: it stays out of CONFIG_ROWS, so
 //            `desk-env ids`, `get` and `config` print only the rows scripts read
 //   forced   [{ row, when, value, reason }] where another row settles this one (settledBy, forcedRows)
+//   behaviour true for an on/off row of the behaviour registry (behaviours.mjs), which gives its default
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
+
+import { behaviourOf } from './behaviours.mjs';
+import { parseHostActions } from './host-actions.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -42,9 +46,11 @@ export function parseCommandItem(item) {
 }
 
 // A §4 Test sign-in item, `<app dir>: <email>` or a bare email for the root: an existing development
-// user's address, never a password. -> { dir, email }, or null where the rest is not one address.
+// user's address, never a password; `<app dir>: none` for an app that needs no sign-in.
+// -> { dir, email }, email null for `none`, or null where the rest is not one address.
 export function testSigninOf(item) {
   const { dir, cmd } = parseCommandItem(item);
+  if (dir !== '.' && isNone(cmd)) return { dir, email: null };
   return /^[^\s@:]+@[^\s@:]+\.[^\s@:]+$/.test(cmd) ? { dir, email: cmd } : null;
 }
 
@@ -111,7 +117,8 @@ export function gateReviewersOf(items) {
 const EXTRA_VALUES = { 'branch-delete': ['merged'] };
 export const permValues = (key) => ['yes', ...(EXTRA_VALUES[key] ?? []), 'ask', 'no'];
 const permWords = (key) => [...permValues(key), 'never', 'stop'];
-const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
+// A §3 value's word, or null where the value holds none (a row whose value is not a permission).
+export const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
 // A §3 value: one of permValues, or never or stop; anything else is a no.
 export const permValue = (key, v) => permMatch(key, v) ?? 'no';
 
@@ -223,7 +230,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -271,15 +278,16 @@ export function parseWorkerEffort(items) {
 
 // Config §3b "Codex review": `<role>=<model>:<effort>` pairs for the codex finder and refuter, and
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
-// the row leaves out keeps its default; one desk does not know is refused, naming it.
-//   -> { finder: { model, effort }, refuter: { model, effort }, timeout }, or throws DeskConfigError
+// the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
+// is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+//   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds>\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
-  const out = { finder: { ...CODEX_DEFAULTS.finder }, refuter: { ...CODEX_DEFAULTS.refuter }, timeout: CODEX_DEFAULTS.timeout };
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
+  const out = { finder: { ...CODEX_DEFAULTS.finder }, refuter: { ...CODEX_DEFAULTS.refuter }, timeout: CODEX_DEFAULTS.timeout, risky: null };
   const seen = new Set();
   for (const pair of row.split(/[\s,]+/).filter((p) => p && !isNone(p))) {
     const [key, value, ...rest] = pair.split('=');
@@ -291,13 +299,35 @@ export function parseCodexReview(items) {
       out.timeout = Number(value);
       continue;
     }
+    if (key === 'risky') {
+      if (!CODEX_EFFORTS.includes(value)) throw bad(`unknown effort \`${value}\`; `);
+      out.risky = value;
+      continue;
+    }
     if (!CODEX_ROLES.includes(key)) throw bad(`unknown role \`${key}\`; `);
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
     out[key] = { model, effort };
   }
+  out.risky ??= out.finder.effort;
   return out;
+}
+
+// The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
+// a `..` segment. Shared by §4 Append-only paths and §3b Codex risky paths, which match globs alike.
+export const notRepoGlobs = (globs) => globs.filter((g) => !g || /\s/.test(g) || g.startsWith('/') || g.split('/').includes('..'));
+
+// Config §3b "Codex risky paths": path globs, one per span, a diff touching any of which runs the
+// codex finder at the Codex review row's `risky` effort. Unset or `none` names none. An item with a
+// space, an absolute path or a `..` is refused, naming it.
+//   -> [glob], or throws DeskConfigError
+export function parseCodexRiskyPaths(items) {
+  if (items == null || isNone(items)) return [];
+  const globs = items.map((s) => String(s).trim());
+  const wrong = notRepoGlobs(globs);
+  if (wrong.length) throw new DeskConfigError(`desk: config §3b "Codex risky paths" has ${wrong.map((g) => `\`${g}\``).join(', ')}, which is not a repo path glob — want \`none\`, or one glob per span, e.g. \`src/billing/**\`. Refusing to guess.`);
+  return globs;
 }
 
 // §3b "Spawn gate (available memory)", e.g. `start work > 8 GiB · hold 4–8 · drop to 1 below 4`:
@@ -549,10 +579,12 @@ export const TYPES = Object.freeze({
   'overlap-holds': oneOf('merge', 'start'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
+  'batch-priority': oneOf('normal', 'high'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
+  'dependabot-merge': oneOf('none', 'patch', 'minor'),
   regex: matching('a regular expression', (s) => { try { new RegExp(s); return true; } catch { return false; } }),
   command: matching('a command', () => true, parseCommandItem),
-  'test-signin': matching('`[<app dir>: ]<email>`', (s) => testSigninOf(s) != null, testSigninOf),
+  'test-signin': matching('`[<app dir>: ]<email>` or `<app dir>: none`', (s) => testSigninOf(s) != null, testSigninOf),
   'signin-permissions': matching('`[<app dir>: ]<PERMISSION>[, <PERMISSION>…]`', (s) => signinPermissionsOf(s) != null, signinPermissionsOf),
   'preview-db': matching(`\`<step>: <command>\`, the step one of ${PREVIEW_DB_STEPS.join(', ')} and its placeholders only ${PREVIEW_DB_PLACEHOLDERS.map((n) => `{${n}}`).join(', ')}`,
     (s) => previewDbStepOf(s) != null, previewDbStepOf),
@@ -568,6 +600,7 @@ export const TYPES = Object.freeze({
   'worker-location': refusing(parseWorkerLocation),
   'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
+  'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -576,6 +609,7 @@ export const TYPES = Object.freeze({
   'state-check': itemsOf(parseStateChecks, 'checks', `\`<check>\`, \`<check>: ${STATE_KINDS.join('|')}\` or \`<check>: external <login>\``),
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
+  'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
   'merge-hold': matching('`<glob>[#<key>]: <why>[; desk runs: <command>]`', (s) => parseHolds([s]).length > 0, (s) => parseHolds([s])[0]),
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
@@ -618,6 +652,12 @@ const unread = { unread: true };
 // reader refuses `none` beside other items, so checkRow does too (readsAsList).
 const listRead = { listRead: true };
 const dflt = (value, extra) => ({ default: value, ...extra });
+// A repo row of the behaviour registry: its default is the registry's.
+const behaviour = (id) => {
+  const b = behaviourOf(id);
+  if (b?.where !== 'repo') throw new Error(`config-schema: \`${id}\` is not a repo row of behaviours.mjs`);
+  return dflt(b.default, { behaviour: true });
+};
 const never = { example: 'never' };
 const stop = { example: 'stop' };
 // A row another row settles: each rule of `forced` names the settling row's id, when it settles (`none`,
@@ -701,6 +741,7 @@ export const ROWS = Object.freeze([
   v('harm-vmmem', '3b', 'WSL VM share of its grant that holds spawns (%)', 'whole', '90', dflt('90')),
   v('file-budget', '3b', 'Per-file collision budget', 'file-budget', '3 over 1000 lines, else 2; serial: none', dflt('3 over 1000 lines, else 2; serial: none')),
   v('overlap-holds', '3b', 'Overlap holds', 'overlap-holds', 'merge', dflt('merge')),
+  v('epic-sibling-sync', '3b', 'Epic sibling sync', 'yes-no', 'no', dflt('no')),
   v('test-cap', '3b', 'Test worker cap under the test lock', 'whole', '4', { machine: 'test-cap' }),
   v('light-lock-slots', '3b', 'Light lock slots', 'whole', '2', dflt('1', { machine: 'light-lock-slots' })),
   v('worker-budget', '3b', 'Autopilot per-worker budget (USD)', 'budget', '25', dflt('25')),
@@ -709,10 +750,14 @@ export const ROWS = Object.freeze([
   v('worker-effort', '3b', 'Worker effort', 'worker-effort', '0=medium 4b=high task=low', dflt('none')),
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
+  v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
+  v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
-  v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', dflt('off')),
-  v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', dflt('on')),
+  v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
+  v('batch-priority', '3b', 'Batch priority', 'batch-priority', 'normal', dflt('normal')),
+  v('handoff-requeue', '3b', 'Requeue an unstarted handoff', 'on-off', 'on', behaviour('handoff-requeue')),
   v('park-after', '3b', 'Park an unanswered question after (minutes)', 'whole', '15'),
   v('resume-killed', '3b', 'Resume a killed worker (times)', 'whole', '2', dflt('2')),
   v('outage-reruns-max', '3b', 'Outage re-runs per run', 'whole', '3', dflt('3')),
@@ -732,18 +777,22 @@ export const ROWS = Object.freeze([
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
-  v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', dflt('off')),
-  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', dflt('off')),
-  v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('soft')),
+  v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
+  v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),
+  v('queue-priority', '3b', 'Queue order: priority', 'queue-priority', 'soft', dflt('off')),
   v('priority-hold-max-h', '3b', 'Queue order: priority hold limit (hours)', 'number', '2', dflt('2')),
+  v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
+  v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
+  v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
@@ -762,6 +811,7 @@ export const ROWS = Object.freeze([
   v('jira-size-field', '4', 'Size field', 'text', 'customfield_10208'),
   l('jira-priority-user-only', '4', 'Priorities only you set', 'text', ['P0', 'P1']),
   l('labels', '4', 'Labels', 'text', ['any']),
+  v('ticketless-label', '4', 'Ticketless PR label', 'text', 'no-jira', dflt('none')),
   l('person-step-labels', '4', 'Person-step labels', 'text', ['ben-step', 'operator-task'], dflt(['none'])),
   l('proposal-labels', '4', 'Priority proposal labels', 'regex', ['lp-proposed-(p[0-9])'], dflt(['none'])),
   l('person-input-labels', '4', 'Person-input labels', 'text', ['ben-input'], dflt(['none'])),
@@ -777,6 +827,7 @@ export const ROWS = Object.freeze([
   l('operator-checks', '4', "Checks workers can't fix", 'operator-check', ['Flows image missing: build it: ensure-flows-image.sh']),
   l('check-builds', '4', 'Check builds', 'operator-check', ['Flows image: ./scripts/ensure-flows-image.sh']),
   l('live-reads', '4', 'Live reads', 'live-read', ['gateway-models: ./scripts/fetch-gateway-models.sh staging']),
+  l('host-actions', '4', 'Host actions', 'host-action', ['none'], dflt(['none'])),
   l('pre-merge-steps', '4', 'Pre-merge steps', 'operator-check', ["Check portal schema mirror: apply the PR's migrations to staging first"]),
   l('evidence-workflow', '4', 'Evidence workflow', 'text', ['pr-evidence.yml']),
   l('worker-workflows', '4', 'Worker workflows', 'text', ['e2e-manual.yml -f environment=staging -f suite=all']),
@@ -804,7 +855,7 @@ export const ROWS = Object.freeze([
   l('dev-cmd', '4', 'Dev server', 'command', ['pnpm --filter frontend dev', 'portal: pnpm dev']),
   l('typecheck-cmd', '4', 'Typecheck', 'command', ['pnpm typecheck']),
   l('lint-cmd', '4', 'Lint', 'command', ['pnpm lint']),
-  v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', dflt('off')),
+  v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', behaviour('baseline-checks')),
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
@@ -831,7 +882,9 @@ export const ROWS = Object.freeze([
   l('local-services', '4', 'Local services', 'service-port', ['typesense :8108', 'mailpit :8025']),
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
-  v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main', unread),
+  v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),
+  v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
+  v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),

@@ -1,0 +1,273 @@
+// Host actions: a fixed registry of privileged handlers desk ships, each { id, capability, params,
+// bins, timeoutMs, run }, that a worker may ask the pass to run for it in place of parking
+// for the person. Config §4 Host actions only switches a handler on for a repo, by its id: it never
+// supplies command text, and an id this registry does not hold is refused when config is read.
+//
+// A worker asks with a park naming the handler and its parameters as one JSON object,
+// `host action <id> {"name": "value"}`, beside nothing but the steps it did not reach. The pass checks
+// each parameter against the handler's schema, so nothing the worker wrote but those values reaches
+// the handler, and logs the request with the capability the handler's definition gives, never one the
+// request states. A handler's `run(params)` returns { bin, args, env? }: the process is spawned with
+// no shell, so each parameter is one argv item whatever characters it holds; `bin` must be one of the
+// binaries the definition names, resolved on a fixed system path; a `node` handler runs only a script
+// inside desk's own installed code (DESK_CODE); the working directory is a fresh one the pass owns; and
+// the environment is the fixed path, HOME and what the handler adds, so NODE_OPTIONS, NODE_PATH or a
+// PATH entry cannot bring in a script or dependency from a worker tree, batch base or PR head.
+//
+// The registry is this module's own, so it is the one in the installed desk release the pass runs
+// from, never a copy on a worker branch. Tests build their own with createRegistry.
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { REFUSED_EXIT, REFUSED_PREFIX } from './desk-spend.mjs';
+
+// The installed desk code this module belongs to: <release>/ for <release>/bin/host-actions.mjs.
+export const DESK_CODE = dirname(dirname(fileURLToPath(import.meta.url)));
+
+// What a handler may do, as the ask gate reads it: one per handler, from its definition.
+export const HANDLER_CAPABILITIES = Object.freeze(['read', 'record', 'capped-call']);
+
+// Where a handler's named binaries are looked up, whatever PATH the pass was started with.
+export const SYSTEM_PATH = Object.freeze(['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/usr/local/bin']);
+
+// The most a handler may print on stdout for it to count as done.
+export const MAX_BYTES = 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 120000;
+
+const ID = /^[a-z][a-z0-9-]*$/;
+const PARAM = /^[A-Za-z][A-Za-z0-9_]*$/;
+const TYPES = new Set(['string', 'integer', 'boolean']);
+
+// Why handler definition `d` is not one desk can run, or null when it is.
+export function definitionError(d) {
+  if (!d || typeof d !== 'object') return 'a handler is an object';
+  if (!ID.test(String(d.id ?? ''))) return `handler id ${JSON.stringify(d.id)} is not lowercase letters, digits and -`;
+  if (!HANDLER_CAPABILITIES.includes(d.capability)) return `handler ${d.id} has capability ${JSON.stringify(d.capability)}, not one of ${HANDLER_CAPABILITIES.join(', ')}`;
+  if (typeof d.run !== 'function') return `handler ${d.id} has no run`;
+  if (!Array.isArray(d.bins) || !d.bins.length || d.bins.some((b) => typeof b !== 'string' || !(b === 'node' || isAbsolute(b) || /^[A-Za-z0-9._-]+$/.test(b)))) {
+    return `handler ${d.id} names no binaries, or one that is neither \`node\`, an absolute path nor a bare name`;
+  }
+  for (const [name, p] of Object.entries(d.params ?? {})) {
+    if (!PARAM.test(name)) return `handler ${d.id} has a parameter named ${JSON.stringify(name)}`;
+    if (!TYPES.has(p?.type)) return `handler ${d.id} parameter ${name} has type ${JSON.stringify(p?.type)}, not string, integer or boolean`;
+  }
+  return null;
+}
+
+// A registry of handler definitions, keyed by id: each checked, and frozen so nothing adds to it later.
+export function createRegistry(defs) {
+  const map = new Map();
+  for (const d of defs) {
+    const why = definitionError(d);
+    if (why) throw new Error(why);
+    if (map.has(d.id)) throw new Error(`handler ${d.id} is defined twice`);
+    map.set(d.id, Object.freeze({ timeoutMs: DEFAULT_TIMEOUT_MS, params: {}, ...d }));
+  }
+  return Object.freeze({ get: (id) => map.get(id) ?? null, ids: () => [...map.keys()] });
+}
+
+// The handlers desk ships. Each is added here, in desk's own code, never from config or a request.
+export const REGISTRY = createRegistry([]);
+
+// §4 Host actions items: one handler id per span. An id the registry does not hold, or an item carrying
+// anything but an id (a command, a path, arguments), is refused naming the item.
+// -> { ids: [id], errors: [item] }
+export function parseHostActions(items, registry = REGISTRY) {
+  const ids = [];
+  const errors = [];
+  for (const raw of items || []) {
+    const x = String(raw ?? '').trim();
+    if (!x || /^none$/i.test(x)) continue;
+    if (!ID.test(x)) { errors.push(`\`${x}\` (a host action is a handler id desk ships, never command text)`); continue; }
+    if (!registry.get(x)) { errors.push(`\`${x}\` (desk has no host action handler of that id${registry.ids().length ? `: it has ${registry.ids().join(', ')}` : ''})`); continue; }
+    if (ids.includes(x)) { errors.push(`\`${x}\` (listed twice)`); continue; }
+    ids.push(x);
+  }
+  return { ids, errors };
+}
+
+// Params `given` checked against handler `def`'s schema: -> { params } or { error }. Every parameter the
+// schema names is required, and one it does not name is refused.
+export function checkParams(def, given) {
+  if (!given || typeof given !== 'object' || Array.isArray(given)) return { error: `handler ${def.id} takes its parameters as one JSON object` };
+  const schema = def.params ?? {};
+  const extra = Object.keys(given).filter((k) => !Object.hasOwn(schema, k));
+  if (extra.length) return { error: `handler ${def.id} takes no parameter ${extra.join(', ')}` };
+  const params = {};
+  for (const [name, p] of Object.entries(schema)) {
+    if (!Object.hasOwn(given, name)) return { error: `handler ${def.id} needs parameter ${name}` };
+    const v = given[name];
+    const bad = (why) => ({ error: `handler ${def.id} parameter ${name} ${why}` });
+    if (p.type === 'boolean') { if (typeof v !== 'boolean') return bad('is not true or false'); }
+    else if (p.type === 'integer') {
+      if (!Number.isSafeInteger(v)) return bad('is not a whole number');
+      if (p.min != null && v < p.min) return bad(`is under ${p.min}`);
+      if (p.max != null && v > p.max) return bad(`is over ${p.max}`);
+    } else {
+      if (typeof v !== 'string') return bad('is not a string');
+      if (v.length > (p.max ?? 200)) return bad(`is over ${p.max ?? 200} characters`);
+      // No argv item can hold a NUL: spawn would throw on it rather than run.
+      if (v.includes('\0')) return bad('holds a NUL character');
+    }
+    params[name] = v;
+  }
+  return { params };
+}
+
+// The JSON object that starts at text[from] ('{'), as written: strings and nesting followed, so a brace
+// inside a value does not end it. -> its end index (exclusive), or -1 when it never closes.
+function objectEnd(text, from) {
+  let depth = 0;
+  let str = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (str) { if (c === '\\') i++; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+// The host action a park asks for, as `host action <id> {…}`: { handler, params, rest } where rest is
+// the park with the JSON object taken out (for the caller's check that it asks nothing else), or
+// { handler, error, rest } when its object does not parse, or null when the park names none.
+export function hostActionPark(question) {
+  const q = String(question ?? '');
+  const m = /\bhost action ([a-z][a-z0-9-]*)\s*(?=\{)/i.exec(q);
+  if (!m) return null;
+  const handler = m[1].toLowerCase();
+  const from = m.index + m[0].length;
+  const end = objectEnd(q, from);
+  const rest = `${q.slice(0, m.index)}host action ${handler}${end < 0 ? '' : q.slice(end)}`;
+  if (end < 0) return { handler, error: `the parameters after host action ${handler} are not one closed JSON object`, rest };
+  let params;
+  try { params = JSON.parse(q.slice(from, end)); } catch (e) { return { handler, error: `the parameters after host action ${handler} are not JSON (${e.message})`, rest }; }
+  return { handler, params, rest };
+}
+
+// Request { handler, params } checked against the registry and the repo's enabled ids:
+// -> { def, params } or { def (null for an unknown id), error }.
+export function checkRequest(req, enabled, registry = REGISTRY) {
+  const def = registry.get(req?.handler);
+  if (!def) return { def: null, error: `desk has no host action handler ${req?.handler}` };
+  if (!enabled.includes(def.id)) return { def, error: `host action ${def.id} is not switched on in config §4 Host actions` };
+  if (req.error) return { def, error: req.error };
+  const p = checkParams(def, req.params);
+  return p.error ? { def, error: p.error } : { def, params: p.params };
+}
+
+// checkRequest for request { key, head, handler, params, error? }, with a refusal logged under `dir`
+// with the capability the handler's definition gives. The pass calls it when it harvests the park and
+// again before the run (handleRequest). -> checkRequest's result.
+export function admitRequest(req, { enabled, dir, registry = REGISTRY }) {
+  const c = checkRequest(req, enabled, registry);
+  if (c.error) logAction(logFile(dir), { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null, outcome: 'refused', why: c.error });
+  return c;
+}
+
+const inside = (p, dir) => { const rel = relative(dir, p); return rel === '' || (!!rel && !rel.startsWith('..') && !isAbsolute(rel)); };
+const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+
+// The absolute path binary `name` resolves to for a handler: `node` is the node running desk, an absolute
+// path is itself, a bare name the first match on SYSTEM_PATH. -> path or null.
+function resolveBin(name) {
+  if (name === 'node') return process.execPath;
+  if (isAbsolute(name)) return existsSync(name) ? name : null;
+  for (const d of SYSTEM_PATH) { const p = join(d, name); if (existsSync(p) && statSync(p).isFile()) return p; }
+  return null;
+}
+
+// Why the spawn `spec` handler `def` asked for may not run, or null when it may: { bin, args, env }
+// where bin is one the definition names, args are strings, and a `node` run's first argument is a
+// script in DESK_CODE.
+export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
+  if (!spec || typeof spec !== 'object') return `handler ${def.id} returned nothing to run`;
+  if (!def.bins.includes(spec.bin)) return `handler ${def.id} asked to run ${spec.bin}, which its definition does not name`;
+  if (!Array.isArray(spec.args) || spec.args.some((a) => typeof a !== 'string')) return `handler ${def.id} gave arguments that are not all strings`;
+  if (spec.env && Object.entries(spec.env).some(([k, v]) => !/^[A-Z_][A-Z0-9_]*$/.test(k) || typeof v !== 'string')) return `handler ${def.id} gave an environment that is not NAME=string pairs`;
+  if (!resolveBin(spec.bin)) return `handler ${def.id} binary ${spec.bin} is not on ${SYSTEM_PATH.join(':')}`;
+  if (spec.bin === 'node') {
+    // The script comes first, so no node option (--require, --import) can load anything before it.
+    const script = spec.args[0];
+    const at = script && isAbsolute(script) ? real(script) : null;
+    const code = real(deskCode);
+    if (!at || !code || !inside(at, code)) return `handler ${def.id} runs node on ${script ?? 'no script'}, which is not a script in desk's installed code (${deskCode})`;
+  }
+  return null;
+}
+
+// Runs handler `def` with checked `params` in `dir` (made if missing), no shell, fixed environment.
+// -> { code, out, err, error } where error explains a refusal or a run that did not finish.
+export function runHandler(def, params, { dir, deskCode = DESK_CODE } = {}) {
+  let spec;
+  try { spec = def.run(params, { dir }); } catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} failed to build its command: ${e.message}` }; }
+  const refused = spawnRefusal(def, spec, deskCode);
+  if (refused) return { code: null, out: '', err: '', error: refused };
+  mkdirSync(dir, { recursive: true });
+  const env = { PATH: SYSTEM_PATH.join(':'), HOME: process.env.HOME ?? '', LANG: 'C.UTF-8', ...(spec.env ?? {}) };
+  // spawnSync throws, rather than returning an error, on an argument or env value it cannot pass (a NUL).
+  let r;
+  try { r = spawnSync(resolveBin(spec.bin), spec.args, { cwd: dir, env, shell: false, encoding: 'utf8', timeout: def.timeoutMs, maxBuffer: MAX_BYTES, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} could not start: ${e.message}` }; }
+  const out = r.stdout ?? '';
+  const err = r.stderr ?? '';
+  if (r.error?.code === 'ENOBUFS') return { code: null, out: '', err, error: `handler ${def.id} printed over ${MAX_BYTES} bytes` };
+  if (r.error?.code === 'ETIMEDOUT') return { code: null, out, err, error: `handler ${def.id} ran past its ${def.timeoutMs / 1000}s limit` };
+  if (r.error) return { code: null, out, err, error: `handler ${def.id} could not start: ${r.error.message}` };
+  const last = (err.trim().split('\n').pop() || out.trim().split('\n').pop() || '').slice(0, 300);
+  return { code: r.status, out, err, error: r.status === 0 ? null : `handler ${def.id} exited ${r.status ?? r.signal}${last ? `: ${last}` : ''}` };
+}
+
+// The spend ledger's refusal a finished run `r` (runHandler's result) passed on, or null: a paid handler
+// that is refused a reservation (desk-spend.mjs reserve) exits REFUSED_EXIT with its refusal line, so
+// the work stops with one ask naming the budget rather than a failure anyone retries.
+export function spendRefusal(r) {
+  if (r?.code !== REFUSED_EXIT) return null;
+  const line = String(r.err ?? '').split('\n').map((l) => l.trim()).findLast((l) => l.startsWith(REFUSED_PREFIX));
+  return line ? line.slice(REFUSED_PREFIX.length) : null;
+}
+
+// What the pass puts to the person for handleRequest's result `r` on `handler`, or null when it ran: a
+// spend refusal names the budget and comes before any other failure, as no paid call was made.
+export function hostActionAsk(handler, r) {
+  if (r.spend) return `host action ${handler} stopped on the spend budget, so no paid call was made: ${r.spend}`;
+  if (!r.ok) return `host action ${handler} did not run to the end: ${r.error}`;
+  return null;
+}
+
+// The repo's host action log, one JSON line per request: { at, key, head, handler, capability, outcome
+// (refused | ran | failed | spend-refused), why }, the capability always the handler definition's.
+export const logFile = (dir) => join(dir, 'host-actions.jsonl');
+export function logAction(file, rec) {
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...rec })}\n`);
+}
+
+// The record of handler `id` run for ticket `key` at `head`, so a park asking again at that head is the
+// person's: <dir>/<key>-<head>-<id>.json, or null.
+const recordPath = (dir, key, head, id) => join(dir, `${key}-${head}-${id}.json`);
+export function actionRecord(dir, key, head, id) {
+  try { return JSON.parse(readFileSync(recordPath(dir, key, head, id), 'utf8')); } catch { return null; }
+}
+
+// Handles request { key, head, handler, params, error? } for the pass: checked against `enabled` and the
+// registry, logged, run in <dir>/run/<key>-<head>-<id>/ and recorded. Nothing runs on a refusal. What a
+// finished run printed is also in `outFile`, for the pass to save as the ticket's fixture (live-read.mjs
+// saveFixture). A run the spend ledger refused carries that refusal as `spend`.
+// -> { ok, handler, capability, out, outFile, error, spend? }.
+export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE }) {
+  const c = admitRequest(req, { enabled, dir, registry });
+  const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
+  if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
+  const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
+  const r = runHandler(c.def, c.params, { dir: runDir, deskCode });
+  const ok = r.code === 0 && !r.error;
+  const spend = ok ? null : spendRefusal(r);
+  logAction(logFile(dir), { ...base, outcome: ok ? 'ran' : spend ? 'spend-refused' : 'failed', ...(spend ? { why: spend } : r.error ? { why: r.error } : {}) });
+  writeFileSync(recordPath(dir, req.key, req.head, c.def.id), `${JSON.stringify({ handler: c.def.id, params: c.params, code: r.code, error: r.error, at: new Date().toISOString() })}\n`);
+  let outFile = null;
+  if (ok) { outFile = join(runDir, 'stdout'); writeFileSync(outFile, r.out); }
+  return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, outFile, error: r.error, ...(spend ? { spend } : {}) };
+}

@@ -24,6 +24,18 @@
 # or `BUG-1190` while `fix/BUG-119-login` does. An epic batch not in feature mode has one more: its
 # epic PR, the base into §0 Default branch, recorded as the queue's promotion (epic_pr). Out of draft
 # it is gated and merged as a child is, unless its children carried §4 Merge holds into the base.
+# And the desk PRs no ticket owns, as the pass records them on the queue (`ticketless_prs`,
+# pass/ticketless-prs.mjs): one carrying desk's body fence, open and out of draft, goes through the same
+# gate with no ticket, so nothing is noted on a ticket and no fix or review worker is sent; once merged,
+# the next pass drops its record. One with no fence (`fence: false`) is only listed, in this log and in
+# needs-you. Into §0 Default branch it merges only where §4 Main deploys production is `no`, read
+# afresh at the merge: at `yes`, or unset, it is held, and one needs-you item asks the person to merge it.
+# And, in the standing batch's loop only, the open Dependabot PRs into its base, where §4 Dependabot merge
+# admits their bump (dependabot.mjs: `patch`, or `minor` for patch and minor; a major bump, a grouped
+# update or a title with no plain "from X to Y" never). Each goes through the gate as a desk PR no ticket
+# owns does, the row and its title's bump read again at the merge. Into §0 Default branch where §4 Main
+# deploys production is not `no`, it is held and one needs-you ask offers the person merge or leave: on
+# merge, the driver merges it once the rest of the gate passes; the ask goes once the PR is closed.
 #
 # Per loop, every ready (non-draft) batch PR is considered in turn, and the first that is mergeable
 # is merged; one merge per loop, because a merge moves the default branch under every other PR. A
@@ -66,7 +78,17 @@
 #   - DIRTY                                  a conflict needs resolving and a fresh review: pass.mjs
 #                                            sends it to a fix worker (fix-tries.mjs)
 #   - BEHIND                                 updated with `gh pr update-branch` where §3 pr-update-branch
-#                                            is yes (once per head), else parked for a person
+#                                            is yes (once per head), else parked for a person. It is
+#                                            updated only when it is the loop's next in order: the first
+#                                            PR the loop reaches, BEHIND, running checks or past every hold before
+#                                            its merge, that is not red, wants no approving review, has no
+#                                            merge_after or merge_order hold and is under the day's cap;
+#                                            the rest wait their turn. A red one is updated where it is
+#                                            red only where the base was (as below); red only on checks
+#                                            the written waiver covers, it takes its turn; else rerun.
+#                                            Every update-branch, on this path or any below, counts toward
+#                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
+#                                            logged and not run
 #   - its checks are stale                   green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -96,8 +118,15 @@
 #   - not green                             "green" is desk-config.md's one definition, evaluated by
 #                                            gate.mjs (shared with desk-clearance); a head must stay
 #                                            green across two loops before it merges, so a check that
-#                                            passes before the rest of CI has even queued cannot land it
-#   - waits on the person's step             its ticket's merge_after names blockers in no batch that are
+#                                            passes before the rest of CI has even queued cannot land it.
+#                                            A check no §4 row names that has sat queued, never started,
+#                                            on a self-hosted runner for 20 minutes is logged "<check>
+#                                            queued on an offline runner since <time>" and still holds
+#                                            the PR, but not the red base's repair, whose required checks
+#                                            are green; each loop keeps those runners, with the runs
+#                                            queued on them, in <state>/offline-runners.json, one
+#                                            needs-you item per runner (gate.mjs offlineQueued)
+#   - waits on the person's step            its ticket's merge_after names blockers in no batch that are
 #                                            steps only the person takes: held, green or not, until
 #                                            pass.mjs reads each Done in Jira and lifts it
 #   - merges after another ticket's PR       its ticket's merge_order names tickets in the batch it shares
@@ -150,6 +179,9 @@
 # and puts the merge time beside the ticket's first ship estimate in <state>/eta.jsonl. Where §4 Tracker
 # is jira and §3 jira-close-own-merged is yes, a ticket with no other PR still open on its key, by
 # anyone, is then moved to §4 Done state and read back; this is the only close anywhere in the batch.
+# A PR adopted with its ticket (queue.mjs adopt or takeover) whose ticket is left To Do or in §4
+# In-progress state is then moved to §4 Review state under §3 jira-transition, as a worker's Stage 8
+# moves its own, and read back; where that row is not yes the move goes on needs-you (adopted-move.mjs).
 # Unless the merge lease kind is off, the claim, the merge and those records happen inside one merge
 # lease hold for the repo and the PR's base (merge-lease.mjs), released once the ticket's merge is
 # recorded: with the ledger lever on, the ticket ledger is read first and a merge or armed auto-merge
@@ -206,6 +238,8 @@
 #   MERGE_DRIVER_UNKNOWN_SECS=<n>  how long a ready PR may have no mergeability answer before its one
 #                                branch update, and again after it before the queue asks the person
 #                                (default DESK_UNKNOWN_SECS, which the pass's undraft reads too, else 1800)
+#   MERGE_DRIVER_UPDATE_MAX=<n>  the most `gh pr update-branch` calls for one PR in a UTC day, on every
+#                                path that updates a branch (default 3)
 #
 # Exit codes: 2 bad arguments · 1 not permitted, missing tool or config row, another driver running, or
 # gh signed out (a PR list it refuses for that is logged and stops the driver, never read as empty).
@@ -426,6 +460,7 @@ said(){
 Q="$DESK_RUN_BIN/queue.mjs"
 GATE="$DESK_RUN_BIN/gate.mjs"
 THREADS="$DESK_RUN_BIN/review-threads.mjs"
+DEPENDABOT="$DESK_RUN_BIN/dependabot.mjs"
 THREADS_QUERY="$(node "$THREADS" query)" || { log "FAIL: review-threads.mjs could not be read"; exit 1; }
 REPO="$DESK_GH_REPO"
 # This driver's name in the merge log (merge-log.mjs): its state directory under ~/.desk-autopilot, the
@@ -516,7 +551,12 @@ resolve_thread(){
 }
 # The epic PR's key is the epic's, which is no ticket: its note goes on the queue's promotion.
 EPIC_KEY=""
+# A desk PR no ticket owns is tried with no key: it has no ticket to note on, and needs-you already lists it.
+TICKETLESS=""
+# A Dependabot PR is one of those too, set beside it.
+DEPENDABOT_PR=""
 queue_note(){
+  [ -n "$1" ] || return 0
   if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then node "$Q" set-batch "promotion.merge_blocked=$2" >/dev/null 2>&1 || true
   else node "$Q" set "$1" "merge_blocked=$2" >/dev/null 2>&1 || true; fi
 }
@@ -532,6 +572,7 @@ feedback_stall(){ # feedback_stall <n> <key> <gate state> <count> <thread>
 }
 # Clears the ticket's merge_blocked note when it is the one this reason wrote.
 blocked_clear(){ # blocked_clear <key> <reason prefix>
+  [ -n "$1" ] || return 0
   local at='.tickets[$k].merge_blocked'
   [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ] && at='.promotion.merge_blocked'
   case "$(jq -r --arg k "$1" "$at // \"\"" "$DESK_QUEUE" 2>/dev/null)" in
@@ -573,7 +614,7 @@ release_chain(){
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [mod, states, qf, ...pairs] = process.argv.slice(2);
-const { stoppedHold, isHeld } = await import(pathToFileURL(mod).href);
+const { stoppedHold, capacityHold, isHeld } = await import(pathToFileURL(mod).href);
 const { blockersOf } = await import(pathToFileURL(states).href);
 let q = {}; let spine = null;
 try { const all = JSON.parse(readFileSync(qf, 'utf8')); q = all.tickets || {}; spine = all.feature === true ? all.spine : null; } catch { /* no queue: nothing is held */ }
@@ -589,11 +630,12 @@ for (const [k, t] of Object.entries(q)) if (held(t)) add(k, blockersOf(t));
 // No apostrophes in this heredoc: bash 3.2 matches quotes inside a heredoc within a command substitution.
 const unapproved = (p) => p === spine && q[p]?.approved !== true;
 // A blocker in no batch (held_outside) waits on Jira as well as a merge: pass.mjs lifts it, not this.
-// So does a ticket held on its blocked-until label (held_label with no held_by, batch-state.mjs dateHeld).
-const onDate = (t) => !!t.held_label && !blockersOf(t).length;
-// A ticket queue.mjs stop held starts only when the person lets it, even where --deps still names it
-// as a successor whose predecessors have merged.
-for (const [s, ps] of Object.entries(m)) if (held(q[s]) && !stoppedHold(q[s]) && !q[s].held_outside && !onDate(q[s]) && ps.size && ![...ps].some(unapproved)) console.log(`${s} ${[...ps].join(',')}`);
+// So does a ticket held on its blocked-until label (held_label with no held_by, batch-state.mjs dateHeld),
+// or on a condition (held_until, queue.mjs hold --until).
+const onDate = (t) => (!!t.held_label || !!t.held_until) && !blockersOf(t).length;
+// A ticket queue.mjs stop held starts only when the person lets it, and one held for capacity only on
+// queue.mjs release, even where --deps still names it as a successor whose predecessors have merged.
+for (const [s, ps] of Object.entries(m)) if (held(q[s]) && !stoppedHold(q[s]) && !capacityHold(q[s]) && !q[s].held_outside && !onDate(q[s]) && ps.size && ![...ps].some(unapproved)) console.log(`${s} ${[...ps].join(',')}`);
 NODE
 ) || return 0
   [ -n "$plan" ] || return 0
@@ -715,11 +757,68 @@ disarm(){
 }
 
 # update_branch <n> <why> -> 0 updated, 1 refused (gh's output in UPDATE_OUT), 2 waiting for the
-# PR's preview-build unit. The update is a new head, so a new preview build: it takes that unit first (rerun.sh).
+# PR's preview-build unit, 3 at the day's cap. The update is a new head, so a new preview build: it takes
+# that unit first (rerun.sh). Every call, on any path, counts toward UPDATE_MAX per PR per UTC day
+# (`update-count-<n>`: the day and the count), so a PR whose base keeps moving is not updated every loop.
+UPDATE_MAX="${MERGE_DRIVER_UPDATE_MAX:-3}"
+# update_capped <n> -> 0 when #n is at the day's cap. Sets UPDATE_DAY and UPDATE_COUNT (today's count),
+# and CAP_WHY for the log.
+update_capped(){
+  local f="$SD/update-count-$1" day=""
+  UPDATE_DAY=$(date -u +%Y-%m-%d); UPDATE_COUNT=0
+  if [ -f "$f" ]; then read -r day UPDATE_COUNT < "$f" || true; fi
+  [ "$day" = "$UPDATE_DAY" ] || UPDATE_COUNT=0
+  CAP_WHY="gh pr update-branch already ran ${UPDATE_COUNT:-0} times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
+  [ "${UPDATE_COUNT:-0}" -ge "$UPDATE_MAX" ]
+}
 update_branch(){
+  if update_capped "$1"; then
+    log "#$1 $2, but $CAP_WHY — not updated again until tomorrow"
+    return 3
+  fi
   preview_unit "$1" "$2" "updating the branch" || return 2
+  printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
   UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
 }
+
+# queue_holds <key> -> QSTEPS and QFIRSTS set to its ticket's merge_after and merge_order (comma-separated,
+# empty when none); 1 when the queue is there but cannot be read. Its merge_after keys are split as
+# needs-you and the pass read them (queue.mjs merge-after, DS-1221): QSTEPS the person's steps, QADMIT
+# tickets in no batch nothing builds, QORDER another ticket's code. Each holds the merge alike.
+queue_holds(){
+  local m a
+  QSTEPS=""; QFIRSTS=""; QADMIT=""; QORDER=""
+  [ -f "$DESK_QUEUE" ] || return 0
+  m=$(jq -r --arg k "$1" '[.tickets[$k].merge_after, .tickets[$k].merge_order] | map((. // "") | split("|") | map(select(. != "")) | join(", ")) | join("\t")' "$DESK_QUEUE" 2>/dev/null) || return 1
+  QSTEPS=${m%%$'\t'*}; QFIRSTS=${m#*$'\t'}
+  # Words only: a split that cannot be read leaves every key the person's step, as before.
+  [ -n "$QSTEPS" ] || return 0
+  a=$(node "$Q" merge-after "$1" 2>/dev/null </dev/null) || return 0
+  case "$a" in *$'\t'*$'\t'*) ;; *) return 0 ;; esac
+  QSTEPS=${a%%$'\t'*}; a=${a#*$'\t'}; QADMIT=${a%%$'\t'*}; QORDER=${a#*$'\t'}
+}
+
+# next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
+# past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
+# hold and is not at the day's update cap. The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT
+# says why another is not. A PR that is not BEHIND claims it only while a check of its is running or once
+# past every hold before its merge, and gives it back (next_release) when a later hold stops it.
+NEXT_PR=""
+next_in_order(){
+  NOT_NEXT=""
+  if [ -n "$NEXT_PR" ]; then [ "$NEXT_PR" = "$1" ] && return 0; NOT_NEXT="#$NEXT_PR is first"; return 1; fi
+  # <waived> (4th): red only on checks the written waiver covers, which counts as not red.
+  [ -z "${4:-}" ] && [ "$(printf '%s' "$3" | jq -r .gate.state)" = fail ] && { NOT_NEXT="it is red"; return 1; }
+  [ "$(printf '%s' "$3" | jq -r .reviewDecision)" = REVIEW_REQUIRED ] && { NOT_NEXT="it needs an approving review"; return 1; }
+  queue_holds "$2" || { NOT_NEXT="the queue could not be read for its merge holds"; return 1; }
+  if [ -n "$QSTEPS" ]; then NOT_NEXT="it waits on the person's step $QSTEPS"; return 1; fi
+  if [ -n "$QADMIT" ]; then NOT_NEXT="it waits on $QADMIT, in no batch, which nothing builds until it is admitted"; return 1; fi
+  if [ -n "$QORDER" ]; then NOT_NEXT="it merges after $QORDER (merge order: another ticket's code)"; return 1; fi
+  if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
+  update_capped "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
+  NEXT_PR="$1"
+}
+next_release(){ [ "$NEXT_PR" = "$1" ] && NEXT_PR=""; return 0; }
 
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
 # pr-update-branch is yes, else parked for a person with queue note <note>. <why> is update_branch's
@@ -894,6 +993,18 @@ close_merged(){
   if [ "$st" = "$DONE_STATE" ]; then log "#$n $key moved to $DONE_STATE (read back; §3 jira-close-own-merged)"; close_issues "$n" "$key"
   else log "#$n $key transition sent but it reads ${st:-unreadable}, not $DONE_STATE — check it by hand"; fi
 }
+# adopted_move <n> <key>: an adopted PR's ticket (queue.mjs adopt or takeover, with its ticket) never had
+# a worker's Stage 8 move it to §4 Review state, so once #n has merged it is moved there from To Do or
+# §4 In-progress state under §3 jira-transition, and read back; otherwise the move goes on needs-you
+# (adopted-move.mjs). After close_merged, so a ticket it moved to §4 Done state is left. Any other PR
+# prints nothing. A failure is logged and never undoes the merge.
+adopted_move(){
+  local line
+  [ "$TRACKER" = jira ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] && log "#$1 $2 $line"
+  done < <(node "$DESK_RUN_BIN/adopted-move.mjs" "$2" --pr "$1" --state "$DESK_STATE" 2>&1)
+}
 # close_ticket_issue <n> <issue-key>: with §4 Tracker none, the issue the merged ticket works from is
 # closed where #n's closing keyword did not close it (issue-close.mjs, §3 gh-issue-close); its line is logged.
 close_ticket_issue(){
@@ -1029,6 +1140,116 @@ EOF_EPIC
   esac
 }
 
+# The desk PRs no ticket owns that the pass recorded on the queue (pass/ticketless-prs.mjs), read against
+# the open PRs into the base: each one with desk's fence, out of draft, -> `<n>\t-\tticketless` to try.
+# One with no fence is listed only. One no longer open into the base is the next pass's to drop. It runs
+# in a $( ): what it logs goes to stderr, as epic_pr's does.
+ticketless_prs(){
+  local rec raw n fence st
+  rec=$(jq -r '(.ticketless_prs // [])[] | select(.pr != null) | "\(.pr)\t\(if .fence == false then "no" else "yes" end)"' "$DESK_QUEUE" 2>/dev/null) || return 0
+  [ -n "$rec" ] || return 0
+  if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
+  else
+    raw=$(gh pr list --repo "$REPO" --state open ${AUTHOR:+--author "$AUTHOR"} --base "$BASE_BRANCH" --limit 100 \
+        --json number,isDraft,baseRefName 2>/dev/null) || return 0
+  fi
+  while IFS="$TAB" read -r n fence; do
+    [ -n "$n" ] || continue
+    st=$(printf '%s' "$raw" | jq -r --argjson n "$n" --arg b "$BASE_BRANCH" \
+      'first(.[] | select(.number == $n and .baseRefName == $b) | .isDraft | tostring) // ""' 2>/dev/null)
+    [ -n "$st" ] || continue
+    if [ "$fence" = no ]; then log "#$n listed only: no ticket owns it and it has no desk fence, so desk does not merge it" >&2
+    elif [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR no ticket owns" >&2
+    else printf '%s\t-\tticketless\n' "$n"; fi
+  done <<EOF_TICKETLESS
+$rec
+EOF_TICKETLESS
+}
+
+# prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging
+# deploys production: §4 Main deploys production, read afresh, is anything but `no`. The person's one item
+# is the PR's own ticketless item in needs-you, which says so from the same row and goes with the PR.
+prod_row(){ node "$DESK_ENV_MJS" get main-deploys-prod 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}'; }
+prod_gate(){
+  local row
+  row=$(prod_row)
+  [ "$row" = no ] && return 1
+  log "#$1 green and clean-reviewed at ${2:0:9}, HELD: merging it into $BASE_BRANCH deploys production (§4 Main deploys production is ${row:-unset}) — needs-you lists it for a person to merge"
+  return 0
+}
+
+# §4 Dependabot merge, read afresh: `patch` or `minor`, anything else (unset included) `none`.
+dependabot_row(){
+  local row
+  row=$(node "$DESK_ENV_MJS" get dependabot-merge 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}')
+  case "$row" in patch|minor) printf '%s' "$row" ;; *) printf none ;; esac
+}
+
+# The open Dependabot PRs into the base that §4 Dependabot merge admits, out of draft ->
+# `<n>\t-\tdependabot` to try. Only the standing batch's loop lists them, so a sweep tries each once. One
+# the row does not admit is logged only. The ask of a PR no longer open is dropped. It runs in a $( ):
+# what it logs goes to stderr.
+dependabot_prs(){
+  local row raw lines n level ok draft
+  [ -z "${DESK_BATCH:-}" ] || return 0
+  row=$(dependabot_row)
+  # At none no Dependabot PR is tried, so no ask the driver raised still stands.
+  if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
+  raw=$(gh pr list --repo "$REPO" --state open --author app/dependabot --base "$BASE_BRANCH" --limit 100 \
+      --json number,title,isDraft 2>/dev/null) || return 0
+  lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
+  dependabot_drop_asks " $(printf '%s\n' "$lines" | cut -f1 | paste -sd' ' -) "
+  while IFS="$TAB" read -r n level ok draft; do
+    [ -n "$n" ] || continue
+    if [ "$ok" != yes ]; then
+      if [ "$level" = major ]; then log "#$n a Dependabot major bump, or a title with no single plain \"from X to Y\": desk never merges it" >&2
+      else log "#$n a Dependabot $level bump: §4 Dependabot merge is $row, so desk does not merge it" >&2; fi
+    elif [ "$draft" = true ]; then log "#$n draft, a Dependabot $level bump" >&2
+    else printf '%s\t-\tdependabot\n' "$n"; fi
+  done <<EOF_DEPENDABOT
+$lines
+EOF_DEPENDABOT
+}
+
+# dependabot_drop_asks " <open n> ... " -> drops the ask of every PR not in the list, and its file.
+dependabot_drop_asks(){
+  local f n
+  for f in "$SD"/dependabot-ask-*; do
+    [ -f "$f" ] || continue
+    n="${f##*-}"
+    case "$1" in *" $n "*) continue ;; esac
+    node "$DEPENDABOT" drop "$DESK_STATE" "$(cut -f1 "$f")" >/dev/null 2>&1 && rm -f "$f"
+  done
+}
+
+# dependabot_tap <n> <sha> <title> <level> -> 0 once the person chose merge on the PR's one ask. Raises the
+# ask the first time; logs why it holds otherwise. Called only where merging deploys production.
+# `dependabot-ask-<n>` holds `<ask id>\t<title it named>\t<merge | leave, once seen>`: an answer covers
+# that update only, so a PR Dependabot has moved to another version drops its ask and asks again. The
+# choice is kept there because asks.json keeps only its last answers, so an old one ages out of it.
+dependabot_tap(){
+  local n="$1" f="$SD/dependabot-ask-$1" id="" was="" seen="" out st prod
+  [ -f "$f" ] && IFS="$TAB" read -r id was seen < "$f"
+  if [ -n "$id" ] && [ "$was" != "$3" ]; then
+    node "$DEPENDABOT" drop "$DESK_STATE" "$id" >/dev/null 2>&1
+    log "#$n retitled since ask:$id named \"$was\" — that answer does not cover this update, asking again"
+    id=""; seen=""
+  fi
+  prod=$(prod_row)
+  out=$(node "$DEPENDABOT" tap "$DESK_STATE" "$n" "$3" "$4" "$BASE_BRANCH" "${prod:-unset}" ${id:+"$id"} 2>&1) \
+    || { log "#$n could not raise or read its needs-you ask ($(printf '%s' "$out" | tail -1)) — not merging it this loop"; return 1; }
+  id="${out%%"$TAB"*}"; st="${out#*"$TAB"}"
+  case "$st" in merge|leave) seen="$st" ;; closed) [ -n "$seen" ] && st="$seen" ;; esac
+  printf '%s\t%s\t%s\n' "$id" "$3" "$seen" > "$f"
+  case "$st" in
+    merge) log "#$n the person chose merge on ask:$id"; return 0 ;;
+    leave) log "#$n green and clean-reviewed at ${2:0:9}, HELD: the person chose leave on ask:$id — a person merges or closes it" ;;
+    closed) log "#$n green and clean-reviewed at ${2:0:9}, HELD: ask:$id was closed with no choice — a person merges or closes it" ;;
+    *) log "#$n green and clean-reviewed at ${2:0:9}, HELD: merging it into $BASE_BRANCH deploys production (§4 Main deploys production is ${prod:-unset}) — waiting on the person's merge or leave on ask:$id" ;;
+  esac
+  return 1
+}
+
 # A repair nothing recorded, a person's push above all, is seen here: a head that moved on a PR the
 # driver last read DIRTY, and now reads free of it. `repaired-<n>` holds when it was seen and the
 # conflicted head. A PR GitHub has not worked out yet (UNKNOWN) keeps its mark for the next loop.
@@ -1137,7 +1358,7 @@ NODE
     pass)
       log "#$1 merged into $4 at $(printf '%s' "$r" | jq -r '.base_sha[:9]'), it passes §4 Merged-tree check"
       if [ -n "$EPIC_KEY" ]; then blocked_clear "$3" "merged-tree check:"
-      elif [ "$(jq -r --arg k "$3" '.tickets[$k].tree_check // empty | .head' "$DESK_QUEUE" 2>/dev/null)" ]; then node "$Q" set "$3" tree_check=null >/dev/null 2>&1; fi
+      elif [ -n "$3" ] && [ "$(jq -r --arg k "$3" '.tickets[$k].tree_check // empty | .head' "$DESK_QUEUE" 2>/dev/null)" ]; then node "$Q" set "$3" tree_check=null >/dev/null 2>&1; fi
       return 0 ;;
     fail)
       line="merged into $4 at $(printf '%s' "$r" | jq -r '.base_sha[:9]'), it fails the merged-tree check \`$(printf '%s' "$r" | jq -r .check.command)\`: $(printf '%s' "$r" | jq -r '.check.output | split("\n") | last')"
@@ -1146,6 +1367,7 @@ NODE
         queue_note "$3" "merged-tree check: $line"
         return 1
       fi
+      if [ -z "$3" ]; then log "#$1 HELD: $line — not merging; no ticket owns it, so a person fixes it"; return 1; fi
       log "#$1 HELD: $line — not merging; the pass sends it to a fix worker"
       node "$Q" set "$3" "tree_check=$(printf '%s' "$r" | jq -c --arg head "$2" --arg base "$4" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         '{ head: $head, base: $base, base_sha, command: .check.command, output: .check.output, at: $at }')" >/dev/null 2>&1 \
@@ -1211,7 +1433,8 @@ unknown_age(){ # unknown_age <n> <sha> <key> <merge state>
   [ "$age" -ge "$UNKNOWN_LIMIT_SECS" ] || return 0
   if [ -z "$tried" ] && [ "$UPDATE_PERM" = yes ]; then
     update_branch "$1" "with no mergeability answer for $(( total / 60 )) minutes" || rc=$?
-    [ "$rc" = 2 ] && return 0
+    # Waiting on the preview build, or at the day's cap: tried again on a later loop.
+    [ "$rc" -ge 2 ] && return 0
     if [ "$rc" = 0 ]; then
       printf '%s updated\n' "$at" > "$r"; printf '%s %s\n' "$2" "$now" > "$f"
       log "#$1 at ${2:0:9} has had no mergeability answer from GitHub for $(( total / 60 )) minutes — its merge ref looks wedged; gh pr update-branch once for a fresh merge ref"
@@ -1258,6 +1481,8 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   list=$(printf '%s\n' "$said" | paste -sd ',' - | sed 's/,/, /g')
   update_branch "$1" "red only where $BASE_BRANCH was" || rc=$?
   [ "$rc" = 2 ] && return 0
+  # At the day's cap: no update to record, so it is rerun as usual.
+  [ "$rc" = 3 ] && return 1
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   node "$Q" set "$4" "base_refresh=$(jq -nc --arg h "$2" --arg at "$at" --argjson ok "$([ "$rc" = 0 ] && echo true || echo false)" --arg n "$said" --arg out "$(printf '%s' "${UPDATE_OUT:-}" | tail -1)" \
     '{head: $h, at: $at, ok: $ok, checks: ($n | split("\n") | map(select(length > 0)))} + (if $ok then {} else {out: $out} end)')" >/dev/null 2>&1 || true
@@ -1273,9 +1498,12 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
 # ends when that hold does.
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
-try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
-  local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" mholds="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" mat="" head="" pbase=""
+try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
+  local n="$1" key="$2" g sha ms state holds met carried="" bare nbare bare_more routines="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" owner="a desk PR no ticket owns"
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
+  # A Dependabot PR has no ticket either: it takes the gate of a desk PR no ticket owns, with its bump checked too.
+  DEPENDABOT_PR=""; if [ "${3:-}" = dependabot ]; then DEPENDABOT_PR=1; owner="a Dependabot PR"; fi
+  TICKETLESS=""; if [ "${3:-}" = ticketless ] || [ -n "$DEPENDABOT_PR" ]; then TICKETLESS=1; key=""; fi
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
@@ -1287,9 +1515,15 @@ try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
     return 1
   fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
+  # Checks queued on an offline self-hosted runner, for the loop's record of those runners (offline_record).
+  printf '%s' "$g" | jq -c --argjson n "$n" '.gate.offline[]? | . + {pr: $n}' >> "$SD/offline-seen" 2>/dev/null
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
+  # Its title at this head gives the bump: Dependabot retitles a PR it moves to a newer version.
+  if [ -n "$DEPENDABOT_PR" ] && ! bump=$(node "$DEPENDABOT" admits "$(dependabot_row)" "$(printf '%s' "$g" | jq -r '.title // ""')" 2>/dev/null); then
+    log "#$n a Dependabot ${bump:-major} bump at ${sha:0:9}: §4 Dependabot merge does not admit it — not merging it"; return 1
+  fi
   # First, so nothing updates or reruns a branch a worker is on, and an armed auto-merge is disarmed red or green.
   instruction_held "$n" "$key" "$g" && return 1
   unknown_age "$n" "$sha" "$key" "$ms"
@@ -1298,7 +1532,8 @@ try_pr(){ # try_pr <n> <key> [epic] -> 0 when it merged
   met=$(printf '%s' "$g" | jq -r '(.holdsMet // [])[] | "\(.why) — \(.glob)"' | paste -sd ';' -)
   [ -n "$met" ] && log "#$n §4 Merge holds met with no person: $met"
   [ -n "$holds" ] || blocked_clear "$key" "merge hold:"
-  if [ -n "$holds" ] && [ "$(printf '%s' "$g" | jq -r .holdsApply)" = false ]; then
+  # A PR no ticket owns has no ticket to carry a hold to the base's own PR, so its holds apply on any base.
+  if [ -n "$holds" ] && [ -z "$TICKETLESS" ] && [ "$(printf '%s' "$g" | jq -r .holdsApply)" = false ]; then
     carried=$(printf '%s' "$holds" | paste -sd ';' -)
     log "#$n touches §4 Merge holds ($carried), but its base $BASE_BRANCH is not $(printf '%s' "$g" | jq -r .defaultBranch), so merging it deploys nothing; once it merges, the hold is the pass's to report on $BASE_BRANCH's own PR"
   elif [ -n "$holds" ]; then
@@ -1369,8 +1604,33 @@ EOF_RESOLVE
   fi
 
   case "$ms" in
-    DIRTY) approval_clear "$key"; log "#$n DIRTY — the pass sends it to a fix worker for the conflict, or reports it stuck"; return 1 ;;
-    BEHIND) approval_clear "$key"; behind "$n" "$sha" "$key"; return 1 ;;
+    DIRTY) approval_clear "$key"
+      if [ -n "$TICKETLESS" ]; then log "#$n DIRTY — no ticket owns it, so a person resolves the conflict"
+      else log "#$n DIRTY — the pass sends it to a fix worker for the conflict, or reports it stuck"; fi
+      return 1 ;;
+    BEHIND)
+      approval_clear "$key"
+      # Only the next in order is brought up to date: updating every PR behind a moving base restarts
+      # their checks each time it moves, for PRs that cannot merge yet anyway. A red one is updated where its
+      # red is the base's (stale_base); red only on checks the written waiver covers, it takes its turn as a
+      # green one does, since it may merge only once current; otherwise it is rerun so its fix tries come.
+      # Without §3 pr-update-branch nothing is updated, so there is no turn to wait: each is parked for the person.
+      [ "$UPDATE_PERM" = yes ] || { behind "$n" "$sha" "$key"; return 1; }
+      waived=""
+      if [ "$state" = fail ]; then
+        stale_base "$n" "$sha" "$g" "$key" && return 1
+        # A PR no ticket owns merges only with every check green: no waiver for a known flake.
+        [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key" && waived=1
+        if [ -z "$waived" ]; then
+          log "#$n BEHIND at ${sha:0:9}, but not next in order (it is red) — not updated this loop"
+          rerun "$n" "$sha" "$g"; return 1
+        fi
+      fi
+      if ! next_in_order "$n" "$key" "$g" "$waived"; then
+        log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
+        return 1
+      fi
+      behind "$n" "$sha" "$key"; return 1 ;;
   esac
 
   # Branch protection wants an approving review the PR has not had, which no rerun or fix worker gives
@@ -1382,6 +1642,16 @@ EOF_RESOLVE
     rm -f "$SD/green-$n"
     log "#$n at ${sha:0:9} needs an approving review (review decision REVIEW_REQUIRED) — not merging until a person approves it"
     queue_note "$key" "approval: an approving review is required at ${sha:0:9}: a person approves it before desk merges it"
+  fi
+
+  # A red base's repair, its required checks green, is not held by a check the base does not require
+  # that sits queued on an offline self-hosted runner (gate.mjs offlineQueued); any other PR still is,
+  # under that reason, unless §4 Advisory checks names the check.
+  if [ "$state" = pending ] && [ -n "${fixkey:-}" ] && [ "$(printf '%s' "$g" | jq -r '.gate.repairState // empty')" = pass ]; then
+    case " $fixkey " in *" $key "*)
+      log "#$n is the red base's repair and its required checks are green at ${sha:0:9}; not held by $(printf '%s' "$g" | jq -r '[.gate.reasons[] | select(test("queued on an offline runner"))] | join("; ")')"
+      state=pass ;;
+    esac
   fi
 
   waived=""
@@ -1404,9 +1674,13 @@ EOF_RESOLVE
         log "#$n at ${sha:0:9} reran its state check for a review it had not seen — read again once it finishes"; return 1
       fi
       # A waiver only lets a head merge, which one awaiting an approval may not, and its note would replace the approval's.
-      if [ -z "$review_required" ] && [ -z "$awaiting" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
+      if [ -z "$review_required" ] && [ -z "$awaiting" ] && [ -z "$TICKETLESS" ] && waivable "$n" "$sha" "$g" "$key"; then waived="$WAIVED"
       else [ -n "$review_required" ] || [ -n "$awaiting" ] || approval_clear "$key"; stale_base "$n" "$sha" "$g" "$key" || rerun "$n" "$sha" "$g"; return 1; fi ;;
-    *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"; return 1 ;;
+    *) [ -n "$review_required" ] || approval_clear "$key"; log "#$n not green yet ($state): $(printf '%s' "$g" | jq -r '.gate.reasons[:2] | join("; ")')"
+       # A PR whose checks are running may be the loop's next in order, which holds back the BEHIND PRs after it.
+       # Pending with nothing running (a merge extra check missing or skipped) waits on no run, so it holds nothing.
+       [ "$state" = pending ] && [ "$(printf '%s' "$g" | jq -r '.gate.running // [] | length')" -gt 0 ] && { next_in_order "$n" "$key" "$g" || true; }
+       return 1 ;;
   esac
   [ -n "$review_required" ] && return 1
   # A waived head is held like a green one: the same head, still only red on its known flakes, a loop later.
@@ -1415,14 +1689,16 @@ EOF_RESOLVE
   # Two holds on the merge, not the build, which pass.mjs lifts: the person's steps in no batch
   # (merge_after), each once Jira has it Done, and the batch's merge order (merge_order), each once that
   # ticket's PR has merged. A queue that is there but cannot be read holds it too.
-  if [ -f "$DESK_QUEUE" ] && ! mholds=$(jq -r --arg k "$key" '[.tickets[$k].merge_after, .tickets[$k].merge_order] | map((. // "") | split("|") | map(select(. != "")) | join(", ")) | join("\t")' "$DESK_QUEUE" 2>/dev/null); then
+  if ! queue_holds "$key"; then
     log "#$n could not read the queue for its merge holds — not merging it this loop"; return 1
   fi
-  steps=${mholds%%$'\t'*}; firsts=${mholds#*$'\t'}
-  if [ -n "$steps$firsts" ]; then
+  steps=$QSTEPS; firsts=$QFIRSTS
+  if [ -n "$steps$QADMIT$QORDER$firsts" ]; then
     disarm "$n" "$g"
     rm -f "$SD/green-$n"
     if [ -n "$steps" ]; then log "#$n $label at ${sha:0:9}, HELD until the person's step $steps is Done in Jira — the pass lifts the hold then"
+    elif [ -n "$QADMIT" ]; then log "#$n $label at ${sha:0:9}, HELD until $QADMIT is Done: in no batch, so nothing builds it until it is admitted — the pass lifts the hold then"
+    elif [ -n "$QORDER" ]; then log "#$n $label at ${sha:0:9}, HELD until $QORDER is done (merge order: another ticket's code) — the pass lifts the hold then"
     else log "#$n $label at ${sha:0:9}, HELD until the PR of $firsts merges (merge order) — the pass lifts the hold then"; fi
     return 1
   fi
@@ -1449,13 +1725,19 @@ EOF_RESOLVE
   external_ok=$(printf '%s' "$g" | jq -r '.externalReview // empty | "\(.name) (\(.login))"')
   if [ -n "$REVIEW_HOLD" ] && [ -n "$external_ok" ]; then
     log "#$n its review at ${sha:0:9} is the outside reviewer's: $external_ok passed there, so no desk verdict is needed at that head"
+  elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
+    # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
+    disarm "$n" "$g"
+    rm -f "$SD/green-$n"
+    log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
+    return 1
   elif [ -n "$REVIEW_HOLD" ]; then
     verdict=$(head_verdict "$n" "$want" "$key")
     if [ -z "$verdict" ]; then log "#$n could not read its review verdict — not merging it this loop"; return 1; fi
     if [ "$(printf '%s' "$verdict" | jq -r --arg sha "$sha" '.clean == true and .head == $sha')" != true ]; then
       disarm "$n" "$g"
       rm -f "$SD/green-$n"
-      log "#$n $label at ${sha:0:9}, HELD with no clean review at its head: $(printf '%s' "$verdict" | jq -r '.why // "the head moved as it was read"') — the pass sends it to a review worker, or the person"
+      log "#$n $label at ${sha:0:9}, HELD with no clean review at its head: $(printf '%s' "$verdict" | jq -r '.why // "the head moved as it was read"') — $(if [ -n "$TICKETLESS" ]; then echo "no ticket owns it, so it waits for a clean review a person runs"; else echo "the pass sends it to a review worker, or the person"; fi)"
       return 1
     fi
     carried_from=$(printf '%s' "$verdict" | jq -r '.carried // empty')
@@ -1475,6 +1757,9 @@ EOF_RESOLVE
     fi
   fi
 
+  # Past every hold that waits on someone else: it is the loop's next in order unless an earlier PR is.
+  next_in_order "$n" "$key" "$g" || true
+
   # Green now. It must still be green at the same head on a later loop before it merges.
   green_at=$(awk -v s="$sha" '$1 == s { print $2 }' "$SD/green-$n" 2>/dev/null)
   if [ -z "$green_at" ]; then
@@ -1483,13 +1768,28 @@ EOF_RESOLVE
   fi
   if [ $(( $(date +%s) - green_at )) -lt "$GREEN_HOLD_SECS" ]; then confirm_due "$n" $((green_at + GREEN_HOLD_SECS)); log "#$n $label at ${sha:0:9} — confirming"; return 1; fi
 
-  if [ -z "$EPIC_KEY" ] && repair_held "$n" "$g"; then return 1; fi
-  checks_current "$n" "$sha" "$key" || return 1
+  # Held from merging here, it gives the next-in-order slot back, unless it waits on an update to its
+  # branch made at this head (stale checks).
+  if [ -z "$EPIC_KEY" ] && repair_held "$n" "$g"; then next_release "$n"; return 1; fi
+  checks_current "$n" "$sha" "$key" || { [ -e "$SD/updated-$n-$sha" ] || next_release "$n"; return 1; }
   # The epic PR too: §0 Default branch may have gained a migration since the base's last sync.
-  if ! tree_checked "$n" "$sha" "$key" "$want"; then return 1; fi
+  if ! tree_checked "$n" "$sha" "$key" "$want"; then next_release "$n"; return 1; fi
+  # Last of the gate, so the person is asked only about a PR that would merge otherwise.
+  # A Dependabot PR's is its tap, after the grant below, so the person is never offered a merge desk may not make.
+  if [ -z "$DEPENDABOT_PR" ] && [ -n "$TICKETLESS" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && prod_gate "$n" "$sha"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
 
   if ! grant=$(node "$DESK_ENV_MJS" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1
+  fi
+  # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own grant.
+  if [ -n "$TICKETLESS" ] && [ "${grant%%"$TAB"*}" != config ]; then
+    disarm "$n" "$g"; next_release "$n"
+    log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
+    return 1
+  fi
+  if [ -n "$DEPENDABOT_PR" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && [ "$(prod_row)" != no ] \
+    && ! dependabot_tap "$n" "$sha" "$(printf '%s' "$g" | jq -r '.title // ""')" "$bump"; then
+    disarm "$n" "$g"; next_release "$n"; return 1
   fi
   # Last before the merge, so a routine never runs for a PR that would not merge after it. The row is
   # read again here, as the grant is, so revoking it stops a driver that is already running.
@@ -1544,7 +1844,7 @@ EOF_RESOLVE
   if [ "$mrc" -eq 0 ]; then
     # merge-log.mjs reads the login GitHub names as the merger onto the line (`unknown` where it names none).
     node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event merged ${key:+--ticket "$key"} --repo "$REPO" >/dev/null 2>&1 || log "#$n merge not written to the merge log"
-    log "#$n MERGED ($key)"; rm -f "$SD/green-$n"; unit_done 1
+    log "#$n MERGED (${key:-$owner})"; rm -f "$SD/green-$n"; unit_done 1
     # A hold it merged past goes with the ticket to the base's own PR into the default branch (pass.mjs).
     if [ -n "$carried" ]; then
       if node "$Q" set "$key" "promotion_hold=$carried" >/dev/null 2>&1; then log "#$n §4 Merge holds recorded for $BASE_BRANCH's own PR: $carried"
@@ -1553,17 +1853,26 @@ EOF_RESOLVE
     # A merge only the batch's approval allowed is noted, as an undraft under it is.
     if [ "${grant%%"$TAB"*}" = batch ]; then
       [ -f "$DESK_STATE/batch-notes.md" ] || printf '# Batch notes\n\n' > "$DESK_STATE/batch-notes.md"
-      printf -- '- [%s] merged #%s at %s: %s\n' "$key" "$n" "$sha" "${grant#*"$TAB"}" >> "$DESK_STATE/batch-notes.md"
+      printf -- '- [%s] merged #%s at %s: %s\n' "${key:-no ticket}" "$n" "$sha" "${grant#*"$TAB"}" >> "$DESK_STATE/batch-notes.md"
     fi
     # The merge time on the ticket, and its line in the eta history (the epic PR's on the queue's
     # promotion, which releases what waits on the epic). A failure here never undoes the merge.
     if [ -n "$EPIC_KEY" ]; then
       # Its merge commit gates its children's production steps (needs-you.mjs gateHeld), whatever the merge method.
-      moid=$(gh pr view "$n" --repo "$REPO" --json mergeCommit 2>/dev/null | jq -r '.mergeCommit.oid // empty' 2>/dev/null)
+      view=$(gh pr view "$n" --repo "$REPO" --json mergedAt,mergeCommit 2>/dev/null)
+      moid=$(printf '%s' "$view" | jq -r '.mergeCommit.oid // empty' 2>/dev/null)
       case "$moid" in *[!0-9a-f]*|'') moid= ;; esac
       [ "${#moid}" -eq 40 ] || moid=
-      if node "$Q" set-batch "promotion.merged_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
+      # GitHub's merge time, never this clock's: a stamp later than the merge would count a child merged
+      # into the base in between as carried by it (batch-state promotionPr). Unread, nothing is recorded.
+      mat=$(printf '%s' "$view" | jq -r '.mergedAt // empty' 2>/dev/null)
+      case "$mat" in 0001-*) mat= ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;; *) mat= ;; esac
+      if [ -n "$mat" ] && node "$Q" set-batch "promotion.merged_at=$mat" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
       else log "#$n epic PR merge not recorded on the queue — the next pass reads it from GitHub"; fi
+    elif [ -n "$DEPENDABOT_PR" ]; then
+      log "#$n no ticket to record the merge on: a Dependabot $bump bump, merged under §4 Dependabot merge"
+    elif [ -n "$TICKETLESS" ]; then
+      log "#$n no ticket to record the merge on: the next pass finds it merged and drops its ticketless_prs record"
     else
       # GitHub's merge time rather than this clock's, and the PR with its branch: a ticket built outside
       # its worker records no PR of its own, and this merge is its PR where the branch names its key
@@ -1575,9 +1884,9 @@ EOF_RESOLVE
       else log "#$n merge time not recorded: $(printf '%s' "$rec" | tail -1)"; fi
     fi
     lease_free "$n"
-    [ -n "$waived" ] && flaky_ticket "$n" "$sha" "$g" "$key" "$waived"
-    # The epic is never transitioned: its close-out is the orchestrator's.
-    [ -n "$EPIC_KEY" ] || close_merged "$n" "$key"
+    [ -n "$waived" ] && flaky_ticket "$n" "$sha" "$g" "${key:-no ticket}" "$waived"
+    # The epic is never transitioned: its close-out is the orchestrator's. A PR no ticket owns has none.
+    [ -n "$EPIC_KEY$TICKETLESS" ] || { close_merged "$n" "$key"; adopted_move "$n" "$key"; }
     return 0
   fi
   node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "$(printf '%s' "$out" | tail -1)" --repo "$REPO" >/dev/null 2>&1
@@ -1594,6 +1903,10 @@ if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 
 # end of a one-loop run. In a sweep, the loop's exit says what it did: SWEEP_RC is 10 after a merge, 11 with ready PRs left.
 SWEEP_RC=0
 outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
+# The self-hosted runners this loop's PRs wait on, kept in <state>/offline-runners.json for needs-you's
+# one item per runner (gate.mjs offline-record); a loop that read every ready PR and found none removes
+# it. offline_record --keep, for a loop that read only some, adds what it found to what is kept.
+offline_record(){ node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true; }
 pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then exit "${2:-$SWEEP_RC}"; fi
   pause_for "$1"
@@ -1607,6 +1920,7 @@ while true; do
   LOOP=$((LOOP + 1))
   touch "$LOOP_MARK"
   reopen_log
+  : > "$SD/offline-seen"
   join_queue_tickets
   release_chain
 
@@ -1620,6 +1934,12 @@ while true; do
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
   epic=$(epic_pr </dev/null)
   [ -n "$epic" ] && ready="${ready:+$ready$'\n'}$epic"
+  # A desk PR no ticket owns is tried after the batch's own, and never twice where a ticket's key matched it.
+  ticketless=$(ticketless_prs </dev/null | awk -F'\t' -v have=" $(printf '%s\n' "$list" | cut -f1 | paste -sd' ' -) " 'index(have, " " $1 " ") == 0')
+  [ -n "$ticketless" ] && ready="${ready:+$ready$'\n'}$ticketless"
+  # Dependabot's PRs last: routine bumps never hold back the batch's own.
+  dependabot=$(dependabot_prs </dev/null)
+  [ -n "$dependabot" ] && ready="${ready:+$ready$'\n'}$dependabot"
 
   # The base is read every loop, PRs ready or not, so the record the pass reports from is current: a
   # red base takes no merge but its repair ticket's PR, which may be none this loop. A base GitHub could
@@ -1653,19 +1973,22 @@ while true; do
     elsewhere=$(PRS_BASE='' prs open </dev/null | awk -F'\t' -v b="$BASE_BRANCH" '$4 != b { printf "%s#%s (%s) on %s", s, $1, $3, $4; s = ", " }')
     if [ -n "$elsewhere" ]; then log "no ready batch PRs on $BASE_BRANCH, the only base this driver watches; batch PRs open on another base: $elsewhere"
     else log "no ready batch PRs"; fi
+    offline_record
     idle_pause "$LOOP_MARK" loop "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; continue
   fi
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   IDLE_RUN=0; outcome 11
 
-  if [ -n "$unread" ]; then pause 120; continue; fi
+  # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
+  # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
+  if [ -n "$unread" ]; then offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
-    if [ -z "$ready" ]; then pause 120; continue; fi
+    if [ -z "$ready" ]; then offline_record --keep; pause 120; continue; fi
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
-  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""
+  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""; NEXT_PR=""
   while IFS="$(printf '\t')" read -r n key kind; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.
@@ -1674,6 +1997,11 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
+  # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
+  # either adds what it read to the record rather than replacing it.
+  if [ -n "$merged" ]; then offline_record --keep --drop "$n"
+  elif [ -n "$fixkey" ]; then offline_record --keep
+  else offline_record; fi
   if [ -n "$merged" ]; then outcome 10; pause 30
   elif [ -n "$CONFIRM_DUE" ]; then
     # A PR left confirming is looked at again as its hold ends, not after the full idle pause. In a

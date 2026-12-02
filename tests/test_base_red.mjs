@@ -210,6 +210,44 @@ test('AC3 the repair key is a ticket id for the branch the driver merges into, a
   assert.deepEqual([kind('base-red-develop', { DESK_DEFAULT_BRANCH: 'develop' }), kind('base-red-main', { DESK_DEFAULT_BRANCH: 'develop' })], ['base-red', 'exit 2']);
 });
 
+test('DS-1212 AC2 desk-env ticketless-label names the label a repair PR opens with, under §3 pr-edit', () => {
+  const dir = scratch('base-red-label-');
+  const row = (label, perm) => {
+    const cfg = join(dir, `config-${label}-${perm}.md`);
+    writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/widgets\` |\n| Default branch | \`main\` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`pr-edit\` | Edit PRs | \`yes\` | \`${perm}\` |\n\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`DS-[0-9]+\` |\n| Other work id patterns | \`none\` |\n| Ticketless PR label | \`${label}\` |\n`);
+    return cfg;
+  };
+  const say = (id, cfg) => {
+    const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'ticketless-label', id], { env: { ...process.env, DESK_DEFAULT_BRANCH: '', DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(dir, 'no-queue.json') }, encoding: 'utf8' });
+    return `${r.status} ${r.stdout.trim()}${r.stderr.trim() ? ` | ${r.stderr.trim()}` : ''}`;
+  };
+  const set = row('no-jira', 'yes');
+  assert.deepEqual([say('base-red-main-20261201090000', set), say('DS-12', set), say('base-red-main', row('none', 'yes'))], ['0 no-jira', '0 ', '0 ']);
+  assert.equal(say('base-red-main', row('no-jira', 'ask')), '3  | desk: config §3 pr-edit is "ask", so it opened without §4 Ticketless PR label no-jira');
+});
+
+test('DS-1212 createLabelled: label at create, an opened PR found, a refused label retried, any other failure stands', () => {
+  const runner = (answers) => { const calls = []; return { calls, run: (a) => { calls.push(a.join(' ')); return answers.shift(); } }; };
+  const url = 'https://github.com/acme/widgets/pull/9';
+  let r = runner([{ ok: true, out: url }]);
+  let c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.made.out, c.note], [['pr create --label no-jira'], url, null]);
+  r = runner([{ ok: false, out: 'could not add label' }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: url }));
+  assert.equal(c.made.ok && c.made.out === url && r.calls.length === 1, true);
+  assert.match(c.note, /failed \(could not add label\), but the PR is open: check it carries the label/);
+  r = runner([{ ok: false, out: "could not add label: 'no-jira' not found" }, { ok: true, out: url }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.made.out], [['pr create --label no-jira', 'pr create'], url]);
+  assert.match(c.note, /refused §4 Ticketless PR label no-jira .* so it opened without it/);
+  r = runner([{ ok: false, out: 'HTTP 502' }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls.length, c.made.ok, c.note], [1, false, null]);
+  r = runner([{ ok: true, out: url }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: null, why: 'config §3 pr-edit is "ask"' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.note], [['pr create'], 'config §3 pr-edit is "ask"']);
+});
+
 // DS-989: the walk through cachedRead, with every read the inner reader makes counted, and the cache
 // saved and reopened between loops as the driver's processes do.
 const { cachedRead, lsRemoteTip, originIs, RED_KEEP_MS } = await import('../desk/bin/base-red.mjs');
@@ -1012,6 +1050,135 @@ else process.exit(1);
     // A run on the head ends it.
     assert.equal(check(sha('c'), job(BASE, 'success')).state, 'green');
     assert.equal(liveNoCi(state), null);
+  });
+}
+
+// A red summary check names the jobs under it that failed; a repair merged with the base still red is
+// followed by one more once a failed run includes its merge, up to the cap.
+{
+  const { repairAfter, failedOn, REPAIR_CAP, REPAIR_CAP_MS } = await import('../desk/bin/base-red.mjs');
+  test('AC4 a red check names the failed jobs of its run, its own job left out, read once and kept', () => {
+    let reads = 0;
+    const read = { ...reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } }), jobs: () => { reads++; return ['types', 'shard 1/6']; } };
+    const s = baseState({ required: ['tests'], branch: 'main', read });
+    assert.deepEqual(s.checks, [{ name: 'tests', sha: sha('a'), url: 'u/runs/7/job/3', jobs: ['types', 'shard 1/6'] }]);
+    baseState({ required: ['tests'], branch: 'main', read, was: { branch: 'main', checks: s.checks } });
+    assert.equal(reads, 1);
+    const rec = nextRecord(null, s, { branch: 'main', merges: [], at: '2026-12-01T10:00:00Z' });
+    assert.deepEqual(rec.checks[0].jobs, ['types', 'shard 1/6']);
+    assert.deepEqual(failedOn(rec), ['tests', 'types', 'shard 1/6']);
+    assert.deepEqual(failedOn({ checks: [{ name: 'Lint' }] }), ['Lint']);
+    assert.match(holdLine(rec), /"tests" \(run u\/runs\/7\/job\/3, failed jobs in its run: "types", "shard 1\/6"\)/);
+    assert.match(repairTicket(rec), /- tests: failed at a{12}, run u\/runs\/7\/job\/3, failed jobs in its run: types, shard 1\/6/);
+  });
+  test('AC4 ghRead names a run\'s failed jobs from the jobs API, leaving out the check\'s own job', () => {
+    const calls = [];
+    const jobs = [{ id: 3, name: 'tests', conclusion: 'failure' }, { id: 4, name: 'types', conclusion: 'failure' }, { id: 5, name: 'shard 1/6', conclusion: 'timed_out' }, { id: 6, name: 'lint', conclusion: 'success' }];
+    const stub = (args) => { calls.push(args); return args[1] === 'repos/acme/widgets/actions/runs/7/jobs?per_page=100' ? { status: 0, stdout: JSON.stringify(jobs) } : { status: 1, stdout: '' }; };
+    const read = ghRead('acme/widgets', { run: stub, viaGit: false });
+    assert.deepEqual(read.jobs('https://github.com/acme/widgets/actions/runs/7/job/3'), ['types', 'shard 1/6']);
+    assert.equal(calls[0][calls[0].indexOf('--jq') + 1], '[.jobs[] | {id, name, conclusion}]');
+    assert.equal(read.jobs('https://github.com/acme/widgets/actions/runs/8/job/3'), null);
+    assert.equal(read.jobs('u/no-run'), null);
+  });
+
+  const NOW = Date.parse('2026-12-01T12:00:00Z');
+  const iso = (hoursAgo) => new Date(NOW - hoursAgo * 3600e3).toISOString();
+  const rec = { branch: 'main', since: '2026-11-30T21:41:41Z', repair_key: E.baseRedKey('main', '2026-11-30T21:41:41Z'), checks: [{ name: 'tests', sha: sha('b') }] };
+  const rows = (o) => (k) => o[k] ?? null;
+  const contains = (holds) => { const calls = []; const f = (w) => { calls.push(w.key); return { holds, merge: sha('m') }; }; f.calls = calls; return f; };
+  test('AC1 a spell repair merged, a failed run holding its merge: the next repair is keyed from its merge time', () => {
+    const first = { key: rec.repair_key, state: 'done', merged_at: iso(3), result: { pr: 1994 } };
+    const c = contains(true);
+    const r = repairAfter(rec, { row: rows({ [rec.repair_key]: first }), contains: c, merged: [first], now: NOW });
+    assert.equal(r.key, E.baseRedKey('main', first.merged_at));
+    assert.notEqual(r.key, rec.repair_key);
+    assert.equal(E.isBaseRedKey(r.key, 'main'), true);
+    assert.equal(r.after.key, rec.repair_key);
+    assert.deepEqual(c.calls, [rec.repair_key]);
+    // Once that repair is admitted, the chain lands on it and asks nothing more.
+    const c2 = contains(true);
+    const on = repairAfter(rec, { row: rows({ [rec.repair_key]: first, [r.key]: { key: r.key, state: 'running' } }), contains: c2, merged: [first], now: NOW });
+    assert.equal(on.key, r.key);
+    assert.deepEqual(c2.calls, []);
+  });
+  test('AC2 a failed run from before the repair merged admits nothing: it waits for a run that includes it', () => {
+    const first = { key: rec.repair_key, state: 'done', merged_at: iso(1) };
+    const r = repairAfter(rec, { row: rows({ [rec.repair_key]: first }), contains: contains(false), merged: [first], now: NOW });
+    assert.deepEqual([r.key, r.wait, r.last.key, r.merge], [undefined, 'before', rec.repair_key, sha('m')]);
+    assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: first }), contains: contains(null), merged: [first], now: NOW }).wait, 'unread');
+  });
+  test('AC3 two repairs merged within the day and still red on a run holding the last: no third', () => {
+    const first = { key: rec.repair_key, state: 'done', merged_at: iso(5) };
+    const k2 = E.baseRedKey('main', first.merged_at);
+    const second = { key: k2, state: 'done', merged_at: iso(1) };
+    const r = repairAfter(rec, { row: rows({ [rec.repair_key]: first, [k2]: second }), contains: contains(true), merged: [first, second], now: NOW });
+    assert.equal(REPAIR_CAP, 2);
+    assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last.key], [k2, [rec.repair_key, k2], k2]);
+    // The first merged more than a day ago: one in the window, so the third is admitted.
+    const old = { ...first, merged_at: new Date(NOW - REPAIR_CAP_MS - 60e3).toISOString() };
+    const k2b = E.baseRedKey('main', old.merged_at);
+    const r2 = repairAfter(rec, { row: rows({ [rec.repair_key]: old, [k2b]: { ...second, key: k2b } }), contains: contains(true), merged: [old, { ...second, key: k2b }], now: NOW });
+    assert.equal(r2.key, E.baseRedKey('main', second.merged_at));
+  });
+  test('AC3 a new spell after two repairs of the base merged within the day starts none: the cap holds across spells', () => {
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2) };
+    const c = contains(true);
+    const r = repairAfter(rec, { row: rows({}), contains: c, merged: [a, b], now: NOW });
+    assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last, r.after], [rec.repair_key, [a.key, b.key], null, undefined]);
+    assert.deepEqual(c.calls, []);
+    // Its own repair already admitted is worked on whatever the count.
+    assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: { state: 'running' } }), contains: c, merged: [a, b], now: NOW }).after, null);
+  });
+  test('a spell whose repair has not merged, or has none yet, is on its own key, as before', () => {
+    const c = contains(true);
+    assert.deepEqual(repairAfter(rec, { row: rows({}), contains: c, now: NOW }), { key: rec.repair_key, after: null });
+    assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: { state: 'running' } }), contains: c, now: NOW }).key, rec.repair_key);
+    assert.deepEqual(c.calls, []);
+  });
+  test('the repair ticket of a follow-on repair names the one that merged before it', () => {
+    const t = repairTicket({ ...rec, repair_key: 'base-red-main-20261201090000', merges: [] }, { key: rec.repair_key, pr: 1994, merged_at: '2026-12-01T09:00:00Z' });
+    assert.match(t, /^# base-red-main-20261201090000/);
+    assert.match(t, /An earlier repair of this red, base-red-main-20261130214141 \(PR #1994\), merged at 2026-12-01T09:00:00Z/);
+    assert.match(batchLine({ ...rec, merges: [] }, { repair: { key: 'k', line: 'Repair ticket k merged, waiting for a run that includes the repair' } }), /\. Repair ticket k merged, waiting for a run that includes the repair$/);
+  });
+}
+
+// DS-1214: the pass checks the driver's red record against the base read now, so a gate gone green
+// between the driver's loop and the pass is no RED BASE.
+{
+  const { readBaseNow, redNow } = await import('../desk/bin/base-red.mjs');
+  const { decideBaseRed } = await import('../desk/bin/pass/base-gate.mjs');
+  const kept = { branch: 'main', sha: sha('a'), checks: [{ name: 'CI gate', sha: sha('a'), url: 'u/1' }], merges: [], repair_key: 'base-red-main-20261201002434',
+    since: '2026-12-01T00:24:34Z', at: '2026-12-01T02:20:00Z' };
+  const recorded = { branch: 'main', check: 'CI gate', checks: ['CI gate'], since: kept.since, deadline: '2026-12-01T01:24:34Z', merges: [], escalated: '2026-12-01T01:25:00Z' };
+  const at = '2026-12-01T02:24:00Z';
+  const now = (commits) => readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: reader(commits) });
+  test('DS-1214 AC3 a required gate that turns green between cache and pass shows no RED BASE line', () => {
+    // The repair commit's gate passed after the driver's last red read.
+    const s = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'success', 'u/2')] }, [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/1')] } });
+    assert.equal(s.state, 'green');
+    assert.equal(redNow(kept, s), null);
+    const acts = decideBaseRed({ recorded, red: redNow(kept, s), known: true, line: null, repairWait: null, at, dry: false });
+    assert.deepEqual(acts, [{ type: 'set-batch', fields: ['base_red=null'] }]);
+  });
+  test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
+    const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });
+    assert.equal(red.state, 'red');
+    assert.equal(redNow(kept, red), kept);
+    assert.equal(redNow(kept, { state: 'unread', why: 'x' }), kept);
+    assert.equal(redNow(kept, null), kept);
+    const acts = decideBaseRed({ recorded, red: redNow(kept, red), known: true, line: 'l', repairWait: null, at, dry: false });
+    assert.ok(acts.some((a) => a.type === 'report' && /main: RED BASE — it has been red for \d+ minutes/.test(a.line)));
+  });
+  test('DS-1214 AC1 green, unknown and no_ci are no red, as the driver removes its record on each; none (no check to read by) keeps it', () => {
+    for (const state of ['green', 'unknown', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+    assert.equal(redNow(kept, { state: 'none' }), kept);
+    assert.equal(redNow(null, { state: 'red' }), null);
+    assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
+    const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
+    assert.equal(going.state, 'unknown');
   });
 }
 

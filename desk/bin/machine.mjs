@@ -110,11 +110,19 @@ export const SIZING_KEYS = Object.freeze(Object.keys(SIZING_RULES));
 const EXPRESS_LANE_KEY = 'light-express-lane';
 // A Sizing row that is a lever, on or off, checked as text.
 const ON_OFF = Object.freeze(['on', 'off']);
-const onOffRule = (key, why) => ({ text: true, problem: (v) => (ON_OFF.includes(v) ? null : `\`${key}\` is "${v}": want on or off`), why });
+const onOffRule = (key, why) => ({ text: true, onOff: true, problem: (v) => (ON_OFF.includes(v) ? null : `\`${key}\` is "${v}": want on or off`), why });
 // The job-token lever: with it on, each suite tests/run.sh starts holds one token from a machine-wide
 // budget of test-lock-slots x test-cap (leases.mjs's job pool). Off unless the row is exactly `on`.
 export const JOB_TOKENS_KEY = 'job-tokens';
 export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
+// A worker paused at a usage limit on a login other than its repo's: with this row on, the pass ends it
+// and starts it again on the repo's login. Off unless the row is exactly `on`: it waits on its own login.
+export const PAUSED_LOGIN_MOVE_KEY = 'paused-login-move';
+export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
+// desk-q's home: with this row on, each Claude login a repo is pinned to gets a usage line under the
+// default's. Off unless the row is exactly `on`: the default's line counts those repos.
+export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
+export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
 // The lock-priority lever: a base sync's or red-main repair's run (lock-priority.mjs) takes the head of
 // the lock queue and is never skipped after a long wait. `log` only records the would-reorder lines,
 // `on` acts. Anything else, and an unset row, reads as off.
@@ -140,7 +148,12 @@ export function cloudAdjustProblem(raw) {
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';
+// This computer's monthly ceiling on paid test calls (desk-spend.mjs), in dollars, set by its user:
+// $10 on one Mac and $34 on the other, the $44 D6 sets across both. Unset refuses every reservation.
+export const SPEND_CEILING_KEY = 'spend-ceiling-usd';
 const BENCH_RULES = Object.freeze({
+  [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
+    why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
   [BENCH_CAP_KEY]: { ok: (n) => n > 0, want: 'a positive number of points of the weekly allowance',
     why: 'points of each weekly allowance the bench may spend, set in /desk-setup' },
   [BENCH_RESERVE_KEY]: { ok: (n) => n < 100, want: 'a percentage of the weekly allowance from 0 to under 100',
@@ -159,6 +172,10 @@ const BENCH_RULES = Object.freeze({
     'on gives a small light run (tests/related.sh) one light slot of its own, outside light-lock-max; off when unset'),
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
+  [PAUSED_LOGIN_MOVE_KEY]: onOffRule(PAUSED_LOGIN_MOVE_KEY,
+    'on ends a worker paused at a usage limit on a login other than its repo\'s and starts it again on the repo\'s login; off when unset, so it waits for its own login\'s reset'),
+  [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
+    'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
     why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there (with lease-kinds slot=on) and never skips its wait; off when unset' },
   // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
@@ -197,8 +214,11 @@ const BENCH_RULES = Object.freeze({
   [CLOUD_WINDOW_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
     why: 'minutes every cloud signal must stay good before the cloud cap rises, and between changes; 60 when unset' },
 });
+// The on/off lever rows, each a machine row of the behaviour registry (behaviours.mjs; test_behaviours
+// fails on one that is not).
+export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

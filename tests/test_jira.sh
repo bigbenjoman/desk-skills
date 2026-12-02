@@ -252,7 +252,7 @@ check "create without assign-self sends no assignee" '[ $rc -eq 0 ] && [ "$(sent
 # Field rules from config §4: required fields per type, no XL outside an Epic, and the top
 # priorities only the user sets (never a headless autopilot worker), recorded on the ticket.
 SLUG_C=$(mkrepo c "https://github.com/acme/gamma" jira "http://127.0.0.1:$PORT"); C="$T/repos/c"
-printf '| Priority | `customfield_10207` |\n| Required fields | `Epic, Story, Task, Bug: customfield_10208, customfield_10207` |\n| Size field | `customfield_10208` |\n| Priorities only you set | `P0` `P1` |\n' \
+printf '| Priority | `customfield_10207` `P0=1` `P1=2` `P2=3` `P3=4` |\n| Required fields | `Epic, Story, Task, Bug: customfield_10208, customfield_10207` |\n| Size field | `customfield_10208` |\n| Priorities only you set | `P0` `P1` |\n' \
   >> "$DESK_CONFIG_ROOT/repos/$SLUG_C/config.md"
 printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_C/atlassian-token"; chmod 600 "$DESK_CONFIG_ROOT/repos/$SLUG_C/atlassian-token"
 printf 'a body' > "$C/body.md"
@@ -307,6 +307,7 @@ check "create with a required field empty is refused" '[ $rc -ne 0 ] && printf "
 out=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create with every required field goes, options wrapped by name" '[ $rc -eq 0 ] && [ "$(sent_fields)" = "{\"s\":{\"value\":\"M\"},\"p\":{\"value\":\"P2\"}}" ]'
 check "create reads back every field it sent" 'printf "%s" "$out" | grep -q "^  customfield_10208: M$" && printf "%s" "$out" | grep -q "^  customfield_10207: P2$"'
+check "DS-1232 create prints the new ticket's URL with the site's own scheme, once" 'printf "%s" "$out" | grep -qE "^created KAN-[0-9]+  http://127\.0\.0\.1:$PORT/browse/KAN-[0-9]+$"'
 out=$(cd "$C" && "$J" create Story dropped body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create names a field that came back empty" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^  customfield_10207: (empty - the write did not stick)$" && printf "%s" "$out" | grep -q "^  customfield_10208: M$"'
 
@@ -378,6 +379,12 @@ out=$(cd "$C" && "$J" edit KAN-20 customfield_10208=L 2>&1); rc=$?
 check "edit to another size goes" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] && printf "%s" "$out" | grep -q "customfield_10208: L"'
 out=$(cd "$C" && "$J" edit KAN-6 'labels=["x"]' 2>&1); rc=$?
 check "edit leaving the required fields alone goes" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ]'
+sent_put() { jq -sc '[.[] | select(.method == "PUT")] | last | .body | fromjson | .fields' "$LOG"; }
+out=$(cd "$C" && "$J" edit KAN-20 size=S 2>&1); rc=$?
+check "DS-1232 AC2 edit size=S writes the §4 Size field as an option and reads it back" '[ $rc -eq 0 ] && [ "$(sent_put)" = "{\"customfield_10208\":{\"value\":\"S\"}}" ] && printf "%s" "$out" | grep -q "^  customfield_10208: S$"'
+p1=$(puts)
+err=$(cd "$C" && "$J" edit KAN-20 size=XL 2>&1); rc=$?
+check "DS-1232 AC2 size= is held to the Size field rules" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "XL on a Story" && [ "$(puts)" -eq "$p1" ]'
 
 n0=$(creates); p0=$(puts); c0=$(comments_sent)
 err=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_10207=P1 2>&1); rc=$?
@@ -402,6 +409,36 @@ check "the decision is recorded on the new ticket" '[ "$(comments_sent)" -eq $((
 out=$(cd "$C" && "$J" edit KAN-20 customfield_10207=P0 --approved="the user: live harm" 2>&1); rc=$?
 check "edit to a top priority with --approved= goes and is recorded" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] && [ "$(comments_sent)" -eq $((c0 + 2)) ] &&
   last_comment | grep -qxF "customfield_10207 set to P0 by Me: the user: live harm"'
+
+# The hold count a raise prints (raise-holds.mjs has its own suite), from a stubbed helper: its line is
+# printed before the write, a failing one is said and the write goes on, and edit --check sends nothing.
+cat > "$T/raise-ok.mjs" <<'EOF'
+process.stdout.write(`hold count: ${process.argv[2]} at ${process.argv[3]} would hold 2 ready tickets\n`);
+EOF
+cat > "$T/raise-bad.mjs" <<'EOF'
+process.stderr.write('no queue to read\n'); process.exit(1);
+EOF
+p0=$(puts); c0=$(comments_sent)
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P1 --approved "the user: launch" 2>&1); rc=$?
+check "a raise prints the helper's hold count before the write" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
+  [ "$(printf "%s\n" "$out" | head -n1)" = "hold count: KAN-20 at P1 would hold 2 ready tickets" ]'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --approved "the user: launch" --check 2>&1); rc=$?
+check "edit --check prints the hold count and sends nothing" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] && [ "$(comments_sent)" -eq $((c0 + 1)) ] &&
+  printf "%s" "$out" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$out" | grep -qxF "ok: the edit of KAN-20 passes every check (nothing sent)"'
+err=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --check 2>&1); rc=$?
+check "a raise the rules refuse still shows what it would hold" '[ $rc -ne 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
+  printf "%s" "$err" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$err" | grep -q -- "--approved"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-bad.mjs" "$J" edit KAN-20 customfield_10207=P1 --approved "the user: launch" 2>&1); rc=$?
+check "a count that cannot be read is said, and the write goes on" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] &&
+  printf "%s" "$out" | grep -qxF "hold count: could not be read (no queue to read), so which ready tickets KAN-20 at P1 would hold is not known; the raise goes on"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/no-such.mjs" "$J" edit KAN-20 customfield_10207=P0 --approved "the user: launch" --check 2>&1); rc=$?
+check "and so is a helper that is not installed" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^hold count: could not be read (it needs node and $T/no-such.mjs: re-run install.sh)"'
+for h in raise-bad.mjs no-such.mjs; do
+  out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/$h" "$J" edit KAN-20 customfield_10207=P2 --check 2>&1); rc=$?
+  check "a value below the two highest is no raise, so $h says nothing" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
+done
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10208=M 2>&1); rc=$?
+check "an edit that sets no priority prints no hold count" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
 
 # With the built-in priority, Jira reads an option's name, so a decoy value beside it must not pass.
 SLUG_D=$(mkrepo d "https://github.com/acme/delta" jira "http://127.0.0.1:$PORT"); D="$T/repos/d"
@@ -683,7 +720,7 @@ lint "$LD/sized.md"
 check "lint: a first-line Size counts as set" '[ $rc -eq 0 ]'
 lint "$LD/clean.md" Subtask
 check "lint: a subtask needs no Size (its parent is sized)" '[ $rc -eq 0 ]'
-for ac in 'then KAN-3 is linked to KAN-4' 'then the field is set in Jira' 'then the p95 is measured in production' 'then an operator restarts the service'; do
+for ac in 'then KAN-3 is linked to KAN-4' 'then link KAN-2289 to this ticket' "then set KAN-2289's status to Done" 'then KAN-3 moves to Done' 'then KAN-3 closes' 'then add a comment to KAN-3' 'then a link to KAN-4 is added' 'then this blocks KAN-4' 'then the KAN-3 link is added' 'then the link from KAN-3 to KAN-4 is added' 'then remove the link from KAN-3' 'then the labels of KAN-3 are updated' 'then KAN-3 and KAN-4 move to Done' 'then KAN-3 can close' 'then KAN-3 gets a comment' 'then KAN-3 has the needs-review label' "then KAN-3's block is removed" "then KAN-3's status is set to Done" 'then the field is set in Jira' "then KAN-3's label becomes needs-review" 'then a comment in KAN-3 is posted' "then KAN-3's comment is modified" "then KAN-3's block on KAN-4 is lifted" "then KAN-3's link should go" 'then KAN-3 is given a label' "then KAN-3's block on the parent is lifted" "then KAN-3's comment appears" 'then post a comment in KAN-3' "then post KAN-3's comment" "then KAN-3's block ceases to exist" "then lift KAN-3's block on KAN-4" 'then post it as a comment in KAN-3' "then post the result as KAN-3's comment" "then KAN-3's comment says the build passed" "then KAN-3's comment shows up" "then KAN-3's block does not exist" 'then the old dependency is replaced by a link from KAN-3 to KAN-4' 'then confirm by a comment in KAN-3' 'then notify the team by a comment in KAN-3' 'then the zero-row case is covered by a comment in KAN-3 posted at merge' "then the zero-row case is covered by KAN-3's block, lifted at release" 'then the p95 is measured in production' 'then an operator restarts the service'; do
   clean | awk -v a="$ac" '{ print } /^1\. AC1/ { print "2. AC2: Given a filed ticket, when it is picked up, " a "." }' > "$LD/ac.md"
   lint "$LD/ac.md" customfield_10208=M
   check "lint: a criterion the worker cannot do ($ac) is blocking" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do"'
@@ -691,6 +728,11 @@ done
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given a live session, when the link is created, then it is read back." }' > "$LD/acok.md"
 lint "$LD/acok.md" customfield_10208=M
 check "lint: a criterion about link code, or a live session, is one the worker can do" '[ $rc -eq 0 ]'
+for ac in "The zero-row case is already covered by the KAN-2289 'empty reads' block; don't duplicate it." "The zero-row case is already covered by KAN-2289's block; don't duplicate it." 'The block in KAN-2289 already handles the zero-row case.' "Given the zero-row case, when the suite runs, then KAN-2289's block covers it." 'Given the zero-row case, when the suite runs, then the block in KAN-2289 covers it.'; do
+  clean | awk -v a="$ac" '{ print } /^1\. AC1/ { print "2. AC2: " a }' > "$LD/acref.md"
+  lint "$LD/acref.md" customfield_10208=M
+  check "#1891 AC1 lint: a ticket key named only as a reference ($ac) is not a Jira write" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "a Jira write"'
+done
 acline(){ clean | awk -v a="$1" '{ print } /^1\. AC1/ { print "2. AC2: " a }' > "$LD/acq.md"; lint "$LD/acq.md" customfield_10208=M; }
 acline 'Given one shared server check, "is billing live?", when the account page loads, then it reads that one answer.'
 check "lint: a question mark only inside a quoted phrase is not an open question" '[ $rc -eq 0 ]'
@@ -702,6 +744,20 @@ acline 'Given the release, when it ships, then p95 latency in production is unde
 check "lint: a then-clause only production can meet is still a production run" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, a live production run"'
 acline 'Given the billing tables, when a read-only query is run against the live database, then it returns no orphaned subscriptions.'
 check "lint: a read-only query run against the live database is still a production run" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, a live production run"'
+# DS-1159: a criterion typed ops or person is one only an operator or a person meets, after the merge.
+typedac(){ clean | awk -v a="$1" '{ print } /^1\. AC1/ { print "2. " a }' > "$LD/typed.md"; lint "$LD/typed.md" customfield_10208=M; }
+for a in 'AC2 (ops): Given the old Slack DM, when the operator deletes it by hand, then it is gone.' \
+  'AC2 (person): Given the release, when it ships, then p95 latency in production is under 300 ms.' \
+  'AC2 (Ops): Given the billing tables, when a read-only query is run against the live database, then it returns no orphaned subscriptions.'; do
+  typedac "$a"
+  check "DS-1159 AC1 lint: a criterion typed ops or person is accepted ($a)" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "^blocking"'
+done
+typedac 'AC2: Given the old Slack DM, when the operator deletes it by hand, then it is gone.'
+check "DS-1159 AC1 lint: the same criterion untyped still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* is a criterion the worker cannot do in its branch, an operator or human step"'
+typedac 'AC2 (dev): Given the old Slack DM, when the operator deletes it by hand, then it is gone.'
+check "DS-1159 AC1 lint: a type other than ops or person is no type" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step"'
+typedac 'AC2 (ops): Given the old Slack DM, when it is deleted, then it is gone.\n- Given a park, when desk-q renders, then the operator signs it off by hand.'
+check "DS-1159 AC1 lint: the type ends with its criterion, so an unlabelled one after it still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step.*the operator signs it off by hand"'
 # Words that sit only in quoted copy, an example list or a note naming where a value comes from
 # leave nothing open and ask nobody to act; the same words in the ticket's own prose still block.
 # desk-jira reads a body only from inside the repo's worktree, so each fixture is copied into it first.
@@ -765,6 +821,8 @@ wikiac '# AC2: Given a ticket, the worker drafts the script' 'And the operator s
 check "GH-1835 AC2 lint: an And line after a wiki Given that ended at a stop still blocks" "$humanstep"
 wikiac '# AC2: Given a park whose question asks the operator to sign off the script.' 'When desk-q renders' 'Then it shows under Needs you.'
 check "GH-1835 AC1 lint: a wiki Given line ending in a stop with its When/Then under it is not a person step" '[ $rc -eq 0 ]'
+wikiac '# AC2 (ops): Given the old Slack DM' 'When the operator deletes it by hand' 'Then it is gone.' '# AC3: Given a park' 'When desk-q renders' 'Then the operator signs it off by hand.'
+check "DS-1159 AC1 lint: a typed wiki criterion's lines are accepted, and the untyped one after it still blocks" '[ $rc -eq 1 ] && [ "$(printf "%s\n" "$out" | grep -c "an operator or human step")" -eq 1 ] && printf "%s\n" "$out" | grep -q "Then the operator signs it off by hand"'
 clean | awk '{ print } /^1\. AC1/ { print "2. AC2: Given the v37 call script"; print "   When it is drafted"; print "   Then the operator signs it off." }' > "$LD/acgiven.md"
 lint "$LD/acgiven.md" customfield_10208=M
 check "GH-1835 AC2 lint: a person step on a markdown Then line under its Given still blocks" "$humanstep"

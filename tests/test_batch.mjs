@@ -78,6 +78,7 @@ r = batch(['start', 'X-1', 'feat/x-1']);
 t('AC1 start exits 0', r.code, 0);
 const q1 = existsSync(namedQ('X-1')) ? readQ('X-1') : {};
 t('AC1 the X-1 batch has its epic and base', `${q1.batch} ${q1.epic} ${q1.base}`, 'X-1 X-1 feat/x-1');
+t('DS-1153 the X-1 batch records when it started', Math.abs(Date.now() - Date.parse(q1.started_at)) < 60_000, true);
 t('AC1 it is not handed to the supervisor', q1.supervised, undefined);
 t('AC1 it is listed', listed(), '- X-1');
 t('AC1 its state folder is made', existsSync(join(namedS('X-1'), 'batch-notes.md')), true);
@@ -267,6 +268,60 @@ writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: { 
 t('a merged promotion slice with children still to come: not archived', res(archive('X-3', { 9: 'MERGED' })).archived, false);
 writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: { 'X-6': { key: 'X-6', state: 'done', result: { pr: 10 }, merged_at: '2026-10-30T13:00:00Z' } } });
 t('a merged promotion slice with a child merged after it: not archived', res(archive('X-3', { 9: 'MERGED', 10: 'MERGED' })).archived, false);
+
+// DS-1153: a base holding nothing main lacks, with no ticket PR open and nothing running or waiting
+// to run, is archived once the batch is 7 days old. `ahead` is injected unless left out, when the
+// real base on origin is read (feat/e-1 is main's commit, feat/x-2 has one main lacks, feat/x-1 was
+// deleted above).
+{
+  g(REPO, 'push', '-q', 'origin', 'main:feat/e-1');
+  const DAY = 86_400_000;
+  const NOW = Date.parse('2026-11-30T12:00:00Z');
+  const ago = (d) => new Date(NOW - d * DAY).toISOString();
+  const emptyQ = (q) => { writeQ('E-1', { epic: 'E-1', base: 'feat/e-1', started_at: ago(8), ...q }); mkdirSync(namedS('E-1'), { recursive: true }); };
+  const check = (states, ahead) => res(run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === 'E-1');
+    console.log(JSON.stringify(A.archiveCheck(b, { state: (n) => s[n] ?? 'OPEN', mergedAt: () => null, now: new Date(${NOW})${ahead === undefined ? '' : `, ahead: () => ${JSON.stringify(ahead)}`} })))`));
+  const doneTicket = { 'E-2': { key: 'E-2', state: 'done', result: { pr: 20 } } };
+
+  emptyQ({ tickets: { 'E-2': { key: 'E-2', state: 'done', result: { pr: 20 } }, 'E-3': { key: 'E-3', state: 'done', result: { pr: 21 } } } });
+  t('DS-1153 AC2 an open child PR: kept', check({ 20: 'CLOSED', 21: 'OPEN' }, 0).archived === false && existsSync(namedQ('E-1')), true);
+  t('DS-1153 AC2 an unread child PR state: kept', check({ 20: 'CLOSED', 21: null }, 0).archived, false);
+  emptyQ({ tickets: doneTicket });
+  t('DS-1153 a base with commits main lacks: kept', check({ 20: 'CLOSED' }, 2).archived, false);
+  t('DS-1153 a base that cannot be read: kept', check({ 20: 'CLOSED' }, null).archived, false);
+  // Kept untouched: not parked, moved or handed on as a ticket left in a finished batch would be.
+  for (const s of ['queued', 'triaged', 'running', 'parked']) {
+    emptyQ({ tickets: { ...doneTicket, 'E-4': { key: 'E-4', state: s } } });
+    const before = readFileSync(namedQ('E-1'), 'utf8');
+    a = check({ 20: 'CLOSED' }, 0);
+    t(`DS-1153 a ${s} ticket (running or waiting to run): kept, unchanged`, a.archived === false && readFileSync(namedQ('E-1'), 'utf8') === before
+      && !Object.values(handed('E-1')).some((e) => e.ticket === 'E-4'), true);
+  }
+  emptyQ({ started_at: ago(6), tickets: doneTicket });
+  t('DS-1153 a batch under 7 days old: kept', check({ 20: 'CLOSED' }, 0).archived, false);
+  emptyQ({ promotion: { pr: 22 }, tickets: doneTicket });
+  t('DS-1153 an open promotion PR: kept', check({ 20: 'CLOSED', 22: 'OPEN' }, 0).archived, false);
+  t('DS-1153 an unread promotion PR: kept', check({ 20: 'CLOSED', 22: null }, 0).archived, false);
+  emptyQ({ base: 'feat/x-2', tickets: doneTicket });
+  t('DS-1153 the real base feat/x-2, a commit main lacks: kept', check({ 20: 'CLOSED' }).archived, false);
+  emptyQ({ base: 'feat/x-1', tickets: doneTicket });
+  t('DS-1153 a real base no longer on origin: kept', check({ 20: 'CLOSED' }).archived, false);
+
+  emptyQ({ tickets: doneTicket });
+  a = check({ 20: 'CLOSED' });
+  t('DS-1153 AC1 the real base feat/e-1, nothing main lacks and no child PR open: archived', a.archived === true && existsSync(doneQ('E-1')) && !existsSync(namedQ('E-1')), true);
+  t('DS-1153 AC1 the log line says why', (a.log ?? []).join(' ').includes('batch E-1 archived: its base feat/e-1 has no commit main lacks, it started over 7 days ago'), true);
+  rmSync(dirname(doneQ('E-1')), { recursive: true, force: true });
+  rmSync(doneS('E-1'), { recursive: true, force: true });
+
+  // A failed ticket is left behind, as in a finished batch: handed to the digest, holding the archive.
+  emptyQ({ tickets: { ...doneTicket, 'E-5': { key: 'E-5', state: 'failed' } } });
+  a = check({ 20: 'CLOSED' }, 0);
+  t('DS-1153 a failed ticket left in it: kept', a.archived === false && existsSync(namedQ('E-1')), true);
+  t('DS-1153 and handed to the digest naming the empty base', Object.values(handed('E-1')).some((e) => e.ticket === 'E-5' && e.text.includes('whose base feat/e-1 has no commit main lacks')), true);
+  rmSync(dirname(namedQ('E-1')), { recursive: true, force: true });
+  rmSync(namedS('E-1'), { recursive: true, force: true });
+}
 
 // AC7: a closed promotion with a ticket PR still open: not archived, and the digest lists the PR.
 writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: {
@@ -829,6 +884,186 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   writeFileSync(join(OT, 'OT-1.drop'), '');
   s = seed('yes', ['OT-1', 'OT-2']);
   tj('#1591 AC1 an assignment that does not read back refuses the seed, naming why', [s.code, s.seeded, s.msg.includes('OT-1: desk-jira assign ran, but it reads back as unassigned: the assignment did not stick')], [11, '', true]);
+}
+
+// DS-1142: a blocker queued in a sibling epic's live batch. At §3b "Epic sibling sync" yes the dependant
+// joins that batch, held behind the blocker on its base, and what it blocks in the plan goes with it; at
+// no it is held as today and the hold names the row.
+{
+  const seCfg = (row) => {
+    const f = join(T, `se-config-${row}.md`);
+    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Epic sibling sync | \`no\` | \`${row}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`SE-[0-9]+\` |\n| Local database | \`none\` |\n| Person-step labels | \`ben-step\` |\n`);
+    return f;
+  };
+  const needsBuild = (k) => ({ [k]: { needs: 'build', why: 'it calls what that adds' } });
+  const recs = {
+    'SE-11': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21') },
+    'SE-12': { blockers: [{ key: 'SE-11', category: 'new' }], blocker_needs: needsBuild('SE-11') },
+    'SE-13': { blockers: [] },
+    'SE-14': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-13', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), ...needsBuild('SE-13') } },
+    'SE-15': { blockers: [{ key: 'SE-13', category: 'new' }, { key: 'SE-11', category: 'new' }], blocker_needs: { ...needsBuild('SE-13'), ...needsBuild('SE-11') } },
+    'SE-16': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-99', category: 'new' }], blocker_needs: needsBuild('SE-21') },
+    'SE-17': { blockers: [], files_in_scope: ['src/SE-11.ts'] },
+    // A cycle a refused move could close: SE-31 is held behind SE-33, which moves and merges after SE-32,
+    // and SE-31 and SE-32 share a file.
+    'SE-31': { blockers: [{ key: 'SE-33', category: 'new' }], blocker_needs: needsBuild('SE-33'), files_in_scope: ['src/se-shared.ts'] },
+    'SE-32': { blockers: [], files_in_scope: ['src/se-shared.ts'] },
+    'SE-33': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-32', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-32': { needs: 'merge', why: 'it only edits the same file' } } },
+    // A deadlock a move could make: SE-41 needs SE-21 to build and SE-42 only to merge; SE-43 needs SE-41
+    // only to merge. SE-41 moving alone would wait on SE-42 reaching SE-2's base through SE-1's promotion,
+    // which waits on SE-43, which waits on SE-41 reaching this base through SE-2's.
+    'SE-41': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-42', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-42': { needs: 'merge', why: 'it only edits the same file' } } },
+    'SE-42': { blockers: [] },
+    'SE-43': { blockers: [{ key: 'SE-41', category: 'new' }], blocker_needs: { 'SE-41': { needs: 'merge', why: 'it only edits the same file' } } },
+    // The same through a blocker queued in this batch but not in the plan: SE-52 is only merged after.
+    'SE-51': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-52', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-52': { needs: 'merge', why: 'it only edits the same file' } } },
+    // A merge_after on the person's step queued here lifts once the step is Done in Jira, so it keeps no move here.
+    'SE-53': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], blocker_needs: needsBuild('SE-21'), ben_steps: [{ step: 'SE-54' }] },
+    // A step known only by its label that triage also called 'merge' is gated on landing once Done (its
+    // labels no longer read), so it keeps the move here; one named in ben_steps stays a step, and moves.
+    'SE-55': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-56', category: 'new', labels: ['ben-step'] }],
+      blocker_needs: { ...needsBuild('SE-21'), 'SE-56': { needs: 'merge', why: 'it only edits the same file' } } },
+    'SE-57': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], ben_steps: [{ step: 'SE-54' }],
+      blocker_needs: { ...needsBuild('SE-21'), 'SE-54': { needs: 'merge', why: 'it only edits the same file' } } },
+    // SE-61 is held behind SE-62 (to move to SE-2) and SE-63 (to move to SE-9, but held behind SE-13,
+    // which stays): split across two batches, then left behind one that stays.
+    'SE-61': { blockers: [{ key: 'SE-62', category: 'new' }, { key: 'SE-63', category: 'new' }], blocker_needs: { ...needsBuild('SE-62'), ...needsBuild('SE-63') } },
+    'SE-62': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21') },
+    'SE-63': { blockers: [{ key: 'SE-91', category: 'new' }, { key: 'SE-13', category: 'new' }], blocker_needs: { ...needsBuild('SE-91'), ...needsBuild('SE-13') } },
+  };
+  const setUp = (here = {}) => {
+    for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
+    writeQ('SE-1', { epic: 'SE-1', base: 'feat/se-1', tickets: here });
+    writeQ('SE-2', { epic: 'SE-2', base: 'feat/se-2', tickets: { 'SE-21': { key: 'SE-21', state: 'running', lane: 'A' } } });
+    mkdirSync(join(namedS('SE-1'), 'triage'), { recursive: true });
+    for (const [k, rec] of Object.entries(recs)) {
+      writeFileSync(join(namedS('SE-1'), 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+        branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], epic: { key: 'SE-1' }, ...rec }));
+    }
+  };
+  const sePlan = (row, keys, here) => {
+    setUp(here);
+    const x = cli('plan-batch.mjs', ['--json', '--batch', 'SE-1', ...keys], { DESK_CONFIG: seCfg(row), AUTOPILOT_WRITE_QUEUE: '1' });
+    let msg = x.out;
+    try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
+    return { code: x.code, msg, here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
+  };
+
+  let p = sePlan('yes', ['SE-11', 'SE-12', 'SE-13']);
+  t('DS-1142 AC1 at yes the dependant joins the sibling epic\'s batch, held behind its blocker there',
+    `${p.code} ${'SE-11' in p.here} ${p.there['SE-11']?.state} ${p.there['SE-11']?.held_by} ${p.there['SE-11']?.held_outside ?? null}`, '0 false parked SE-21 null');
+  t('DS-1142 AC1 a ticket in the plan held behind it goes with it, held behind it there',
+    `${'SE-12' in p.here} ${p.there['SE-12']?.held_by}`, 'false SE-11');
+  t('DS-1142 AC1 a ticket with no blocker there stays', `${p.here['SE-13']?.state} ${'SE-13' in p.there}`, 'triaged false');
+  t('DS-1142 AC1 the plan says each moves, naming the row', `${p.msg.includes('MOVES (into batch SE-2, its blocker SE-21 is there)')} ${p.msg.includes('MOVES (into batch SE-2, with SE-11, which it is held behind)')} ${p.msg.includes('SIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes)')}`, 'true true true');
+  t('DS-1142 AC1 its triage record goes with it', existsSync(join(namedS('SE-2'), 'triage', 'SE-11.json')), true);
+  // Planned in its new batch while its own epic's batch still runs, it is not refused as that epic's child.
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'SE-2', 'SE-11'], { DESK_CONFIG: seCfg('yes') });
+  t('DS-1142 a ticket moved in as a sibling is planned in its new batch, not refused as its epic\'s child',
+    `${p.there['SE-11']?.moved_from?.sibling} ${r.out.includes('whose feature batch SE-1 is running')}`, 'true false');
+
+  // A ticket that stays, seeded first, is still seeded after the ticket it is held behind that moves.
+  setUp();
+  r = cli('plan-batch.mjs', ['--json', '--keep-order', '--batch', 'SE-1', 'SE-15', 'SE-13', 'SE-11'], { DESK_CONFIG: seCfg('yes'), AUTOPILOT_WRITE_QUEUE: '1' });
+  p = { code: r.code, here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
+  t('DS-1142 a ticket that stays never blocks the move of one it is held behind',
+    `${p.code} ${'SE-11' in p.there} ${'SE-11' in p.here} ${p.here['SE-15']?.held_by} ${p.here['SE-15']?.held_outside}`, '0 true false SE-13|SE-11 SE-11');
+  // The Measure: a dependant that stays behind one that moves is named in the plan with why.
+  t('DS-1142 a dependant that stays behind a mover says why it stays',
+    String(p.here['SE-15']?.park?.question).includes('SE-11 joins batch SE-2 with this plan, which reaches this base only through the default branch, and SE-15 stays in this batch: it is held behind SE-13, which stays in this batch'), true);
+  // One that cannot move (a PR here) says that too.
+  p = sePlan('yes', ['SE-11', 'SE-12'], { 'SE-12': { key: 'SE-12', state: 'parked', lane: 'A', result: { pr: 79 } } });
+  t('DS-1142 a dependant that cannot move behind a mover says why it stays',
+    `${'SE-11' in p.there} ${'SE-12' in p.there} ${p.here['SE-12']?.held_outside} ${String(p.here['SE-12']?.park?.question).includes('SE-12 stays in this batch: it has PR #79 against this batch\'s base')} ${p.msg.includes('~ stays in this batch (config §3b "Epic sibling sync" yes): it has PR #79 against this batch\'s base')}`, 'true false SE-11 true true');
+  // Held behind tickets bound for two batches, one of which is then kept here: the reason names that one.
+  setUp();
+  writeQ('SE-9', { epic: 'SE-9', base: 'feat/se-9', tickets: { 'SE-91': { key: 'SE-91', state: 'running', lane: 'A' } } });
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'SE-1', 'SE-13', 'SE-61', 'SE-62', 'SE-63'], { DESK_CONFIG: seCfg('yes'), AUTOPILOT_WRITE_QUEUE: '1' });
+  p = { code: r.code, msg: (() => { try { return String(JSON.parse(r.out).message); } catch { return r.out; } })(), here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
+  for (const n of ['SE-9']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
+  t('DS-1142 a dependant split across two batches, then left behind one kept here, names that one',
+    `${p.code} ${'SE-62' in p.there} ${'SE-63' in p.here} ${'SE-61' in p.here} ${String(p.here['SE-61']?.park?.question).includes('SE-61 stays in this batch: it is held behind SE-63, which stays in this batch')} ${p.msg.includes('~ stays in this batch (config §3b "Epic sibling sync" yes): it is held behind SE-63, which stays in this batch')}`,
+    '0 true true true true true');
+
+  // A ticket the plan asks a question about stays, held as at no, so the question is not lost in the move.
+  p = sePlan('yes', ['SE-16']);
+  t('DS-1142 a ticket this plan asks about stays, held on its blocker in the sibling batch',
+    `${p.msg.includes('NEEDS YOU BEFORE STAGE 3')} ${'SE-16' in p.there} ${p.here['SE-16']?.held_outside} ${String(p.here['SE-16']?.park?.question).includes('it stays here: this plan asks about it')} ${String(p.here['SE-16']?.plan_questions).includes('SE-99')}`,
+    'true false SE-21 true true');
+
+  // One with a PR against this batch's base stays, as transfer would refuse it.
+  p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'parked', lane: 'A', result: { pr: 77 } } });
+  t('DS-1142 a ticket with a PR here stays, held on its blocker in the sibling batch',
+    `${'SE-11' in p.there} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('it stays here: it has PR #77 against this batch\'s base')}`, 'false SE-21 true');
+
+  // A move refused when the queue is seeded (a ticket outside the plan is held behind it) leaves it held
+  // here as at no, what was to go with it stays behind it, and a ticket sharing its files is chained again.
+  p = sePlan('yes', ['SE-11', 'SE-12', 'SE-17'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11' } });
+  t('DS-1142 a move refused at seeding holds it here on its blocker, and asks',
+    `${p.msg.includes('NEEDS YOU BEFORE STAGE 3')} ${'SE-11' in p.there} ${p.here['SE-11']?.held_by} ${p.here['SE-11']?.held_outside} ${String(p.here['SE-11']?.park?.question).includes('could not join batch SE-2') && String(p.here['SE-11']?.park?.question).includes('held meanwhile by SE-21')}`,
+    'true false SE-21 SE-21 true');
+  t('DS-1142 what was to go with a refused move stays, held behind it here', `${'SE-12' in p.there} ${p.here['SE-12']?.held_by}`, 'false SE-11');
+  t('DS-1142 a refused move is chained again with a ticket sharing its files',
+    `${p.here['SE-17']?.collides_with} ${String(p.here['SE-11']?.collides_with).includes('SE-17')} ${[p.here['SE-17']?.merge_order, p.here['SE-17']?.held_by, p.here['SE-11']?.merge_order].some((v) => String(v).includes('SE-1'))}`,
+    'SE-11 true true');
+
+  // SE-31 stays (it has a PR here), so its hold on SE-33 is left behind while SE-33 is to move. The file
+  // overlap is chained knowing that hold, so the refused move giving it back closes no cycle: SE-31 merges
+  // after SE-32 (which SE-33 merges after), never SE-32 after SE-31.
+  p = sePlan('yes', ['SE-31', 'SE-32', 'SE-33'], {
+    'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-33' },
+    'SE-31': { key: 'SE-31', state: 'parked', lane: 'A', result: { pr: 78 } },
+  });
+  t('DS-1142 a refused move closes no merge-order cycle with a pair chained while it was to go',
+    `${'SE-33' in p.there} ${p.here['SE-31']?.held_by} ${p.here['SE-33']?.merge_order} ${String(p.here['SE-31']?.merge_order).includes('SE-32')} ${String(p.here['SE-32']?.merge_order).includes('SE-31')}`,
+    'false SE-33 SE-32 true false');
+
+  // A ticket that merges only after one staying here stays too, held as at no, so no promotion waits on the other.
+  p = sePlan('yes', ['SE-41', 'SE-42', 'SE-43']);
+  t('DS-1142 a ticket merging only after one that stays does not move',
+    `${p.code} ${'SE-41' in p.there} ${p.here['SE-41']?.held_outside} ${p.here['SE-41']?.merge_order} ${p.here['SE-43']?.merge_order} ${String(p.here['SE-41']?.park?.question).includes('it stays here: it merges only after SE-42, which stays in this batch')}`,
+    '0 false SE-21 SE-42 SE-41 true');
+
+  p = sePlan('yes', ['SE-51'], { 'SE-52': { key: 'SE-52', state: 'triaged', lane: 'A' } });
+  t('DS-1142 a ticket merging only after one queued here outside the plan does not move',
+    `${p.code} ${'SE-51' in p.there} ${p.here['SE-51']?.held_outside} ${p.here['SE-51']?.merge_after} ${String(p.here['SE-51']?.park?.question).includes('it stays here: it merges only after SE-52, which stays in this batch')}`,
+    '0 false SE-21 SE-52 true');
+
+  p = sePlan('yes', ['SE-53'], { 'SE-54': { key: 'SE-54', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
+  t('DS-1142 a ticket merging only after the person\'s step queued here still moves, its step hold with it',
+    `${p.code} ${'SE-53' in p.here} ${p.there['SE-53']?.held_by} ${p.there['SE-53']?.merge_after}`,
+    '0 false SE-21 SE-54');
+
+  p = sePlan('yes', ['SE-55'], { 'SE-56': { key: 'SE-56', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
+  t('DS-1142 a ticket merging only after the person\'s step, known by its label, that triage also called merge does not move',
+    `${p.code} ${'SE-55' in p.there} ${p.here['SE-55']?.merge_after} ${String(p.here['SE-55']?.park?.question).includes('it stays here: it merges only after SE-56, which stays in this batch')}`,
+    '0 false SE-56 true');
+
+  p = sePlan('yes', ['SE-57'], { 'SE-54': { key: 'SE-54', state: 'parked', lane: 'A', park: { question: "the person's step" } } });
+  t('DS-1142 a ticket merging only after the person\'s step named in its triage, which triage also called merge, still moves',
+    `${p.code} ${'SE-57' in p.here} ${p.there['SE-57']?.held_by} ${p.there['SE-57']?.merge_after}`,
+    '0 false SE-21 SE-54');
+
+  // A pin to this computer goes with a ticket that moves.
+  p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'triaged', lane: 'A', location: 'local', pinned: 'needs the local GPU' } });
+  t('DS-1142 a ticket pinned to this computer keeps its pin when it moves',
+    `${'SE-11' in p.there} ${p.there['SE-11']?.location} ${p.there['SE-11']?.pinned}`, 'true local needs the local GPU');
+
+  p = sePlan('yes', ['SE-13', 'SE-14']);
+  t('DS-1142 at yes a dependant also held behind a ticket that stays is held here, saying why',
+    `${p.code} ${p.here['SE-14']?.held_by} ${p.here['SE-14']?.held_outside} ${'SE-14' in p.there} ${String(p.here['SE-14']?.park?.question).includes('config §3b "Epic sibling sync" is yes, but it stays here: it is held behind SE-13, which stays in this batch')}`,
+    '0 SE-13|SE-21 SE-21 false true');
+
+  p = sePlan('no', ['SE-11', 'SE-12']);
+  t('DS-1142 AC2 at no it is held as today, outside the batch', `${p.code} ${p.here['SE-11']?.state} ${p.here['SE-11']?.held_outside} ${'SE-11' in p.there} ${p.here['SE-12']?.held_by}`, '0 parked SE-21 false SE-11');
+  t('DS-1142 AC2 the hold line names the row', String(p.here['SE-11']?.park?.question).includes('SE-21 is in batch SE-2 (epic SE-2), which reaches this base only through the default branch: config §3b "Epic sibling sync" is no'), true);
+
+  // transfer --sibling only into a batch holding an open blocker of the ticket.
+  setUp();
+  writeQ('SE-1', { epic: 'SE-1', base: 'feat/se-1', tickets: { 'SE-13': { key: 'SE-13', state: 'triaged', lane: 'A' } } });
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'transfer', 'SE-13', 'SE-2', '--sibling']);
+  t('DS-1142 transfer --sibling refuses a batch holding no open blocker of the ticket', r.code !== 0 && r.out.includes('batch SE-2 holds no open Jira blocker of SE-13, so --sibling does not apply') && 'SE-13' in readQ('SE-1').tickets, true);
+  for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
 }
 
 // The standing batch is never archived, even with a promotion that would archive a named one.

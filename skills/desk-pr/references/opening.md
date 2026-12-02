@@ -16,15 +16,15 @@ The §4 rows this file names are read with `desk-env get repo-merge-settings`,
 
 ```bash
 node ~/.claude/desk/bin/closing-keywords.mjs <absolute path to the body file>
-node ~/.claude/desk/bin/closing-keywords.mjs <absolute path to the body file> --ticket issue-<n>   # §4 Tracker none
+node ~/.claude/desk/bin/closing-keywords.mjs <absolute path to the body file> --ticket issue-<n>   # an issue-<n> ticket
 ```
 
 GitHub closes an issue at merge wherever close, fix or resolve (any form, any case) sits right before
 a reference to it, mid-sentence included. The check passes a line that holds only the keywords and
 references, `Closes #<n>`, which is how a PR meant to close an issue says so; it flags any other
 use and names the line. Reword a flagged line (the-body.md, "A step that closes an issue later")
-and re-run; never move a step's issue onto a `Closes` line to pass. With §4 Tracker `none`, pass
-`--ticket issue-<n>`: a body with no `Closes #<n>` for the ticket's own issue fails too, since
+and re-run; never move a step's issue onto a `Closes` line to pass. For an `issue-<n>` ticket (§4 Tracker
+`none`, or one from before it changed to `jira`), pass `--ticket issue-<n>`: a body with no `Closes #<n>` for the ticket's own issue fails too, since
 nothing else closes it at merge.
 
 Where `desk-env cmds pr-description-checks` prints items, CI checks the PR's description, and a
@@ -116,6 +116,15 @@ default branch, and it is often the only thing a Jira integration parses for a k
   invent it for a change spanning several.
 - Genuinely ticketless work, in a repo with a tracker, takes whatever §5 PR title says waives the
   key (a label, a marker). That is the user's call — ask. With §4 Tracker `none`, titles carry no key.
+- **A PR desk opens with no ticket key** (a red-base repair `base-red-*`, a slug: `desk-env
+  ticket-kind <TICKET>` is not `tracker`) is titled in §5 PR title's form with the key left out
+  (`fix(scope): pin the clock in the date spec`), and carries §4 Ticketless PR label (`desk-env get
+  ticketless-label`) from
+  `gh pr create`: add `--label <label>` with what `desk-env ticketless-label <TICKET>` prints. It
+  prints nothing for a ticketed key or a row `none`; short of §3 `pr-edit` `yes` it says why and
+  exits 3, so open without it and say so. This one is never asked, unlike the bullet above, which is
+  for work with no desk ticket id: an unattended repair cannot wait on a person. The
+  label rides on GitHub's `labeled` event, not `opened`, so the gate must run on `labeled` too.
 - §5 Repo instructions win on anything the repo's own files say about titles.
 
 **A CI title check that runs on `pull_request` with the default event types does not re-run on

@@ -16,7 +16,7 @@ import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
 import { claudeTools, followGrants } from './follow-tools.mjs';
 import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
-import { findingEntry, addFindings } from './desk-findings.mjs';
+import { findingEntry, addFindings } from './findings-log.mjs';
 import { sameStep, followOnPending } from './harvest.mjs';
 
 export const FOLLOW_RESULT_MARK = 'FOLLOW_RESULT:';
@@ -72,17 +72,54 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Whether `text` carries `label` whole: `needs-ben` is not carried by `needs-bento`.
 const carries = (text, label) => new RegExp(`(?<![\\w-])${escape(label)}(?![\\w-])`, 'i').test(text);
 
-// A follow step `s` ({ step, row, after }) as a checker would take it: 'person' where it carries one of
-// `labels` (the repo's §4 Person-step labels), 'runnable' where it only reads CI, desk's logs, desk's
-// state or desk's reports, and 'unknown' otherwise, a step naming a §3 row or gated on production included.
+// A follow step `s` ({ step, row, after, type }) as a checker would take it: 'person' where a review
+// criterion typed it ops or person (undraft.mjs postMergeSteps) or it carries one of `labels` (the
+// repo's §4 Person-step labels), 'runnable' where it only reads CI, desk's logs, desk's state or desk's
+// reports, and 'unknown' otherwise, a step naming a §3 row or gated on production included.
 export function followKind(s, labels = []) {
   const text = String(s?.step ?? '');
-  if (labels.some((l) => l && carries(text, l))) return 'person';
+  if (s?.type || labels.some((l) => l && carries(text, l))) return 'person';
   if (s?.row || (s?.after ?? 'merge') === 'production') return 'unknown';
   const report = namesReport(text);
   const rest = report ? withoutReports(text) : text;
   if (ELSEWHERE.test(rest)) return 'unknown';
   return report || CI.test(rest) || DESK.test(rest) ? 'runnable' : 'unknown';
+}
+
+// What only a person can do: a live sign-in, a look at a page or screen, a judgement, a word with
+// someone (a sign-off, getting or having someone do it, checking or confirming with them), or anything
+// done by hand.
+const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screenshots?|pages?|portal|screens?|ui|dashboards?|visual(?:ly)?|eyeball|looks? (?:right|good|ok)|judg(?:e|ed|ing|e?ment)|decide|opinion|by hand|manual(?:ly)?|yourself|ask|tell|approve|(?:get|have) (?!it\b|the\b|a\b|an\b)\w+ to|(?:check|confirm|agree|talk|speak) with|customers?|users?|slack|e-?mails?|phone|stripe|aws|vercel|staging|production|prod)\b/i;
+// What changes something, which a session leaves to the person however it is run (references/follow.md:
+// a step with no row is run only where it only reads): a revert, a push, a write to a database or a
+// record, a deploy, a migration, or a script run with a flag that applies its change.
+// Every form of `merge` (merge, merges, merged, merging) is a write ("then merge", `gh pr merge 81`,
+// "complete the merge", "make a merge commit", "make sure PR #81 is merged"): a step stating that a PR
+// merged reads the same as one asking for it, so both stay the person's. Two phrases are no write: a
+// timing word before it ("after the merge", "after this merge", "once merged", "after merging",
+// "post-merge", "pre-merge"), and the names of things read: `git merge-base`, and after a determiner
+// (the, this, its, a, no, any, a PR's) "merge commit's", "merge queue run" or "merge queue's", and "merge
+// conflicts" ending its clause or before a preposition ("no merge conflicts on PR #81"). Resolving them,
+// "then merge queue's branch" or merging "conflict fixes" is a write.
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)(?:(?<!\b(?:the|this|its|an?|no|any|pr['’]s)\s+)merg(?:e[sd]?|ing)(?!-base\b)|merg(?:e[sd]?|ing)(?!-base\b|[\s-]+(?:commit(?:['’]s|s['’])|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?(?=\s*(?:[.,;:!?)]|$)|\s+(?:on|in|with|for|from|between|and|or)\b))))|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+// A command a session can run (a backtick span, a desk script, gh) or a record it can read.
+const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
+// Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
+// or read (a command, a record, a PR's checks) and none needs a human or changes anything, else
+// 'person'. A step a review typed ops or person, one carrying a §4 Person-step label (`labels`) or one
+// naming a §3 row is a person's.
+export function followWho(steps, labels = []) {
+  const agent = (s) => {
+    const text = String(s?.step ?? '');
+    if (s?.row) return false;
+    const kind = followKind(s, labels);
+    if (kind === 'person') return false;
+    const rest = namesReport(text) ? withoutReports(text) : text;
+    // A runnable step too: followKind's ELSEWHERE leaves out some writes (a merge, an update).
+    if (HUMAN.test(rest) || WRITE.test(rest)) return false;
+    return kind === 'runnable' || COMMAND.test(text) || CI.test(rest) || DESK.test(rest);
+  };
+  return steps.length && steps.every(agent) ? 'agent' : 'person';
 }
 
 // The desk files step `s` names (a `.jsonl` or `.log` name, or a path to one, or a `.json` path rooted

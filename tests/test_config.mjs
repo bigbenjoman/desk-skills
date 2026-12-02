@@ -211,6 +211,62 @@ t('AC5 and exits 1', d.code, 1);
 writeFileSync(join(repoDir, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { defaultMode: 'acceptEdits' } }));
 t('another defaultMode is not drift', drift(conf()).out, 'no drift');
 
+// DS-1135 the doctor names a §3 grant GitHub's own settings make inert, and lists each §3 row's asks.
+const { githubGrantDrift, driftLines, askRows, askVolume } = await import('../desk/bin/desk-env.mjs');
+const P0 = '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n\n';
+let grantN = 0;
+const grantCfg = (v, { repo = true } = {}) => { const c = join(T, `grant-${grantN++}.md`); writeFileSync(c, `${repo ? P0 : ''}${conf({ perms: { 'pr-auto-merge': v } })}`); return parseConfigFile(c); };
+let ghReads = [];
+const gh = (settings) => (repo) => { ghReads.push(repo); return settings; };
+const autoOff = { allow_auto_merge: false };
+const grantOut = (v, settings, opts) => driftLines({ missing: [], stalls: [], grants: githubGrantDrift(grantCfg(v, opts), gh(settings)) }).join('\n');
+t('DS-1135 AC1 pr-auto-merge yes with auto-merge off in GitHub is one GRANT line naming both values', grantOut('yes', autoOff),
+  "GRANT    §3 pr-auto-merge is yes, but auto-merge is off in acme/widgets's GitHub settings (allow_auto_merge false), so the grant does nothing: set the row to no, or turn auto-merge on in GitHub");
+t('DS-1135 AC1 and it reads the repo §0 names', ghReads.join(), 'acme/widgets');
+t('DS-1135 AC1 at ask it is inert too, and says ask', grantOut('ask', autoOff).startsWith('GRANT    §3 pr-auto-merge is ask, but auto-merge is off'), true);
+t('DS-1135 AC1 auto-merge on in GitHub is not drift', grantOut('yes', { allow_auto_merge: true }), 'no drift');
+t('DS-1135 AC1 settings gh cannot read are unknown, not off', grantOut('yes', null), 'no drift');
+ghReads = [];
+t('DS-1135 AC1 a row at no is not drift, and GitHub is not read', `${grantOut('no', autoOff)} ${ghReads.length}`, 'no drift 0');
+t('DS-1135 AC1 with no §0 GitHub repo, GitHub is not read', `${grantOut('yes', autoOff, { repo: false })} ${ghReads.length}`, 'no drift 0');
+// The command itself, reading GitHub through a gh first on PATH that answers repos/acme/widgets with
+// the given body, or fails.
+const ghDrift = (v, answer) => {
+  const bin = join(T, `gh-${grantN++}`);
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nif [ "$1 $2" = "api repos/acme/widgets" ] && [ -n '${answer}' ]; then echo '${answer}'; exit 0; fi\nexit 1\n`, { mode: 0o755 });
+  const c = join(T, `grant-${grantN++}.md`);
+  writeFileSync(c, `${P0}${conf({ perms: { 'pr-auto-merge': v } })}`);
+  const r = spawnSync('node', [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, PATH: `${bin}:${process.env.PATH}` }) });
+  return { code: r.status, out: r.stdout.trim() };
+};
+d = ghDrift('yes', '{"allow_auto_merge":false}');
+t('DS-1135 AC1 desk-env drift reads GitHub with gh and names the inert grant', d.out.startsWith('GRANT    §3 pr-auto-merge is yes, but auto-merge is off in acme/widgets'), true);
+t('DS-1135 AC1 and exits 1', d.code, 1);
+t('DS-1135 AC1 desk-env drift with auto-merge on in GitHub is not drift', ghDrift('yes', '{"allow_auto_merge":true}').out, 'no drift');
+d = ghDrift('yes', '');
+t('DS-1135 AC1 desk-env drift where gh fails is not drift, and exits 0', `${d.out} ${d.code}`, 'no drift 0');
+
+t('DS-1135 AC3 a row at yes, no, never or unset asks nothing', ['yes', 'no', 'never', 'unset'].map((v) => askVolume(v, true)).join(' | '),
+  'no asks: done without asking | no asks: never done | no asks: never done | no asks: reads as no, so never done');
+t('DS-1135 AC3 a row at ask asks once per use, and stalls a worker only with autopilot-workers yes', `${askVolume('ask', true)} | ${askVolume('ask', false)}`,
+  'one ask per use, each one stalling a worker until you answer | one ask per use');
+t('DS-1135 AC3 a row at stop waits on each use', askVolume('stop', true), 'one stop per use: desk writes it up and waits for you');
+t('DS-1135 AC3 branch-delete at merged deletes merged branches unasked', askVolume('merged', true), 'no asks: done without asking, for merged branches only');
+const rowsCfg = join(T, 'rows.md');
+writeFileSync(rowsCfg, conf({ perms: { 'batch-base-push': 'ask', 'pr-ready': 'TODO', 'autopilot-worker-mode': 'dontAsk + generated allow-list', 'branch-delete': 'merged' } }));
+t('DS-1135 AC3 a TODO row is unset, a row\'s own extra value is kept, and a row holding no permission is left out', askRows(parseConfigFile(rowsCfg)).map((r) => `${r.key}=${r.value}`).join(' '),
+  'autopilot-workers=yes git-push=yes pr-ready=unset pr-merge-green=yes batch-base-push=ask branch-delete=merged');
+d = drift(conf({ perms: { 'batch-base-push': 'ask' } }), '--rows');
+t('DS-1135 AC3 drift --rows lists every §3 row with its expected asks after the drift report', d.out, ['no drift',
+  'ASKS     §3 autopilot-workers yes: no asks: done without asking',
+  'ASKS     §3 git-push yes: no asks: done without asking',
+  'ASKS     §3 pr-ready yes: no asks: done without asking',
+  'ASKS     §3 pr-merge-green yes: no asks: done without asking',
+  'ASKS     §3 batch-base-push ask: one ask per use, each one stalling a worker until you answer'].join('\n'));
+t('DS-1135 AC3 the listing is not drift: it exits 0', d.code, 0);
+t('DS-1135 AC3 without --rows there is no listing', drift(conf({ perms: { 'batch-base-push': 'ask' } })).out, 'no drift');
+
 // §4 Suite weight comes from the repo's committed settings (env.DESK_SUITE_WEIGHT in
 // .claude/settings.json) over the config's row, and drift names a row that disagrees.
 const settings = join(repoDir, '.claude', 'settings.json');
@@ -352,6 +408,8 @@ rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 // #1526 AC4: a Unit tests or Typecheck item starting Jest with no worker cap, or turbo run with no
 // --concurrency, directly or through its package.json script, is named UNBOUND with its bounded form.
 writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { test: 'jest --ci', typecheck: 'turbo run typecheck', both: 'jest && eslint .' } }));
+// The Jest config reads the JEST_WORKER_CAP `bun run both` falls back to, so that item is not NOCAP (#1946).
+writeFileSync(join(repoDir, 'jest.config.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
 const UNBOUND = (row, item, why, bounded) => `UNBOUND  §4 ${row} item "${item}" ${why}, so one locked run can take the whole machine: set it to \`${bounded}\``;
 d = drift(`${conf()}| Unit tests | \`bun run test\` \`npm test\` |\n| Typecheck | \`bun run typecheck\` \`apps/web: turbo run typecheck\` |\n`);
 t('#1526 AC4 each unbounded Unit tests and Typecheck item is named with its bounded form', d.out, [
@@ -364,6 +422,31 @@ t('#1526 AC4 and exits 1', d.code, 1);
 t('#1526 AC4 items that bound themselves, or whose script is not one simple command, are not drift',
   drift(`${conf()}| Unit tests | \`bun run test --maxWorkers=2\` \`bun run both\` |\n| Typecheck | \`turbo run typecheck --concurrency=2\` |\n`).out, 'no drift');
 rmSync(join(repoDir, 'package.json'), { force: true });
+rmSync(join(repoDir, 'jest.config.js'), { force: true });
+
+// #1946 AC1: a Unit tests item taking the JEST_WORKER_CAP fallback where turbo's strict env mode or the
+// Jest config keeps it from Jest is named NOCAP, once per file, with what to add to it.
+{
+  const pk = (dir, p) => { mkdirSync(join(repoDir, dir), { recursive: true }); writeFileSync(join(repoDir, dir, 'package.json'), JSON.stringify(p)); };
+  pk('.', { workspaces: ['pkgs/*'], scripts: { test: 'turbo run test' } });
+  pk('pkgs/web', { name: 'web', scripts: { test: 'jest' } });
+  pk('pkgs/docs', { name: 'docs', scripts: { test: 'node check.js' } });
+  writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ tasks: { test: { env: ['CI'] } } }));
+  writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: '50%' };\n");
+  const NOCAP = (file, why, add) => `NOCAP    §4 Unit tests item "turbo run test --concurrency=1" sets JEST_WORKER_CAP, the test cap, as not every task the turbo run names is a script that starts Jest as one simple command, but it will not reach Jest: ${why}: add ${add} to ${file}`;
+  // The item bounds its own turbo run, so NOCAP is all drift prints and alone makes it exit 1.
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC1 turbo stripping the variable and a Jest config not reading it are each named NOCAP', d.out, [
+    NOCAP('turbo.json', 'turbo runs the test task in strict env mode and turbo.json passes it no JEST_WORKER_CAP', '"JEST_WORKER_CAP" to tasks["test"].passThroughEnv'),
+    NOCAP('pkgs/web/jest.config.js', 'pkgs/web/jest.config.js does not read JEST_WORKER_CAP', "maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'"),
+  ].join('\n'));
+  t('#1946 AC1 and exits 1', d.code, 1);
+  writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ globalPassThroughEnv: ['JEST_WORKER_CAP'], tasks: { test: {} } }));
+  writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC3 with both in place no NOCAP is named', d.out, 'no drift');
+  for (const f of ['turbo.json', 'package.json', 'pkgs']) rmSync(join(repoDir, f), { recursive: true, force: true });
+}
 
 // #1539 AC3: a §2 handoff row that the median start-up share of the last 10 worker sessions on its
 // window already reaches is named STARTUP, with that share. The hook's state stamps each session's start.
@@ -419,12 +502,14 @@ t('DS-804 AC3 and exits 1', d.code, 1);
 t('DS-804 AC3 an item for another app only still names this one', drift(appRows(...both, '`apps/web: web-dev@example.test`'), '--app', 'apps/portal').out, NOSIGNIN('apps/portal', 'apps/portal: '));
 t('DS-804 AC3 a Test sign-in row of none is a decision, not a gap', drift(appRows(...both, '`none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC2 an app whose items sit second in each row is not named missing from them', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: portal-dev@example.test`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
+t('DS-1232 AC3 an app whose Test sign-in item is none is no sign-in gap', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC3 the root app\'s item is a bare email', drift(appRows('`pnpm dev`', '`.env.local`', '`apps/web: web-dev@example.test`'), '--app', '.').out, NOSIGNIN('.', ''));
 t('DS-804 AC3 an app with no Dev server item is no sign-in gap', drift(appRows('`apps/web: pnpm dev`', '`apps/portal/.env.local`', null), '--app', 'apps/api').out, 'no setup gaps for apps/api');
 rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 t('no env files in the checkout proposes none', drift(appRows('`none`', '`apps/web/.env.local`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 a Test sign-in item that is not an email is INVALID', drift(`${conf()}| Test sign-in | \`apps/portal: hunter2\` |\n`).out,
-  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>`');
+  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>` or `<app dir>: none`');
+t('DS-1232 AC3 drift does not call an app\'s Test sign-in item of none INVALID', drift(`${conf()}| Test sign-in | \`dev@example.test\` \`apps/portal/apps/web: none\` |\n`).out.includes('Test sign-in'), false);
 
 // DS-1026: the app's Test sign-in user is read from Clerk for the permissions §4 Test sign-in
 // permissions names, with a stubbed Clerk users response.
@@ -772,7 +857,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'acceptance-specs|4|Acceptance specs', 'pre-push-checks|4|Pre-push checks', 'merged-tree-check-cmd|4|Merged-tree check',
     'pr-description-checks|4|PR-description checks', 'seed-cmd|4|Seed', 'db-url-var|4|Database URL variable', 'db-migrate-cmd|4|Database migrate',
     'branch-protection|4|Branch protection', 'advisory-checks|4|Advisory checks', 'flaky-checks|4|Known flaky checks', 'state-checks|4|State checks',
-    "operator-checks|4|Checks workers can't fix", 'check-builds|4|Check builds', 'live-reads|4|Live reads', 'pre-merge-steps|4|Pre-merge steps',
+    "operator-checks|4|Checks workers can't fix", 'check-builds|4|Check builds', 'live-reads|4|Live reads', 'host-actions|4|Host actions', 'pre-merge-steps|4|Pre-merge steps',
     'evidence-workflow|4|Evidence workflow', 'worker-workflows|4|Worker workflows', 'worker-read-repos|4|Worker read-only repos',
     'worker-measure-cmds|4|Worker measuring commands', 'repo-merge-settings|4|Repo merge settings', 'vercel|4|Vercel',
     'staging-bypass|4|Staging bypass token location', 'slack-channels|4|Slack channels', 'review-asks|4|What review here consistently asks for|table',
@@ -821,12 +906,17 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'worker-memory|3b|Worker memory weight (GB)', // issue-1523
     'queue-priority|3b|Queue order: priority', // #1624
     'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
+    'sweep-files|3b|Sweep: files in scope', // DS-1193
+    'sweep-wait-max-h|3b|Sweep: wait limit (hours)', // DS-1193
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
     'cloud-env|3b|Cloud environment',
+    'pushed-cloud|3b|Cloud for pushed handoffs and fix tries', // #1964
+    'cloud-auto-mode|3b|Cloud sessions start in Auto', // #1976
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
+    'epic-sibling-sync|3b|Epic sibling sync', // DS-1142
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
     'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
@@ -834,6 +924,14 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
+    'batch-priority|3b|Batch priority', // #1938
+    'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ticketless-label|4|Ticketless PR label', // DS-1212
+    'production|4|Production', // DS-1165: post-merge reads it
+    'dependabot-merge|4|Dependabot merge', // DS-1155
+    'codex-risky-paths|3b|Codex risky paths',
+    'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');
@@ -878,16 +976,17 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['off-shadow-on', 'shadow', 'dry-run', false],
-    ['batches-run-by', 'session', 'cron', false], ['ai-attribution', 'allowed', 'sometimes', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
+    ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
-    ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true],
+    ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
+    ['host-action', 'none', './fetch.sh staging', false],
     ['merge-hold', 'package.json#scripts: changes CI; desk runs: ./ci.sh', '', false],
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').value),

@@ -1,0 +1,157 @@
+// The login a worker starts on and the preflight that proves it can run: pass.mjs calls these before
+// every start. Each takes the pass context (pass/ctx.mjs) first, and reads from it the pass's logins:
+//   inherits       no subscriptions file and the repo follows the default: workers take the pass's login
+//   ownLogin       the pass's own login; `repoSub` the repo's subscription (desk-env thisRepoSubscription)
+//   fallbackLogin  the fallback login, or null; `onFallback` new work starts there this pass, and
+//                  `fallbackCheck` its checkLogin answer once read
+//   health         this pass's health check (health.mjs); `checkLogin(login)` a login's sign-in state
+//   personStall    reports a stall the person must clear
+//   repoCheck, noLoginWhy  the repo login's check and the stall said for it, each once a pass
+// and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
+// meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `fallBackMidPass`, `usageHold` and `usageStop`.
+import { repoSlug } from '../desk-env.mjs';
+import { loginUnusable } from '../fallback-login.mjs';
+import { refusedIn } from '../health.mjs';
+import { signInCommand } from '../logins.mjs';
+import { limitName } from '../usage-limit.mjs';
+import { join } from 'node:path';
+
+// The variables a spawn on the login in `dir` takes.
+export const loginVars = (ctx, dir) => (dir === ctx.ownLogin.configDir ? {} : { AUTOPILOT_LOGIN_DIR: dir ?? '' });
+// The login a new session starts on, the repo's subscription, as { login, email, vars, row, line }: its
+// account where known, the variables its spawn takes, its queue field and its report text. Null, with the stall said once, when
+// the subscription names no login here, or one set off, or its login is signed out: nothing falls back
+// to another.
+// A login that could not be checked goes on to its preflight, which says what is wrong with it.
+// A cloud session starts on it too, the fallback included (its answer then carries `fallback: true`), so
+// none starts on a default past its switch share; where the fallback cannot start one, the
+// ticket runs here on the fallback (cloudGap, spawnCloud).
+export function repoLogin(ctx) {
+  if (ctx.inherits) return { login: ctx.ownLogin, email: ctx.ownLogin.account ?? null, vars: {}, row: 'login=null', line: '' };
+  const sub = ctx.repoSub;
+  if (ctx.onFallback) {
+    const login = ctx.fallbackLogin;
+    const refused = refusedOf(ctx, login);
+    if (refused) {
+      noLogin(ctx, `this repo's fallback login ${login.name} (${login.folder}) failed its health check, ${refused}, and the default is full, so nothing new starts for this repo`);
+      return null;
+    }
+    const email = login.account ?? ctx.fallbackCheck?.email?.toLowerCase() ?? null;
+    return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)`, fallback: true };
+  }
+  const login = sub.login;
+  if (!login && sub.off) {
+    const slug = repoSlug();
+    noLogin(ctx, `${slug}: ${sub.from} names ${sub.email}, which is off (claude ${sub.off.name}), so nothing new starts for ${slug}; it never falls back to another. ${sub.fix === 'the row' ? `Move ${slug} to another subscription with desk-env subscription set <slug> <default|email>` : `Change ${sub.fix}`}, or set ${sub.off.name} unused (desk-env logins set claude ${sub.off.name} unused)`);
+    return null;
+  }
+  if (!login) {
+    noLogin(ctx, `${sub.from} names ${sub.email}, which is not one of this computer's subscriptions, so nothing new starts for this repo; it never falls back to another. Sign that account in and add it in desk-q view 6 (Usage), or change ${sub.fix}`);
+    return null;
+  }
+  ctx.repoCheck ??= ctx.checkLogin(login);
+  const email = sub.email ?? ctx.repoCheck.email ?? null;
+  const no = loginUnusable(login, ctx.repoCheck);
+  if (no?.kind === 'signed out') {
+    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(login)}`);
+    return null;
+  }
+  if (no) {
+    noLogin(ctx, `this repo's subscription ${login.account} (login ${login.name}, ${login.folder}) is signed in to ${no.live} instead, so nothing new starts for this repo; it never falls back to another. Sign it back in to ${login.account}, in another terminal: ${signInCommand(login)}`);
+    return null;
+  }
+  const refused = refusedOf(ctx, login);
+  if (refused) {
+    noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) failed its health check, ${refused}, so nothing new starts for this repo; it never falls back to another`);
+    return null;
+  }
+  return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}` };
+}
+export function noLogin(ctx, why) {
+  if (ctx.noLoginWhy) return;
+  ctx.noLoginWhy = why;
+  ctx.personStall(`${why}. Resumes carry on on their own logins`);
+}
+// Why a session cannot resume on its login, or null. A login that could not be checked goes on to its
+// preflight, which says what is wrong with it.
+export function signedOut(ctx, login) {
+  const refused = refusedOf(ctx, login);
+  if (refused) return `its login ${login.name} (${login.folder}) failed its health check, ${refused}, so its session was not resumed`;
+  if ((ctx.inherits && login.dir === ctx.ownLogin.dir) || ctx.checkLogin(login).state !== 'signed out') return null;
+  return `its login ${login.name} (${login.folder}) is signed out, so its session was not resumed. Sign it in, in another terminal: ${signInCommand(login)}`;
+}
+// Why this pass's health check found the API refusing a real call on `login`, or null. Its own health
+// item names the login and its fix, pushed once.
+export function refusedOf(ctx, login) { return refusedIn(ctx.health, login, ctx.ownLogin); }
+
+// Prove the generated permissions behave before committing a worker to a ticket: `failure` is null on
+// a pass, else what failed. §3b Worker models' finder and text models are proved too, on every
+// preflight, so a value the CLI rejects stops the ticket before any worker of it runs. `cost` is the
+// preflight call's { usd, turns }, each null when it reported none, and `skipped` when spawn-worker.sh
+// made no call because a pass on the same fingerprint stands.
+// `drawnFinder`, the finder-model lever's drawn alias, is proved on its own line beside the row's.
+// `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
+export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
+  const { models } = ctx;
+  const pre = ctx.shOut('bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, 'preflight'], {
+    cwd: ctx.main,
+    env: { ...process.env, ...workerEnv, AUTOPILOT_FINDER_MODEL: models.finder ?? '', AUTOPILOT_FINDER_DRAWN: drawnFinder ?? '', AUTOPILOT_TEXT_MODEL: models.text ?? '', AUTOPILOT_PREFLIGHT: '1' },
+  }).out;
+  const m = /\[preflight\] cost=(\S+) turns=(\S+)/.exec(pre);
+  const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+  const cost = { usd: num(m?.[1]), turns: num(m?.[2]), skipped: /^\[preflight\] skipped/m.test(pre) };
+  const failure = /\[preflight\] pass/.test(pre) ? null : `${pre.split('\n').filter((l) => /FAIL|!!/.test(l)).join('\n') || pre.slice(-300)}\n${preflightNote(cost)}`;
+  // A call refused at the usage limit (spawn-worker.sh says so): nothing about the worker failed.
+  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre) };
+}
+// A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
+// and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
+// A resume refused on another login, the one its session started on, waits for that login alone. One
+// refused on the default, with a fallback that can take new work, moves new work there (fallBackMidPass)
+// and holds nothing: -> true, and a new session's caller starts it again on repoLogin().
+export function preflightHitLimit(ctx, t, cost, login) {
+  const { report } = ctx;
+  ctx.logPreflight(t.key, cost);
+  if (!ctx.onRepoLogin(login)) {
+    report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
+    return false;
+  }
+  const l = ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
+  if (ctx.fallBackMidPass(l)) return true;
+  ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
+  ctx.usageHold.preflight ??= t.key;
+  ctx.usageHold.login ??= login;
+  ctx.usageStop = true;
+  report.stalled.push(`${t.key}: its preflight was refused at ${limitName(ctx.usageHold.type)} — not failed, and nothing else spawns until the limit lifts`);
+  return false;
+}
+// A new session's preflight on the login new work starts on, for a ticket's start, a handoff and a
+// review worker (a blind audit, a shadow review) alike: refused at the usage limit on the default, with
+// new work moved to the fallback (preflightHitLimit), it runs again there, so a default at its limit
+// stalls none of them. `run(vars)` runs the preflight with a login's spawn variables.
+// -> { pre, pick, wait, noLogin }: the last preflight and the login it ran on, and why the session
+// waits (null unless the usage limit refused it on every login tried, or the fallback had no login to
+// start on), naming each login that holds it; `noLogin` when it was the fallback had no login.
+export function limitPreflight(ctx, key, pick, run) {
+  const tried = [];
+  const say = (p) => `${p.fallback ? 'fallback ' : ''}login ${p.login.name}`;
+  let pre = run(pick.vars);
+  while (pre.limit) {
+    tried.push(say(pick));
+    // New work moves to the fallback once a pass (fallBackMidPass), so a second refusal ends it.
+    if (!preflightHitLimit(ctx, { key }, pre.cost, pick.login) || tried.length > 1) {
+      const fb = ctx.fallbackLogin;
+      const def = ctx.repoSub?.login;
+      const why = tried.length > 1 ? '' : pick.fallback && def ? `, where new work runs while default login ${def.name} is full`
+        : !pick.fallback && fb && fb.dir !== pick.login.dir ? `, and new work could not move to fallback login ${fb.name}` : '';
+      return { pre, pick, wait: `its preflight was refused at the usage limit on ${tried.join(' and then on ')}${why}` };
+    }
+    const next = repoLogin(ctx);
+    if (!next) return { pre, pick, noLogin: true, wait: `its preflight was refused at the usage limit on ${tried.join(', ')}, and new work moved to the fallback, which has no login to start on${ctx.noLoginWhy ? ` (${ctx.noLoginWhy})` : ''}` };
+    pick = next;
+    pre = run(pick.vars);
+  }
+  return { pre, pick, wait: null };
+}
+export const preflightNote = ({ usd, turns, skipped }) => (skipped ? 'preflight skipped on a matching fingerprint'
+  : `preflight ${usd == null ? 'cost unknown' : `$${usd.toFixed(2)}`}, ${turns == null ? 'turns unknown' : `${turns} turn(s)`}`);

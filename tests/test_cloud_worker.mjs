@@ -8,17 +8,17 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
 import { execFileSync } from 'node:child_process';
-import { attributionForbidden } from '../desk/bin/desk-env.mjs';
+import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
-import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, CLOUD_END_MSG, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
+import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -64,7 +64,7 @@ t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_ser
   'local: it needs the local service typesense, which cloud environment widgets does not provide (config §3b "Cloud environment")');
 t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets: browser'), 'local: stub binaries');
 t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
-  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh to place it against widgets)');
+  'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
 t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
 t('issue-1550 a lane D ticket needs the browser', cloudNeeds(rec({ lane: 'D' })).browser, true);
 
@@ -293,6 +293,24 @@ t('the name is <repo>-ticket-<KEY>, from the repo part of owner/name', cloudName
 const refuses = fake('claude-no', `cat "${join(FIX, 'print-refused.txt')}" >&2\nexit 1`);
 t('AC4 a start the CLI refuses returns its error', startCloud(prompt, { claude: refuses, timeout: 30_000 }).error?.startsWith('Error: --cloud cannot be combined with --print.'), true);
 t('AC4 a claude that is not there is an error, not a session', !!startCloud(prompt, { claude: join(S, 'missing'), timeout: 30_000 }).error, true);
+// #1976: §3b "Cloud sessions start in Auto" on passes --permission-mode auto to claude --cloud; off, nothing.
+const argvOf = fake('claude-argv', `shift 2\nprintf '%s|' "$@" > "${join(S, 'argv.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: cloudStartMode(row), timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
+t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
+t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
+const refusedBoth = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
+t('#1976 a start refused without the mode too returns the first refusal, unmarked', `${refusedBoth.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedBoth.modeRefused}`, 'true undefined');
+const unparsed = fake('claude-unparsed', `printf x >> "${join(S, 'starts.txt')}"\necho 'Starting session...'`);
+rmSync(join(S, 'starts.txt'), { force: true });
+const once = startCloud(prompt, { claude: unparsed, mode: 'auto', timeout: 30_000 });
+t('#1976 a start that exits 0 with output it cannot read is not made again', `${!!once.error} ${readFileSync(join(S, 'starts.txt'), 'utf8')}`, 'true x');
+const modeThenTrust = fake('claude-mode-trust', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: unknown option --permission-mode' >&2; exit 1; }; done\ncat "${join(FIX, 'trust-dialog.txt')}"\nsleep 5`);
+const trustAfter = startCloud(prompt, { claude: modeThenTrust, mode: 'auto', timeout: 1_500 });
+t('#1976 a retry without the mode that times out at a first-run prompt says so', `${trustAfter.timedOut} ${trustAfter.waits} ${trustAfter.modeRefused}`, 'true trust true');
 // #1581: the session starts under the login whose env it is given, the repo's subscription's folder.
 const whose = fake('claude-whose', `printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${join(S, 'login.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const loginOf = (env) => { rmSync(join(S, 'login.txt'), { force: true }); startCloud(prompt, { claude: whose, timeout: 30_000, env }); try { return readFileSync(join(S, 'login.txt'), 'utf8'); } catch { return 'not run'; } };
@@ -563,16 +581,15 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   chmodSync(fake, 0o755);
   const sid = 'session_01Vy49H7Z4T3CSgAhSxsuhqj';
   const sent = endCloud(sid, { claude: fake });
-  t('issue-1621 AC1 with no archive command the session is sent the closing follow-up', `${JSON.stringify(sent)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(0, 4).join('|')}`,
-    `{"ok":true,"via":"follow-up"} -p|${CLOUD_END_MSG}|--cloud|${sid}`);
-  t('issue-1621 AC1 the closing follow-up says stop, no more commits or pushes', CLOUD_END_MSG, 'The ticket is finished: stop, make no more commits or pushes');
+  t('issue-1965 AC1 with no archive command a finished session is sent no message, and claude is not run',
+    `${JSON.stringify(sent)} ${existsSync(join(d, 'args'))}`, '{"ok":true,"via":"none"} false');
   const arch = endCloud(sid, { claude: fake, archive: true });
   t('issue-1621 AC3 with one it runs claude archive <session>', `${JSON.stringify(arch)} ${readFileSync(join(d, 'args'), 'utf8').trim().split('\n').join(' ')}`, `{"ok":true,"via":"archive"} archive ${sid}`);
   const failing = join(d, 'claude-fails');
   writeFileSync(failing, '#!/bin/sh\necho "Error: not authenticated" >&2\nexit 1\n');
   chmodSync(failing, 0o755);
   t('issue-1621 AC2 a failed archive says why', JSON.stringify(endCloud(sid, { claude: failing, archive: true })), '{"error":"Error: not authenticated (exit 1)","via":"archive"}');
-  t('issue-1621 AC2 a failed follow-up says why', endCloud(sid, { claude: failing }).via === 'follow-up' && !!endCloud(sid, { claude: failing }).error, true);
+  t('issue-1965 AC1 with no archive command nothing runs to fail, even on a login that cannot send', JSON.stringify(endCloud(sid, { claude: failing })), '{"ok":true,"via":"none"}');
   rmSync(d, { recursive: true, force: true });
 
   const rec = { key: 'A', session: 'session_a', branch: 'feat/a', head: 'aaa', at: '2026-11-02T11:00:00Z', via: 'follow-up' };
@@ -591,11 +608,16 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
     ['session_p', { session: 'session_p', branch: 'feat/p', pushed_at: 'z' }],
     ['session_k', { session: 'session_k', via: 'follow-up' }],
     ['session_y', { session: 'session_y', via: 'follow-up' }],
+    ['session_q', { session: 'session_q', branch: 'feat/q', via: 'none', pushed_at: 'z' }],
   ]);
   const asks = cloudArchiveAsks([row('f'), row('g'), row('p'), row('k'), row('n'), row('x', { done: undefined }), row('y', { done: undefined })], ended);
   t('issue-1621 AC2 needs-you asks only about a failed end, a push after it, and an abandoned one no pass ended; not one ended cleanly or a done one still to end',
     asks.map((d) => `${d.key}=${d.why}`).join(' | '),
     "F=desk's closing follow-up failed: no answer in 60s | G=desk could not archive it: denied (exit 1) | P=it pushed to feat/p after desk ended it | X=null");
+  t('issue-1965 a push after a finished session desk sent nothing says so, not that desk ended it',
+    cloudArchiveAsks([row('q')], ended).map((d) => d.why).join(), 'it pushed to feat/q after desk read it finished');
+  t('issue-1965 endedAs names each way a session was left', ['none', 'abandoned', 'archive', 'follow-up'].map((via) => endedAs({ via })).join(' | '),
+    'read it finished | recorded it abandoned | ended it | ended it');
 
   const ed = join(S, 'state-1621');
   mkdirSync(ed, { recursive: true });
@@ -615,6 +637,11 @@ t('archived: records add up, once each', [...readArchived(dir)].sort().join(), '
   t('issue-1621 recording archived keeps the ended list', `${readEnded(ed).size} ${readArchived(ed).has('session_q')}`, '3 true');
   recordEnded(ed, [{ session: 'session_a', pushed_head: 'bbb' }], now);
   t('issue-1621 one the person has since recorded archived leaves the ended list, an abandoned one too', `${readEnded(ed).size} ${readEnded(ed).has('session_e')} ${readEnded(ed).has('session_w')}`, '1 false false');
+  // DS-1192: a file no retry can read is flagged, so the pass says it as the person's step.
+  writeFileSync(join(repoStateOf(ed), 'cloud-archived.json'), '{not json');
+  let thrown = null;
+  try { recordEnded(ed, [{ session: 'session_a', pushed_head: 'ccc' }], now); } catch (e) { thrown = e; }
+  t('DS-1192 an unreadable record file refuses the write, flagged unreadable', `${thrown?.unreadable} ${/fix or remove it first/.test(thrown?.message ?? '')}`, 'true true');
 }
 
 // ---- issue-1552: a fix try on a cloud PR ------------------------------------
@@ -625,6 +652,10 @@ t('issue-1552 AC1 a checks try lists the red checks to fix and those to leave', 
 t('issue-1552 AC1 it says to push to the same branch and open no new PR', fm.includes('push to that same branch: open no new PR'), true);
 const rm = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', verdict: 'P1=1', findings: [{ sev: 'P1', text: 'x leaks' }], gaps: ['AC2 unmet'] } });
 t('issue-1552 AC1 a review try lists its findings and gaps', rm.includes('- P1: x leaks') && rm.includes('- AC2 unmet') && rm.includes('`P1=1`'), true);
+t('issue-1923 AC1 a cloud review try is told to dispute a finding in a PR comment', rm.includes(CLOUD_DISPUTE_LINE) && CLOUD_DISPUTE_LINE.includes('in a PR comment posted before your last push') && CLOUD_DISPUTE_LINE.includes('AUTOPILOT_DISPUTE: {"finding"'), true);
+const um = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [{ sev: 'P1', text: 'x leaks' }], upheld: [{ finding: 'P1: x leaks', reasoning: 'it does leak at a.ts:3', judge: 'codex' }] } });
+t('issue-1923 AC1 and the findings a judge upheld are quoted with its reasoning, not to be disputed again', um.includes('- P1: x leaks\n  > it does leak at a.ts:3') && um.includes('may not be disputed again'), true);
+t('issue-1923 a try with no findings says nothing of disputes', cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix }).includes('AUTOPILOT_DISPUTE'), false);
 t('issue-1552 AC3 every try ends with a push, an empty commit where no code changes, as only a moved head reads it done', [fm, rm].every((m) => m.includes('always end it with a push') && m.includes('git commit --allow-empty')), true);
 const fb = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'feedback', threads: [{ id: 'T1', text: 'rename it' }, { body: true, text: 'add a test' }] } });
 t('issue-1552 AC1 a feedback try lists its threads and body findings apart', fb.includes('Its unresolved review threads:\n\n- rename it') && fb.includes('Findings in the review body:\n\n- add a test'), true);
@@ -887,4 +918,36 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     '0 true true true ["2026-11-29T01:00:00.000Z"]');
 }
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
+// ---- issue-1974: an idle cloud session with nothing pushed is nudged once, then parked ----------
+{
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  const ago = (m) => new Date(now - m * 60_000).toISOString();
+  const win = 20 * 60_000;
+  const at1974 = (o) => cloudIdleNudge({ windowMs: win, now, started: ago(25), ...o });
+  t('issue-1974 AC4 an idle session with no push past the window gets one nudge', at1974({}), 'nudge');
+  t('issue-1974 AC4 inside the window it is left alone', at1974({ started: ago(10) }), null);
+  t('issue-1974 AC4 once nudged it gets no second nudge inside the next window', at1974({ nudged: ago(5) }), 'wait');
+  t('issue-1974 AC4 a second window with no push raises the needs-you park', at1974({ nudged: ago(21) }), 'park');
+  t('issue-1974 a session that pushed its branch is left to the ETA retry', at1974({ pushed: true, nudged: ago(60) }), null);
+  t('issue-1974 a window of 0 turns it off', at1974({ windowMs: 0 }), null);
+  t('issue-1974 an unrecorded start is never nudged', at1974({ started: null }), null);
+  const idle = idleSessions('widgets-ticket-K-1, session_abc');
+  t('issue-1974 an idle session matches by its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_x' }), true);
+  t('issue-1974 an idle session matches by its id', sessionIdle(idle, { name: 'other', session: 'session_abc' }), true);
+  t('issue-1974 a session not named idle does not match', sessionIdle(idle, { name: 'widgets-ticket-K-2', session: 'session_y' }), false);
+  t('issue-1974 AC4 with no --cloud-idle a session is running, so left alone', sessionIdle(idleSessions(undefined), { name: 'widgets-ticket-K-1', session: 'session_x' }), false);
+  const gone = [{ key: 'K-1', name: 'widgets-ticket-K-1', session: 'session_old' }];
+  t('issue-1974 AC4 a requeued ticket\'s new running session is not named idle by its abandoned namesake', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_new' }, gone), false);
+  t('issue-1974 its own id still names it idle then', sessionIdle(idleSessions('session_new'), { name: 'widgets-ticket-K-1', session: 'session_new' }, gone), true);
+  t('issue-1974 its own row on the archive list does not block its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_old' }, gone), true);
+  const row = 'Nudge an idle cloud session after (minutes)';
+  t('issue-1974 AC1 the window row is unset: 20 minutes', cloudNudgeWindow(null, row).ms, 20 * 60_000);
+  t('issue-1974 AC1 the window row set: its minutes', cloudNudgeWindow('`45`', row).ms, 45 * 60_000);
+  t('issue-1974 AC1 the window row none: off', cloudNudgeWindow('none', row).ms, 0);
+  t('issue-1974 AC1 a window row that does not read is the default, said', cloudNudgeWindow('soon', row).bad?.includes('want a whole number of minutes') && cloudNudgeWindow('soon', row).ms === 20 * 60_000, true);
+  t('issue-1974 AC1 the nudge names the next step: carry on, or push and a draft PR with the blocker', ['carry on', 'open the draft PR', 'the blocker in its body'].every((x) => CLOUD_NUDGE_MSG.includes(x)), true);
+  t('issue-1974 AC3 the brief says never to end a turn waiting on a background command', prompt.includes('never end your turn while a background command is still running') && prompt.includes('in the foreground'), true);
+  t('issue-1974 AC5 the nudge and the brief line name no repo or person', /widgets|acme|ticket-|@/.test(`${CLOUD_NUDGE_MSG}\n${CLOUD_FOREGROUND}`), false);
+}
+
 process.exit(fails ? 1 : 0);

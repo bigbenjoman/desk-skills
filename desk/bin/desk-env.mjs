@@ -55,6 +55,10 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs ticketless-label <id>   print the §4 Ticketless PR label a PR for <id> opens with, nothing for a
+//                                             ticketed id or row `none`; with §3 pr-edit short of yes, why on stderr, exit 3
+//   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
+//                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
 //                                             exit 3 if no repo config is found
 //   node desk-env.mjs key <permission id>     print the §3 key it maps to
@@ -114,18 +118,25 @@
 //   node desk-env.mjs unset [--json]          the config's rows that still need an answer (unsetRows), one
 //                                             `§<section><TAB><label>` line each; --json: {config, rows:
 //                                             [{id, section, label}]}. Exit 3 with no config
-//   node desk-env.mjs drift [--all]           rows the template has that the config lacks (MISSING), set rows
+//   node desk-env.mjs drift [--all] [--rows]  rows the template has that the config lacks (MISSING), set rows
 //                                             whose value does not fit the schema's type (INVALID), `ask` rows
-//                                             an unattended batch parks on (STALLS), §4 command items no worker
+//                                             an unattended batch parks on (STALLS), a §3 grant at yes or ask whose
+//                                             GitHub setting is off, read with gh (GRANT: pr-auto-merge and
+//                                             auto-merge), §4 command items no worker
 //                                             may run or, with worker-local-services yes, a Local services
 //                                             item with no service name (UNLISTED), an app directory other command rows
 //                                             name with no Dev server item (NODEV), a §4 Unit tests or Typecheck
 //                                             item starting Jest with no worker cap or turbo run with no
-//                                             --concurrency, with its bounded form (UNBOUND), a §4 Pre-merge steps item
+//                                             --concurrency, with its bounded form (UNBOUND), a §4 Unit tests item
+//                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
+//                                             config that does not read it keeps from Jest, with the file and
+//                                             what to add to it (NOCAP), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
-//                                             "no drift" and exit 0, else exit 1. --all: every repo
+//                                             "no drift" and exit 0, else exit 1. --all: every repo. --rows: then
+//                                             every §3 row with the asks its setting brings (ASKS), which is
+//                                             not drift and leaves the exit code as it was
 //   node desk-env.mjs drift --app <dir>       every §4 row that app needs to run for screenshots and lacks,
 //                                             with the value to add: Dev server (NODEV) and the .env* files
 //                                             its primary-checkout directory holds (NOENV), and a Test sign-in
@@ -154,7 +165,17 @@
 //                                             person-baseline-cpu to the median plus 10% (at least
 //                                             0.5 GB and 0.25 cores), dated. Where no idle time can
 //                                             be read it says so, writes nothing and exits 3
-//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none
+//   node desk-env.mjs machine get|why <key>   print a profile value or its reason, exit 3 if there is none; an
+//                                             unset new behaviour reads as on on an early machine (machineValue)
+//   node desk-env.mjs machine set release-channel=<stable|early>
+//                                             this machine's release channel: on early, each new behaviour of
+//                                             the registry (behaviours.mjs) unset where it lives reads as on
+//   node desk-env.mjs machine set <repo behaviour>=<on|off>
+//                                             a repo row of the registry on this machine: every repo whose
+//                                             config leaves that row unset reads this value
+//   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
+//                                             and the channel when early, as `<setting>  <value>  (default
+//                                             <default>; from <repo config|machine config|early channel>)`
 //   node desk-env.mjs machine wslconfig [set]  on WSL, the Windows .wslconfig's path (WSLCONFIG=) and its
 //                                             autoMemoryReclaim (AUTO_MEMORY_RECLAIM=, unset where none);
 //                                             set writes autoMemoryReclaim=dropCache under [experimental],
@@ -220,21 +241,23 @@ import { homedir, platform, totalmem, freemem, release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
+import * as B from './behaviours.mjs';
 import * as RC from './vmmem-reclaim.mjs';
 import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
-import { unbounded as unboundedRun } from './run-bounds.mjs';
+import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
+import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
-import { ticketIssue } from './closing-keywords.mjs';
+import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
+  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf,
+  signinPermissionsOf, testSigninOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -344,7 +367,7 @@ export { PERMISSION_KEYS, CONFIG_ROWS };
 export {
   DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
-  CODEX_DEFAULTS, parseCodexReview,
+  CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
 
 // No config file resolves (outside a repo, or setup never ran): nothing was read, so nothing may be
@@ -574,8 +597,20 @@ export function machineProfile() {
   if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
   return machineCache;
 }
+// The profile is read again on its next use, as a long-running reader needs after writing it.
+export const forgetMachineProfile = () => { machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
+// A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
+// behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
+// release channel.
 export function machineValue(key) {
+  const v = profileSet(key);
+  if (v != null) return v;
+  const row = B.behaviourOf(key);
+  return row?.where === 'machine' ? earlyValue(row) : null;
+}
+// The profile's own value, with no release channel. Unset is null.
+function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);
   return unset(v) ? null : v;
 }
@@ -804,7 +839,8 @@ function configValueIn(parsed, id) {
   return configValueFrom(parsed, id).value;
 }
 // configValueIn's value with where it came from: -> { value, source, fromRow }. source is 'repo',
-// 'machine' (the profile's fallback, or its cap on memory-ceiling) or 'unset'; fromRow is whether value
+// 'machine' (the profile's fallback, or its cap on memory-ceiling), 'early' (a new behaviour on an
+// early machine, behaviours.mjs) or 'unset'; fromRow is whether value
 // is the repo row's own first item, so a reader that checks the row's items checks the value.
 function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
   const own = repoValueIn(parsed, id, rows);
@@ -812,8 +848,53 @@ function configValueFrom(parsed, id, rows = CONFIG_ROWS) {
     const capped = id === 'memory-ceiling' ? machineLimited(own) : null;
     return capped?.limited ? { value: capped.value, source: 'machine', fromRow: false } : { value: own, source: 'repo', fromRow: true };
   }
-  const value = MACHINE_FALLBACK[id] ? machineValue(MACHINE_FALLBACK[id]) : null;
+  const row = B.behaviourOf(id);
+  // A repo row of the behaviour registry unset here reads the machine profile's row of the same name.
+  const value = MACHINE_FALLBACK[id] ? machineValue(MACHINE_FALLBACK[id]) : row?.where === 'repo' ? profileSet(id) : null;
+  const early = value == null && row?.where === 'repo' ? earlyValue(row) : null;
+  if (early != null) return { value: early, source: 'early', fromRow: false };
   return { value, source: value != null ? 'machine' : 'unset', fromRow: false };
+}
+
+// ---- the release channel and behaviour settings (behaviours.mjs) ----------------------------
+// This machine's release channel, from its profile: -> { channel, bad } (behaviours.mjs channelOf).
+export const releaseChannel = () => B.channelOf(profileSet(B.CHANNEL_KEY));
+// What a registry row unset where it lives reads as from the release channel, or null where it reads
+// as its default (the unset row's own reading).
+function earlyValue(row) {
+  const r = B.resolveBehaviour(row, { channel: releaseChannel().channel });
+  return r.source === 'early channel' ? r.value : null;
+}
+// A registry row's value as set, and where: -> { set, from }. A machine row is set in the machine
+// profile; a repo row in the repo config, else in the machine profile's row of the same name. A repo
+// row reads the profile alone with no repo config.
+const behaviourSet = (row) => {
+  const own = row.where === 'repo' ? repoValueIn(parseConfig(), row.name) : null;
+  return own != null ? { set: own, from: 'repo' } : { set: profileSet(row.name), from: 'machine' };
+};
+const registryRow = (name) => {
+  const row = B.behaviourOf(name);
+  if (!row) throw new Error(`desk-env: "${name}" is not a behaviour setting (known: ${B.BEHAVIOURS.map((r) => r.name).join(', ')})`);
+  return row;
+};
+// A behaviour's value on this machine and repo, and where it came from: -> { name, value, default,
+// source }, source as behaviours.mjs resolveBehaviour names it.
+export function behaviourValue(name) {
+  const row = registryRow(name);
+  return { name, default: row.default, ...B.resolveBehaviour(row, { ...behaviourSet(row), channel: releaseChannel().channel }) };
+}
+// A behaviour's value from this machine alone, whatever repo the cwd is: its machine profile row, else
+// the release channel, else its default. A repo whose config sets a repo row reads that value instead.
+export function machineBehaviour(name) {
+  const row = registryRow(name);
+  return { name, default: row.default, ...B.resolveBehaviour(row, { set: profileSet(name), from: 'machine', channel: releaseChannel().channel }) };
+}
+// `desk-env diff`'s rows: the channel, then every registry behaviour, each { name, value, default, source }.
+export function behaviourValues() {
+  const raw = profileSet(B.CHANNEL_KEY);
+  const { channel } = releaseChannel();
+  return [{ name: B.CHANNEL_KEY, value: channel, default: B.DEFAULT_CHANNEL, source: raw == null ? 'default' : 'machine config' },
+    ...B.BEHAVIOURS.map((r) => behaviourValue(r.name))];
 }
 // The repo's own row, with no machine fallback. Unset is null.
 function repoValueIn(parsed, id, rows = CONFIG_ROWS) {
@@ -882,6 +963,55 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Ticketless PR label: the label the repo's PR-title gate takes in place of a ticket key (a waiver,
+// e.g. `no-jira`), as written. null when the row is unset or `none`.
+// This repo's, or repo `slug`'s.
+export function ticketlessLabel(slug = null) {
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    return v && !isNone(v) ? String(v).trim() : null;
+  } catch { return null; }
+}
+// What a PR desk opens for `key` carries at creation where its title holds no ticket key (ticketKind
+// reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
+// label, under §3 pr-edit. -> null (a ticketed key, or no label set) | { label } | { label: null, why }.
+export function ticketlessLabelFor(key) {
+  return ticketKind(key).kind === 'tracker' ? null : ticketlessWaiver();
+}
+// §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
+// -> null (row unset or none) | { label } | { label: null, why }.
+export function ticketlessWaiver(slug = null) {
+  const label = ticketlessLabel(slug);
+  if (!label) return null;
+  let perm = 'no';
+  try { perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit'); } catch { /* unreadable is no */ }
+  return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
+}
+// `gh pr create` (`create`, its arguments) with `waiver`'s label added (ticketlessWaiver). `run(args)`
+// runs gh -> { ok, out }; `opened()` reads the open PR from the same head -> { ok, out }. A create that
+// fails is read for a PR it opened before its label step failed; one refused over the label itself is
+// tried once without it, so a misnamed row never keeps a PR from opening. Any other failure stands.
+// -> { made: run's answer for the create that stands, note: a line to report, or null }.
+export function createLabelled(run, create, waiver, opened) {
+  if (!waiver?.label) return { made: run(create), note: waiver?.why ?? null };
+  const made = run([...create, '--label', waiver.label]);
+  if (made.ok) return { made, note: null };
+  const last = String(made.out ?? '').trim().split('\n').pop();
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { made: { ...was, ok: true }, note: `gh pr create with §4 Ticketless PR label ${waiver.label} failed (${last}), but the PR is open: check it carries the label` };
+  if (!/label/i.test(made.out ?? '')) return { made, note: null };
+  const plain = run(create);
+  return { made: plain, note: plain.ok ? `gh pr create refused §4 Ticketless PR label ${waiver.label} (${last}), so it opened without it: check the row names a label the repo has` : null };
+}
+// A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
+// (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.
+const CONVENTIONAL = /^[a-z]+(\([a-z0-9./_-]+\))?!?: \S/;
+export function ticketlessTitle(subject, { type = 'fix', slug = null } = {}) {
+  let row = null;
+  try { row = slug == null ? configValue('pr-title') : repoConfigValue(slug, 'pr-title'); } catch { /* unset */ }
+  const s = String(subject ?? '').trim();
+  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `${type}: ${s}` : s;
+}
 // §4 Priority proposal labels: patterns for a label proposing a new priority, which a person promotes or
 // rejects (priority-proposal.mjs), as written: a pattern is not lowercased, so its groups stay as given.
 export function proposalLabelPatterns(slug = null) {
@@ -1254,6 +1384,10 @@ export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(co
 export function codexReview() {
   try { return parseCodexReview(configValues('codex-models')); } catch (e) { if (e instanceof NoRepoConfigError) return parseCodexReview(null); throw e; }
 }
+// §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
+export function codexRiskyPaths() {
+  try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
+}
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
@@ -1373,6 +1507,11 @@ function defaultBranchFrom() {
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
 export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+// desk's own source checkout, as install.sh records it, or null.
+export function sourceCheckout() {
+  if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
+  try { return readFileSync(join(deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
+}
 export const binDir = () => join(deskHome(), 'bin');
 // The bin a running script starts desk's other scripts from: the release folder it was loaded from
 // (node loads a script by its real path), so an install mid-run never mixes two releases. Paths shown
@@ -1637,6 +1776,9 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 //   work-id   matches one §4 Other work id patterns item      -> text from $DESK_STATE/tickets/<id>.md
 //   issue     `issue-<n>` with §4 Tracker none                 -> GitHub issue n
 //   slug      lower-case kebab with §4 Tracker none           -> text from $DESK_STATE/tickets/<id>.md
+// With a tracker, an `issue-<n>` or a slug that one of this repo's batches holds (live or archived)
+// keeps its kind, and so does an `issue-<n>` whose GitHub issue is open: work started before §4
+// Tracker changed finishes as it started (trackerChangeLines says so when it changes).
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
@@ -1668,6 +1810,99 @@ export function takeBatchArg(argv = process.argv, env = process.env) {
 let batchArg = null;
 try { batchArg = takeBatchArg(); batchName(); } catch (e) { console.error(e.message); process.exit(4); }
 export const fullMatch = (pattern, s) => { try { return new RegExp(`^(?:${pattern})$`).test(s); } catch { return false; } };
+
+// A slug ticket key: lower-case kebab words.
+const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
+// create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
+// `field`: the Size field as another repo's config gives it (desk-findings.mjs files in desk's home repo).
+export function jiraSized(body, size = 'S', field = undefined) {
+  if (field === undefined) {
+    field = '';
+    try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  }
+  field = String(field ?? '').trim();
+  return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
+}
+// §4 Size field's custom field id, or null where it is unset or unread.
+export function jiraSizeFieldId() {
+  try { return /customfield_\d+/.exec(String(configValue('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
+}
+// The key `desk-jira create` printed (`created <KEY>`), or null.
+export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
+
+// This repo's batch queue files: an explicit DESK_QUEUE, the standing queue and each named batch's,
+// and with `archived` each queue's archive and the archived batches' (`batches/.done/<name>/`) too.
+export function repoQueueFiles({ archived = true } = {}) {
+  const queues = [process.env.DESK_QUEUE ? expandHome(process.env.DESK_QUEUE) : null];
+  let root = null;
+  try { root = dirname(batchPaths(repoSlug()).queue); } catch { /* outside a repo: only DESK_QUEUE */ }
+  const named = (dir) => { try { return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== '.done').map((d) => join(dir, d.name, 'queue.json')); } catch { return []; } };
+  if (root) queues.push(join(root, 'queue.json'), ...named(join(root, BATCHES_DIR)), ...(archived ? named(join(root, BATCHES_DIR, '.done')) : []));
+  const files = [...new Set(queues.filter(Boolean))];
+  return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
+}
+// The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+function queueTickets(file) {
+  const queueSeen = (queueTickets.seen ??= new Map());
+  let st;
+  try { st = statSync(file); } catch { return {}; }
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  if (queueSeen.get(file)?.stamp !== stamp) {
+    let tickets = {};
+    try { const q = JSON.parse(readFileSync(file, 'utf8')); if (q?.tickets && typeof q.tickets === 'object') tickets = q.tickets; } catch { /* unreadable: holds none */ }
+    queueSeen.set(file, { stamp, tickets });
+  }
+  return queueSeen.get(file).tickets;
+}
+// Whether one of this repo's batches holds `key`, live or archived.
+export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
+// Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+function issueOpen(n) {
+  const issueStates = (issueOpen.states ??= new Map());
+  if (!issueStates.has(n)) {
+    let repo = null;
+    try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
+    const r = repo ? spawnSync('gh', ['issue', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state'], { encoding: 'utf8', timeout: 15_000 }) : null;
+    issueStates.set(n, r?.status === 0 && r.stdout.trim() === 'OPEN');
+  }
+  return issueStates.get(n);
+}
+// The tickets in flight in this repo's live batches (not done, or done with a PR that has not merged),
+// by the shape of their key: {issue: [..], slug: [..], tracker: [..], other: [..]}.
+export function inflightByShape() {
+  const pattern = configValue('ticket-pattern');
+  const out = { issue: [], slug: [], tracker: [], other: [] };
+  const seen = new Set();
+  for (const f of repoQueueFiles({ archived: false })) {
+    for (const [key, t] of Object.entries(queueTickets(f))) {
+      if (seen.has(key) || 'carried_from' in (t ?? {})) continue;
+      if (t?.state === 'done' && (t.result?.pr == null || t.merged_at)) continue;
+      seen.add(key);
+      const shape = ticketIssue(key) != null ? 'issue' : pattern && !isNone(pattern) && fullMatch(pattern, key) ? 'tracker' : SLUG_KEY.test(key) ? 'slug' : 'other';
+      out[shape].push(key);
+    }
+  }
+  return out;
+}
+// What /desk-setup says when §4 Tracker changes from `from` to `to`: the tickets in flight that were
+// admitted under the old row, and whether they keep working. [] when none are.
+export function trackerChangeLines(from, to, inflight = inflightByShape()) {
+  const was = String(from ?? '').trim().toLowerCase(), now = String(to ?? '').trim().toLowerCase();
+  if (!now || was === now) return [];
+  const n = (xs) => `${xs.length} ticket${xs.length === 1 ? '' : 's'}`;
+  const lines = [];
+  const old = [...inflight.issue, ...inflight.slug];
+  if (!/^none\b/.test(now) && old.length) {
+    lines.push(`${n(old)} in flight came in while §4 Tracker was ${was || 'unset'} (${old.join(', ')}): they keep working as they are, an issue ticket's PR still says Closes #<n> and its issue closes on merge. Tickets admitted from now on come from ${now}.`);
+  }
+  if (/^none\b/.test(now) && inflight.tracker.length) {
+    lines.push(`${n(inflight.tracker)} in flight ${inflight.tracker.length === 1 ? 'is a' : 'are'} ${was || 'tracker'} key${inflight.tracker.length === 1 ? '' : 's'} (${inflight.tracker.join(', ')}): they keep working only while §4 Ticket key pattern still matches them, so leave it set until they finish.`);
+  }
+  return lines;
+}
+
 export function ticketKind(key) {
   const k = String(key ?? '');
   if (!SAFE_ID.test(k) || k.includes('..')) return { ok: false, error: `'${k}' is not usable as a ticket id (letters, digits, . _ - only; no ..)` };
@@ -1694,18 +1929,38 @@ export function ticketKind(key) {
     const inner = ticketKind(k.slice(reviewOnly.length));
     if (inner.ok && !['audit', 'base', 'base-red'].includes(inner.kind)) return { ok: true, kind: 'audit' };
   }
+  const isSlug = SLUG_KEY.test(k);
   if (/^none\b/.test(tracker)) {
     if (ticketIssue(k) != null) return { ok: true, kind: 'issue' };
-    if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(k)) return { ok: true, kind: 'slug' };
+    if (isSlug) return { ok: true, kind: 'slug' };
+  } else if (tracker && (ticketIssue(k) != null || isSlug)) {
+    // A ticket admitted while §4 Tracker was none keeps its kind once the row changes, so it finishes
+    // where it started; so does an issue still open in this repo.
+    if (inRepoBatch(k)) return { ok: true, kind: ticketIssue(k) != null ? 'issue' : 'slug' };
+    if (ticketIssue(k) != null && issueOpen(ticketIssue(k))) return { ok: true, kind: 'issue' };
   }
   const want = [
     pattern && !isNone(pattern) ? `§4 Ticket key pattern (${pattern})` : null,
     others && !isNone(others) ? `a §4 Other work id patterns item (${others.join(' | ')})` : null,
     /^none\b/.test(tracker) ? 'issue-<n> or a lower-case kebab slug (§4 Tracker none)' : null,
+    tracker && !/^none\b/.test(tracker) ? `issue-<n> or a slug already in one of this repo's batches, or issue-<n> whose GitHub issue is open (from before §4 Tracker was ${tracker})` : null,
   ].filter(Boolean);
   if (!tracker) want.push('(§4 Tracker is unset — run /desk-setup)');
   return { ok: false, error: `'${k}' is not ${want.join(', or ') || 'a ticket id this config accepts'}` };
 }
+
+// A PR taken in by queue.mjs adopt with no ticket of its own: no worker takes it. One adopted with
+// --filed (`adopted_ticket`), or under a tracker key or issue-<n> (a ticket, whether or not it was
+// adopted before adopt recorded --filed), takes fix and review tries on its PR's branch.
+export const ticketedKind = (k) => !!k?.ok && ['tracker', 'issue'].includes(k.kind);
+export function adoptedTicketless(t) {
+  if (!t?.adopted || t.adopted_ticket) return false;
+  return !ticketedKind(ticketKind(t.key));
+}
+
+// A ticket's PR body as desk opens it: an issue ticket's (whatever §4 Tracker says now) ends
+// `Closes #<n>` so GitHub closes its issue at merge; any other ticket's is left as written.
+export const ticketPrBody = (body, key) => (ticketKind(key).kind === 'issue' ? withCloses(body, key) : body);
 
 // ---- branch names ----------------------------------------------------------------------------
 // A ticket's branch is pushed by name, so a convention placeholder left in it (`<slug>`), a space,
@@ -2138,6 +2393,59 @@ export const STALLING_ROWS = Object.freeze({
 // Unprotected, nothing on GitHub stops a red merge, so these stay recommended at `ask` (desk-setup §2).
 const MERGE_ROWS = new Set(['pr-merge-green', 'autopilot-merge']);
 
+// §3 grants that do anything only where a GitHub repository setting is on: the setting's field in
+// GET repos/<owner>/<name>, and its name in GitHub's settings.
+export const GITHUB_GRANTS = Object.freeze({
+  'pr-auto-merge': { field: 'allow_auto_merge', setting: 'auto-merge' },
+});
+// Each GITHUB_GRANTS row at yes or ask while GitHub has its setting off: -> [{ key, value, setting, field, repo }].
+// `read(repo)` returns GET repos/<repo>, or null where it cannot be read (no gh, no access), which
+// reads as unknown, not off. It is called only for a row at yes or ask, and once.
+export function githubGrantDrift(parsed, read) {
+  const s3 = parsed.sections?.['3']?.byKey ?? {};
+  let repo = null;
+  try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
+  if (unset(repo) || isNone(repo)) return [];
+  const out = [];
+  let settings;
+  for (const [key, { field, setting }] of Object.entries(GITHUB_GRANTS)) {
+    const v = s3[norm(key)]?.value;
+    const value = unset(v) ? 'no' : permValue(key, v);
+    if (value !== 'yes' && value !== 'ask') continue;
+    if (settings === undefined) { try { settings = read(repo) ?? null; } catch { settings = null; } }
+    if (settings?.[field] === false) out.push({ key, value, setting, field, repo });
+  }
+  return out;
+}
+// GET repos/<repo> through gh, or null where gh cannot read it.
+export function ghRepoSettings(repo) {
+  try { return JSON.parse(execFileSync('gh', ['api', `repos/${repo}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })); } catch { return null; }
+}
+
+// The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
+// ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
+// writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
+export function askVolume(value, workers) {
+  if (value === 'ask') return `one ask per use${workers ? ', each one stalling a worker until you answer' : ''}`;
+  if (value === 'stop') return 'one stop per use: desk writes it up and waits for you';
+  if (value === 'yes') return 'no asks: done without asking';
+  if (value === 'merged') return 'no asks: done without asking, for merged branches only';
+  return value === 'unset' ? 'no asks: reads as no, so never done' : 'no asks: never done';
+}
+// Each §3 row the config has, in file order, with its expected asks: -> [{ key, value, volume }]. A
+// blank or TODO row is `unset`; a row whose value is not a permission (Worker permission mode) is left out.
+export function askRows(parsed) {
+  const s3 = parsed.sections?.['3']?.byKey ?? {};
+  const workers = /^yes\b/i.test(String(s3['autopilot-workers']?.value ?? '').trim());
+  const out = [];
+  for (const [key, { value: v }] of Object.entries(s3)) {
+    const value = unset(v) ? 'unset' : permMatch(key, v);
+    if (value) out.push({ key, value, volume: askVolume(value, workers) });
+  }
+  return out;
+}
+export const askLines = (rows) => rows.map((r) => `ASKS     §3 ${r.key} ${r.value}: ${r.volume}`);
+
 // -> { missing: [{section, label}], stalls: [{key, reason}], unlisted, invalid, conflicts, noDev, weight, dontAsk: file | null }
 // A row's items for drift's own checks, or null where configValuesIn refuses the row (`none` beside
 // other items): invalidRows names that row INVALID, so drift reports it and goes on to the next repo.
@@ -2228,7 +2536,25 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   const w = suiteWeightIn(parsed, root);
   const weight = w.committed && w.row != null && w.row !== w.committed.value ? { row: w.row, committed: w.committed.value, file: w.committed.file } : null;
   return { missing, stalls, unlisted, invalid: invalidRows(parsed), conflicts: forcedConflicts(parsed), noDev: root ? devServerGaps(parsed, root) : [], unbound: unboundRuns(parsed, root), weight,
-    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null };
+    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [] };
+}
+
+// §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
+// where the variable cannot reach Jest (jest-cap-reach.mjs capReach): -> [{ row, item, why, drop }],
+// one per file to change.
+export function noCapRuns(parsed, root) {
+  const values = driftValues(parsed, 'test-cmd');
+  if (!values || isNone(values)) return [];
+  const out = [];
+  for (const item of values) {
+    const { dir, cmd } = parseCommandItem(item);
+    const ws = cmd.trim().split(/\s+/).filter(Boolean);
+    const cwd = join(root, dir);
+    const r = boundRun(ws, { jest: 4, turbo: 1 }, { cwd });
+    if (!r.env) continue;
+    for (const drop of capReach(r.words, { cwd, root })) out.push({ row: CONFIG_ROWS['test-cmd'].row, item, why: r.why, drop });
+  }
+  return out;
 }
 
 // §4 Unit tests and Typecheck items that start Jest with no worker cap or `turbo run` with no
@@ -2399,7 +2725,7 @@ export async function appPermissionGaps(parsed, root, dir, { fetch = globalThis.
   if (!named || isNone(named)) return [];
   const need = [...new Set(named.map(signinPermissionsOf).filter((x) => x && appDirOf(x.dir) === app).flatMap((x) => x.perms))];
   const signin = configValuesIn(parsed, 'test-signin');
-  const email = !need.length || !signin || isNone(signin) ? null : signin.map((x) => parseCommandItem(x)).find((x) => appDirOf(x.dir) === app)?.cmd;
+  const email = !need.length || !signin || isNone(signin) ? null : signin.map(testSigninOf).find((x) => x && appDirOf(x.dir) === app)?.email;
   if (!email) return [];
   const gap = (more) => [{ row: 'Test sign-in permissions', dir: app, email, need, ...more }];
   const env = configValuesIn(parsed, 'env-files');
@@ -2455,14 +2781,16 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
+    ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
+    ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
@@ -2479,6 +2807,15 @@ const tableRows = (text) => tableLines(text).rows.filter((r) => r.declared).map(
 function joinRow(cells) {
   const esc = (c) => { let tick = false; return [...c].map((ch) => { if (ch === '`') tick = !tick; return ch === '|' && !tick ? '\\|' : ch; }).join(''); };
   return `| ${cells.map(esc).join(' | ')} |`;
+}
+// A template row as a table line with `cell` in its setting column.
+const withSetting = (t, cell) => { const cells = t.cells.slice(); cells[settingCol(t.header)] = cell; return joinRow(cells); };
+// The template's §<section> <row> as a table line with `value` set, or null where the template has no such row.
+export function templateRowLine({ section, row, value, template = templatePath() }) {
+  const sec = String(section).replace(/^§/, '').toLowerCase();
+  const id = norm(String(row));
+  const t = tableRows(readFileSync(template, 'utf8')).find((r) => r.section === sec && r.id === id);
+  return t ? withSetting(t, `\`${value}\``) : null;
 }
 
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
@@ -2499,16 +2836,13 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const cRows = tableRows(text);
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
-  const col = settingCol(t.header);
   // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
   if (sec === '3' && t.header[0] === 'key') {
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const cells = t.cells.slice();
-  cells[col] = `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`;
-  const line = joinRow(cells);
+  const line = withSetting(t, `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
@@ -2521,6 +2855,37 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   renameSync(tmp, config);
   snapshot = null;
   return { section: sec, label: t.label, line };
+}
+
+// Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
+// a lone `none` replaced, the row's note kept; the row added from the template where the config has
+// none. A lever the row already names changes nothing.  -> { slug, was: [item], now: [item], changed }
+export function addRepoLever(slug, lever, root = deskConfigRoot()) {
+  const config = join(root, 'repos', String(slug), 'config.md');
+  if (!/^[\w.-]+$/.test(String(slug)) || !existsSync(config)) throw new DeskConfigError(`desk-env add-lever: no repo config for "${slug}" under ${join(root, 'repos')}`);
+  if (!LEVERS.includes(lever)) throw new DeskConfigError(`desk-env add-lever: ${lever} is not a lever desk knows`);
+  const row = CONFIG_ROWS.levers.row;
+  const text = readFileSync(config, 'utf8');
+  const r = tableRows(text).find((x) => x.section === '3b' && x.id === norm(row));
+  if (!r) {
+    addTemplateRow({ config, section: '3b', row, value: lever });
+    return { slug, was: [], now: [lever], changed: true };
+  }
+  const col = settingCol(r.header);
+  const cell = r.cells[col] ?? '';
+  const was = cellItems(cell);
+  if (leverRow(was).on.includes(lever)) return { slug, was, now: was, changed: false };
+  const now = [...was.filter((x) => !leverWords([x]).every((w) => isNone(w))), lever];
+  const note = cell.trim().slice(stripTrailingNote(cell.trim()).length).trim();
+  const cells = r.cells.slice();
+  cells[col] = `${now.map((x) => `\`${x}\``).join(' ')}${note ? ` ${note}` : ''}`;
+  const lines = text.split('\n');
+  lines[r.i] = joinRow(cells);
+  const tmp = `${config}.tmp-${process.pid}`;
+  writeFileSync(tmp, lines.join('\n'));
+  renameSync(tmp, config);
+  snapshot = null;
+  return { slug, was, now, changed: true };
 }
 
 // Sets a declared row's value in place, keeping its note. false when the config has no such row.
@@ -2731,7 +3096,7 @@ function valueRow(id) {
   const errors = !refused ? checked.errors
     : readsAsList(e) ? checked.errors.map((x) => ({ ...x, error: refused.message }))
       : [{ item: null, error: refused.message, fatal: false }, ...checked.errors];
-  return { ...rowHead(e), set: source !== 'default' && source !== 'unset', source, value, items,
+  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source, value, items,
     parsed: errors.length ? null : checked.value, default: e.default ?? null, errors };
 }
 
@@ -2837,9 +3202,9 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
 
 const isMain = (() => {
@@ -3002,6 +3367,18 @@ if (isMain) {
         const r = ticketKind(args[0]);
         if (!r.ok) { console.error(`desk: ${r.error}`); process.exit(2); }
         console.log(r.kind);
+        break;
+      }
+      case 'ticketless-label': {
+        if (!args[0]) { console.error('usage: desk-env ticketless-label <TICKET>'); process.exit(2); }
+        const w = ticketlessLabelFor(args[0]);
+        if (w?.label) console.log(w.label);
+        else if (w?.why) { console.error(`desk: ${w.why}`); process.exit(3); }
+        break;
+      }
+      case 'tracker-change': {
+        if (!args[1]) { console.error('usage: desk-env tracker-change <from> <to>'); process.exit(2); }
+        for (const line of trackerChangeLines(args[0], args[1])) console.log(line);
         break;
       }
       case 'branch-check': {
@@ -3311,8 +3688,10 @@ if (isMain) {
           const root = configRepoRoot(parsed, { cwd: !slug });
           const premerge = driftValues(parsed, 'pre-merge-steps');
           const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-          const lines = driftLines({ ...configDrift({ config, root }), jobKeyed });
+          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
           if (lines[0] !== 'no drift') drift = true;
+          // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
+          if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
           if (slug) console.log(`== ${slug}`);
           for (const l of lines) console.log(slug ? `  ${l}` : l);
         }
@@ -3358,12 +3737,21 @@ if (isMain) {
         console.log(`PROPOSE\t${proposePort(cap, others) ?? 'none'}`);
         break;
       }
+      case 'diff': {
+        if (args.length) { console.error('usage: desk-env.mjs diff'); process.exit(2); }
+        const { channel, bad } = releaseChannel();
+        if (bad) console.error(`warning: ${bad} (desk-env machine set ${B.CHANNEL_KEY}=${B.CHANNELS.join('|')})`);
+        const lines = B.diffLines(behaviourValues());
+        console.log(lines.length ? lines.join('\n') : `every behaviour setting is at its default (${B.CHANNEL_KEY} ${channel})`);
+        break;
+      }
       case 'machine': {
         const [sub, ...rest] = args;
         const [key] = rest;
         const path = machineProfilePath();
         if (sub === 'get' || sub === 'why') {
-          const v = sub === 'get' ? machineValue(String(key ?? '').toLowerCase()) : machineWhy(String(key ?? '').toLowerCase());
+          const k = String(key ?? '').toLowerCase();
+          const v = sub === 'get' ? machineValue(k) : machineWhy(k);
           if (v == null) process.exit(3);
           console.log(v);
           break;
@@ -3442,6 +3830,17 @@ if (isMain) {
             const i = pair.indexOf('=');
             const k = (i > 0 ? pair.slice(0, i) : pair).trim().toLowerCase();
             const v = i > 0 ? pair.slice(i + 1).trim() : '';
+            if (i > 0 && k === B.CHANNEL_KEY) {
+              const bad = B.channelProblem(v);
+              if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
+              rows.push({ key: k, value: v.toLowerCase(), why: 'release channel: early turns on each new behaviour unset where it lives; stable keeps its default (desk-env diff)' });
+              continue;
+            }
+            if (i > 0 && B.behaviourOf(k)?.where === 'repo') {
+              if (!B.ON_OFF.includes(v)) { console.error(`nothing written: \`${k}\` is "${v}": want on or off`); process.exit(1); }
+              rows.push({ key: k, value: v, why: 'this computer\'s value for every repo whose config leaves it unset (desk-env diff)' });
+              continue;
+            }
             if (i > 0 && M.isSizingKey(k)) {
               if (v === '') {
                 if (!M.isOverride(profile?.sizing?.[k])) { console.error(`nothing written: \`${k}\` holds no override to clear`); process.exit(1); }

@@ -3,7 +3,7 @@
 // desk-q's view 6 adding a Claude account and a Codex login, under a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT,
 // DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and codex binaries the account
 // check (desk-env logins check) calls. A test signs a new folder in partway through the wait by writing
-// what the fake binary reads. Drawn at 104 columns under NO_COLOR.
+// what the fake binary reads. Drawn at 108 columns under NO_COLOR.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,13 +57,13 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B', ESC = '\x1b';
 const FIXED = new Date(2026, 9, 24, 9, 0).getTime();
 
-// desk-q open at 104 columns under NO_COLOR, its account check running desk-env for real, rerun every
+// desk-q open at 108 columns under NO_COLOR, its account check running desk-env for real, rerun every
 // 50ms while a login is being added.
 function open(opts = {}) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 104, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const output = { buf: '', columns: 108, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const copied = [];
   const ui = Q.interactive({ input, output, start: { kind: 'overview', all: false }, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000,
     probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s), addCheckMs: 50, ...opts });
@@ -75,7 +75,9 @@ function open(opts = {}) {
 }
 const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `)) ?? null;
 const cellPad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-const row = (sel, name, plan, rule, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(rule, 14)}${d7 == null ? cellPad(h5, 46) : cellPad(h5, 21) + cellPad(d7, 25)}${w.padStart(7)}`;
+// The long window is its label 4 ("7d" where its cell draws a bar, DS-1227), then Limit 25.
+const limit = (d7) => cellPad(/^[█·]/.test(d7) ? '7d' : '', 4) + cellPad(d7, 25);
+const row = (sel, name, plan, rule, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(rule, 14)}${d7 == null ? cellPad(h5, 50) : cellPad(h5, 21) + limit(d7)}${w.padStart(7)}`;
 const has = (f, s) => f.some((l) => l.includes(s));
 const squash = (ls) => ls.join(' ').replace(/\s+/g, ' ').trim();
 // The panel's numbered step, its wrapped lines joined: from the line "  <n>  " to the next blank or numbered one.
@@ -88,7 +90,7 @@ const stepText = (f, n) => {
 const paraAfter = (f, start) => { const at = f.findIndex((l) => l.startsWith(start)); const end = f.findIndex((l, i) => i > at && !l.trim()); return at < 0 ? null : squash(f.slice(at, end)); };
 const folderOf = (f) => /CLAUDE_CONFIG_DIR=~\/\.claude-logins\/(login-\d+)/.exec(f.join('\n'))?.[1] ?? null;
 const waitingRow = (f) => f.find((l) => l.includes('waiting for you to sign in…')) ?? null;
-const KEYS = '↑↓ select · ←→ or 1–6 view · y copy command · esc stop adding · : command · q quit';
+const KEYS = '↑↓ select · ←→ or 1–7 view · y copy command · esc stop adding · : command · q quit';
 const L = (n) => join(H, '.claude-logins', n);
 const pinRow = (name, email, rule) => new RegExp(`^\\| \`claude\` \\| \`${name}\` \\| \`~/\\.claude-logins/${name}\` \\| \`${email.replace('.', '\\.')}\` \\| \`${rule}\` \\|$`, 'm');
 

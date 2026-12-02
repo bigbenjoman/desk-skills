@@ -19,7 +19,10 @@ PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 # finish <name>: the suite's last line, and its exit status.
 finish(){ echo "merge driver $1: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; }
-trap 'rm -rf "$T"' EXIT
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
+# A driver a suite started in the background (TERM's check, the lease wait) is stopped with the suite.
+trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 cat > "$T/config.md" <<EOF
@@ -85,11 +88,21 @@ if (a[0] === 'pr' && a[1] === 'list') {
     .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN' }));
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
+  // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
+  const after = '$T/gh.afterdependabot';
+  if (at('--author') === 'app/dependabot' && fs.existsSync(after)) {
+    const c = fs.readFileSync(after, 'utf8');
+    fs.rmSync(after);
+    require('child_process').execSync(c, { stdio: 'ignore' });
+  }
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state') {
   out(String(prs[a[2]]?.state ?? '').toUpperCase());
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,headRefName,baseRefName') {
   // GitHub's merge time, a PR's "mergedAt" or gh's unset time, its branch and its base, tab-separated.
   out((prs[a[2]]?.mergedAt ?? '0001-01-01T00:00:00Z') + '\t' + (prs[a[2]]?.head ?? '') + '\t' + (prs[a[2]]?.base ?? ''));
+} else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,mergeCommit') {
+  // The epic PR's merge time and commit: a PR's "mergedAt" and "mergeCommit", null where unset.
+  out({ mergedAt: prs[a[2]]?.mergedAt ?? null, mergeCommit: prs[a[2]]?.mergeCommit ? { oid: prs[a[2]].mergeCommit } : null });
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state,headRefOid,mergedBy') {
   // merge-log.mjs's read (ghMerged): a PR's "premergedBy" (someone merged it since the gate, "" naming
   // nobody) reads MERGED at its "premergedHead" (else its sha); otherwise its own state. The merger is
@@ -105,7 +118,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const p = prs[a[2]];
   out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
-    statusCheckRollup: p.checks.map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, workflowName: 'ci', startedAt,
+    // A conclusion of QUEUED is a check run not yet started: status QUEUED, no conclusion.
+    statusCheckRollup: p.checks.map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: conclusion === 'QUEUED' ? 'QUEUED' : 'COMPLETED', conclusion: conclusion === 'QUEUED' ? null : conclusion, workflowName: 'ci', startedAt,
       detailsUrl: run ? 'https://github.com/acme/widgets/actions/runs/' + run + '/job/' + (job ?? run) : undefined })) });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
@@ -227,7 +241,7 @@ merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
 SD="$T/state/merge-driver"
 
 # The fake desk-jira that moves tickets: each ticket's status in jira-status/<key>, In Progress until a
-# transition moves it; its web links in jira-links/<key> (none without one). A search finds no other ticket.
+# transition moves it (by name, by the id 31 of its transition to Done, as the pass moves it, or by 32 to Review/QA); its web links in jira-links/<key> (none without one). A search finds no other ticket.
 stub_jira_close(){
   mkdir -p "$T/jira-status" "$T/jira-links"
   cat > "$T/stub/desk-jira" <<EOF
@@ -236,7 +250,10 @@ printf '%s\n' "\$*" >> "$T/jira-close.log"
 f="$T/jira-status/\$2"
 case "\$1" in
   get) st="In Progress"; [ -f "\$f" ] && st="\$(cat "\$f")"; jq -n --arg s "\$st" '{fields: {status: {name: \$s}}}' ;;
-  transition) printf '%s' "\$3" > "\$f"; echo "\$2 -> \$3" ;;
+  transition) to="\$3"; [ "\$to" = 31 ] && to=Done; [ "\$to" = 32 ] && to=Review/QA; printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
+  transitions) printf '31\tClose\t-> Done\n32\tReview\t-> Review/QA\n' ;;
+  comments) exit 0 ;;
+  comment) echo "commented \$2" ;;
   api) k="\${2#api/2/issue/}"
     case "\$k" in
       *'?fields=status') k="\${k%%\?*}"; st="In Progress"; [ -f "$T/jira-status/\$k" ] && st="\$(cat "$T/jira-status/\$k")"

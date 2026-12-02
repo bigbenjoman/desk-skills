@@ -43,13 +43,14 @@
 //   import { evaluate, evaluateDue, recount } from './levers-evaluate.mjs'
 //   node levers-auto.mjs evaluate                      runs it now if today's has not run
 //   node levers-evaluate.mjs --recount [--dry-run]     counts each lever's latest evidence again (recount)
+//   node levers-evaluate.mjs --recount --accept-reset  the same, writing the map for a trial it would empty
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, leverFingerprints, isValued } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, leverFingerprints, isValued } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
@@ -67,7 +68,8 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold, ASK_TOKEN_STEPS } from './ticket-ledger.mjs';
 import { ledgerTarget } from './queue-ledger.mjs';
 import { quantile } from './quantile.mjs';
-import { fpMapFile, readFpMap, mapFp, historyMap, writeFpMap } from './lever-fp-history.mjs';
+import { TOKEN_KINDS, tokenTotal } from './worker-cost.mjs';
+import { fpMapFile, readFpMap, mapFp, historyMap, writeFpMap, changedCode } from './lever-fp-history.mjs';
 import { readInstalled } from './installed.mjs';
 import { legacyModelValue } from './config-schema.mjs';
 
@@ -168,8 +170,6 @@ function ownGuardrail(name) {
 const guardMetric = (name) => GUARDRAILS[name]?.metric ?? ownGuardrail(name)?.metric ?? name;
 
 // ---- asks ------------------------------------------------------------------------------------------------
-// The token kinds summed over an ask's steps (ticket-ledger.mjs ASK_TOKEN_STEPS).
-const TOKEN_KINDS = ['input', 'output', 'cache_read', 'cache_write'];
 // The token records an ask needs before its cost is whole: the parked round's once raised, the
 // round's that acted once acted, and its presentation's where a decider or the person's session (or
 // shell) answered it. A push or a digest costs no tokens.
@@ -199,7 +199,7 @@ function askFigures(asks) {
       const st = steps[t.step];
       if (!st || st.usd == null) continue;
       if (t.complete !== true || !Number.isFinite(t.usd) || TOKEN_KINDS.some((k) => !Number.isFinite(t[k]))) { steps[t.step] = { tokens: null, usd: null }; continue; }
-      st.tokens += TOKEN_KINDS.reduce((n, k) => n + t[k], 0);
+      st.tokens += tokenTotal(t);
       st.usd = Math.round((st.usd + t.usd) * 1e6) / 1e6;
     }
     const pushed = (a.presented ?? []).filter((p) => p.via === 'push').length;
@@ -366,9 +366,10 @@ const offArm = (l, state) => (isValued(l) && state !== 'adopted' ? l.baseline : 
 // current round finishes: merged_at keeps only its first merge.
 export const outcomeIn = (r) => !r.reworked && (!!r.merged_at || OUTCOME_STATES.includes(r.state));
 
-// The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission,
-// each read through the recount's map (lever-fp-history.mjs) as that code's part-only fingerprint.
-function rowFps(r, lever, map) {
+// The fingerprints of a lever's code a row ran on: its starts' records, else its pin's at admission.
+// Each is read through the recount's `map` (lever-fp-history.mjs) as that code's part-only fingerprint;
+// with no map, as recorded.
+function rowFps(r, lever, map = null) {
   const starts = (r.start_records ?? []).map((s) => s.lever_fp?.[lever]).filter(Boolean);
   const p = r.pin?.fp?.[lever];
   return (starts.length ? starts : p ? [p] : []).map((x) => mapFp(map, lever, x));
@@ -798,11 +799,12 @@ export function evaluate({
         return e;
       };
 
-      // The lever's own code changed since its last evaluation here.
+      // The lever's own code changed since its last evaluation here. `counted` is the repo's tickets that
+      // count but for that, so the digest can say when a trial lost over half of them (lever-changes.mjs).
       const last = r.prior.filter((x) => x.lever === lever && x.lever_fp).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
       if (last && fingerprints[lever] && mapFp(fpMap, lever, last.lever_fp) !== fingerprints[lever]) {
         append({ kind: 'fp_reset', lever, actor: ACTOR, reason_code: 'fp_reset', at, ...evidence, from_fp: last.lever_fp, to_fp: fingerprints[lever],
-          dropped: n.excluded.fp_reset, reason: `${lever}'s code fingerprint changed from ${last.lever_fp} to ${fingerprints[lever]}: ${n.excluded.fp_reset} ticket(s) run on the old code are left out and the count restarts` });
+          dropped: n.excluded.fp_reset, counted: p.rows.filter((x) => !x.excluded || x.excluded === 'fp_reset').length, lever_state: s.state, reason: `${lever}'s code fingerprint changed from ${last.lever_fp} to ${fingerprints[lever]}: ${n.excluded.fp_reset} ticket(s) run on the old code are left out and the count restarts` });
       }
       // Incomplete evidence, once while the same files stay missing.
       if (incomplete.length) {
@@ -1017,22 +1019,31 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
 // (as its evidence file recorded them) and after. A dry run writes nothing; otherwise the map is written,
 // which every evaluation from then on reads, and each repo's lever log gets one `recount` event with its
 // counts, and one needs_you event for each lever desk turned off whose counts changed, which the
-// evaluation then holds until Ben keeps it off or tests it again.
-//   -> { lines: [text], repos: [{ slug, name, counts: { <lever>: { before, after, state } }, events }], notes, file }
-export function recount({ repos, checkout, dryRun = true, root = autopilotRoot(), fingerprints = leverFingerprints().fp, registry = REGISTRY, now = Date.now(), history = historyMap }) {
-  if (dryRun) return recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history });
+// evaluation then holds until Ben keeps it off or tests it again. A lever on trial whose recount would
+// leave under half the tickets its repo counted gets one too, naming the code files that changed since
+// they ran (lever-fp-history.mjs changedCode), and the map keeps that lever's entries as they were until
+// it is answered: `acceptReset` (--accept-reset) is the answer that writes them as counted.
+//   -> { lines: [text], repos: [{ slug, name, counts: { <lever>: { before, after, state, changed? } }, events }], notes, file, held: [lever] }
+export function recount({ repos, checkout, dryRun = true, root = autopilotRoot(), fingerprints = leverFingerprints().fp, registry = REGISTRY, now = Date.now(), history = historyMap, changed = changedCode, acceptReset = false }) {
+  const opts = { repos, checkout, dryRun, root, fingerprints, registry, now, history, changed, acceptReset };
+  if (dryRun) return recountUnder(opts);
   // A real run holds the daily evaluation's lock from its first read to its last write, so no evaluation
   // changes a lever's state or evidence under it, nor reads the map between its writes.
   const lock = join(leversDir(root), 'evaluate.lock.d');
   const got = tryLock(lock);
   if (got !== true) throw new Error(`an evaluation is running (pid ${got ?? '?'}): run the recount again once it finishes`);
-  try { return recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }); } finally { unlock(lock); }
+  try { return recountUnder(opts); } finally { unlock(lock); }
 }
 // Whether a lever turned off in `state` is asked about: its counts changed, or those of the pool across
-// repos it is weighed on (`c.pool`), which another repo's recounted tickets can change alone.
+// repos it is weighed on (`c.pool`), which another repo's recounted tickets can change alone. A lever on
+// trial is asked about when the recount leaves under half the tickets its own repo counted, unless the
+// reset is accepted.
 const moved = (b, a) => b.on !== a.on || b.off !== a.off;
-const recountAsks = (state, c) => OFF_STATES.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after)));
-function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history }) {
+const halved = (b, a) => (a.on + a.off) * 2 < b.on + b.off;
+export const trialLoses = (state, c) => TESTING_STATES.includes(state) && halved(c.before, c.after);
+const recountAsks = (state, c, acceptReset = false) => (OFF_STATES.includes(state) && (moved(c.before, c.after) || (!!c.pool && moved(c.pool.before, c.pool.after))))
+  || (!acceptReset && trialLoses(state, c));
+function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, now, history, changed, acceptReset }) {
   const { levers: map, notes } = history({ checkout, registry });
   const at = new Date(now).toISOString();
   const lines = notes.map((n) => `note: ${n}`);
@@ -1071,43 +1082,86 @@ function recountUnder({ repos, checkout, dryRun, root, fingerprints, registry, n
       const [before, after] = split(rows);
       const pool = all.length > rows.length ? (([b, a]) => ({ before: b, after: a }))(split(all)) : null;
       counts[lever] = { before, after, ...(pool ? { pool } : {}), state: states[lever]?.state ?? null };
-      const ask = recountAsks(counts[lever].state, counts[lever]);
-      lines.push(`${r.name} ${lever}: on ${before.on} → ${after.on}, off ${before.off} → ${after.off}${ask ? ` (${counts[lever].state}: not judged again, Ben decides)` : ''}`);
+      // A trial losing over half its tickets names the code that changed under the ones it loses.
+      if (trialLoses(counts[lever].state, counts[lever])) {
+        const lost = rows.filter((x) => !x.excluded && excludedWhy(x, lever, fingerprints[lever], map) === 'fp_reset');
+        const fps = [...new Set(lost.flatMap((x) => rowFps(x, lever)).filter((f) => mapFp(map, lever, f) !== fingerprints[lever]))].sort();
+        const found = fps.length ? changed({ checkout, lever, fps, registry }) : {};
+        counts[lever].changed = {
+          files: [...new Set(Object.values(found).filter(Boolean).flat())].sort(),
+          unfound: fps.filter((f) => !found[f]), to: fingerprints[lever],
+        };
+      }
+      const c = counts[lever];
+      const why = !recountAsks(c.state, c, acceptReset) ? ''
+        : OFF_STATES.includes(c.state) ? ` (${c.state}: not judged again, Ben decides)`
+        : ` (trial: under half its tickets still count, as ${changedText(c.changed)}; ${dryRun ? 'the map would keep' : 'the map keeps'} its entries until Ben decides)`;
+      const accepted = acceptReset && trialLoses(c.state, c) ? ` (trial: under half its tickets still count, as ${changedText(c.changed)}; reset accepted)` : '';
+      lines.push(`${r.name} ${lever}: on ${before.on} → ${after.on}, off ${before.off} → ${after.off}${why}${accepted}`);
     }
     out.push({ slug: r.slug, name: r.name, counts, events: [] });
   }
-  if (dryRun) return { lines: [...lines, 'dry run: nothing written'], repos: out, notes, file: null };
+  if (dryRun) return { lines: [...lines, 'dry run: nothing written'], repos: out, notes, file: null, held: [] };
   // Every repo's holds are in its log before the map is written, so no evaluation reads the map without
   // the holds it needs. Each hold is decided on the log as it reads under its own lock, so a lever a trip
   // turned off since is asked about too. A recount stopped part way leaves the map unwritten and is safe
   // to run again: a lever whose hold is already waiting gets no second one.
   const file = fpMapFile(root);
+  // A lever on trial that would lose over half a repo's tickets keeps its map entries, asked or waiting.
+  const held = new Set();
   for (const r of out) {
     if (!Object.keys(r.counts).length) continue;
     const written = appendWith(r.slug, () => {
       const events = read(r.slug).events;
       const states = leverStatesIn(events, registry);
-      const changed = Object.entries(r.counts).map(([lever, c]) => [lever, { ...c, state: states[lever]?.state ?? null }])
-        .filter(([lever, c]) => recountAsks(c.state, c) && !recountWaiting(events, lever));
+      const cur = Object.entries(r.counts).map(([lever, c]) => [lever, { ...c, state: states[lever]?.state ?? null }]);
+      if (!acceptReset) for (const [lever, c] of cur) if (trialLoses(c.state, c)) held.add(lever);
+      const asks = cur.filter(([lever, c]) => recountAsks(c.state, c, acceptReset) && !recountWaiting(events, lever));
       const stamp = stampAfter(events, at);
       return [
         { kind: 'recount', actor: ACTOR, reason_code: 'recount', at: stamp, fp_map: file,
           counts: Object.fromEntries(Object.entries(r.counts).map(([l, c]) => [l, { before: c.before, after: c.after }])),
-          reason: `${Object.keys(r.counts).length} lever(s)' latest evidence counted again on the code each ticket ran on, read through ${file}` },
-        ...changed.map(([lever, c]) => ({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'recount_review', at: stamp, reason: recountText(lever, r.name, c, registry) })),
+          ...(acceptReset ? { accept_reset: true } : {}),
+          reason: `${Object.keys(r.counts).length} lever(s)' latest evidence counted again on the code each ticket ran on, read through ${file}${acceptReset ? ', its reset accepted' : ''}` },
+        ...asks.map(([lever, c]) => (OFF_STATES.includes(c.state)
+          ? { kind: 'needs_you', lever, actor: ACTOR, reason_code: 'recount_review', at: stamp, reason: recountText(lever, r.name, c, registry) }
+          : { kind: 'needs_you', lever, actor: ACTOR, reason_code: 'recount_review', at: stamp, lever_state: c.state, before: c.before, after: c.after,
+            ...(c.pool ? { pool: c.pool } : {}), changed_files: c.changed?.files ?? [], reason: trialRecountText(lever, r.name, c, registry) })),
       ];
     });
     r.events = written ?? [];
   }
-  writeFpMap(map, { root, at });
-  return { lines: [...lines, `fingerprint map written: ${file}`, ...out.filter((r) => r.events.length).map((r) => `${r.name}: ${r.events.length} event(s) in its lever log`)], repos: out, notes, file };
+  // The map as historyMap reads it, but for each held lever's entries as the last map had them.
+  const last = readFpMap(root);
+  const next = { ...map };
+  for (const lever of held) { if (last[lever]) next[lever] = last[lever]; else delete next[lever]; }
+  writeFpMap(next, { root, at });
+  const kept = held.size ? ` (${[...held].sort().join(', ')} left as it was until Ben decides)` : '';
+  return { lines: [...lines, `fingerprint map written: ${file}${kept}`, ...out.filter((r) => r.events.length).map((r) => `${r.name}: ${r.events.length} event(s) in its lever log`)], repos: out, notes, file, held: [...held].sort() };
 }
+// The pool clause of a recount's needs-you item: the counts of the repos the lever is weighed with, when
+// the recount moved them.
+const poolText = (c) => (c.pool && moved(c.pool.before, c.pool.after)
+  ? ` (with the repos it is weighed with, ${c.pool.before.on} on and ${c.pool.before.off} off, now ${c.pool.after.on} and ${c.pool.after.off})` : '');
 // The needs-you item for `lever` in repo `name`, turned off on `c.before` and recounted to `c.after`.
 export function recountText(lever, name, c, registry = REGISTRY) {
   const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
-  const pool = c.pool && moved(c.pool.before, c.pool.after)
-    ? ` (with the repos it is weighed with, ${c.pool.before.on} on and ${c.pool.before.off} off, now ${c.pool.after.on} and ${c.pool.after.off})` : '';
-  return `${lever} was turned off in ${name} (${c.state}) on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${pool}. Keep it off (levers decide ${name} ${lever} ${keep}) or test it again (levers decide ${name} ${lever} trial)`;
+  return `${lever} was turned off in ${name} (${c.state}) on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}. Keep it off (levers decide ${name} ${lever} ${keep}) or test it again (levers decide ${name} ${lever} trial)`;
+}
+// What changed under a trial's lost tickets (`changed`, the recount's): the code files git history names,
+// and any of their fingerprints it could not place.
+export function changedText(changed) {
+  const files = changed?.files ?? [];
+  const unfound = changed?.unfound ?? [];
+  const named = files.length ? `${files.join(' and ')} changed since they ran` : '';
+  const none = unfound.length ? `${files.length ? 'and ' : ''}${unfound.length === 1 ? 'fingerprint' : 'fingerprints'} ${unfound.join(', ')} ${unfound.length === 1 ? 'is' : 'are'} not any version of its code in the git history (today's is ${changed.to})` : '';
+  return [named, none].filter(Boolean).join(', ') || 'its code fingerprint changed';
+}
+// The needs-you item for `lever` on trial in repo `name`, whose recount leaves under half its tickets.
+export function trialRecountText(lever, name, c, registry = REGISTRY) {
+  const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
+  return `${lever} is on trial in ${name} on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
+    + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
 }
 
 const isMain = (() => {
@@ -1115,11 +1169,11 @@ const isMain = (() => {
 })();
 if (isMain) {
   const args = process.argv.slice(2);
-  if (args[0] !== '--recount' || args.slice(1).some((a) => a !== '--dry-run')) { console.error('usage: levers-evaluate.mjs --recount [--dry-run]'); process.exit(2); }
+  if (args[0] !== '--recount' || args.slice(1).some((a) => !['--dry-run', '--accept-reset'].includes(a))) { console.error('usage: levers-evaluate.mjs --recount [--dry-run] [--accept-reset]'); process.exit(2); }
   const checkout = readInstalled()?.from ?? null;
   if (!checkout) { console.error('levers-evaluate: no source checkout is recorded in installed.json, so the fingerprint history cannot be read; run install.sh'); process.exit(1); }
   try {
     const repos = E.configuredRepos(E.deskConfigRoot()).map((c) => ({ slug: c.slug, name: (c.ghRepo ?? c.slug).split('/').pop(), state: join(autopilotRoot(), c.slug) }));
-    for (const l of recount({ repos, checkout, dryRun: args.includes('--dry-run') }).lines) console.log(l);
+    for (const l of recount({ repos, checkout, dryRun: args.includes('--dry-run'), acceptReset: args.includes('--accept-reset') }).lines) console.log(l);
   } catch (e) { console.error(`levers-evaluate: ${e.message}`); process.exit(1); }
 }

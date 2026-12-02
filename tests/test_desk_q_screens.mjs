@@ -80,7 +80,7 @@ repo('screens', {
     // no longer waits for the session's archive, so it would take S-6's free slot.
     'S-5': { state: 'triaged', location: 'cloud', result: { pr: 905 }, cloud: { session: 'session_5', url: 'https://claude.ai/code/session_5', pr_at: iso(NOW - 3 * HOUR) }, fix: conflict(905) },
     'S-9': { state: 'parked', park: { question: 'which copy?', since: iso(NOW - HOUR) } },
-    'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: 'check the invoice totals', row: null }] },
+    'S-10': { state: 'done', lane: 'A', result: { pr: 910 }, merged_at: iso(NOW - 5 * MIN), pr_status: { pr: 910, state: 'MERGED', merged_at: iso(NOW - 5 * MIN) }, follow_on: [{ step: 'check `node desk/bin/totals.mjs` prints the invoice totals', row: null }] },
   },
   files: {
     'logs/S-3.log': `${JSON.stringify({ type: 'desk_spawn', session: 's3', stage: 'task', at: iso(NOW - 40 * MIN) })}\n${said('AUTOPILOT_DONE: pr=903 jira=none')}\n`,
@@ -146,12 +146,12 @@ t('AC6 the time parked names the suite wait as a person knows it, shortened rath
 
 for (const w of WIDTHS) {
   const q = screens[w].Queue, h = headOf(q);
-  // ---- AC1: the check after merge is its own group and never counted as needing you, beside the
+  // ---- AC1: the check for a session is its own group and never counted as needing you, beside the
   // parked ticket and the cloud session to archive, which do need you
-  const [, you] = /^◆ (\d+) tickets? needs? you · 1 check after merge/.exec(h[0]) ?? [];
-  const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  Checks after merge · 1');
-  t(`AC1 at ${w}: the counts line counts what needs you and names the check after merge apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
-  t(`AC1 at ${w}: the check is under Checks after merge and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
+  const [, you] = /^◆ (\d+) tickets? needs? you · 1 check for a session/.exec(h[0]) ?? [];
+  const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  For a session · 1');
+  t(`AC1 at ${w}: the counts line counts what needs you and names the check for a session apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
+  t(`AC1 at ${w}: the check is under For a session and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
   // ---- AC2: a cap the last pass's hold lowered says both and why; a narrow screen shortens the reason
   t(`AC2 at ${w}: the cap a memory harm signal lowered reads with the cap set and its reason`,
     headOf(held[w].Queue).some((l) => (w >= 175 ? /cap 1 \(set 7; memory: vmmem 17\.0G over 15\.0G\)/ : /cap 1 \(set 7; memory: vmmem/).test(l)), true);
@@ -343,6 +343,30 @@ const home1783 = (names) => {
   return { parts, cell, key, header: parts.head.find((l) => l.startsWith('◆ ')) ?? '', json: j.needs_you.count,
     audit: A.auditViews({ homeNeeds: A.homeNeedsOf(parts) }).map((b) => b.text).join() };
 };
+
+// ---- DS-1242: what the home row says waits on the person is NEEDS YOU's count, the repo screen's
+// Needs you count, never the last pass's WAITING ON YOU lines, which count an item put off with not-now.
+const passSaid = (n) => ({ 'passes.jsonl': jsonl([{ at: iso(NOW - MIN), waiting_on_you: n }]) });
+const offOnly = repo('offonly', { conc: '2 / 3', files: passSaid(1), tickets: { 'F-1': parked('which tone?') } });
+NN.addPutOff(NN.putOffEntry({ question: 'which tone?', ticket: 'F-1', inputs: {}, at: iso(NOW) }), offOnly);
+const liveOne = repo('liveone', { conc: '2 / 3', files: passSaid(3), tickets: { 'L-1': parked('which shade?'), 'L-2': parked('which width?') } });
+NN.addPutOff(NN.putOffEntry({ question: 'which width?', ticket: 'L-2', inputs: {}, at: iso(NOW) }), liveOne);
+// A repo's home row: its NEEDS YOU count, and whether the row says "waiting on you".
+const home1242 = (name) => {
+  const h = home1783([name]);
+  return { cell: h.cell(name)?.replace(/ \(\+\d+ put off\)$/, '') ?? null, says: /waiting on you/.test(h.parts.rows.find((l) => l.startsWith(`  ${name} `)) ?? '') };
+};
+// The repo screen's Needs you count, from its header: 0 for "nothing needs you".
+const screen1242 = async (name) => {
+  const top = headOf((await tabs(`acme__${name}`, 200)).Queue)[0] ?? '';
+  return top.startsWith('◆ nothing needs you') ? '0' : /^◆ (\d+) tickets? needs? you/.exec(top)?.[1] ?? null;
+};
+const off1242 = home1242('offonly');
+t('DS-1242 AC1 a repo whose only person item is put off, though its last pass listed it: home counts 0 and says nothing waits on you, as its screen does',
+  [off1242.cell, off1242.says, await screen1242('offonly')], ['0', false, '0']);
+const live1242 = home1242('liveone');
+t('DS-1242 AC2 one live and one put off: the home row counts what the repo screen\'s Needs you does, not the pass\'s 3',
+  [live1242.cell, live1242.says, await screen1242('liveone')], ['1', false, '1']);
 const H1 = home1783(['oneoff']);
 t('issue-1783 AC3 one live and one put off: the cell shows 1, the put-off one beside it', H1.cell('oneoff'), '1 (+1 put off)');
 t('issue-1783 AC3 and the header and the key line count 1', [/^◆ 1 ticket needs you │ oneoff 1$/.test(H1.header.replace(/  oldest .*? │/, ' │')), H1.key], [true, 'the 1 ticket']);

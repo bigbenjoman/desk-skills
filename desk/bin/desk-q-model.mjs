@@ -2,17 +2,22 @@
 // queue.json, its orchestrator heartbeats and its triage records, and builds every view from them: the
 // screens' lines (the *Parts functions, drawn by desk-q.mjs or printed as plain text), the same views as
 // JSON (homeJson, repoJson, ticketJson, usageViewJson, costsJson) and the one-shot command line (run),
-// whose only writes are queue.mjs moves and worker counts, a repo's supervisor, and the first ship
-// estimate a live batch's forecast adds to <state>/eta.jsonl. It loads no terminal code, so a server can
-// import it alone; desk-q.mjs, the full-screen view and the desk-q command, re-exports all of it.
+// whose only writes are queue.mjs moves and worker counts, a repo's supervisor, a needs-you item's
+// answer (needs-you.mjs record) and the first ship estimate a live batch's forecast adds to
+// <state>/eta.jsonl. It loads no terminal code, so a server can import it alone; desk-q.mjs, the
+// full-screen view and the desk-q command, re-exports all of it.
+import { ASK_BY_ENV } from './ask-ledger.mjs';
 import { readAsks } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
+  HOST_ACTION,
   badLabelText,
   bareHold,
   bareHoldText,
   batchConcurrency,
   blockerThrough,
+  capacityHold,
+  capacityText,
   checksRerun,
   dateHeld,
   describeCrash,
@@ -36,10 +41,17 @@ import {
   stoppedHold,
   triagePark,
   unpromotedHolds,
+  untilHeld,
+  untilWords,
   waitingOnRead,
 } from './batch-state.mjs';
-import { listBatches } from './batches.mjs';
 import {
+  listBatches,
+  mergeAfterKinds,
+  repoBatchKeys,
+} from './batches.mjs';
+import {
+  CAP_HOLDS,
   LIVE_MS,
   borrowPlan,
   borrowSetting,
@@ -52,6 +64,7 @@ import {
   machineCeiling,
   memoryRoom,
   otherBatches,
+  repoPriority,
   repoWeightRaw,
   repoWeights,
   stoppedAt,
@@ -62,7 +75,10 @@ import {
   oneBuild,
   remember,
 } from './build-memo.mjs';
-import { holdOn } from './call-login.mjs';
+import {
+  holdOn,
+  switchOn,
+} from './call-login.mjs';
 import {
   ADMIT_FILE,
   admitText,
@@ -124,6 +140,7 @@ import {
   billingUrl,
   readCosts,
 } from './costs.mjs';
+import { tookForPerson } from './decisions.mjs';
 import {
   FALLBACK_AT_DEFAULT,
   availableGiB,
@@ -162,11 +179,12 @@ import {
   spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
-import { statusLines as findingsStatus } from './desk-findings.mjs';
 import {
   auditViews,
   baseFixLive,
   homeNeedsOf,
+  logFresh,
+  logWrittenAt,
   workerLive,
 } from './desk-q-audit.mjs';
 import {
@@ -193,15 +211,20 @@ import {
   wquantile,
 } from './desk-q-eta.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
+  PROGRESS_CEILING,
   RERUNS_MAX,
   RERUN_COOLDOWN_S,
+  budgetOn,
+  budgetTries,
   conflictSpent,
   conflictTriesMade,
   personCall,
   prInConflict,
   stuckWhy,
+  treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
 import {
@@ -218,6 +241,7 @@ import {
   since,
   skippedOnly,
 } from './gate.mjs';
+import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
   endedNormally,
@@ -266,8 +290,10 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
   RULES,
+  homePinnedLinesOn,
 } from './machine.mjs';
 import {
   latest as latestMerge,
@@ -275,13 +301,19 @@ import {
   shortSha,
 } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
+import { andList } from './needs-you-contract.mjs';
 import {
+  TEXT_ACTIONS,
   followCheckText,
   itemKey,
   leaseTrialCount,
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
+import {
+  HUMAN_CAPABILITY,
+  PARK_CAUSES,
+} from './park-cause.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -289,6 +321,8 @@ import {
 } from './pass/report.mjs';
 import {
   FRESH_LOG_MS,
+  SLOT_FRONT_MS,
+  archiveRunsHere,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
@@ -306,6 +340,10 @@ import {
   modeLine as personModeLine,
   personUseRows,
 } from './person-use.mjs';
+import {
+  mergedPr,
+  readPostMerge,
+} from './post-merge.mjs';
 import { blockersOf } from './queue-states.mjs';
 import {
   attachArchive,
@@ -321,6 +359,10 @@ import {
   supervisorState as readSupervisorState,
   turnOn,
 } from './run-by.mjs';
+import {
+  TARGETS,
+  shipTimes,
+} from './ship-times.mjs';
 import {
   gainText,
   priorityWaitWords,
@@ -340,6 +382,7 @@ import {
 import {
   limitName,
   limitWord,
+  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -356,6 +399,13 @@ import {
   readUsage,
   usageDir,
 } from './usage-probe.mjs';
+import { queueGraph } from './wait-graph.mjs';
+import {
+  newRows,
+  optIn,
+  readSeen,
+  withValues,
+} from './whats-new.mjs';
 import {
   changeLine as capChangeLine,
   readState as readCapState,
@@ -389,21 +439,24 @@ export { LIVE_MS };
 // ready, and one held outside the batch or whose worker stopped needs the user.
 // `finishing`: a running ticket whose worker said it finished, holding no worker until a pass records it.
 // `checks`: a draft whose red checks name no file it changes, waiting on their one rerun (checksRerun).
-const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging' };
+// `held`: held back by the orchestrator to free capacity (queue.mjs hold --for), listed apart from Waiting.
+const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
 const groupOf = (k) => GROUP_OF[k] ?? k;
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
-const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks' });
+const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
 // The five shown states, in the order the Queue groups them.
 const SHOWN = ['running', 'ready', 'merging', 'waiting', 'needs'];
 const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
 // A state column: the longest label, "◆ needs you", and two spaces before the next column.
 const STATE_W = 13;
 
-const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); };
+// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
+const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
+const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? sliceWhole(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -484,7 +537,7 @@ function stalledHandoff(t, ctx) {
   return null;
 }
 
-const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
+const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, afterKinds: (t) => ({ order: [], gate: [], steps: String(t?.merge_after ?? '').split('|').filter(Boolean), admit: [] }), base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
 
 // The one note a screen gives the machine's upload pause on GitHub's PR page (upload-queue.mjs
 // uploadPause), however many of its PRs wait on it.
@@ -538,6 +591,9 @@ export function personStepOf(at, slug) {
   };
 }
 
+// Repo `slug`'s §3b Phase 0 levers, as parseLevers gives them; an unreadable row reads as every lever off.
+const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, 'levers')); } catch { return { on: [] }; } };
+
 // Who moves a batch on without the user: the merge driver, which alone releases a ticket whose blockers
 // merged, running now or started by a supervisor running its passes. The supervisor starts it only
 // where config §3, or the batch's approval, lets it merge (mergeGrant), so without that grant only a
@@ -590,7 +646,13 @@ function holdContext(r) {
     const o = typeof h === 'string' ? r.q?.tickets?.[h] : null;
     return o && unstarted(o) ? h : null;
   };
-  return { releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
+  // Ticket `t`'s merge_after keys by what holds them (batches.mjs mergeAfterKinds), as needs-you reads
+  // them: the repo's batches are read once, on the first ticket with such a key.
+  let keys;
+  const afterKinds = (t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(r.slug, [r.q])), rec: triageOf(r, t.key),
+    stepLabels: personStepLabels(r.slug), inputLabels: personInputLabels(r.slug) });
+  // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
+  return { levers: repoLevers(r.slug), afterKinds, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -600,9 +662,14 @@ function holdContext(r) {
 // own step (`step`) or a blocker that finished with no PR (`finished`) only when no other needs them:
 // needs-you lists each of those apart, once for every ticket behind it, so it must not hide another ask.
 export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
+  if (capacityHold(t)) return { k: 'held', text: capacityText(t) };
   const day = dateHeld(t);
   if (day?.bad) return { k: 'needs', text: `held: ${badLabelText(day.label)}`, act: releaseCmd(t.key) };
   if (day) return { k: 'waiting', text: `held until ${day.until}, by its label ${day.label}` };
+  // Held on purpose until a condition the pass reads (queue.mjs hold --until): it waits on nobody, unless
+  // its condition cannot be read.
+  const until = untilHeld(t);
+  if (until) return until.bad ? { k: 'needs', text: untilWords(until), act: releaseCmd(t.key) } : { k: 'waiting', text: untilWords(until) };
   // Neither the pass nor the merge driver lets a ticket start whose hold names no blocker.
   if (stoppedHold(t)) return { k: 'needs', text: 'its worker was stopped: let it start', act: releaseCmd(t.key) };
   // A bare hold the next pass releases (pass.mjs) waits on it while passes run.
@@ -673,22 +740,8 @@ function blockerHold(q, key, b, ctx, seen) {
 // The tickets a held ticket waits on at the end of its chain: each unmerged blocker that is not itself
 // held, followed through those that are, a triage park held behind its blockers among them (holdsKept).
 // A held one nothing further holds (a stop or date hold, or every blocker merged) is a root itself.
-// Each key is read once, so a dense held_by graph stays linear.
-export function waitRoots(q, t) {
-  const roots = new Set(), seen = new Set([t.key]);
-  for (let edge = unmergedBlockers(q, t); edge.length;) {
-    const next = [];
-    for (const b of edge) {
-      if (seen.has(b)) continue;
-      seen.add(b);
-      const bt = q.tickets?.[b];
-      const up = bt && holdsKept(bt) ? unmergedBlockers(q, bt) : [];
-      if (up.length) next.push(...up); else roots.add(b);
-    }
-    edge = next;
-  }
-  return roots;
-}
+// The walk is the wait graph's, over this queue alone (wait-graph.mjs queueGraph).
+export const waitRoots = (q, t) => queueGraph(q).rootsFrom(q, unmergedBlockers(q, t), t.key);
 // What a repo row's waiting tickets all wait on, where that is one ticket and nothing else of the row is
 // ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise.
 export function waitCause(r) {
@@ -742,7 +795,10 @@ export function stuckOf(t, ctx = NOBODY) {
 
 const segText = (segs) => segs.map((s) => s[0]).join('');
 const checksFailed = (n) => `${n} check${n === 1 ? '' : 's'} failed`;
-const tryOf = (t) => `try ${triesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`;
+// Under the progress budget (fix-tries.mjs budgetSpent) a ticket's tries run to PROGRESS_CEILING; whether
+// its last made progress is the pass's to judge, and a stuck record says so once it has. The lever is read
+// from the ticket's pin, else its own repo's row (holdContext `levers`), never this process's repo.
+const tryOf = (t, ctx) => (budgetOn(t, ctx.levers) ? `try ${budgetTries(t.fix_tries).length + 1} of ${PROGRESS_CEILING}` : `try ${triesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`);
 
 // What a done ticket's unmerged PR needs, as { k, segs }: `merging` while it moves without the user
 // (checks running, green where something merges it, a draft the pass is undrafting, a red check or a
@@ -799,11 +855,11 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   if (hold && !hold.routine && !holdNeedsPerson(hold.why)) return needs({ code: 'hold', ...hold }, [`merge hold with no routine for its check: ${hold.why}`, WARN], [' · give the hold a routine (/desk-update)', null]);
   if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [hold.routine ? ` · run ${hold.routine}, then merge it` : ' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
-  const triesLeft = triesMade(t.fix_tries) < FIX_TRIES_MAX;
+  const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
   const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));
-  if (fb && triesLeft) return merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t)}`, null]);
+  if (fb && triesLeft) return merging([fb[1], WARN], [` · the next pass sends it to a worker, ${tryOf(t, ctx)}`, null]);
   if (fb) return needs({ code: 'feedback', text: fb[1] }, [fb[1], WARN], [' · resolve or answer it', null]);
   // One GitHub's review decision says needs an approving review, or with a red §4 State check of kind
   // approval, waits on a person's approval before the driver merges it.
@@ -834,7 +890,7 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // on that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After
     // both tries the pass records it stuck once the reruns on the new head are spent (t.stuck, above),
     // and until then the driver may still merge it.
-    if (!ctx.rerunsRun && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t)}`, null]);
+    if (!ctx.rerunsRun && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
     if (!ctx.rerunsRun) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
     const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.
@@ -868,10 +924,17 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     return needs({ code: 'trigger', names: gate.untriggered, base: ps.base ?? null, text }, [text, FAIL], [` · add ${ps.base ?? 'its base'} to that workflow's trigger`, null]);
   }
   if (checks.length && (gate.state === 'absent' || gate.state === 'fail')) return needs({ code: 'gate', text: gate.reasons[0] ?? null }, [gate.reasons[0] ?? 'checks not green', FAIL], [' · fix the check or §4 Required checks', null]);
-  // Held by the merge driver for the person's steps (merge_after): needs-you lists each step once, with
-  // every PR waiting on it, so the PR itself is not a second item.
-  const steps = keysOf(t.merge_after);
-  if (steps.length) return merging([`waits on your step ${steps.join(', ')}`, WARN], [' · merges once it is Done in Jira', null]);
+  // Held by the merge driver on its merge_after keys: needs-you lists each person's step, and each ticket
+  // in no batch to admit, once with every PR waiting on it, so the PR itself is not a second item. A key
+  // a worker builds in one of the repo's batches is merge order, and a triage merge gate another ticket's
+  // code (DS-1221): the pass lifts each once it is done.
+  if (keysOf(t.merge_after).length) {
+    const m = (ctx.afterKinds ?? NOBODY.afterKinds)(t);
+    if (m.steps.length) return merging([`waits on your step ${m.steps.join(', ')}`, WARN], [' · merges once it is Done in Jira', null]);
+    if (m.admit.length) return merging([`merges after ${m.admit.join(', ')}, in no batch`, WARN], [` · admit ${m.admit.length === 1 ? 'it' : 'them'}: nothing builds ${m.admit.length === 1 ? 'it' : 'them'}`, null]);
+    const code = [...m.order, ...m.gate];
+    if (code.length) return merging([`merges after ${code.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
+  }
   // Held by the merge driver for the batch's merge order (merge_order) until each named ticket's PR merges.
   const firsts = keysOf(t.merge_order);
   if (firsts.length) return merging([`merges after the PR of ${firsts.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
@@ -923,6 +986,25 @@ function pendingPast(checks, now) {
   return c && c.age >= PENDING_LIMIT_MS ? c : null;
 }
 
+// A draft's undraft record that says it has a merge conflict with its base (undraft.mjs undraftCall).
+export const conflictRecord = (u) => /merge conflict with its base/.test(String(u?.why ?? ''));
+// Whether PR status ps shows its head free of conflict with its base: GitHub reads it MERGEABLE, or
+// merge-tree (fix-tries.mjs confirmMergeable) found no conflict at that head; never where merge-tree
+// found one there.
+export function conflictGoneAt(ps) {
+  if (!ps?.head || prInConflict(ps) || treeConflicting(ps, ps.head)) return false;
+  return ps.mergeable === 'MERGEABLE' || (ps.tree_merge?.head === ps.head && ps.tree_merge.base_head === ps.base_head && Array.isArray(ps.tree_merge.files));
+}
+// A draft recorded in conflict whose conflict is gone: the person said done once GitHub read it
+// mergeable (needs-you.mjs prDone, call `resolved`), or its head has moved off the one the conflict was
+// recorded at and reads free of conflict.
+export function draftConflictGone(t) {
+  const u = t?.undraft, ps = prStatusOf(t);
+  if (!conflictRecord(u)) return false;
+  if (u.call === 'resolved') return u.sha && u.sha === ps?.head ? !prInConflict(ps) : conflictGoneAt(ps);
+  return !!u.sha && !!ps?.head && u.sha !== ps.head && conflictGoneAt(ps);
+}
+
 // A draft PR: merging while the pass takes it out of draft (checks still running, or out of draft at
 // its next pass), else what the person has to do first, as the pass recorded it (undraft.mjs).
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
@@ -964,6 +1046,14 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   if (t.key === q?.spine) return needs({ code: 'spine' }, ['draft', null], [' · feature spine: approve its specs', null]);
   // A pass from before skippedOnly recorded skipped checks as not green: its checks say otherwise.
   if (u?.call === 'person' && /^its checks are not green/.test(u.why ?? '') && skippedOnly(prStatusOf(t)?.checks)) return needs({ code: 'skipped' }, ['draft', null], [` · ${SKIPPED_ON_DRAFT}: undraft #${t.result.pr}`, null]);
+  // A draft recorded in conflict (undraft.mjs undraftCall): gone once a try or the person resolved it,
+  // its next step a review try at the new head, which the pass gives on its own; and while
+  // §3 lets a conflict try go (call `conflict`) and one is left, the pass sends it to that worker.
+  if (conflictRecord(u)) {
+    if (draftConflictGone(t)) return merging(['draft', null], [' · conflict resolved at its new head, a review try is next', null]);
+    const made = conflictTriesMade(t.fix_tries);
+    if (u.call === 'conflict' && made < FIX_TRIES_MAX) return merging([`merge conflict with ${ctx.base ?? 'its base'}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
+  }
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u)}`, null]);
 }
 
@@ -983,21 +1073,14 @@ function draftWhy(u) {
 
 // Whether following holds from `from` reaches `key`: a cycle, at any depth, that nothing releases.
 // A triage park keeps its holds in held_by (heldBehindOf), so a cycle can run through one. Each pair is
-// walked once per queue object, so once per listing.
+// walked once per queue object, so once per listing, over the wait graph of that queue (queueGraph).
 const reaches = new WeakMap();
 function holdsReach(q, from, key) {
   let m = reaches.get(q);
   if (!m) reaches.set(q, (m = new Map()));
   const pair = `${from}\n${key}`;
-  if (!m.has(pair)) m.set(pair, reachWalk(q, from, key, new Set()));
+  if (!m.has(pair)) m.set(pair, queueGraph(q).reaches(q, from, key));
   return m.get(pair);
-}
-function reachWalk(q, from, key, seen) {
-  if (from === key) return true;
-  const ft = q.tickets?.[from];
-  if (seen.has(from) || !ft || !holdsKept(ft)) return false;
-  seen.add(from);
-  return unmergedBlockers(q, ft).some((p) => reachWalk(q, p, key, seen));
 }
 
 export const landing = (t) => prStatusOf(t)?.state === 'OPEN';
@@ -1040,22 +1123,49 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 
 // The tickets whose triage is running for a batch, or just finished with the admit to follow: triage.sh
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
-// untouched for TRIAGE_LIVE_MS is a triage that ended. Sorted keys, [] with none.
+// untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-export function triagingKeys(stateDir, q, now = Date.now()) {
+// Its last 64 KB holds the result line and the usage-limit event before it.
+const TRIAGE_TAIL = 64 * 1024;
+// Each triage log of a ticket not in the queue: { key, fresh, end }, `end` null while it runs, else
+// { limit, resetsAt } (usage-limit.mjs), limit true where Claude refused it at a limit it never resumed from.
+function triageLogs(stateDir, q, now) {
   const dir = join(stateDir, 'triage');
   let names;
   try { names = readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4)).filter((k) => {
+  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4))
     // Live tickets only: an archived one, found behind them (attachArchive), can be admitted again.
-    if (q?.tickets && Object.hasOwn(q.tickets, k)) return false;
-    try { return now - statSync(join(dir, `${k}.log`)).mtimeMs < TRIAGE_LIVE_MS; } catch { return false; }
-  }).sort();
+    .filter((k) => !(q?.tickets && Object.hasOwn(q.tickets, k)))
+    .flatMap((k) => {
+      const file = join(dir, `${k}.log`);
+      let st;
+      try { st = statSync(file); } catch { return []; }
+      const fresh = now - st.mtimeMs < TRIAGE_LIVE_MS;
+      let text = '';
+      try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
+      const l = usageLimit(text).last;
+      const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
+      return [{ key: k, fresh, end }];
+    });
 }
-// "triaging A-1, A-2", the first three and how many more, or '' with none.
+export function triagingKeys(stateDir, q, now = Date.now()) {
+  return triageLogs(stateDir, q, now).filter((x) => x.fresh && !x.end).map((x) => x.key).sort();
+}
+// The triages Claude refused at a usage limit that has not reset yet (one with no reset time while its
+// log is fresh), not admitted since: [{ key, resetsAt }], sorted by key.
+export function triageWaits(stateDir, q, now = Date.now()) {
+  return triageLogs(stateDir, q, now).filter((x) => x.end?.limit && (x.end.resetsAt != null ? x.end.resetsAt * 1000 > now : x.fresh))
+    .map((x) => ({ key: x.key, resetsAt: x.end.resetsAt })).sort((a, b) => a.key.localeCompare(b.key));
+}
+const someKeys = (ks) => `${ks.slice(0, 3).join(', ')}${ks.length > 3 ? ` +${ks.length - 3}` : ''}`;
+// "triaging A-1, A-2" and "triage of A-3 waits for the usage limit (resets 14:00)", the first three
+// keys of each and how many more, or '' with neither.
 const triagingText = (r) => {
-  const ks = r.triaging ?? [];
-  return ks.length ? `triaging ${ks.slice(0, 3).join(', ')}${ks.length > 3 ? ` +${ks.length - 3}` : ''}` : '';
+  const ks = r.triaging ?? [], ws = r.triageWaits ?? [];
+  const resets = ws.map((w) => w.resetsAt).filter((s) => s != null);
+  return [ks.length ? `triaging ${someKeys(ks)}` : '',
+    ws.length ? `triage of ${someKeys(ws.map((w) => w.key))} wait${ws.length === 1 ? 's' : ''} for the usage limit${resets.length ? ` (resets ${resetsWhen(Math.min(...resets))})` : ''}` : '']
+    .filter(Boolean).join(' · ');
 };
 
 function readTriageRecord(stateDir, key) {
@@ -1091,16 +1201,6 @@ const liveSessions = () => {
   if (!Array.isArray(g?.live)) return null;
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
-};
-// When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
-const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
-// Whether it was written in the last FRESH_LOG_MS and has not ended: the pass leaves such a worker
-// running whatever the registry lists, and harvests one whose log ended (pass/advance.mjs, its
-// `killed` test). Read against the clock, as the registry is read live; the text only when fresh.
-const logFresh = (stateDir, key, now = Date.now()) => {
-  const at = logWrittenAt(stateDir, key);
-  if (at == null || now - at >= FRESH_LOG_MS) return false;
-  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
 };
 // Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
 // (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
@@ -1242,6 +1342,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.done = doneToday(r.q, now);
   r.workers = r.q ? batchConcurrency(r.q, limits).n : null;
   r.triaging = triagingKeys(stateDir, r.q, now);
+  r.triageWaits = triageWaits(stateDir, r.q, now);
   r.run = r.q ? whoRuns(r) : null;
   r.stall = r.q ? stallOf(r, now) : null;
   return r;
@@ -1491,7 +1592,7 @@ export function probesDue(repos, { now } = {}) {
 export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'needs');
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
-// A check after merge nobody has taken on is something for the user too, though not counted as needing them.
+// A check for a session nobody has taken on is something for the user too, though not counted as needing them.
 const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows?.length ?? 0) : 0; };
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
 const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length > 0;
@@ -1521,6 +1622,7 @@ export function repoRow(bs) {
     unreadable: ok.length ? bs.filter((b) => b.error) : [], error: ok.length ? null : lead.error,
     rows: ok.flatMap((b) => tag(b, b.rows)), prs: ok.flatMap((b) => tag(b, b.prs)), done: ok.reduce((a, b) => a + b.done, 0),
     triaging: [...new Set(ok.flatMap((b) => b.triaging ?? []))].sort(),
+    triageWaits: ok.flatMap((b) => b.triageWaits ?? []).sort((a, b) => a.key.localeCompare(b.key)),
     workers: Math.min(lead.cap, ok.reduce((a, b) => a + (b.workers ?? 0), 0)) };
 }
 // A merged row's batch whose queue cannot be read, said where its tickets would have been.
@@ -2283,7 +2385,7 @@ function staleReads(x, now) {
     .map((r) => ({ ...r, days: -calendarDays(r.at, now), failedToday: r.failedAt != null && r.failedAt > r.at && calendarDays(r.failedAt, now) === 0 }))
     .sort((a, b) => b.days - a.days);
 }
-export const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+export { andList };
 
 // What a row's figure leaves out, one tag: a bill that can't be read, a figure not read today, use
 // AWS credits covered, a name with no repo, CI minutes GitHub discounted in full, a Neon org on the
@@ -2722,9 +2824,13 @@ function lastPass(r, now) {
   const age = r.last == null ? null : now - r.last;
   if (supervisorOff(r)) return [`✕ supervisor off${age == null ? '' : ` · ${since(age)}`}`, FAIL];
   if (r.live && r.stall?.sessionToo) return ['▲ supervisor + session', WARN];
-  const stuck = (r.batches ?? [r]).filter((b) => b.live && b.stall?.noProgress != null && !throttleOf(b));
+  const quiet = (r.batches ?? [r]).filter((b) => b.live && b.stall?.noProgress != null && !throttleOf(b));
+  // Held on a usage limit with a known reset, a batch waits for it: paused, not stuck.
+  const resets = (b) => b.q?.usage_hold?.resets_at ?? null;
+  const stuck = quiet.filter((b) => resets(b) == null);
   // Held only by the person using this computer, it says so rather than "no progress".
   if (r.live && stuck.length) return [`▲ ${stuck.every(personHoldOf) ? 'person-use' : 'no progress'} ${since(Math.max(...stuck.map((b) => b.stall.noProgress)))}`, WARN];
+  if (r.live && quiet.length) return [`● paused until ${when(Math.max(...quiet.map(resets)) * 1000, now)}`, GREY];
   if (r.live && r.stall?.idle) return [`● idle${r.stall.idle.since == null ? '' : ` since ${calendarDays(r.stall.idle.since, now) === 0 ? clock(r.stall.idle.since) : when(r.stall.idle.since, now)}`}`, GREY];
   if (r.live) return [`${handsOver(r) ? '▲' : '●'} ${r.run?.by ?? 'session'} · ${ago(age)}`, handsOver(r) ? WARN : STATE_SGR.running];
   if (r.last == null) return ['■ never', WARN];
@@ -2774,11 +2880,12 @@ const joined = (s) => [...s.head, ...s.rows, ...s.foot].map(textOf).join('\n');
 
 // Header segments are split by a grey bar.
 const BAR = [' │ ', GREY];
-// "◆ 3 tickets need you", bold magenta, or grey when none do, then "· 6 checks after merge" where any
-// follow steps wait (needsCount's follows and checking), which never count as needing the user.
+// "◆ 3 tickets need you", bold magenta, or grey when none do, then "· 6 checks for a session" where any
+// follow items a session can do wait (needsCount's follows and checking), which never count as needing
+// the user. A follow item that needs a person is in the count.
 // -> a list of runs
 const needsYou = (you, checks = 0) => [you ? [`◆ ${you} ticket${you === 1 ? ' needs' : 's need'} you`, YOU_BOLD] : ['◆ nothing needs you', GREY],
-  ...(checks ? [[' · ', GREY], [`${checks} check${checks === 1 ? '' : 's'} after merge`, STATE_SGR[AFTER]]] : [])];
+  ...(checks ? [[' · ', GREY], [`${checks} check${checks === 1 ? '' : 's'} for a session`, STATE_SGR[AFTER]]] : [])];
 const checksOf = (c) => (c.follows?.length ?? 0) + (c.checking?.length ?? 0);
 
 // The overview's first line: how many tickets need the user, then each repo's share, most first;
@@ -2921,15 +3028,17 @@ function claudeSide(repos, now, subs) {
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that new work runs on: each one a configured repo is
-// pinned to, and the fallback while a pass here has switched new work to it (its queue's login_fallback
-// names it, the call fallback-login.mjs made, and the limit it was for has not reset). Each is a side
+// The Claude logins other than the default `def` that home shows a line for: the configured fallback,
+// only while a pass here has switched new work to it (its queue's login_fallback names it, the call
+// fallback-login.mjs made, and the switch still stands: call-login.mjs switchOn), and, with the machine
+// profile's home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no
+// line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
 // { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
   const fb = uses.fallback;
-  const live = (rec) => rec?.login === fb.name && !(rec.resets_at != null && now >= rec.resets_at * 1000);
-  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => (r.batches ?? [r]).some((b) => live(b.q?.login_fallback)));
-  const logins = new Map([...uses.pinned.map((s) => s.login), ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => switchOn((r.batches ?? [r]).map((b) => b.q), fb, now));
+  const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
+  const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
@@ -2959,7 +3068,12 @@ export const PACE_NOTE = '▲ ahead of pace: no new workers until it slows';
 // The note names the repos it holds: "▲ pranicuk ahead of pace: …".
 const paceNote = (heldBy) => (heldBy?.length ? PACE_NOTE.replace('▲ ', `▲ ${heldBy.join(', ')} `) : PACE_NOTE);
 const usageSgr = (pct, held) => (pct >= 85 ? FAIL : pct >= 60 || held ? WARN : GOOD);
-const resetText = (t, now) => (calendarDays(t, now) === 0 ? clock(t) : `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(t)}`);
+// Today a time, the next 6 days "Tue 06:00", 7 days or more (a monthly window's) "23 Dec".
+function resetText(t, now) {
+  const days = calendarDays(t, now);
+  if (days === 0) return clock(t);
+  return days < 7 ? `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(t)}` : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
 // A window's bar and its use: the used part in `sgr`, the rest as the track, then the percentage.
 function barRun(pct, sgr, solid) {
   const used = Math.min(USAGE_BAR, Math.round((pct * USAGE_BAR) / 100));
@@ -2991,9 +3105,9 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only one new work runs on (claudeSide's `others`: a
-// repo pinned to it, or the fallback taking the default's new work) has a line, under the default's,
-// saying why it is shown; the Usage tab (view 6) lists every login.
+// hold is the note alone. Of the other Claude logins, only the fallback while it takes the default's new
+// work, and with home-pinned-login-lines on a login a repo is pinned to (claudeSide's `others`), has a
+// line, under the default's, saying why it is shown; the Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
 function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
@@ -3031,7 +3145,12 @@ const defaultOutNote = (s, now) => ({ tag: '▲ usage', sgr: WARN, text: [...def
 // the account check's (`desk-env logins check`), which the screen runs in the background: `checked` maps
 // `<tool> <folder>` to each login it lists, and a found folder it leaves out is signed out. Until a check
 // has run, every login reads as signed in.
-const U_NAME = 25, U_PLAN = 9, U_USE = 14, U_5H = 21, U_7D = 25, U_WORKERS = 7;
+// The long window is two columns: its label ("7d", or "Mth" for a monthly limit) under a blank header,
+// then its bar, use and reset under "Limit", so every row's bar starts at the same column.
+const U_NAME = 25, U_PLAN = 9, U_USE = 14, U_5H = 21, U_WIN = 4, U_LIMIT = 25, U_WORKERS = 7;
+const U_WINDOWS = U_5H + U_WIN + U_LIMIT;
+// A reading's long window: the monthly one where it carries that in place of the seven-day one.
+const longWindow = (r) => (r?.monthly != null && r?.seven_day == null ? 'monthly' : 'seven_day');
 // A WORKERS cell split as the repo header splits it: the workers here, then "· ☁ n" for the cloud
 // sessions on it, where any run.
 const workersCell = (w) => (w == null ? ['—', GREY] : !w.cloud ? [String(w.local), w.local ? null : GREY] : [`${w.local} · ☁ ${w.cloud}`, null]);
@@ -3160,7 +3279,7 @@ const repoUses = (repos, bySlug) => byRepo(repos).map((r) => ({ slug: r.slug, na
 function fitCell(segs, w, right = false) {
   const out = [];
   let room = w;
-  for (const [s, k] of segs) { if (room <= 0) break; const t = String(s).slice(0, room); out.push([t, k]); room -= t.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; const t = sliceWhole(String(s), room); out.push([t, k]); room -= t.length; }
   const gap = [' '.repeat(Math.max(0, room)), null];
   return right ? [gap, ...out] : [...out, gap];
 }
@@ -3175,6 +3294,12 @@ function windowCell(x, k, now, solid) {
   if (r?.none?.includes(k)) return [[`no ${WINDOW_LABELS[k]} limit`, GREY]];
   if (r?.at == null) return [['no reading yet', GREY]];
   return barCell(r[k] ?? { utilization: 0, resetsAt: 0 }, now, solid, x.login.rule === 'off');
+}
+// The long window's two cells: its label, blank where no bar is drawn, then its window cell.
+function longCells(x, now, solid) {
+  const r = x.reading, k = longWindow(r);
+  const label = r?.at != null && !r.none?.includes(k) ? [[WINDOW_LABELS[k], GREY]] : [];
+  return [...fitCell(label, U_WIN), ...fitCell(windowCell(x, k, now, solid), U_LIMIT)];
 }
 // What a login is used for: the tool's default (at its limit too: the limit shows in its bars), else
 // Claude's fallback, else how many repos are pinned to it, else unused.
@@ -3199,17 +3324,17 @@ function unusable(x) {
 const fixCommand = (x) => (x?.login && unusable(x) ? signInParts(x.login).shell : null);
 // A row's name: with accounts pinned a not set up folder has no account, so its folder's name.
 const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.name : loginLabel(x.login));
-function loginRow(x, now, solid) {
+export function loginRow(x, now, solid) {
   const no = unusable(x);
-  const windows = no ? fitCell([[no, YOU]], U_5H + U_7D)
-    : [...fitCell(x.login.rule === 'off' ? [['not used', GREY]] : windowCell(x, 'five_hour', now, solid), U_5H), ...fitCell(windowCell(x, 'seven_day', now, solid), U_7D)];
+  const windows = no ? fitCell([[no, YOU]], U_WINDOWS)
+    : [...fitCell(x.login.rule === 'off' ? [['not used', GREY]] : windowCell(x, 'five_hour', now, solid), U_5H), ...longCells(x, now, solid)];
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
   const plan = no && x.multi ? null : x.plan;
   const segs = [['  ', null], ...fitCell([[cut(rowLabel(x), U_NAME - 1), null]], U_NAME), ...fitCell([[cut(plan ?? '—', U_PLAN - 1), no || !plan ? GREY : null]], U_PLAN),
     ...fitCell([useCell(x)], U_USE), ...windows, ...fitCell([workersCell(x.workers)], U_WORKERS, true)];
   return { id: `login ${checkKey(x.tool, x.login.configDir)}`, segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: fixCommand(x) };
 }
-const tableHead = (name) => bold(`  ${pad(name, U_NAME)}${pad('PLAN', U_PLAN)}${pad('USE', U_USE)}${pad('5H', U_5H)}${pad('7D', U_7D)}${rpad('WORKERS', U_WORKERS)}`);
+const tableHead = (name) => bold(`  ${pad(name, U_NAME)}${pad('PLAN', U_PLAN)}${pad('USE', U_USE)}${pad('5H', U_5H)}${pad('', U_WIN)}${pad('Limit', U_LIMIT)}${rpad('WORKERS', U_WORKERS)}`);
 
 // The repo table under the subscriptions: each repo, the subscription it runs on, whether its row pins
 // it (an email that is no subscription here still pins it) or it follows the default, and its running
@@ -3248,7 +3373,7 @@ function repoDropdown(x, claude, at, now) {
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
 // The dropdown's lines, boxed in blue under the RUNS ON column, and the line of keys under the box.
 const DROP_IN = 2 + R_REPO, DROP_W = 58;
-function dropdownRows(d) {
+export function dropdownRows(d) {
   const lead = [' '.repeat(DROP_IN), null];
   const edge = (l, r) => ({ segs: [lead, [`${l}${'─'.repeat(DROP_W)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(DROP_W)}${r}` });
   const pct = (o, k) => {
@@ -3261,7 +3386,7 @@ function dropdownRows(d) {
     const name = [[cut(o.label, 23), k(on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
     const rest = o.value === 'default' ? fitCell([[o.def ? `→ ${o.def}` : '', k(GREY)]], 28)
       : [...fitCell([[o.plan ?? '—', k(o.plan ? null : GREY)]], 9),
-        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [' · 7d ', k(GREY)], [pct(o, 'seven_day'), k(null)]], 19)];
+        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [` · ${WINDOW_LABELS[longWindow(o.reading)]} `, k(GREY)], [pct(o, longWindow(o.reading)), k(null)]], 19)];
     const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]]
       .map(([s, c]) => [s, c ?? (on ? OPT_ON : null)]);
     const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]];
@@ -3318,7 +3443,7 @@ function addingRow(a) {
   const claude = a.tool === 'claude';
   const name = claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
   const segs = [['  ', null], ...fitCell([[cut(name, U_NAME - 1), null]], U_NAME), ...fitCell([['—', GREY]], U_PLAN), ...fitCell([UNUSED_CELL], U_USE),
-    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_5H + U_7D), ...fitCell([[claude ? '0' : '—', GREY]], U_WORKERS, true)];
+    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_WINDOWS), ...fitCell([[claude ? '0' : '—', GREY]], U_WORKERS, true)];
   return { id: 'adding', segs: segs.filter(([s]) => s), line: segText(segs) };
 }
 // Lines of coloured runs wrapped to `w`, the first after `lead` and the rest under it.
@@ -3405,6 +3530,45 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   return { head, rows, foot: blocks.flatMap((b) => ['', ...b]), following, drop: d };
 }
 
+// ---- What's new ------------------------------------------------------------------------------
+// The behaviour settings shipped since the view was last opened (whats-new.mjs), as a table of SETTING,
+// WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
+// day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
+// never cut.
+// SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
+const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
+const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
+const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - nameW(list) - W_SHIPPED - W_HERE));
+export function whatsNewParts(list, { width = null, since = null } = {}) {
+  const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
+  if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
+  const ww = whatW(list, width);
+  const nw = nameW(list);
+  const row = (r) => {
+    const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
+      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
+    return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
+  };
+  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
+  return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
+}
+
+// `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
+// the view's own record alone. `desk-q whats-new on <setting>` turns one on. -> { code, text }
+export function whatsNewCommand(args) {
+  const words = args.filter((a) => a !== '--plain');
+  if (!words.length) {
+    const s = readSeen();
+    const p = whatsNewParts(withValues(newRows(s)), { since: s.opened });
+    return { code: 0, text: ["What's new", '', ...[...p.head, ...p.rows, ...p.foot].map(textOf)].join('\n').replace(/\n+$/, '') };
+  }
+  if (words[0] === 'on' && words.length === 2) {
+    const r = optIn(words[1]);
+    return { code: r.ok ? 0 : 1, text: r.said };
+  }
+  return { code: 2, text: 'usage: desk-q whats-new [--plain] | desk-q whats-new on <setting>' };
+}
+
 // With accounts pinned, the lines under the key: that desk's sign-ins are its own, the selected
 // Claude row's folder, and ~/.claude's account when no row is pinned to it, which a adds: removed, and
 // when, where the file's Removed table names ~/.claude.
@@ -3461,7 +3625,7 @@ const bandsOf = (r) => [
   ...(sessionStalled(r) ? [band(`${r.name}: ${r.session ? `the loop in session ${r.session}` : "the session's loop"} has stopped, so no passes run. ${resumeLine(r, '')}`)] : []),
   ...(r.stall?.cannotStart ? [band(`${r.name}: the supervisor cannot start, so no passes run: ${String(r.stall.cannotStart.why ?? 'it logged nothing').replace(/\.$/, '')}. Check it: desk-q ${r.repo} supervisor`)] : []),
   ...(r.stall?.errors ? [band(`${r.name}: the last ${r.stall.errors.n} passes errored: ${r.stall.errors.error.replace(/\.$/, '')}. ${errorsFix(r)}`)] : []),
-  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
+  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : handsOver(r) ? ` The supervisor takes it over at its next tick, or run: ${handOverCmd(r)}` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
 ];
 
 // A pass's hold reason with the order of its listed batches and its "(this pass)" mark left out, so
@@ -3500,10 +3664,14 @@ function holdCopy(h, g, now = Date.now()) {
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
-    case 'base':
+    // Named by batch, since the base is one batch's: which one stalled, and why.
+    case 'base': {
+      const whose = `${andList(g.map(batchName))}'s base`;
+      if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: `Nothing to do: it syncs once the slot frees, and claims the next free one after ${SLOT_FRONT_MS / 60000} minutes.` };
       return r.q?.base_fix?.running
-        ? { what: "the batch's base needs fixing before new work can start from it.", grey: true, then: 'Nothing to do: a worker is fixing it.' }
-        : { what: "the batch's base cannot take the latest changes, so no new work starts from it.", grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+        ? { what: `${whose} needs fixing before new work can start from it.`, grey: true, then: 'Nothing to do: a worker is fixing it.' }
+        : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    }
     case 'concurrency': return { what: g.length > 1 ? `the worker count of ${andList(g.map(batchName))} is 0.` : "the batch's worker count is 0.", grey: false, then: `Run: ${each((b) => `desk-q ${b.word} workers 1`)}` };
     case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
@@ -3636,6 +3804,15 @@ const OLD_CODE = [
     (repos) => `the merge drivers of ${repos} run old desk code. Nothing to do: each moves to the installed code when it next waits between loops.`, null],
 ];
 const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, null]] });
+// The note desk-q shows while desk is installed at another release than the one it started on:
+// its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
+// installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
+const STALE_TAG = '▲ desk';
+export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
+  const c = String(installed);
+  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
+  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press r to restart')], STALE_TAG.length, width);
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -3696,6 +3873,9 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
     else if (h) out.push(h.grey ? greyNote(r.repo, `${what}: ${h.what} ${h.then}`) : note(`${what}: ${h.what} `, h.then));
     else if (/^memory( harm)?:/.test(why)) out.push(greyNote(r.repo, `${what}: the computer is low on memory. Nothing to do: it starts once memory frees up.`));
     else if ((bs.failed ?? 0) > 0) out.push(greyNote(r.repo, `${what}: its worker has failed to start. Nothing to do: the next pass tries again.`));
+    // The repo's §3b cap, shared by its batches (borrow.mjs repoBudget, whose line opens with the count):
+    // say so, not that "every worker" is busy. The no-lock hold (pass/eligibility.mjs) is not the cap.
+    else if (/^repo workers: \d/.test(why)) out.push(greyNote(r.repo, `${what}: this repo's worker cap was full or kept for its other batches at the last pass. Nothing to do: it starts once a slot is free.`));
     else out.push(greyNote(r.repo, `${what}: every worker it may use is busy. Nothing to do: it starts once one is free.`));
     // Its detail is the pass's own words for why it waited.
     out.at(-1).detail = clauses(why).map(tildeOf);
@@ -3817,10 +3997,16 @@ export function withoutHidden(notes, hidden) {
   return out;
 }
 
-// The note for a session-run batch the repo sets to the supervisor: running, its next batch hands
-// over; stopped, how to resume it, which hands it over.
+// The note for a session-run batch the repo sets to the supervisor: running, the session that runs
+// it, that the supervisor takes it over once that session runs no pass for two intervals
+// (supervisor.mjs takeOver), and the command that hands it over now; stopped, how to resume it, which
+// hands it over.
+const handOverCmd = (r) => `node ~/.claude/desk/bin/queue.mjs${r.batch ? ` --batch ${r.batch}` : ''} set-batch supervised=true`;
 function handOverNote(r) {
-  if (r.live) return greyNote(r.repo, 'set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.');
+  const who = r.loop ?? r.session;
+  if (r.live) {
+    return { ...greyNote(r.repo, `set to the supervisor, but ${who ? `session ${who}` : 'a session'} runs this batch. The supervisor takes it over once that session runs no pass for two intervals. To hand it over now, run in ${r.name}:`), cmd: handOverCmd(r) };
+  }
   return warnNote(`▲ ${r.repo}`, `${r.last == null ? 'no pass yet' : 'passes stopped'}. To resume: run /desk-autopilot in ${r.repo}; it hands the batch to the supervisor.`);
 }
 
@@ -3991,7 +4177,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
       notes.push({ tag: `▸ ${r.name}`, sgr: STATE_SGR.merging, text: [[`${m} PR${m === 1 ? '' : 's'} merging. Its screen lists ${m === 1 ? 'it' : 'them'}.`, null]] });
     }
   }
-  if (!lay.slot) for (const r of ok.filter((x) => triagingText(x))) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${capital(triagingText(r))}: the batch admits ${r.triaging.length === 1 ? 'it' : 'them'} once triage finishes.`, null]] });
+  if (!lay.slot) for (const r of ok.filter((x) => triagingText(x))) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${capital(triagingText(r))}: the batch admits ${r.triaging.length + (r.triageWaits?.length ?? 0) === 1 ? 'it' : 'them'} once triage finishes.`, null]] });
   if (!lay.slot) for (const r of ok.filter((x) => unslotted(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${unslotted(r)} ready with no free slot: ${unslotted(r) === 1 ? 'it starts' : 'they start'} as its running workers finish.`, null]] });
   // The ready tickets a free slot starts name that wait, whatever the table's width.
   for (const r of ok.filter((x) => nextPassReady(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${nextPassReady(r)} ready with a free slot: ${nextPassReady(r) === 1 ? 'it starts' : 'they start'} at the ${nextPassAt(r)}.`, null]] });
@@ -4160,7 +4346,6 @@ const supervisorLogLine = (r) => tailLines(join(r.stateDir, 'supervisor.log')).a
 // While passes run, the last pass's hold on every spawn (low memory, a memory harm signal, the machine's
 // or the repo's shared budget) starts nothing more, so the cap is the workers running; the person using
 // this computer drops it to the floor that pass recorded (person-use.mjs).
-const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
 const harmWords = (detail) => /\(([A-Z-]+): (.*)\)$/.exec(String(detail ?? ''))?.[2] ?? String(detail ?? '').replace(/^memory harm: /, '');
 // The pass's own wording (heldText) for each but a harm signal, whose detail the pass logs raw.
 const capWhy = (h) => (h.cause === 'harm' ? `memory: ${harmWords(h.detail)}` : heldText(h));
@@ -4238,8 +4423,12 @@ function countsLine(r, now = Date.now()) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
-  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${count(r, k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${count(r, k)} ${k}`);
-  for (const k of SHOWN.filter((g) => g !== 'needs')) if (count(r, k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  // A capacity hold is counted apart from Waiting, as the Queue lists it.
+  const held = [...r.rows, ...(r.prs ?? [])].filter((x) => x.k === 'held').length;
+  const n = (k) => count(r, k) - (k === 'waiting' ? held : 0);
+  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${n(k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${n(k)} ${k}`);
+  for (const k of SHOWN.filter((g) => g !== 'needs')) if (n(k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  if (held) segs.push(['  ', null], [`${LABEL.held[0]} ${held} held`, STATE_SGR.held]);
   const drivers = (r.batches ?? [r]).map((b) => driverUp(b, now)).filter(Boolean).flatMap(({ b, up, last }) => [BAR,
     [`▸ ${r.batches && b.batch ? `${b.batch} ` : ''}merge driver up`, STATE_SGR.merging], ...(up == null ? [] : [[` ${since(up)}`, BOLD]]),
     [' · last: ', GREY], [last == null ? 'nothing logged yet' : cut(last, DRIVER_LAST_W), null]]);
@@ -4283,7 +4472,7 @@ function heldWords(r, key) {
 }
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0.
-function startHold(r, t) {
+export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
   // that PR's session (spawn-loop's archiveWait).
   const session = archiveSession(r, t);
@@ -4309,7 +4498,9 @@ function startHold(r, t) {
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
   const more = (busy, of) => (ahead && busy < of ? `, ${ahead} ahead` : '');
-  const busy = workersRunning(r), slots = slotsOf(r);
+  const busy = workersRunning(r), { n: slots, yielded } = slotPlan(r);
+  // A batch of higher Batch priority taking the free machine slots first is named, not a full batch.
+  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (a batch of higher Batch priority takes the free ones first${more(busy, slots)})` };
   if (busy + ahead >= slots) return { kind: 'slot', text: `waits for a worker (${busy} of ${slots} busy${more(busy, slots)})` };
   // Every repo's workers count against the machine cap, so a batch with free slots can still wait. A
   // batch with no passes waits for those first, which readyWhy says.
@@ -4326,15 +4517,17 @@ function startHold(r, t) {
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
   try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
 } });
-export function archiveSession(r, t) {
-  let row = { on: [] };
-  try { row = parseLevers(repoConfigValues(r.slug, 'levers')); } catch { /* an unreadable row reads as off */ }
+export function archiveSession(r, t, now = Date.now()) {
   let effort = false;
-  try { effort = leverOnFor('effort', t, row); } catch { /* an unreadable pin reads as off */ }
-  if (cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) }) === 'send') return null;
+  try { effort = leverOnFor('effort', t, repoLevers(r.slug)); } catch { /* an unreadable pin reads as off */ }
+  const route = cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) });
+  if (route === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
-  return cloudArchiveWait(t, archived);
+  const session = cloudArchiveWait(t, archived);
+  // Past the pass's bound it waits on a local slot instead (pass/shared.mjs archiveRunsHere, DS-1296),
+  // the person-use mode read as the pass reads it (personMode).
+  return session && archiveRunsHere(t, { now, cloudFix: route, personUse: !!personMode(r) }) ? null : session;
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
@@ -4344,11 +4537,17 @@ const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'bor
 const othersOf = (r) => remember(['desk-q borrow others', r.slug, r.batch ?? null], () => {
   try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
 });
-const slotsOf = (r) => {
-  if (!borrows(r) || r.cap == null) return Math.min(r.workers, capNow(r)?.n ?? Infinity);
+// With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
+// takes the free machine slots first, as the pass's plan yields them (`yielded`).
+//   -> { n, yielded }
+export const slotPlan = (r) => {
+  const on = borrows(r) && r.cap != null;
+  const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on: true, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: othersOf(r), machine: machineCap() });
-  return Math.min(Math.max(r.workers, busy + plan.slots), capNow(r)?.n ?? Infinity);
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
+  const yielded = plan.yielded ?? 0;
+  const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
+  return { n: Math.min(n, capNow(r)?.n ?? Infinity), yielded };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
@@ -4515,6 +4714,9 @@ const placedMoved = (x) => {
   const m = !x.pr && unstarted(x.t) ? x.t.placed_move : null;
   return m && typeof m === 'object' ? `${m.from}→${m.to}, ${gainText(m.gain_min)} sooner` : null;
 };
+// A sweep with no PR yet (pass.mjs sweep, spawn-order.mjs isSweep): it holds no other ticket, and waits
+// for its files to be quiet before it starts.
+const sweepRow = (x) => !x.pr && !!x.t.sweep;
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
@@ -4581,15 +4783,18 @@ function afterPrs(r, x) {
   return open.length && open.every((b) => prOf(r, b)) ? `after ${open.map((b) => prOf(r, b)).join(', ')}` : null;
 }
 
-// Coloured runs cut to `max` columns as `cut` would, then padded to `w`.
-function fitSegs(segs, max, w) {
-  const len = segs.reduce((a, [s]) => a + s.length, 0);
-  let room = len > max ? max - 1 : len;
+// Coloured runs cut to `max` columns as `cut` would.
+function cutSegs(segs, max) {
+  if (segs.reduce((a, [s]) => a + s.length, 0) <= max) return segs;
   const out = [];
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([s.slice(0, room), k]); room -= s.length; }
-  if (len > max) out.push(['…', null]);
-  out.push([' '.repeat(Math.max(0, w - Math.min(len, max))), null]);
-  return out;
+  let room = max - 1;
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
+  return [...out, ['…', null]];
+}
+// Coloured runs cut to `max` columns, then padded to `w`.
+function fitSegs(segs, max, w) {
+  const out = cutSegs(segs, max);
+  return [...out, [' '.repeat(Math.max(0, w - out.reduce((a, [s]) => a + s.length, 0))), null]];
 }
 
 // WHAT IT NEEDS takes NEED_W while the title keeps TITLE_MIN; narrower than that, the title is cut
@@ -4654,8 +4859,9 @@ const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([` 
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
 // every count, so Needs you lists exactly what the counts and /desk-needs-you do.
 const PUT_OFF = 'putoff';
-// A follow step (a check after a merge) goes under Checks after merge, after Needs you: counted apart,
-// never as needing the user. One a session claimed (needs-you.mjs claim) says so in WHAT IT NEEDS.
+// A follow item a session can do (needs-you.mjs forSession) goes under For a session, after Needs you:
+// counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
+// claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 const AFTER = 'follow';
 // TITLE for a Needs you item that is not a ticket row, by its kind; any other kind shows as itself.
 const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
@@ -4669,14 +4875,18 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   const checks = followCheckText(item);
   const shown = item.claim ? `checking (${item.claim.session}) · ${checks}` : checks;
   const what = `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}`;
-  return segRow(null, cutRuns([
+  // Selectable, so n resolves it: `item` is its needs-you key and `word` the batch it is listed under.
+  const row = segRow(`item ${t.key}`, cutRuns([
     [[`  ${rpad('-', 4)}  ${cutPad(itemKey(t, item), kw)}`, null]], [[pad(LABEL[k], STATE_W), STATE_SGR[k]]],
     ...(ww ? [[[pad(itemWait(item, now), ww), null]]] : []),
     fitSegs([[shown, k === PUT_OFF ? GREY : null]], nw - 2, nw),
     ...tailCells({ sw, hw, tw }, '—', '—', what),
   ], width), null);
+  return { ...row, item: t.key, word: b?.word ?? r.word };
 };
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['Checks after merge', AFTER], ['Put off', PUT_OFF]];
+// A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -4701,6 +4911,33 @@ function stuckHead(r, now) {
   const [lead, top = ''] = line.split('; top: ');
   return [segLine([[`${lead}; top: `, GREY], ...top.split(' · ').flatMap((p, i) => [...(i ? [[' · ', GREY]] : []), [p, null]])])];
 }
+// `desk-q parks [<repo>]`: each repo's parks in the last `days` by cause (stuck-time.mjs parksByCause),
+// a table of cause, parks and hours stuck, and under human capability what its parks lacked. A repo
+// is its standing batch's row; `slug` keeps to that repo.
+export const PARKS_DAYS = 7;
+export function parksScreen(repos, slug, { now = Date.now(), days = PARKS_DAYS } = {}) {
+  const shown = repos.filter((r) => !r.batch && (slug == null || r.slug === slug));
+  const out = [`Parks by cause · last ${days} day${days === 1 ? '' : 's'}`];
+  const CW = Math.max(24, ...PARK_CAUSES.map((c) => c.length + 2));
+  for (const r of shown) {
+    out.push('');
+    if (!r.stateDir) { out.push(`${r.name} · no autopilot state yet`); continue; }
+    let live = null;
+    try { live = ST.liveOf(listBatches(r.slug)); } catch { /* every batch read as live */ }
+    const s = ST.parksByCause(repoStateOf(r.stateDir), { now, days, live });
+    if (!s.parks) { out.push(`${r.name} · no parks in the last ${days} day${days === 1 ? '' : 's'}`); continue; }
+    out.push(`${r.name} · ${s.parks} park${s.parks === 1 ? '' : 's'} · ${ST.fmtHours(s.hours)} stuck`);
+    out.push(`  ${pad('CAUSE', CW)}${rpad('PARKS', 6)}${rpad('STUCK', 8)}`);
+    for (const c of s.causes) {
+      out.push(`  ${pad(c.cause, CW)}${rpad(c.parks, 6)}${rpad(ST.fmtHours(c.hours), 8)}`);
+      if (c.cause === HUMAN_CAPABILITY && s.lacks.length) {
+        out.push(`    lacked: ${s.lacks.map((l) => `${l.lacks ?? 'not named'} ×${l.parks}`).join(' · ')}`);
+      }
+    }
+  }
+  return out.join('\n');
+}
+
 // The batch's last desk findings filing run and what it filed or commented on (desk-findings.mjs), once
 // it has findings or a run.
 const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
@@ -4710,6 +4947,17 @@ export function admitHead(r, now) {
   const run = readJson(join(repoStateOf(r.stateDir), ADMIT_FILE));
   const at = Date.parse(run?.at);
   return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
+}
+// What desk took for the person in the last day (decisions.mjs tookForPerson), across the repo's
+// batches: a heading, then one line per call with the option it took. Nothing when it took none.
+export const TOOK_MS = 24 * 60 * 60 * 1000;
+export function tookHead(r, now) {
+  const dirs = [...new Set((r.batches ?? [r]).map((b) => b.stateDir).filter(Boolean))];
+  const calls = dirs.flatMap((d) => tookForPerson(d, now - TOOK_MS)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  if (!calls.length) return [];
+  const one = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+  return [`Desk took for you (last 24 h) · ${calls.length}`,
+    ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
 }
 function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
   const none = { rows: [], foot: [] };
@@ -4743,6 +4991,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
+    ...tookHead(r, now),
     ...(r.unreadable ?? []).map(unreadableText),
     ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),
     ...(pinUsage ? [] : usageLines(usage ?? usageOf([r], now), { now, solid: solidBars(width) })),
@@ -4787,14 +5036,15 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
-    fitSegs((gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    // A sweep says so first, where a long reason cannot cut it.
+    fitSegs((sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
   const extraOf = { needs: items, [AFTER]: after, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
-    const g = list.filter((x) => groupOf(gk(x)) === k);
+    const g = list.filter((x) => queueGroup(gk(x)) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
     return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
@@ -4803,6 +5053,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
+  if (list.some(sweepRow)) foot.push('', 'sweep: a change across many files; it holds no other ticket and starts once its files are quiet (§3b Sweep: files in scope)');
   if (list.some(resortedWhy)) foot.push('', '^ moved up by the pass\'s re-sort, so the whole queue finishes soonest');
   if (list.some(placedMoved)) foot.push('', '~ placed by you, then moved by the pass from the place you gave it to this one, so the whole queue finishes that much sooner (§3b Queue order: placed tickets is move-and-say)');
   return { head: fit, rows, foot };
@@ -4810,7 +5061,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge: say done once it has run, or a session claims it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
+  held: 'held by the orchestrator to free capacity, never yours: its release starts it',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
 // line, it breaks between labels, each further line indented under the first.
@@ -4892,7 +5144,7 @@ function moveOf(r, row, k, t, h, now) {
   if (wb) return { text: `Needs you. ${busyPark(t) ? `Its last worker parked: ${busyPark(t).question}. ` : ''}No worker starts on it: ${wb.why}. Commit, push or discard that (or end the session working in it), and the next pass that finds it clean starts it.` };
   const sh = k === 'needs' && stalledHandoff(t, r.ctx);
   if (sh && !sh.requeue) return { text: `Needs you. ${capital(sh.text)}.` };
-  if (sh) return { text: `Needs you. ${capital(sh.text)}.`, lead: `Requeue it, in ${r.name}, and it starts again at Stage ${t.handoff_stage ?? '?'}:`, cmds: [`node ~/.claude/desk/bin/queue.mjs requeue ${t.key}`] };
+  if (sh) return { text: `Needs you. ${capital(sh.text)}.`, lead: `Requeue it, in ${r.name}, and it starts again at Stage ${requeueStage(t)?.stage ?? '?'}:`, cmds: [`node ~/.claude/desk/bin/queue.mjs requeue ${t.key}`] };
   // A fix worker that parked or gave up leaves its try open: the park, below, says what it waits on.
   if (f && groupOf(k) !== 'needs' && t.state !== 'parked') {
     if (!r.live) return { text: `Will not move until passes resume: ${segText(fixSegs(f, false, null, { next: 'once passes resume' }))}.`, lead: `${capital(resumeOf(r))}.` };
@@ -4907,10 +5159,15 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (h) {
     if (h.k === 'waiting') return { text: `Moves without you: ${h.text}.` };
+    if (h.k === 'held') return { text: `Not yours: ${capital(h.text)}.` };
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
-  if (readPark(t, r.ctx)) return { text: `Moves without you: a pass runs its live read ${(t.park.clears_when.reads ?? []).join(', ')} on this computer, then requeues it with what it printed.` };
+  if (readPark(t, r.ctx)) {
+    const c = t.park.clears_when;
+    const what = c.kind === HOST_ACTION ? `desk's host action ${c.handler}` : `its live read ${(c.reads ?? []).join(', ')}`;
+    return { text: `Moves without you: a pass runs ${what} on this computer, then requeues it with what it printed.` };
+  }
   if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };
@@ -4931,8 +5188,9 @@ function moveOf(r, row, k, t, h, now) {
   if (k === 'needs') {
     if (needsSession(t)) return { text: q ? `Needs your answer: ${q}` : 'Needs you: it is lane C or D.', lead: `Only an interactive session takes it on. Open one in ${r.name}:`, cmds: [`/desk-ticket ${t.key}`] };
     const n = t.open_questions ?? 0;
+    const at = t.state === 'parked' ? requeueStage(t)?.stage : null;
     return { text: q && t.state === 'parked' && !asks ? `Needs your answer: ${q}` : `Needs you: triage left ${n} question${n === 1 ? '' : 's'} open.`,
-      lead: `Answer, in ${r.name}, and the orchestrator decides whether to requeue it:`, cmds: [answerCmd(t.key)] };
+      lead: `Answer, in ${r.name}, and the orchestrator decides whether to requeue it${at ? ` (a requeue resumes it at Stage ${at})` : ''}:`, cmds: [answerCmd(t.key)] };
   }
   if (k === 'failed') return { text: `Needs you: its worker stopped: ${failedWhy(t)}`, lead: `Requeue it, in ${r.name}, or drop it:`, cmds: [`node ~/.claude/desk/bin/queue.mjs requeue ${t.key}`] };
   if (k === 'queued') return { text: 'Moves without you: it is being triaged.' };
@@ -5171,6 +5429,17 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
     try { merge = recordedMerge(t) ?? mergeOf(r, t, readMergeLog()); } catch (e) { merge = { text: `the merge log could not be read (${e.code ?? e.message})`, warn: true }; }
     if (merge) field('Merge', [[merge.text, merge.warn ? WARN : null]]);
   }
+  // When the merged PR reached staging and production, each with the deployment that shows it, as the
+  // post-merge watch recorded them (ship-times.mjs). A link is kept whole, on its own line.
+  if (mergedPr(t) != null) {
+    try {
+      const ships = shipTimes(readPostMerge(r.stateDir), key, mergedPr(t));
+      ['staging', 'prod'].filter((target) => ships[`${target}_at`]).forEach((target, i) => {
+        field(i ? '' : 'Shipped', [[`${pad(TARGETS[target], 12)}${todayOrDay(Date.parse(ships[`${target}_at`]), now)}`, null]]);
+        out.push({ ...segLine([[pad('', FIELD_W), null], [printable(ships[`${target}_url`]), DIM]]), whole: true });
+      });
+    } catch (e) { field('Shipped', [[`the post-merge record could not be read (${e.code ?? e.message})`, WARN]]); }
+  }
   // Where it started and why (the pass's placeAtStart), or, for a cloud-able ticket not yet started,
   // that it is placed when it starts.
   if (t.start_place?.where) field('Place', [[t.start_place.where === 'cloud' ? 'cloud' : 'this computer', null], [` · ${t.start_place.why}`, DIM]]);
@@ -5209,7 +5478,15 @@ const SHIPS = ['ships', 'when'];
 const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'ships', 'days'];
 const isWrite = (v) => v.kind === 'move' || v.kind === 'workers';
 // A command that prints a line rather than opening a view.
-const isCommand = (v) => isWrite(v) || v.kind === 'supervisor' || v.kind === 'levers';
+const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'parks', 'resolve'].includes(v.kind);
+// `--days=<n>`'s whole number of days, PARKS_DAYS without it.
+function daysFlag(words) {
+  const f = words.find((a) => a.startsWith('--days='));
+  if (f == null) return PARKS_DAYS;
+  const n = /^--days=(\d+)$/.exec(f)?.[1];
+  if (!n || Number(n) < 1) throw new Usage(`${f} is not a number of days: give --days=<n>, n from 1.`);
+  return Number(n);
+}
 // The view a ships or days word names.
 const etaView = (word, slug) => ({ kind: word.toLowerCase() === 'days' ? 'days' : 'timeline', slug });
 
@@ -5225,6 +5502,17 @@ function target(repos, words) {
   if (repoWord.toLowerCase() === 'levers') {
     if (verb) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q levers [--plain].`);
     return { kind: 'levers' };
+  }
+  if (repoWord.toLowerCase() === 'parks') {
+    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q parks [<repo>] [--days=<n>].`);
+    return { kind: 'parks', slug: verb ? resolveRepo(repos, verb).slug : null, days: daysFlag(words) };
+  }
+  // `resolve <repo> <id> <option> [<text>]`: a needs-you item answered as /desk-needs-you records it.
+  if (repoWord.toLowerCase() === 'resolve') {
+    const [, , , pick, ...more] = words.filter((a) => !a.startsWith('--'));
+    if (!pick) throw new Usage('Which item, and which option? desk-q resolve <repo> <id> <option> ["<text>"]: the id as the Queue shows it, the option by its number or name.');
+    const r = resolveRepo(repos, verb);
+    return { kind: 'resolve', slug: r.id, word: r.word, key: keyWord, pick, text: more.join(' ').replace(/^"([\s\S]*)"$/, '$1') };
   }
   // `ships [<repo>]` and `days [<repo>]` read before a repo name, and `<repo> ships` after one.
   if ([...SHIPS, 'days'].includes(repoWord.toLowerCase())) {
@@ -5334,6 +5622,91 @@ function apply(repos, v) {
   return v.kind === 'workers' ? setWorkers(repos, r, v.n) : moveTicket(r, v.key, v.verb, v.to);
 }
 
+// ---- resolving a needs-you item ----------------------------------------------------------------
+// desk-q answers a needs-you item with the commands /desk-needs-you runs: needs-you.mjs list --json
+// for the item's options and needs-you.mjs record for the one chosen, so the answer is recorded,
+// requeued and logged exactly as the skill's is, by the person.
+
+export const NEEDS_YOU_MJS = join(dirname(fileURLToPath(import.meta.url)), 'needs-you.mjs');
+// The actions recorded with the person's text, as record takes them (TEXT_ACTIONS).
+export const verbOf = (action) => action.split(' ')[0];
+export const takesText = (action) => Object.hasOwn(TEXT_ACTIONS, verbOf(action));
+export const needsText = (action) => TEXT_ACTIONS[verbOf(action)] === 'needs';
+// An open question (a park, triage questions, an epic's drafted plan) is answered in free text: as a
+// resume where the item offers one, so its ticket is requeued with the answer, else as an answer.
+const QUESTION_KINDS = ['parked', 'triage', 'plan'];
+export function freeTextAction(item) {
+  const names = item.actions.map((a) => a.action);
+  return QUESTION_KINDS.includes(item.kind) ? names.find((a) => a === 'resume') ?? names.find((a) => a === 'answer') ?? null : null;
+}
+// A needs-you.mjs child's environment: an answer from desk-q is the person's, never a default's take.
+export const needsYouEnv = (env = process.env) => { const e = { ...env }; delete e[ASK_BY_ENV]; return e; };
+// The item list --json names `key` by, preferring one in batch `word`, or null. Its own key wins over
+// an item only naming it as its ticket (a proposal:<KEY> beside the ticket's park).
+export function itemFor(list, key, word = null) {
+  const items = list?.items ?? [];
+  const own = items.filter((i) => i.key === key);
+  const hits = own.length ? own : items.filter((i) => i.ticket === key);
+  return hits.find((i) => i.batch === word) ?? hits[0] ?? null;
+}
+// The action `pick` names on `item`: its number as listed, its whole name, or a name only one action starts with.
+export function optionFor(item, pick) {
+  const acts = item.actions.map((a) => a.action);
+  if (/^\d+$/.test(pick)) return acts[Number(pick) - 1] ?? null;
+  if (acts.includes(pick)) return pick;
+  const named = acts.filter((a) => verbOf(a) === pick);
+  return named.length === 1 ? named[0] : null;
+}
+// needs-you.mjs record's arguments: an override names its decision id before the choice.
+export function recordArgs(word, key, action, text = '') {
+  const [verb, ...id] = action.split(' ');
+  return ['record', word, key, verb, ...id, ...(text.trim() ? [text.trim()] : [])];
+}
+// The item's options as one line, numbered as list prints them, the recommended one marked.
+export const optionsText = (item) => item.actions.map((a, i) => `${i + 1} ${a.action}${a.recommended ? ' (recommended)' : ''}`).join(' · ');
+// What a needs-you.mjs run printed, for the screen's message. A MESSAGE line is for the live session
+// running that batch, which desk-q cannot reach, so it says who to send it to.
+export function recordSaid({ code, out, err }) {
+  const lines = String(out ?? '').split('\n').filter((l) => l.trim())
+    .map((l) => l.replace(/^MESSAGE ([^:]+): /, 'A live session runs that batch, so it was answered but not requeued. Send session $1 this: '));
+  const e = String(err ?? '').trim();
+  if (!lines.length && !e) return code === 0 ? 'Recorded.' : `needs-you.mjs exited ${code} and said nothing.`;
+  return [...lines, ...(e ? [e] : [])].join('\n');
+}
+// What resolving `key` in `word` with option `pick` and `text` records, from list --json's `list`:
+// { args } for needs-you.mjs, or { item, action, needsText: true } when the action records text not
+// given yet. An item the list does not name (put off with not-now, or settled since) goes to record
+// by the action's name, which takes it or says why not, as it does for the skill.
+export function resolvePlan(list, { word, key, pick, text = '' }) {
+  const item = itemFor(list, key, word);
+  if (!item) {
+    if (/^\d+$/.test(pick)) throw new Usage(`${key} is not on ${word}'s needs-you list now, so it has no numbered options. Name the action instead, such as drop.`);
+    return { args: recordArgs(word, key, pick, text) };
+  }
+  const action = optionFor(item, pick);
+  if (!action) throw new Usage(`${pick} is not one of ${key}'s options: ${optionsText(item)}.`);
+  if (needsText(action) && !text.trim()) return { item, action, needsText: true };
+  return { item, action, args: recordArgs(item.batch, item.key, action, text) };
+}
+// needs-you.mjs run to its end: { code, out, err }.
+export function needsYouSync(args) {
+  try {
+    return { code: 0, out: execFileSync(process.execPath, [NEEDS_YOU_MJS, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: needsYouEnv() }), err: '' };
+  } catch (e) { return { code: e.status ?? 1, out: String(e.stdout ?? ''), err: String(e.stderr ?? e.message) }; }
+}
+// The needs-you list --json for `word`, unsettled so it reads no GitHub, or a Usage saying why not.
+export function needsList(word, res) {
+  try { return JSON.parse(res.out); } catch { throw new Usage(`Could not read ${word}'s needs-you list: ${recordSaid(res)}`); }
+}
+// `desk-q resolve …` typed in the shell: what record printed, or a Usage with its refusal.
+function resolveCommand(v, run = needsYouSync) {
+  const p = resolvePlan(needsList(v.word, run(['list', '--json', '--no-settle', v.word])), v);
+  if (p.needsText) throw new Usage(`${p.action} records your text: desk-q resolve ${v.word} ${v.key} ${v.pick} "<text>".`);
+  const res = run(p.args);
+  if (res.code !== 0) throw new Usage(recordSaid(res));
+  return recordSaid(res);
+}
+
 // ---- the supervisor ----------------------------------------------------------------------------
 
 export const NEEDS_LAUNCHD = 'The supervisor needs macOS launchd or Linux systemd, so it cannot run on this computer. Nothing changed.';
@@ -5393,8 +5766,8 @@ function supervisor(r, op) {
 }
 
 function checkFlags(argv) {
-  const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a));
-  if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json.`);
+  const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a) && !a.startsWith('--days='));
+  if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json, --days=<n> (parks).`);
 }
 
 function loadOrRefuse(now, word = null) {
@@ -5421,7 +5794,8 @@ function leversCommand(argv, { now, opener, rebuild, say }) {
 function scopeWord(argv) {
   const [first, verb] = argv.filter((a) => !a.startsWith('--'));
   if (argv.includes('--json')) return ['repo', 'ticket'].includes(first?.toLowerCase()) && verb ? verb : null;
-  return first && !['costs', ...SHIPS, 'days', 'levers'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
+  if (first?.toLowerCase() === 'resolve') return verb ?? null;
+  return first && !['costs', ...SHIPS, 'days', 'levers', 'parks'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
 }
 
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
@@ -5431,12 +5805,14 @@ export const run = (argv, opts) => oneBuild(() => runView(argv, opts));
 // supplier is due, so a person who never opens the screen still gets one. Never waits, never fails.
 export const costCheck = (costWith, now) => { try { costWith({ now }); } catch { /* the next run tries again */ } };
 
-function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () => refreshLevers(), say = (s) => console.log(s), costWith = startRefresh } = {}) {
+function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () => refreshLevers(), say = (s) => console.log(s), costWith = startRefresh, needsYou = needsYouSync } = {}) {
   if (argv.includes('--help')) return 'usage: desk-q [--plain] [--all] | desk-q [--plain] <repo> [show <KEY>] | desk-q ships|days [<repo>] | desk-q costs [<repo>]\n'
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
+    + '       desk-q resolve <repo> <id> <option> ["<text>"]\n'
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
+    + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
-    + '       desk-q audit [<repo>]';
+    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);
@@ -5444,6 +5820,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   const v = target(repos, argv);
   if (v.kind === 'levers') return leversCommand(argv, { now, opener, rebuild, say });
   if (v.kind === 'supervisor') return apply(repos, v);
+  if (v.kind === 'parks') return parksScreen(repos, v.slug, { now, days: v.days });
+  if (v.kind === 'resolve') return resolveCommand(v, needsYou);
   if (v.kind === 'overview') return overview(repos, { all: v.all, now });
   // Piped, the Timeline is drawn as plain text; --plain asks for the one-line-per-ticket list instead.
   if (v.kind === 'timeline') return argv.includes('--plain') ? shipsScreen(repos, v.slug, { now }) : timelineScreen(repos, v.slug, { now });
@@ -5486,7 +5864,7 @@ function repoFigures(r, needs, now, checkin) {
   if (r.error) return { ...id, error: r.error };
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
-    needs_you: needs.shown, put_off: needs.putOff, after_merge: checksOf(needs), done: r.done,
+    needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
     workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null };
 }
@@ -5513,7 +5891,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
   const none = repos.filter((r) => !repos.some((x) => x.slug === r.slug && hasBatch(x)));
   const parts = overviewParts(repos, { all, now, avail, cap, gate, perWorker, checkin, count });
   return envelope('home', now, { queues: queueAges(list, now), usage: inputAge(usage.reading?.at, now), levers: inputAge(levers.builtAt, now), memory: inputAge(now, now) }, {
-    needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), after_merge: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
+    needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
       const mem = machineMemory(repos, { cap });
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
@@ -5598,7 +5976,7 @@ function jsonCommand(repos, argv, now, costWith = startRefresh) {
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic
 // has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.
 // Usage is this computer's, the same on every place that has it.
-export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage']];
+export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage'], ['whatsnew', "What's new"]];
 
 // ---- desk-q audit ------------------------------------------------------------------------------
 // What desk-q-audit.mjs's checks read for one place (a repo, or one of its batches): every view it
@@ -5640,6 +6018,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   for (const [view, parts] of [['timeline', timelineParts], ['days', daysParts], ['epics', epicsParts]]) text(view, () => parts(repos, place.id, { now, width, pinUsage: true }));
   text('costs', () => costsParts(repos, { now, width, pinUsage: true }));
   text('usage', () => usageParts(repos, { now, width }));
+  text('whatsnew', () => { const s = readSeen(); return whatsNewParts(withValues(newRows(s)), { width, since: s.opened }); });
   json('home', () => homeJson(repos, { now }));
   const repoJ = json('repo', () => repoJson(repos, place, { now }));
   json('usage', () => usageViewJson(repos, { now }));
@@ -5742,7 +6121,7 @@ export const OPT_ON = SELECT_BG, OPT_BOLD = `1;${SELECT_BG}`, OPT_GREY = `${GREY
 export const forgetLogins = () => { lastLogins = null; };
 
 // What the screen draws with, beside what is exported where it is defined.
-export { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
+export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,

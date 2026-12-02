@@ -2,6 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideSpawn, whyOf } from '../desk/bin/pass/spawn-loop.mjs';
+import { listOf } from '../desk/bin/pass/causes.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -19,7 +20,7 @@ const SET_UP = { wt: '/wt/A', kept: false, renamed: '', ok: true, exitOk: true, 
 // What each read answers when a case gives nothing: the ticket spawns as nothing holds it.
 const READS = {
   'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: true, placement: null, 'rows-needed': null, busy: null, 'lock-queue': false,
-  'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned',
+  'claim-upload': { ok: true, up: null }, 'read-repos': [], login: PICK, setup: SET_UP, 'cloud-archive-wait': 'its session is recorded abandoned', 'archive-watch': { ok: true },
 };
 const WRITES = ['set', 'report', 'busy-held', 'lock-queue-held', 'place', 'take-slot', 'take-cloud-slot', 'remote-hung', 'db-down', 'skip', 'record-done', 'park', 'park-ask', 'hand-away', 'start'];
 const handlersFor = (answers = {}, extra = {}) => Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -30,7 +31,9 @@ const handlersFor = (answers = {}, extra = {}) => Object.fromEntries([...Object.
 function step(s, answers) {
   const report = { failed: [] };
   const actions = runSteps({ name: 'spawn loop', snapshot: () => s, decide: decideSpawn, handlers: handlersFor(answers), report });
-  return { actions, verdict: actions.at(-1), failed: report.failed };
+  // A skip's `why` (what held it, issue-1975) is checked on its own, as `why`.
+  const { why, ...verdict } = actions.at(-1);
+  return { actions, verdict, why, failed: report.failed };
 }
 const types = (as) => as.map((a) => a.type);
 const lines = (as) => as.filter((a) => a.type === 'report').map((a) => a.line);
@@ -71,6 +74,8 @@ const { threw, calls } = withNoIo(() => {
     const { actions } = step(snap(ticket('B'), { stop: true }));
     t('AC1 a stopped loop reads nothing for the candidate', j(types(actions)), j(['skip']));
     t('AC1 with no slot left, it is skipped as full, so a cloud ticket after it may still start', j(step(snap(ticket('B'), { attempts: 2, slots: 2 })).verdict), j({ type: 'skip', key: 'B', full: true }));
+    t('issue-1975 AC2 its skip says what held it, for the line naming a fronted start passed over', step(snap(ticket('B'), { attempts: 2, slots: 2 })).why, 'waits for a local slot');
+    t('issue-1975 AC2 so does a busy worktree', step(snap(ticket('B')), { busy: { why: 'pushing', cause: 'step' } }).why, 'its worktree is in use (pushing)');
   }
 
   // AC2: two free slots, three candidates, the first shipped outside its worker.
@@ -157,7 +162,7 @@ const { threw, calls } = withNoIo(() => {
     const { actions, verdict } = step(snap(ticket('A')), { 'claim-upload': { ok: true, up: { pr: 41 } } });
     t('AC7 the step skips the candidate', j(verdict), j({ type: 'skip', key: 'A' }));
     t('AC7 with a line saying the worker waits for the upload', lines(actions)[0], 'A: its last round\'s upload to PR #41 is running in the machine\'s upload queue, so its next round\'s worker waits for it to end. The next pass looks again');
-    t('issue-1491 AC5 and lists it as waiting with nothing for the person to do, not WAITING ON YOU', actions.find((a) => a.type === 'report')?.list, 'waits');
+    t('issue-1491 AC5 and lists it as waiting with nothing for the person to do, not WAITING ON YOU', listOf(actions.find((a) => a.type === 'report')?.cause), 'waits');
     const unread = step(snap(ticket('A')), { 'claim-upload': { ok: false, why: 'EACCES' } });
     t('an upload queue that cannot be read holds it too', lines(unread.actions)[0], 'A: the machine\'s upload queue could not be read to drop its last round\'s upload (EACCES), so no worker was spawned. The next pass looks again');
     const resumed = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false });
@@ -180,12 +185,16 @@ const { threw, calls } = withNoIo(() => {
   // The holds that take no slot, and the start of each kind of session.
   {
     t('a fix try that ended with no worker is skipped', j(types(step(snap(ticket('A')), { 'fix-try-stale': true }).actions)), j(['file-budget', 'fix-try-stale', 'skip']));
-    const busy = step(snap(ticket('A')), { busy: 'its worktree /wt/A is the working directory of vim' });
+    const busy = step(snap(ticket('A')), { busy: { why: 'its worktree /wt/A is the working directory of vim', cause: 'step' } });
     t('a worktree in use is held and recorded on the ticket', j([types(busy.actions), sets(busy.actions)]), j([['file-budget', 'fix-try-stale', 'shipped', 'fresh', 'placement', 'rows-needed', 'busy', 'busy-held', 'set', 'report', 'skip'],
       [`worktree_busy=${j({ why: 'its worktree /wt/A is the working directory of vim', at: AT })}`]]));
-    const same = step(snap(ticket('A', { worktree_busy: { why: 'x', at: 'then' } })), { busy: 'x' });
+    const said = (cause) => step(snap(ticket('A')), { busy: { why: 'x', cause } }).actions.find((a) => a.type === 'report');
+    t('DS-1192 a hold only the person clears is said as theirs, under WAITING ON YOU', j([said('step').cause, listOf(said('step').cause)]), j(['step', 'waiting']));
+    t('DS-1192 so is one a §3 row that is not yes makes', listOf(said('grant').cause), 'waiting');
+    t('DS-1192 a push waiting on the preview slot waits on nobody', listOf(said('slot').cause), 'waits');
+    const same = step(snap(ticket('A', { worktree_busy: { why: 'x', at: 'then' } })), { busy: { why: 'x', cause: 'step' } });
     t('one held for the same reason is not recorded again', sets(same.actions).length, 0);
-    t('a dry run records nothing', sets(step(snap(ticket('A'), { dry: true }), { busy: 'x' }).actions).length, 0);
+    t('a dry run records nothing', sets(step(snap(ticket('A'), { dry: true }), { busy: { why: 'x', cause: 'step' } }).actions).length, 0);
     t('the test-lock queue holds it without a slot', j(types(step(snap(ticket('A')), { 'lock-queue': true }).actions).slice(-2)), j(['lock-queue-held', 'skip']));
     const noLogin = step(snap(ticket('A')), { login: null });
     t('a new session with no login to start on is skipped without a slot', j([noLogin.verdict.type, types(noLogin.actions).includes('take-slot')]), j(['skip', false]));
@@ -225,6 +234,40 @@ const { threw, calls } = withNoIo(() => {
     const stale = step(snap(onPr, { cloudFix: null, archiveWait: 'session_x' }), { 'fix-try-stale': true });
     t('issue-1552 a try its PR no longer needs is ended before the wait, and abandons no session', j([stale.verdict.type, types(stale.actions).includes('fix-try-stale'), types(stale.actions).includes('cloud-archive-wait')]), j(['skip', true, false]));
     t('issue-1552 a send to the live session is not held by it', step(snap(onPr, { cloudFix: 'send', archiveWait: 'session_x' })).verdict.how, 'send');
+    // DS-1296: a try held only on archiving its finished session runs here once the hold passes 30 minutes.
+    {
+      const ago = (min) => new Date(Date.parse(AT) - min * 60000).toISOString();
+      const finished = (min, fixAt = ago(120)) => ({ ...onPr, fix: { ...onPr.fix, at: fixAt }, cloud: { ...onPr.cloud, url: 'https://claude.ai/code/session_x', abandoned_at: ago(min) } });
+      const held = { archiveWait: 'https://claude.ai/code/session_x' };
+      for (const [what, more] of [['a local-only try', { cloudFix: null }], ['a try placed as cloud-able', { cloudFix: 'new' }]]) {
+        const late = step(snap(finished(31), { ...more, ...held, cloudSlots: 4 }));
+        t(`DS-1296 AC1 ${what} held past 30 minutes with a local slot free runs locally, set up on a local slot`,
+          j([late.verdict.how, types(late.actions).filter((x) => /archive|slot|setup/.test(x))]), j(['local', ['cloud-archive-wait', 'archive-watch', 'take-slot', 'setup']]));
+        const said = late.actions.filter((a) => a.type === 'report' && /archived/.test(a.line));
+        t(`DS-1296 AC1 and ${what} says so in one line, not as the person's step`, j(said.map((a) => [a.list, a.line])),
+          j([['advanced', 'A: its fix try on PR #31 has waited over 30 min for cloud session https://claude.ai/code/session_x to be archived, so it runs on this computer (its session is recorded abandoned; it stays on needs-you\'s archive list)']]));
+        t(`DS-1296 AC2 ${what}: its session is still put on needs-you's archive list`, types(late.actions).includes('cloud-archive-wait'), true);
+        const early = step(snap(finished(29), { ...more, ...held }));
+        t(`DS-1296 AC1 ${what} held 29 minutes still waits on the archive, as the person's step`,
+          j([early.verdict.type, early.actions.filter((a) => a.type === 'report').map((a) => a.cause)]), j(['skip', ['step']]));
+        const full = step(snap(finished(31), { ...more, ...held, attempts: 2, slots: 2 }));
+        t(`DS-1296 AC1 ${what} past the bound with no local slot free waits for one, not for the person`,
+          j([full.verdict, full.why, full.actions.filter((a) => a.type === 'report').map((a) => a.cause), types(full.actions).includes('take-cloud-slot')]),
+          j([{ type: 'skip', key: 'A', full: true }, 'waits for a local slot', ['slot'], false]));
+      }
+      const blind = step(snap(finished(31), { cloudFix: null, ...held }), { 'archive-watch': { ok: false, why: 'gh failed' } });
+      t('DS-1296 AC1 with its PR head unreadable it does not start here unwatched, and says why',
+        j([blind.verdict.type, types(blind.actions).some((x) => /slot|setup/.test(x)), blind.actions.filter((a) => a.type === 'report').map((a) => a.cause)]), j(['skip', false, ['rerun']]));
+      const recent = step(snap(finished(120, ago(10)), { cloudFix: null, ...held }));
+      t('DS-1296 the bound counts from the try queued after the abandon, the later of the two', recent.verdict.type, 'skip');
+      const noStart = step(snap({ ...onPr, cloud: { ...onPr.cloud } }, { cloudFix: null, ...held }));
+      t('DS-1296 a hold with no abandon recorded keeps waiting on the archive', noStart.verdict.type, 'skip');
+      const cloudOnly = step(snap(finished(90), { cloudFix: 'new', personUse: true, ...held }));
+      t('DS-1296 AC3 a try that may go only to the cloud (cloud-able, the person using this computer) keeps waiting on the archive',
+        j([cloudOnly.verdict.type, cloudOnly.actions.filter((a) => a.type === 'report').map((a) => a.cause), types(cloudOnly.actions).some((x) => /slot|setup/.test(x))]), j(['skip', ['step'], false]));
+      const pushedRow = step(snap(finished(31), { cloudFix: null, ...held, pushed: { kind: 'fix' } }));
+      t('DS-1296 AC1 past the bound the pushed-branch row does not send it to a new cloud session', j([pushedRow.verdict.how, types(pushedRow.actions).includes('take-cloud-slot')]), j(['local', false]));
+    }
     t('every start takes a slot first', j(types(step(snap(ticket('A'))).actions).slice(-3)), j(['take-slot', 'setup', 'start']));
   }
 

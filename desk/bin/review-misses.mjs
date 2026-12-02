@@ -112,19 +112,21 @@ export function kindsOf(text, n) {
 // What runModel and classify give where no model call was made, which is not a failed classify call.
 export const NOT_RUN = Symbol('model call not made');
 
-// One headless model call on the repo's subscription (call-login.mjs callLogin): the reply text, null
+// One headless model call on the login new work starts on (call-login.mjs callLogin): the reply text, null
 // where the call failed, or NOT_RUN where no login here may take it or `refused(login)` (the pass's last
 // health check, health.mjs refusedIn) finds the API refusing that login. `raw` gives the whole JSON output
 // instead of the reply text (decider.mjs markedResult reads its cost too); `model` null runs the default.
 // `waitOnHold` makes no call while the subscription is held at its usage limit (callLogin's `wait`).
-export function runModel(prompt, { claude = 'claude', env = process.env, refused = () => null, model = 'haiku', timeout = CLASSIFY_TIMEOUT_MS, raw = false, waitOnHold = false, login = callLogin } = {}) {
+// `failed({status, signal, error, stderr})` hears how a call that printed nothing, or exited non-zero, ended.
+export function runModel(prompt, { claude = 'claude', env = process.env, refused = () => null, model = 'haiku', timeout = CLASSIFY_TIMEOUT_MS, raw = false, waitOnHold = false, login = callLogin, failed = () => {} } = {}) {
   const c = login({ env });
   if (c.refuse || (waitOnHold && c.wait) || refused(c.login)) return NOT_RUN;
   const r = spawnSync(claude, ['-p', prompt, '--output-format', 'json', ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--tools', ''], {
     encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: c.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
   });
-  if (raw) return r.stdout ? String(r.stdout) : null;
-  if (r.status !== 0) return null;
+  const fail = () => { failed({ status: r.status, signal: r.signal, error: r.error?.code ?? r.error?.message ?? null, stderr: String(r.stderr ?? '') }); return null; };
+  if (raw) return r.stdout ? String(r.stdout) : fail();
+  if (r.status !== 0) return fail();
   try { return String(JSON.parse(r.stdout).result ?? ''); } catch { return null; }
 }
 

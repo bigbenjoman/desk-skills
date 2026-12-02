@@ -291,8 +291,9 @@ const output = { buf: '', columns: 160, rows: 40, write(s) { this.buf += s; }, o
 const ui = Q.interactive({ input, output, start: { kind: 'repo', slug: 'acme__alpha' }, exit: () => {}, refreshMs: 600000, clock: () => FIXED, probeWith: async () => ({ ran: false }) });
 const frame = () => output.buf.split('\x1b[H').at(-1).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\r\n');
 const a6 = () => frame().find((l) => /\sA-6\s/.test(l)) ?? '';
-// The note follows the tab line, under the breadcrumb.
-const note = () => frame()[1];
+// The note follows the tab line, under the breadcrumb, or takes the line below it when the tabs leave
+// no room (at 160 columns, with seven tabs, it does).
+const note = () => frame().slice(1, 3).find((l) => l.includes('Tickets that need your answer'))?.trimEnd() ?? '';
 await sleep(20);
 const UNDATED = 'Tickets that need your answer have no date · c: date them as if answered at the next check-in';
 t('DS-161 AC12 (DS-188 AC3): before c, the header says tickets that need your answer have no date', note().endsWith(UNDATED) && /no date/.test(a6()), true);
@@ -676,6 +677,24 @@ t('issue-1788 AC3: where SHIPS has room, the title is not cut', whyRow(120).line
 t('issue-1788 AC2: at 40 columns, too narrow for the bar, the whole row is cut to the width with …',
   [whyRow(40).line.length, whyRow(40).line.endsWith('…'), whyRow(40).segs.map((s) => s[0]).join('') === whyRow(40).line], [40, true, true]);
 
+// ---- an Epics row whose title and bar together pass the width: the audit finds no width break on
+// Epics, the bar stays whole, and the title is cut with … at a whole character (the emoji straddles the cut)
+const LONG_TITLE = `[Exit survey] Families who leave🚪 are asked why before their account closes, ${'and each answer reaches the team that owns retention. '.repeat(3)}`;
+const longKids = [['L-1'], ['L-2'], ['L-3', true]];
+repo('longtitle', 4736, { tickets: { 'L-1': { state: 'parked', park: { question: 'which copy?' } }, 'L-2': heldBy('L-1') }, sizes: { 'L-1': 'M', 'L-2': 'M' },
+  epics: { 'L-1': ep('EP-1204', LONG_TITLE, longKids), 'L-2': ep('EP-1204', LONG_TITLE, longKids) }, history: hist12 });
+const { auditViews } = await import('../desk/bin/desk-q-audit.mjs');
+const longRepos = Q.loadRepos(FIXED), longPlace = longRepos.find((r) => r.name === 'longtitle');
+for (const width of [120, 175, 200]) {
+  const audit = Q.auditInput(longRepos, longPlace, { now: FIXED, width, homeChecks: false });
+  const epicsLines = audit.lines.filter((l) => l.view === 'epics');
+  const row = epicsLines.find((l) => l.text.includes('EP-1204'))?.text ?? '';
+  const shown = row.match(/\[Exit survey\][^■□]*?…/)?.[0] ?? '';
+  t(`DS-1204 AC1-AC3: at ${width} columns a title and bar wider than that fit, with no width break on Epics, the bar whole, and the title cut with … at a whole character`,
+    [LONG_TITLE.length + 16 > width, row !== '', auditViews(audit).filter((b) => b.invariant === 'width' && b.text.startsWith('epics ')), epicsLines.every((l) => l.text.length <= width), row.match(/[■□]+/)?.[0].length, shown],
+    [true, true, [], true, 16, '[Exit survey] Families who leave…']);
+}
+
 // AC7: at a width narrower than the note, it wraps at word boundaries; AC8: with no width it is one line.
 const narrow = Q.timelineScreen(Q.loadRepos(FIXED), 'acme__stalled', { now: FIXED, width: 50 }).split('\n');
 const at7 = narrow.findIndex((l) => l.startsWith('note  ▲ '));
@@ -1041,6 +1060,9 @@ t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudE
   t('issue-1865 AC2 desk-q shows no archive wait for a conflict-only try the pass sends to its live session', Q.archiveSession(r, t1865), null);
   writeFileSync(join(wt, 'a.txt'), '2\n');
   t('issue-1865 AC3 with uncommitted work in its worktree it runs here, and desk-q shows it waiting on that archive, as the pass does', Q.archiveSession(r, t1865), 'https://claude.ai/code/session_lp');
+  const lapsed = { ...t1865, cloud: { ...t1865.cloud, abandoned_at: iso(FIXED - HOUR) } };
+  t('DS-1296 AC2 past the pass\'s 30-minute bound desk-q no longer shows it waiting on you for that archive', Q.archiveSession(r, lapsed, FIXED), null);
+  t('DS-1296 AC1 within the bound it still does', Q.archiveSession(r, lapsed, FIXED - HOUR + 10 * 60000), 'https://claude.ai/code/session_lp');
 }
 
 // ---- issue-1747 AC4: a ready ticket starts at the next pass while a slot is free for it, local or cloud
