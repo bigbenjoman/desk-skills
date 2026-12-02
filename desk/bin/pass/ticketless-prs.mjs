@@ -6,13 +6,14 @@
 //
 // The snapshot:
 //   prs       the open PRs as gh lists them ({ number, title, headRefName, baseRefName, body, createdAt,
-//             author: { login } }), or null when they could not be read
+//             author: { login }, reviewRequests }), or null when they could not be read
 //   tickets   every ticket queued in any of the repo's batches, as an array
 //   heads     the base branch of each of the repo's batches: a PR from one is that batch's promotion or
 //             epic PR, which the batch owns
 //   handle    §1 GitHub handle, or null unread
 //   base      the batch's base branch
 //   recorded  the queue's `ticketless_prs`, or null
+//   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
 //   dry       a dry run
 import { prNames } from '../recoveries.mjs';
 
@@ -43,16 +44,38 @@ export function repoOwners(batches, read, start = { tickets: [], heads: [] }) {
   return { tickets, heads };
 }
 
+// Who PR `p` waits on for a review, other than `handle`: its pending review requests as gh lists them
+// (reviewRequests), a user or bot by login and a team by its slug (or name), in GitHub's order. GitHub
+// drops a reviewer's request once they submit a review (approved, changes requested or a comment), so a
+// review answered leaves none. A request gh lists with no name is still someone else's step: `a reviewer`.
+export function waitingOn(p, handle) {
+  const me = String(handle ?? '').toLowerCase();
+  const names = (Array.isArray(p.reviewRequests) ? p.reviewRequests : [])
+    .map((x) => String(x?.login || x?.slug || x?.name || 'a reviewer'))
+    .filter((n) => n.toLowerCase() !== me);
+  return [...new Set(names)];
+}
+
 // The PRs of `s` opened under the handle into the base that no ticket owns, as the queue records them,
-// in PR order: one without desk's fence carries `fence: false`.
+// in PR order: one without desk's fence carries `fence: false`, and one with a review requested from
+// someone else carries `waiting_on`, those reviewers (waitingOn).
 export function ticketlessPrs(s) {
   if (!s.handle || !Array.isArray(s.prs)) return [];
   return s.prs
     .filter((p) => p.baseRefName === s.base && p.author?.login?.toLowerCase() === s.handle.toLowerCase()
       && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
     .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null,
-      ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }) }))
+      ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }),
+      ...waitingField(s, p) }))
     .sort((a, b) => a.pr - b.pr);
+}
+
+// A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
+// was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait.
+function waitingField(s, p) {
+  const was = (Array.isArray(s.recorded) ? s.recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+  const names = s.reviewsUnread ? (Array.isArray(was?.waiting_on) ? was.waiting_on : []) : waitingOn(p, s.handle);
+  return names.length ? { waiting_on: names } : {};
 }
 
 // -> actions:
