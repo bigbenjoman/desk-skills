@@ -856,6 +856,7 @@ import {
   whyOf,
 } from './pass/spawn-loop.mjs';
 import {
+  limitPreflight,
   loginVars,
   preflight,
   preflightHitLimit,
@@ -6785,17 +6786,18 @@ async function spawnHandoff(t, pick) {
   const tier = tierFor(t);
   const text = stage === '7' && models.text;
   const base = text ? models.text : models.off ? '' : models[tier];
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...pick.vars, ...handoffPctEnv(t) };
+  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base) };
+  let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
-  const pre = preflightStart(t, t.worktree, workerEnv, base);
+  // Refused on the default, with new work moved to the fallback: the handoff starts there instead
+  // (limitPreflight); refused on every login it tried, it waits.
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base));
+  if (started.wait) return undefined;
+  ({ pick } = started);
+  const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
-  if (pre.limit) {
-    // Refused on the default, with new work moved to the fallback: the handoff starts there instead.
-    const again = preflightHitLimit(CTX,t, pre.cost, pick.login) ? repoLogin(CTX) : null;
-    return again ? spawnHandoff(t, again) : undefined;
-  }
   if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(t.key);
   if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
@@ -7622,21 +7624,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     : null;
   const briefPath = writeBrief(t, wt, resumed.brief, { notes: true, migrateFailed });
 
-  let pre = preflightStart(t, wt, workerEnv, base);
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
-  // default, with new work moved to the fallback, this ticket starts there instead; otherwise the batch
-  // holds.
-  if (pre.limit) {
-    if (!preflightHitLimit(CTX,t, pre.cost, pick.login)) break;
-    pick = repoLogin(CTX);
-    if (!pick) continue;
-    workerEnv = { ...baseEnv, ...pick.vars };
-    pre = preflightStart(t, wt, workerEnv, base);
-    if (pre.limit) {
-      preflightHitLimit(CTX,t, pre.cost, pick.login);
-      break;
-    }
-  }
+  // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
+  // otherwise the batch holds.
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
+  if (started.noLogin) continue;
+  if (started.wait) break;
+  ({ pick } = started);
+  const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
   if (pre.failure) {
@@ -9668,23 +9663,26 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const pick = repoLogin(CTX);
-  if (!pick) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
+  const first = repoLogin(CTX);
+  if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
     if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${sha}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', ...(fetch ? [fetch] : [])], { tolerant: true });
     const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', wt, sha]);
     if (!add.ok) return { error: `git worktree add at ${sha.slice(0, 12)} failed: ${add.out.split('\n').pop()}` };
   }
-  const workerEnv = { AUTOPILOT_BRANCH: '', AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model === 'default' ? '' : model, ...pick.vars };
+  const baseEnv = { AUTOPILOT_BRANCH: '', AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model === 'default' ? '' : model };
   // Its own briefing, with no sibling notes or triage: nothing in it may name the lever or the arm.
   mkdirSync(join(STATE, 'briefings'), { recursive: true });
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
-  const pre = preflight(CTX,key, wt, workerEnv);
+  // On the login new work starts on: refused on the default with new work moved to the fallback, it
+  // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
+  // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
+  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
-  // Refused at the usage limit, it holds the batch as a ticket's would, and the audit waits untried.
-  if (pre.limit) { preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return { wait: 'window_tight', why: 'its preflight was refused at the usage limit', preflight_usd }; }
+  if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
   if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
