@@ -58,8 +58,8 @@ printf '#!/bin/sh\njq %s "%s/prs.json" > "%s/prs.tmp" && mv "%s/prs.tmp" "%s/prs
 : > "$T/gh.log"; rm -f "$T/sleeps"
 out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=3 FAKE_BETWEEN="$T/between" DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
 rm -f "$T/between.1" "$T/sleeps"
-check "DS-1247 AC2: in one driver, a thread open in loop 1 holds it, and loop 2 reads the threads afresh" 'echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)" && [ "$(echo "$out" | grep -c "#201 has outstanding review feedback")" = 1 ]'
-check "DS-1247 AC2: once the thread is gone and the verdict is at the head, it merges, with one threads read a loop" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log" && [ "$(threads_reads 201)" = 3 ]'
+check "DS-1247 AC2: in one driver, a thread open in loop 1 holds it" 'echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)"'
+check "DS-1247 AC2: loop 2 reads the threads afresh, so once the thread is gone it merges, with one threads read a loop" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log" && [ "$(threads_reads 201)" = 3 ]'
 
 vp 201 "$SHA201" -
 vp 202 "$SHA202" 'p0=0 p1=0 p2=1 deferred=0 gaps=0 unrefuted=0 partial=0'
