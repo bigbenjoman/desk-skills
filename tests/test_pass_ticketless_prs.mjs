@@ -1,6 +1,6 @@
 // suite: pass phase: ticketless PRs (the open PRs a desk session opened that no ticket owns)
 // layer: L1
-import { decideTicketless, ticketlessPrs, ownerOf, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
+import { decideTicketless, ticketlessPrs, ownerOf, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -32,6 +32,22 @@ t('DS-836 AC4 a PR on a ticket\'s recorded branch is owned', ownerOf(PRS[4], TIC
 t('DS-836 AC4 a ticket\'s recorded PR is owned', ownerOf(PRS[5], TICKETS), 'DS-7');
 t('a PR from a batch\'s base, its promotion or epic PR, is that batch\'s and not listed', ticketlessPrs(snap({ prs: [pr(10, { headRefName: 'feat/x' })], heads: ['feat/x'] })).length, 0);
 t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs(snap({ prs: [pr(10, { baseRefName: 'feat/x' })] })).length, 0);
+
+// DS-1235: the reviewers a PR waits on, from gh's pending review requests (GitHub drops one once answered).
+{
+  const asked = (rr) => pr(20, { body: 'Bumps a dependency.', reviewRequests: rr });
+  t('DS-1235 AC1 a PR with a review requested from someone else is recorded waiting on them', j(ticketlessPrs(snap({ prs: [asked([{ __typename: 'User', login: 'mousedown' }])] }))[0]),
+    j({ pr: 20, title: 'fix: change 20', branch: 'fix/change-20', since: '2026-11-20T10:00:00Z', fence: false, waiting_on: ['mousedown'] }));
+  t('DS-1235 AC1 a team is named by its slug, a bot by its login', j(waitingOn({ reviewRequests: [{ __typename: 'Team', name: 'Web Core', slug: 'acme/web-core' }, { __typename: 'Bot', login: 'copilot' }] }, 'deskbot')),
+    '["acme/web-core","copilot"]');
+  t('DS-1235 AC1 a request gh lists with no name still waits on someone', j(waitingOn({ reviewRequests: [{ __typename: 'Mannequin' }] }, 'deskbot')), '["a reviewer"]');
+  t('DS-1235 AC1 a request to the person themself is theirs, not a wait', j(waitingOn({ reviewRequests: [{ login: 'DESKBOT' }] }, 'deskbot')), '[]');
+  t('DS-1235 AC3 with the review answered (no request pending) it records no waiting_on', 'waiting_on' in ticketlessPrs(snap({ prs: [asked([])] }))[0], false);
+  t('DS-1235 AC3 gh listing no reviewRequests at all records none either', 'waiting_on' in ticketlessPrs(snap({ prs: [asked(undefined)] }))[0], false);
+  const before = ticketlessPrs(snap({ prs: [asked([{ login: 'mousedown' }])] }));
+  t('DS-1235 AC3 the review answered, the next pass rewrites the record without it, and says nothing new', j(decideTicketless(snap({ prs: [asked([])], recorded: before }))),
+    j([{ type: 'set-batch', fields: [`ticketless_prs=${j(ticketlessPrs(snap({ prs: [asked([])] })))}`] }]));
+}
 
 // The decision: the record written when it changes, and a report line only for a PR listed for the first time.
 {

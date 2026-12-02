@@ -2350,8 +2350,12 @@ const ciRedItems = (repos, scope, read) => [...new Set(scope.filter((b) => !b.er
 // person merges or closes it. Each one a
 // pass records is one item, listed once for its repo however many of its batches record it, on the
 // standing batch where that one does. done records nothing: the next pass that finds the PR merged or
-// closed drops it.
+// closed drops it. One with a review requested from someone else (`waiting_on`, pass/ticketless-prs.mjs
+// waitingOn) waits on that reviewer, not the person: `waitingOn` names them, and collect and needsCount
+// keep it out of the person's items (so out of desk-q's count and the idle unblock push) until the
+// review is answered and the next pass drops the request.
 const TICKETLESS = 'ticketless:';
+const reviewersOf = (p) => (Array.isArray(p.waiting_on) ? p.waiting_on.filter(Boolean).map(String) : []);
 function ticketlessNeed(r, p) {
   const base = r.q.base ?? defaultOf(r);
   if (p.fence === false) return 'has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself';
@@ -2371,7 +2375,8 @@ function ticketlessItems(batches) {
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`))
       .map((p) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
-        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${ticketlessNeed(r, p)}`,
+        ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
+        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : ticketlessNeed(r, p)}`,
         actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
         since: timeOf(p.since) } })));
 }
@@ -2849,8 +2854,12 @@ export function needsCount(r) {
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) place(s, s.dir);
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
+  // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: in `waiting`, not counted.
+  const waiting = [];
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
+    if (s.item.waitingOn) waiting.push(s); else place(s, s.dir);
+  }
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking, waiting };
 }
 
 // The batches `word` names, else every batch desk-q's home screen shows.
@@ -2962,7 +2971,12 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of proposalItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of ticketlessItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
+  const waiting = [];
+  for (const s of ticketlessItems(inScope)) {
+    if (s.item.waitingOn) waiting.push({ r: s.r, t: s.t, ...s.item, broken: false });
+    else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  }
   for (const s of cloudItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -2991,7 +3005,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
   // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items.
   const moving = scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m })));
-  return { repos, scope, items, named, putOff, off, moving, checking };
+  return { repos, scope, items, named, putOff, off, moving, checking, waiting };
 }
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
@@ -3006,7 +3020,8 @@ const runLine = (r) => {
 const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
 const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('');
+  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('')
+  + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('');
 
 // A parked write awaiting approval, as listText prints it under its item: a header naming its kind and
 // target, the body line for line as the worker wrote it, and an end line, so the body is never cut or
@@ -3110,7 +3125,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i)).length, for_session: c.items.filter(forSession).length, put_off: c.putOff, items: c.items.map(json),
-    moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })) };
+    moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
+    waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads

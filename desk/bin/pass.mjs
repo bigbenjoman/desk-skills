@@ -9939,7 +9939,7 @@ runPhase({
     let prs = null;
     if (handle) {
       const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
-        '--json', 'number,title,headRefName,baseRefName,body,createdAt,author']);
+        '--json', 'number,title,headRefName,baseRefName,body,createdAt,author,reviewRequests']);
       try { prs = r.ok ? JSON.parse(r.out || '[]') : null; } catch { prs = null; }
     }
     return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, dry: DRY };
