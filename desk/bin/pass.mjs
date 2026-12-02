@@ -1161,6 +1161,7 @@ import {
   buildGraph,
   compareLine,
   loadBatches,
+  reportCycles,
 } from './wait-graph.mjs';
 import {
   capValue,
@@ -10570,8 +10571,10 @@ try {
   const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
   let person = null;
   try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-  const l = compareLine(buildGraph(graphBatches, { person, prWhy }), heldRoots(qEnd, needsYou), STATE);
+  const graph = buildGraph(graphBatches, { person, prWhy });
+  const l = compareLine(graph, heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
+  lines.push(...reportCycles(graph, { complete: !unread.length }));
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
