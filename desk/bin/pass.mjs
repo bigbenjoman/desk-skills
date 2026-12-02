@@ -5537,7 +5537,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       sync: (a) => (PR_READS.clear(), refsMoved++, syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
-        slot: baseSyncSlot(BASE, slotOpts()) })),
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) })),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -10241,7 +10241,7 @@ runPhase({
   report,
 });
 const HOLD = holdOf({
-  spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
+  spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
   lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
   person: PERSON.on ? { floor: PERSON.rows.floor, used: PERSON_USED, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),

@@ -33,14 +33,55 @@ export function branchOpenPr(repo, branch, run = ghRun) {
 }
 export const openPrLookup = (repo, run = ghRun) => (branch) => branchOpenPr(repo, branch, run);
 
+// The ownerless preview-build units of the §4 Vercel team.
+const teamUnits = () => {
+  const team = E.previewTeam();
+  return team ? leases().filter((l) => l.kind === 'preview-build' && l.key === team && l.owner === null) : [];
+};
+// A unit `branch`'s builds already hold, under its open PR's label or the branch's own (one taken before
+// the PR opened): reclaimed as it stands, not counted as another holder. -> { id, renewed, expires } or null.
+function heldUnit(repo, branch, pr) {
+  const labels = [...(pr ? [E.previewLabel(repo, { pr })] : []), E.previewLabel(repo, { branch })];
+  const units = teamUnits();
+  const held = labels.map((label) => units.find((l) => l.label === label)).find(Boolean);
+  return held ? { id: held.id, renewed: true, expires: held.expires } : null;
+}
+
+// The ownerless units whose label names a PR (`<repo>#<n>`) that is no longer open, released: the PR
+// merged or closed, so nothing waits on its preview build, and its unit is not counted as a holder.
+// `prState(repo, n)` -> the PR's state as gh reports it (OPEN, CLOSED or MERGED), or null unread; only
+// CLOSED and MERGED release, and an unread state or a branch's label keeps its unit. Released only where
+// the unit was not renewed since it was read (--if-expires). -> how many were released.
+const ghPrState = (repo, n) => String(ghRun('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state', '-q', '.state']) ?? '').trim() || null;
+export function reclaimClosedUnits({ prState = ghPrState, units = teamUnits() } = {}) {
+  let freed = 0;
+  for (const l of units) {
+    const m = /^(.+)#(\d+)$/.exec(String(l.label ?? ''));
+    if (!m || !['CLOSED', 'MERGED'].includes(prState(m[1], m[2]))) continue;
+    leaseQuiet(['release', l.id, '--if-expires', l.expires]);
+    freed += 1;
+  }
+  return freed;
+}
+
 // `wait`: the seconds to wait for a build in flight, for a caller in the background that may (the
-// base gate); 0 otherwise.
-export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0 }) {
+// base gate); 0 otherwise. `front`: the caller has waited past its bound, so a refusal claims the next
+// free unit (leases.mjs --front). `reclaim`: a unit the branch already holds under its other label is
+// taken as it stands, and on a refusal the units of PRs no longer open are released and the take tried
+// once more (reclaimClosedUnits, `prState` its reader).
+export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0, front = false, reclaim = false, prState }) {
   if (dry || !previewOn()) return {};
-  const pr = openPr(branch);
-  const args = E.previewSlotArgs(E.previewLabel(repo, { pr: /^\d+$/.test(String(pr ?? '')) ? String(pr) : null, branch }), wait);
-  const said = [];
-  const code = leaseCli(args, { env: LEASE_ENV, out: (s) => said.push(s), err: (s) => said.push(s) });
+  const raw = openPr(branch);
+  const pr = /^\d+$/.test(String(raw ?? '')) ? String(raw) : null;
+  const own = reclaim ? heldUnit(repo, branch, pr) : null;
+  if (own) return own;
+  const args = [...E.previewSlotArgs(E.previewLabel(repo, { pr, branch }), wait), ...(front ? ['--front'] : [])];
+  const take = () => {
+    const said = [];
+    return { said, code: leaseCli(args, { env: LEASE_ENV, out: (s) => said.push(s), err: (s) => said.push(s) }) };
+  };
+  let { said, code } = take();
+  if ((code === 3 || code === 75) && reclaim && reclaimClosedUnits(prState ? { prState } : {}) > 0) ({ said, code } = take());
   if (code === 3 || code === 75) return { wait: `waits on the preview build for ${args[2]}: ${String(said.at(-1) ?? 'refused').replace(/^refused: /, '').split('\n')[0]}` };
   if (code !== 0) return { failed: code };
   const id = said.find((l) => /^L-\w+$/.test(l));
@@ -66,9 +107,9 @@ export function keepPreviewSlot(slot, { repo, pr = null }) {
 }
 
 // The `slot` a base sync of `base` takes (base-sync.mjs syncBase): one unit for the push and the
-// build it starts.
+// build it starts. It reclaims (takePreviewSlot `reclaim`), and `opts.front` claims the next free unit.
 export const baseSyncSlot = (base, opts) => ({
-  take: () => takePreviewSlot(base, opts),
+  take: () => takePreviewSlot(base, { ...opts, reclaim: true }),
   give: freePreviewSlot,
   keep: (unit) => keepPreviewSlot(unit, opts),
 });
@@ -89,11 +130,7 @@ function previewSlotCli([cmd, a, b], out = console.log) {
   if (cmd === 'take' && a && b) {
     if (!previewOn()) { out('{}'); return 0; }
     const pr = branchOpenPr(a, b);
-    const team = E.previewTeam();
-    const labels = [E.previewLabel(a, { pr, branch: b }), E.previewLabel(a, { branch: b })];
-    const units = team ? leases().filter((l) => l.kind === 'preview-build' && l.key === team && l.owner === null) : [];
-    const held = labels.map((label) => units.find((l) => l.label === label)).find(Boolean);
-    const taken = held ? { id: held.id, renewed: true, expires: held.expires } : takePreviewSlot(b, { repo: a, openPr: () => pr });
+    const taken = heldUnit(a, b, pr) ?? takePreviewSlot(b, { repo: a, openPr: () => pr });
     out(JSON.stringify(taken.id && pr ? { ...taken, pr } : taken));
     return taken.wait ? 3 : taken.failed ?? 0;
   }

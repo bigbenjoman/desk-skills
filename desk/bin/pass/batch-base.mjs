@@ -51,7 +51,8 @@
 //                               when new work moved to the fallback login instead, and nothing holds
 //   usage-stop                  no more workers start this pass
 //   origin-sha {branch}         -> origin's head of branch, or null
-//   sync {path}                 -> base-sync.mjs syncBase's result for the base worktree
+//   sync {path, front}          -> base-sync.mjs syncBase's result for the base worktree; `front`: it has
+//                               waited for the preview-build slot past SLOT_FRONT_MS, so it claims the next unit
 //   drop-ref {ref}              delete a kept ref
 //   note-conflict {what, entry} -> a line where the conflict's files could not be recorded, else null
 //   fetch                       fetch the base and the default branch
@@ -73,6 +74,9 @@ const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x
   : `; its unpushed ${String(x.kept.sha).slice(0, 12)} could not be kept on a ref (${x.kept.error})`);
 
 const loginText = (l) => `login ${l?.name ?? l?.dir ?? '?'}`;
+
+// How long a base sync waits for the preview-build slot before it claims the next free unit.
+export const SLOT_FRONT_MS = 30 * 60 * 1000;
 
 // ---- batch base ------------------------------------------------------------
 export function* decideBaseSync(s) {
@@ -288,7 +292,13 @@ export function* decideBaseSync(s) {
     if (mergeTry(last)) fail(line, { what: tryWhat(last), try: tryNo(bf), of: tryOf(tryNo(bf)), state: 'running' });
     gateConflict = { worker: true, line };
   } else if (wantSync) {
-    const sync = yield { type: 'sync', path: wt.path };
+    // A sync that has waited for the preview-build slot past SLOT_FRONT_MS claims the next free unit
+    // (base_slot_wait.since, from the pass that first waited), so pushes that keep taking the slot between
+    // passes cannot starve it.
+    const waitedSince = Date.parse(q.base_slot_wait?.since ?? '');
+    const front = Number.isFinite(waitedSince) && s.now - waitedSince >= SLOT_FRONT_MS;
+    const sync = yield { type: 'sync', path: wt.path, front };
+    if (sync.reason === 'slot' && !q.base_slot_wait && !s.dry) yield setBatch(`base_slot_wait=${JSON.stringify({ since: s.passAt })}`);
     const ciNote = staleCI.length ? `, and syncing it starts CI on ${staleCI.join(', ')}, whose required checks only ${SOURCE}'s workflow runs on ${BASE}` : '';
     // A base that syncs is no longer in conflict, so a later conflict starts its tries afresh. The epic
     // PR's review tries and the promotion PR's check tries are kept: they count per head.
@@ -336,13 +346,16 @@ export function* decideBaseSync(s) {
       }
       gateConflict = { worker: !!c.line, line: c.line ?? c.person, said: !c.line };
     } else if (sync.reason === 'slot') {
-      // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear.
+      // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear. The
+      // merge came in clean (no conflict, and the §4 Merged-tree check passed) and holds only the default
+      // branch's commits, so it holds no spawn in any mode: workers start on the base as it stands, and the
+      // sync follows once the slot frees. Only a base missing on origin holds them, as nothing is there.
       const gone = !!sync.recreate;
       baseSlotWait = sync.why;
       baseNotSynced = `waits for the preview-build slot (${sync.why})`;
-      yield baseLine(`base sync: ${baseNotSynced}; nothing pushed, and a later pass syncs it — ${gone ? goneNote : holdNote}`);
+      const claim = front ? `; it has waited since ${q.base_slot_wait.since}, so it claims the next free unit` : '';
+      yield baseLine(`base sync: ${baseNotSynced}; nothing pushed, and a later pass syncs it${claim} — ${gone ? goneNote : `spawning carries on from ${BASE} as it stands (${lag})`}`);
       if (gone) baseHold = true;
-      else holdSpawns();
     } else if (sync.reason === 'permission') {
       const gone = !!sync.recreate;
       const why = gone
@@ -376,6 +389,8 @@ export function* decideBaseSync(s) {
     // The ask is settled once the base is current, its push is granted, or the row no longer asks.
     if (q.base_push_ask && (sync.ok || s.push.ok || s.push.perm !== 'ask') && !s.dry) yield setBatch('base_push_ask=null');
   }
+  // The wait for the slot is timed only while every pass waits: one that did not starts the clock again.
+  if (!s.dry && !baseSlotWait && q.base_slot_wait) yield setBatch('base_slot_wait=null');
   // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not.
   const was = q.base_sync_stuck ?? null;
   const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds'].every((k) => a[k] === b[k]);
