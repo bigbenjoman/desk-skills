@@ -103,6 +103,11 @@ t('AC1 one table holds both arms', text.includes('| Figure | Phase 0 baseline | 
 t('AC1 tasks accepted of tasks run, a failed run in neither', row('Tasks accepted, of tasks run').slice(1).join(' / '), '3 of 4 / 2 of 3');
 t('AC1 runs failed', row('Runs failed (not counted)').slice(1).join(' / '), '0 / 1');
 t('AC1 mean blind score', row('Mean blind score (1 to 5)').slice(1).join(' / '), '4.50 (2 scored) / 3.00 (1 scored)');
+t('DS-1226 no judge.json, no judge row', text.includes('| Blind score judge |'), false);
+writeFileSync(join(blind, 'judge.json'), JSON.stringify({ judge: 'ChatGPT', tool: 'codex', version: '0.98.0', scored: ['t1'], left_blank: [] }));
+t('DS-1226 AC4 run again, the report names the judge under the blind score row', run('--tasks', twoArms.set).status === 0
+  && readFileSync(join(twoArms.out, 'report.md'), 'utf8').includes('| Mean blind score (1 to 5) | — | 4.50 (2 scored) | 3.00 (1 scored) |\n| Blind score judge | — | scored blind by ChatGPT (codex 0.98.0) | scored blind by ChatGPT (codex 0.98.0) |\n'), true);
+rmSync(join(blind, 'judge.json'));
 t('AC1 a left-out sheet is named', /1 sheet\(s\) left out.*t4 \(letter B has no score\)/.test(text), true);
 t('AC2 median uncached input over accepted tasks only', row('Median uncached input tokens per accepted task').slice(1).join(' / '), '200 / 60');
 t('AC2 median cache-write', row('Median cache-write tokens per accepted task').slice(1).join(' / '), '2,000 / 600');
