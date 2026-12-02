@@ -10,6 +10,7 @@ import {
   REFUSED_EXIT,
   SPEND_ROWS,
   UNSETTLED_MS,
+  ceilingCents,
   digestLines,
   frozenToday,
   ledgerFile,
@@ -55,6 +56,12 @@ const machine = (dir, ceiling) => {
 // The machine ceiling row.
 t('spend-ceiling-usd takes dollars', benchSettingError('spend-ceiling-usd', '10'), null);
 t('spend-ceiling-usd refuses a $ sign', /`spend-ceiling-usd` is "\$10"/.test(benchSettingError('spend-ceiling-usd', '$10')), true);
+t('a ceiling is read exactly, never rounded up', j([ceilingCents('10'), ceilingCents('0.29'), ceilingCents('0.015'), ceilingCents('0.0000019')]), j([{ units: 10_000_000, cents: 1000 }, { units: 290_000, cents: 29 }, { units: 15_000, cents: 1.5 }, { units: 1, cents: 0.0001 }]));
+{
+  const dir = fresh();
+  t('a $0.015 ceiling grants 1 cent', !!reserve({ repo: 'voicepa', ticket: 'V-1', cents: 1, dir, now: clock(NOW), ceiling: '0.015' }).id, true);
+  t('and refuses a second, which would make 2 cents', /would pass this computer's monthly ceiling/.test(reserve({ repo: 'voicepa', ticket: 'V-1', cents: 1, dir, now: clock(NOW), ceiling: '0.015' }).refused), true);
+}
 
 // AC1 to AC3, AC9, AC11, in process.
 {

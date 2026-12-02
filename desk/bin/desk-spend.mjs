@@ -122,13 +122,18 @@ export function totals(events, now = Date.now()) {
   return { repos, machine: machine / UNITS_PER_CENT };
 }
 
-// This computer's monthly ceiling in cents from the profile value `raw`, or { why } when it is unset or
-// not a number of dollars.
+// This computer's monthly ceiling from the profile value `raw`: { units, cents }, in whole ledger units
+// and in cents, or { why } when it is unset or not a number of dollars. The decimal is read digit by
+// digit and anything finer than a unit dropped, so the ceiling is never rounded up past what was set.
 export function ceilingCents(raw) {
   if (raw == null || String(raw).trim() === '') return { why: `the machine profile has no \`${SPEND_CEILING_KEY}\` row: set this computer's monthly ceiling with desk-env machine set ${SPEND_CEILING_KEY}=<dollars>` };
   const bad = benchSettingError(SPEND_CEILING_KEY, raw);
   if (bad) return { why: `the machine profile's ${bad}` };
-  return { cents: Math.round(Number(String(raw).trim()) * 100) };
+  const [whole, frac = ''] = String(raw).trim().split('.');
+  const unitsPerDollar = 100 * UNITS_PER_CENT;
+  const places = String(unitsPerDollar).length - 1;
+  const u = Number(whole) * unitsPerDollar + Number(frac.slice(0, places).padEnd(places, '0'));
+  return { units: u, cents: u / UNITS_PER_CENT };
 }
 
 // Whether a reservation of `cents` for `repo` may be granted against `events` at `now`: null, or the
@@ -147,7 +152,7 @@ export function refusal({ repo, cents, events, now = Date.now(), rows = SPEND_RO
   if (mine.month + cents > row.monthly) return `${dollars(cents)} would pass ${name}'s monthly budget: ${dollars(mine.month)} of ${dollars(row.monthly)} spent this month`;
   const c = ceilingCents(ceiling);
   if (c.why) return c.why;
-  if (machine + cents > c.cents) return `${dollars(cents)} would pass this computer's monthly ceiling: ${dollars(machine)} of ${dollars(c.cents)} spent this month`;
+  if (units(machine) + cents * UNITS_PER_CENT > c.units) return `${dollars(cents)} would pass this computer's monthly ceiling: ${dollars(machine)} of ${dollars(c.cents)} spent this month`;
   return null;
 }
 
