@@ -437,8 +437,8 @@ export function designParkUrls(question) {
 // anywhere ("refund it", "in Chrome refund it", "it needs refunding", "could you close it") makes it
 // neither: a miss asks the person, where a false read would leave a write unasked.
 const BROWSER = /\b(?:browser|chrome|chromium|claude[- ]in[- ]chrome|signed-in profile)\b/i;
-const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick(?:s|ed|ing)?|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied))\b/i;
-const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|captur\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
+const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick(?:s|ed|ing)?|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied)|captur\w*)\b/i;
+const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
 // A request read whole, never by its first word alone. It is a read when it opens with a read verb
 // (READ_VERB: each stem with only its own endings, so "countersign", "seed" and "checkout" are none,
 // and no verb that is also a write, as "report it", "watch it", "list it" or "check the guest in"
@@ -455,7 +455,7 @@ const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|
 // none: a copy names a destination too many ways ("to", "as", "in Vercel"). Or it is a statement
 // every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a non-word.
 // Anything else (a modal or pronoun head, a verb after a preposition) is no read.
-const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
 const OPEN_DEFINITE = /^open\w*\s+(?:(?:the|this|that|these|those|its|their|his|her|my|our|it|them)\b|[\w-]+['’]s\b|https?:\/\/|[A-Z][A-Z0-9]+-\d+\b)/i;
 const OPEN_NEW = (s) => /^open\w*\b/i.test(s) && !OPEN_DEFINITE.test(s);
 const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
@@ -534,8 +534,14 @@ function objectOnly(rest) {
     return !(k === 'R' && (next === 'C' || next === 'A' || next === 'V') && !clause); // "it needs …" outside "what it shows"
   });
 }
+// A statement's words are trimmed of anything but letters and digits in any script, so a request in
+// another script ("返金して") stays a word STATEMENT does not hold, and one whose letters leave no word is
+// no read.
 const readRequest = (s) => {
-  if (!READ_VERB.test(s)) return s.split(/\s+/).map((w) => w.replace(/^[^\w:/]+|[^\w]+$/g, '')).filter(Boolean).every(statementWord);
+  if (!READ_VERB.test(s)) {
+    const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+    return !(/\p{L}/u.test(s) && !words.length) && words.every(statementWord);
+  }
   const rest = s.replace(READ_VERB, '');
   return !OPEN_NEW(s) && !EMBEDDED.test(rest) && objectOnly(rest);
 };

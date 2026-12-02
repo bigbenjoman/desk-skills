@@ -53,7 +53,7 @@ comes back as a new `plan` item naming why), `triage`
 `worktree` (no worker spawns into its worktree until it is clean), `usage` (a usage limit holds the batch:
 one item, `usage-limit`, that lifts by itself or sooner after a subscription
 switch), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
-outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: take it here with a browser tool.
+outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here in a browser.
 
 ## 2. Ask, four at a time
 

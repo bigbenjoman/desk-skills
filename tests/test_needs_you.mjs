@@ -2166,6 +2166,17 @@ t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
   'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
   'Untick the box in Chrome.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,write');
+t('DS-1170 AC3 a capture moves money, so it is a write in every form', [
+  'In Chrome, capture the Stripe charge.',
+  'Open the Stripe dashboard in Chrome and capture the authorised charge.',
+  'Capture the Shopify order in Chrome.',
+  'No worker has a browser: the charge needs capturing in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write');
+t('DS-1170 AC3 a request in another script is a word, never trimmed away into a statement', [
+  'Read the Stripe dashboard in Chrome and 返金して。',
+  'No worker has a browser: 返金して in Chrome.',
+  'Read the Stripe dashboard in Chrome, затем верни деньги.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none');
 t('DS-1170 the not-reached tail is not read for write words', BS.browserStep('No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked. Not reached: the PR, post the review comment, the Jira transition.'), 'read');
 const laneDGap = { lane: 'D', lane_reason: 'a new screen', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: null, snapshot: null }] } };
 t('DS-1170 AC1 a lane D park waiting only on its canvas being saved or snapshotted is a design snapshot; one asking to confirm its lane is not',
