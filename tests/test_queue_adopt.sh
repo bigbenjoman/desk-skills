@@ -4,7 +4,7 @@
 # queue.mjs adopt takes an open PR into the batch's base in as a done ticket on that PR, by its branch,
 # so the merge driver merges it and the pass and desk-q list it; it refuses a key the driver would not
 # take, a PR that is not open, one on another base, and a branch another ticket already has. One adopted
-# with its ticket takes fix tries on its branch; one with none is never requeued (issue-1945).
+# with its ticket takes fix tries on its branch; one with none is never requeued.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
