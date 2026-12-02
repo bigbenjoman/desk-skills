@@ -426,12 +426,15 @@ const budgetText = (b) => `${b.lead}${b.report ? ` [${b.report}]` : ''}`;
 // the ceiling, or a last try that made no progress.
 // A last try that made no progress is not spent while an escalation step is left for it (escalationStep):
 // that step is the next try, even at the head the stalled try left.
-export function budgetSpent(done, head, now) {
+// `excused(last)` true skips the progress test for the last try, and so its escalation step too (reviewFix:
+// one that disputed each P0/P1 left and had every dispute upheld, which a try sent with the upheld findings
+// is still to address).
+export function budgetSpent(done, head, now, excused = () => false) {
   const counted = budgetTries(done);
   const out = (lead) => ({ lead: `progress budget: ${lead}`, report: counted.length ? budgetReport(done, now) : '' });
   if (counted.length >= PROGRESS_CEILING) return out(`its ceiling of ${tries(PROGRESS_CEILING)} is reached`);
   const last = counted.at(-1);
-  if (last && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) {
+  if (last && !excused(last) && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) {
     return escalationStep(done, now) ? null : out(`fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left`);
   }
   if (head && fixedAt(done, head)) return out('a fix try was already made at this head');
@@ -696,13 +699,19 @@ const quotedItems = (x) => [...(x.findings ?? []), ...(x.gaps ?? []).map((text) 
 // fix tries that quoted it (`tries`) and whether its tries are spent: FIX_TRIES_MAX made, one made at
 // this head (whose review is still that try's), or one the person sent back.
 // Under the progress budget (`budget`) a finding has no FIX_TRIES_MAX of its own: the budget bounds them all.
-function itemTries(done, items, head, budget = false) {
+// A try at this head that disputed the item, a dispute the judge upheld (`upheldBy`), does not spend it
+// by its head: it pushed nothing, so the head is still its own, and the uphold sends the next try.
+function itemTries(done, items, head, budget = false, upheldBy = () => false) {
   const before = (done ?? []).filter(isReviewTry).filter(quoted);
   return items.map((x) => {
     const on = before.filter((y) => quotedItems(y).some((q) => sameItem(q, x)));
-    return { ...x, tries: on.length, spent: (!budget && on.length >= FIX_TRIES_MAX) || on.some((y) => y.head === head || y.person) };
+    return { ...x, tries: on.length, spent: (!budget && on.length >= FIX_TRIES_MAX) || on.some((y) => (y.head === head && !upheldBy(y, x)) || y.person) };
   });
 }
+// Whether review fix try `y` disputed finding `x` ({ text, claim }) and the judge upheld it: a ruling on
+// ticket `t` (dispute-judge.mjs) on that try's own dispute, at its head, of the same finding.
+const upheldDispute = (t) => (y, x) => (t?.rulings ?? []).some((r) => r?.outcome === 'uphold'
+  && r.dispute?.try === y.try && r.dispute?.head === y.head && sameItem({ text: String(r.finding ?? '') }, x));
 // The tries that count, by kind in the order first made, as `1 conflict, 1 rereview, 1 review`.
 function triesByKind(done) {
   const n = new Map();
@@ -1419,8 +1428,8 @@ const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.sou
 // inline comments, or counts only gaps and lists none under its gaps heading (null).
 // An inline finding the body also lists at the same file:line is quoted once, from the body.
 // review: { pr, head, verdict, body, comments } (comments as inlineFindings reads them, or a function
-// returning them, called only once a try is left; null when they could not be read, so only the body
-// counts).
+// returning them, called only once a try is left, or where the ticket has disputes or rulings to match;
+// null when they could not be read, so only the body counts).
 export function reviewFix(t, review, opts = {}) {
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
@@ -1448,40 +1457,56 @@ export function reviewFix(t, review, opts = {}) {
   const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
+  // The review's findings: its body's, then each inline one the body does not list at its file:line.
+  const readFindings = () => {
+    const body = counts ? openFindings(review.body, sevs) : [];
+    // A P2 is never posted inline.
+    const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
+    const inline = inlineFindings(comments).filter((x) => !body.some((b) => owns(b.text, x.at)));
+    return [...body, ...inline.map(({ sev, text }) => ({ sev, text }))];
+  };
   if ((!budget && room <= 0) || blind || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
-    // Only the body's: its inline comments are not read once no try is left.
-    const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
+    // Only the body's, unless the ticket has disputes or rulings: judgeDisputes matches those against
+    // `listed`, so a dispute of an inline-only finding is judged and an escalation of one keeps both sides.
+    const judged = !!(t?.disputes?.length || t?.rulings?.length);
+    const read = judged ? readFindings() : counts ? openFindings(review.body, sevs) : [];
+    const left = [...read.map((x) => `${x.sev}: ${x.text}`), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
       : !budget && made >= REVIEW_TRIES_CEILING && !blind
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
-    return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
+    return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}`, ...(judged ? { listed: read } : {}) };
   }
-  const listed = counts ? openFindings(review.body, sevs) : [];
-  // A P2 is never posted inline.
-  const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
-  const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
-  const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
+  const findings = readFindings();
   const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
-  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget);
+  const upheld = upheldDispute(t);
+  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget, upheld);
+  // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
+  const p01 = findings.filter((f) => P01.has(f.sev));
+  // A last try at this head that disputed every P0/P1 left, each dispute upheld, made no progress by
+  // the judge's ruling, not its own failure: the try the uphold sends is the one to judge, so it is
+  // neither a stall that spends the budget nor one that calls for an escalation step.
+  const disputedAll = (x) => isReviewTry(x) && x.head === review.head && p01.length > 0 && p01.every((f) => upheld(x, f));
+  const lastCounted = budget ? budgetTries(done).at(-1) : null;
+  const stepNow = budget && !(lastCounted && disputedAll(lastCounted)) ? { findings: p01, failing: null } : null;
   // An escalation step a stalled try calls for is made even at the head that try left (escalationStep).
-  const step = budget ? escalationStep(done, { findings: findings.filter((f) => P01.has(f.sev)), failing: null }) : null;
+  const step = stepNow ? escalationStep(done, stepNow) : null;
   if (budget) {
-    // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
-    const b = budgetSpent(done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
-    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}` };
+    const b = budgetSpent(done, null, { findings: p01, failing: null }, disputedAll);
+    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}`, listed: findings };
   }
+  // `listed`: the findings read, inline ones included, which judgeDisputes matches a dispute against.
   const spentItems = step ? [] : items.filter((x) => x.spent);
-  if (spentItems.length) return { call: 'stuck', why: `${after}${budgetNamed(t, done)} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
+  if (spentItems.length) return { call: 'stuck', why: `${after}${budgetNamed(t, done)} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}`, listed: findings };
   const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
-  if (budget) return budgetTry({ call: 'requeue', fix: { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } }, done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
+  if (budget) return budgetTry({ call: 'requeue', fix: { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } }, done, null, stepNow);
   return { call: 'requeue', fix: { try: made + 1, of: made + room, pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } };
 }
 
@@ -2384,7 +2409,9 @@ export function fixBrief(t, review = null) {
       lines.push(`Fix each ${findingKinds(f.findings)} finding it lists${f.findings.some((x) => x.sev === 'P2') ? ', or carry one in your next review where fixing it would mean another round (worker contract Stage 4)' : ''}:`, '');
       for (const x of fixItems(f).findings) lines.push(`- ${x}`);
       lines.push('');
+      lines.push(DISPUTE_LINE, '');
     }
+    if (f.upheld?.length) lines.push(...upheldLines(f.upheld), '');
     if (f.gaps?.length) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
         'Log each call with an AUTOPILOT_DECISION line, list it under Decisions taken in the PR body (desk-pr), and comment it on the ticket (worker contract Stage 8). ' +
@@ -2502,6 +2529,18 @@ function targetedBrief(x) {
 }
 
 const findingKinds = (findings) => (findings?.some((x) => x.sev === 'P2') ? 'P2' : 'P0 and P1');
+// How a review fix try disputes a finding it is sure is wrong (dispute-judge.mjs), `how` saying where it
+// puts the marker: a worker prints it, a cloud session posts it in a PR comment (cloud-worker.mjs fixAsks).
+export const disputeLine = (how) => `A finding quoted here that you are sure is wrong is not changed for: dispute it instead, ${how}, at the start of a line and outside any code fence, ` +
+  '`AUTOPILOT_DISPUTE: {"finding": "<the finding exactly as quoted above>", "reasoning": "<why it is wrong, naming the file:line you read>"}`, one line per finding, and fix the rest. ' +
+  "A judge on another vendor's model then reads the finding, your reasoning and the code at your head. It can only uphold the finding, which the next try must then fix, or send it to the person with both sides: it never dismisses one, so never dispute a finding to save work.";
+export const DISPUTE_LINE = disputeLine('by printing');
+// The findings an earlier try disputed and a judge upheld (`upheld`, dispute-judge.mjs withRulings), each
+// with the judge's reasoning, as lines: none where there are none.
+export const upheldLines = (upheld) => (upheld?.length ? [
+  'Your last try disputed these findings, and a judge on another vendor\'s model read the code and upheld them, so each must be addressed in this try and may not be disputed again:', '',
+  ...upheld.flatMap((u) => [`- ${u.finding}`, ...String(u.reasoning ?? '').split('\n').map((l) => `  > ${l}`)]),
+] : []);
 
 // The prompt a fix worker starts with (spawn-worker.sh's AUTOPILOT_TASK). `review` as reviewStep reads it.
 // The stage a fix try's worker starts at, so a requeued worker's row reads where it is from its spawn
@@ -2558,7 +2597,7 @@ function fixTaskText(t, review = null) {
     : instruction ? 'do what the instruction says, and nothing else'
       : f.kind === 'review' ? (f.gaps?.length || f.taken?.length
         ? `${f.findings?.length ? `fix each ${findingKinds(f.findings)} finding it quotes and ` : ''}${f.gaps?.length ? 'close each requirement gap it quotes by the call it needs' : 'carry out the recommendation it quotes for each gap marked the person\'s call'}, recorded as the briefing says, or park on a gap that needs a product or another person's ruling, and nothing else`
-        : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, and nothing else`)
+        : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, or dispute one you are sure is wrong as the briefing says, and nothing else`)
         : 'read each failing run (gh run view <run id> --log-failed) and fix the cause, never the check';
   // A review fix is reviewed again on its new head, so the pass reads a verdict there before it undrafts.
   // A worker that pushed nothing left the head the last review read, so another review there changes nothing.

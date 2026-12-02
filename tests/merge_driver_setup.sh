@@ -91,6 +91,13 @@ if (a[0] === 'pr' && a[1] === 'list') {
     .map((o) => (at('--json') ? Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])) : o));
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
+  // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
+  const after = '$T/gh.afterdependabot';
+  if (at('--author') === 'app/dependabot' && fs.existsSync(after)) {
+    const c = fs.readFileSync(after, 'utf8');
+    fs.rmSync(after);
+    require('child_process').execSync(c, { stdio: 'ignore' });
+  }
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state') {
   out(String(prs[a[2]]?.state ?? '').toUpperCase());
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,headRefName,baseRefName') {
