@@ -1301,24 +1301,39 @@ const nyFirst = NYs.frame().slice(3).find((l) => !l.startsWith(' ✕ ')) ?? '';
 t('DS-187 AC1 on the screen it is the first line under the tabs and bands', `${NYs.frame()[1].startsWith('1 Queue')} ${nyFirst.startsWith('◆ ')} ${nyFirst === unbanded(Q.overview(Q.loadRepos(), { avail: 30 }))[0]}`, 'true true true');
 NYs.ui.finish(0);
 
-// issue-1687 AC1: follow steps (checks after merge) are counted apart from what needs the person: the
-// headline adds "· N checks after merge", and NEEDS YOU counts only the parked ticket.
+// issue-1687 AC1 (issue-1936): follow steps a session can do are counted apart from what needs the
+// person: the headline adds "· N checks for a session", and NEEDS YOU counts only the parked ticket.
 {
   const merged1687 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
   const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, followq: { port: 3700, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'fq', concurrency: 2, tickets: {
     'FQ-1': { state: 'parked', park: { question: 'which copy?' } },
-    'FQ-2': merged1687(71, 'check the invoice totals'), 'FQ-3': merged1687(72, 'check the export opens'),
+    'FQ-2': merged1687(71, 'check `node desk/bin/totals.mjs` prints the invoice totals'), 'FQ-3': merged1687(72, 'check `node desk/bin/export.mjs` writes the export'),
   } } } });
   const ov1687 = unbanded(F.run('--plain').out);
-  t('issue-1687 AC1 the overview headline counts the checks after merge apart from what needs you', ov1687[0], '◆ 1 ticket needs you · 2 checks after merge │ followq 1');
+  t('issue-1687 AC1 the overview headline counts the checks for a session apart from what needs you', ov1687[0], '◆ 1 ticket needs you · 2 checks for a session │ followq 1');
   // The cell under the NEEDS YOU heading, cut at the heading's place in the line.
   const head1687 = ov1687.find((l) => l.startsWith('  REPO ')) ?? '', at1687 = head1687.indexOf('NEEDS YOU');
   t('issue-1687 AC1 NEEDS YOU counts only the parked ticket',
     `${at1687 > 0} ${(rowOf(ov1687.join('\n'), 'followq') ?? '').slice(at1687, at1687 + 'NEEDS YOU'.length).trim()}`, 'true 1');
   const q1687 = lines(F.run('--plain', 'followq').out);
-  t('issue-1687 AC1 the repo\'s counts line too', q1687[1], '◆ 1 ticket needs you · 2 checks after merge │ ✓ 2 done today, not shown');
-  t('issue-1687 AC1 the follow steps are listed under Checks after merge, after Needs you',
-    `${q1687.findIndex((l) => /^ {2}Needs you · 1$/.test(l)) < q1687.findIndex((l) => /^ {2}Checks after merge · 2$/.test(l))} ${q1687.filter((l) => /▹ check/.test(l)).length}`, 'true 3');
+  t('issue-1687 AC1 the repo\'s counts line too', q1687[1], '◆ 1 ticket needs you · 2 checks for a session │ ✓ 2 done today, not shown');
+  t('issue-1687 AC1 the follow steps are listed under For a session, after Needs you',
+    `${q1687.findIndex((l) => /^ {2}Needs you · 1$/.test(l)) < q1687.findIndex((l) => /^ {2}For a session · 2$/.test(l))} ${q1687.filter((l) => /▹ check/.test(l)).length}`, 'true 3');
+}
+
+// issue-1936 AC1, AC2: a follow item that needs a person (a judgement here) is a Needs you row the
+// headline counts; one a session can do is under For a session, counted as "1 check for a session".
+{
+  const merged1936 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, splitq: { port: 3710, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'sq', concurrency: 2, tickets: {
+    'SQ-1': merged1936(81, 'check the invoice totals look right'), 'SQ-2': merged1936(82, 'check `node desk/bin/export.mjs` writes the export'),
+  } } } });
+  const ov1936 = unbanded(F.run('--plain').out);
+  t('issue-1936 AC2 the headline counts the person\'s follow item and names the session\'s apart', ov1936[0], '◆ 1 ticket needs you · 1 check for a session │ splitq 1');
+  const q1936 = lines(F.run('--plain', 'splitq').out);
+  const needsAt = q1936.findIndex((l) => /^ {2}Needs you · 1$/.test(l)), sessionAt = q1936.findIndex((l) => /^ {2}For a session · 1$/.test(l));
+  t('issue-1936 AC1 the person\'s follow item is under Needs you, the session\'s under For a session below it',
+    `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*export\.mjs/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
 }
 
 // mixed's queue order is not its group order: needs you, ready, blocked, running, ready, waiting.
