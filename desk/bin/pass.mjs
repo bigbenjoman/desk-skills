@@ -10179,7 +10179,18 @@ runPhase({
         '--json', 'number,title,headRefName,baseRefName,body,createdAt,author']);
       try { prs = r.ok ? JSON.parse(r.out || '[]') : null; } catch { prs = null; }
     }
-    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, dry: DRY };
+    // The pending review requests are read apart (DS-1235): a token that cannot read a team reviewer
+    // fails only this read, and each PR then keeps the wait recorded for it.
+    let reviewsUnread = false;
+    if (prs?.length) {
+      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
+        '--json', 'number,reviewRequests']);
+      let byPr = null;
+      try { byPr = r.ok ? new Map(JSON.parse(r.out || '[]').map((x) => [Number(x.number), x.reviewRequests])) : null; } catch { byPr = null; }
+      if (byPr) prs = prs.map((p) => ({ ...p, reviewRequests: byPr.get(Number(p.number)) ?? [] }));
+      else reviewsUnread = true;
+    }
+    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, dry: DRY };
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
