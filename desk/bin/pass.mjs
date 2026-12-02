@@ -253,6 +253,7 @@ import {
   cloudSendEnded,
   cloudSetupRows,
   cloudStall,
+  cloudStartMode,
   cloudWall,
   deskCommitOf,
   deskReviewEnabled,
@@ -6189,7 +6190,8 @@ function spawnCloud(t, pick) {
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
       env: cloudEnvRow, needs, setup, shots });
-  const s = startCloud(prompt, { name, env, cwd: MAIN });
+  const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+  const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
