@@ -2118,6 +2118,16 @@ t('DS-1170 AC3 a read verb takes only its own endings, and a write after a conne
   'Open the Stripe dashboard in Chrome AND refund the duplicate charge.',
   'Open the Stripe dashboard in Chrome TO REFUND the duplicate charge.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a read\'s object is one noun phrase: a dash, "&" or bracket joining an action, a capital verb after "to", a verb with its object, "check … in" or "open two" is never a read', [
+  'Open the duplicate charge in Chrome — refund it.',
+  'Open the duplicate charge in Chrome & refund it.',
+  'Open the duplicate charge in Chrome (refund it if it is a duplicate).',
+  'Open the Stripe invoice in Chrome to Void it.',
+  'Open the Stripe dashboard in Chrome to Refund the duplicate charge.',
+  'Check the guest in on the hotel dashboard in Chrome.',
+  'Open the GitHub dashboard in Chrome AND please open two pull requests from the release branches.',
+  'Open the Stripe invoice in Chrome, the duplicate one void it.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
 t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
   'Open the Zendesk ticket in Chrome and read what the customer asked.',
   'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',

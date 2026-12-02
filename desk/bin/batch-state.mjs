@@ -424,14 +424,16 @@ const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick(?:s|e
 const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|captur\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
 // A request read whole, never by its first word alone. It is a read when it opens with a read verb
 // (READ_VERB: each stem with only its own endings, so "countersign", "seed" and "checkout" are none,
-// and no verb that is also a write, as "report it", "watch it", "list it" or "check in" are; "open"
-// only with a definite object, as "open a pull request" makes one) and holds no request of its own
-// after it (EMBEDDED: a person, a modal, a need, a connective that brings in a second action, as
-// "before refunding it", "for a refund", "where you refund it", or any -ing verb); or when it is a
-// statement every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a
-// non-word. Anything else (a modal or pronoun head, a verb after a preposition) is no read.
-const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|check(?:s|ed|ing)?(?!\s+(?:in|out|off)\b)|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|cop(?:y|ies|ied)|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)?|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
-const OPEN_NEW = /^open\w*\s+(?:a|an|new|another|one)\b/i;
+// and no verb that is also a write, as "report it", "watch it", "list it" or "check the guest in"
+// are; "open" only with a definite object, as "open a pull request" or "open two PRs" makes one) and
+// what follows it is one object, never a second request: no person, modal, need, connective or -ing
+// verb in it (EMBEDDED: "before refunding it", "for a refund", "where you refund it"), and its words
+// read as a noun phrase (objectOnly: no bare dash, "&" or bracket joining another action, no word
+// followed straight by an object, as "refund it" or "void the charge" are). Or it is a statement
+// every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a non-word.
+// Anything else (a modal or pronoun head, a verb after a preposition) is no read.
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|cop(?:y|ies|ied)|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)?|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
+const OPEN_NEW = /^open\w*\s+(?:a|an|new|another|one|two|three|four|five|several|multiple|more|\d+)\b/i;
 const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
 const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'they', 'them', 'their', 'there', 'here',
   'no', 'not', 'none', 'nothing', 'nobody', 'any', 'every', 'each', 'all', 'both', 'some', 'one', 'only', 'is', 'are', 'was', 'were',
@@ -439,12 +441,38 @@ const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', '
   'into', 'inside', 'under', 'worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile', 'signed-in',
   'session', 'sessions', 'interactive', 'headless', 'autopilot', 'use', 'using']);
 const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || /^[A-Z][A-Z0-9]+-\d+$/.test(w) || /^https?:\/\//i.test(w) || !/[A-Za-z]/.test(w);
-const readRequest = (s) => (READ_VERB.test(s) ? !OPEN_NEW.test(s) && !EMBEDDED.test(s.replace(READ_VERB, ''))
-  : s.split(/\s+/).map((w) => w.replace(/^[^\w:/]+|[^\w]+$/g, '')).filter(Boolean).every(statementWord));
+// The words of a read's object, by kind: a determiner, an object pronoun, a word opening a question
+// clause ("say what it shows"), and the function words that are neither content nor a second verb.
+const DETERMINER = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'their', 'his', 'her', 'my', 'your', 'our',
+  'each', 'every', 'any', 'all', 'some', 'no', 'both']);
+const PRONOUN = new Set(['it', 'them', 'him', 'me', 'us', 'they', 'he', 'she']);
+const QUESTION = new Set(['what', 'which', 'who', 'whom', 'whose', 'how', 'whether', 'if', 'why']);
+const FUNCTION = new Set(['in', 'on', 'at', 'of', 'from', 'with', 'via', 'inside', 'about', 'to', 'across', 'through', 'within',
+  'is', 'are', 'was', 'were', 'be', 'been', 'has', 'have', 'had', 'do', 'does', 'did', 'not']);
+const JOINT = /[—–&+()[\]{}|]|^-+$/;
+function objectOnly(rest) {
+  const words = rest.trim().split(/\s+/).filter(Boolean);
+  if (words.some((w) => JOINT.test(w))) return false;
+  const kinds = words.map((w) => w.replace(/^["'“‘]+|["'”’]+$/g, '').toLowerCase())
+    .map((w) => (DETERMINER.has(w) ? 'D' : PRONOUN.has(w) ? 'R' : QUESTION.has(w) ? 'W' : FUNCTION.has(w) ? 'F' : 'C'));
+  let clause = false;
+  return kinds.every((k, i) => {
+    if (k === 'W') clause = true;
+    const next = kinds[i + 1];
+    if (k === 'C' && (next === 'D' || next === 'R')) return false; // a verb and its object: "refund it"
+    return !(k === 'R' && next === 'C' && !clause);                  // "it needs …" outside "what it shows"
+  });
+}
+const readRequest = (s) => {
+  if (!READ_VERB.test(s)) return s.split(/\s+/).map((w) => w.replace(/^[^\w:/]+|[^\w]+$/g, '')).filter(Boolean).every(statementWord);
+  const rest = s.replace(READ_VERB, '');
+  return !OPEN_NEW.test(s) && !EMBEDDED.test(rest) && objectOnly(rest);
+};
 // A request ends at a stop or a conjunction in any case ("AND refund it"), and at "to" before anything
-// but a place ("in Chrome to look at", "to REFUND it"; not "go to the dashboard", "go to Stripe").
+// but a determiner or pronoun ("in Chrome to look at", "to Void it"; not "go to the dashboard"). So
+// "go to Stripe" is no read: a miss that asks the person.
 const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+/i;
-const TO_VERB = /\s+[Tt][Oo]\s+(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b|[A-Z][a-z])/;
+const TO_VERB = /\s+to\s+(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b)/i;
 const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
 const allReads = (asked) => asked.split(REQUESTS).flatMap((s) => s.split(TO_VERB)).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
