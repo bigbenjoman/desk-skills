@@ -170,9 +170,9 @@ t('same name, other workflow kept', latestPerCheck(normaliseRollup([run('build',
 const outage = [run(req[0], 'SUCCESS', 46930000000, '2026-12-02T19:40:00Z'), run(req[1], 'SUCCESS', 46930000000, '2026-12-02T19:40:00Z'),
   { name: req[1], status: 'QUEUED', conclusion: null, workflowName: 'Validate PRs', detailsUrl: 'https://github.com/o/r/actions/runs/46925083473/job/1' },
   { name: req[1], status: 'IN_PROGRESS', conclusion: null, workflowName: 'Validate PRs', startedAt: '2026-12-02T17:00:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/46927959282/job/2' }];
-const outageRuns = [{ databaseId: 46925083473, name: 'Validate PRs', workflowName: 'Validate PRs', status: 'queued' },
-  { databaseId: 46927959282, name: 'Validate PRs', workflowName: 'Validate PRs', status: 'in_progress' },
-  { databaseId: 46930000000, name: 'Validate PRs', workflowName: 'Validate PRs', status: 'completed', conclusion: 'success' }];
+const outageRuns = [{ databaseId: 46925083473, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' },
+  { databaseId: 46927959282, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'in_progress' },
+  { databaseId: 46930000000, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'completed', conclusion: 'success' }];
 t('DS-1321 AC1 an older run still queued or in progress gives way to the newest completed run: green', G(outage, { runs: outageRuns }).state, 'pass');
 t('DS-1321 AC1 nothing is pending or running for the superseded runs', `${G(outage, { runs: outageRuns }).pending.length} ${G(outage, { runs: outageRuns }).running.length}`, '0 0');
 t('DS-1321 a newer run still queued holds the PR', G(outage, { runs: [...outageRuns, { databaseId: 46940000000, name: 'Validate PRs', workflowName: 'Validate PRs', status: 'queued' }] }).state, 'pending');
@@ -180,6 +180,10 @@ t('DS-1321 an older run of another workflow still in flight holds the PR', G(out
 t('DS-1321 an older run is superseded only by a completed one, whatever status it is listed in',
   ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => supersededRun({ databaseId: 1, workflowName: 'W', status: s }, [{ databaseId: 2, workflowName: 'W', status: 'completed' }])).join(), 'true,true,true,true,true');
 t('DS-1321 a newer run not yet completed supersedes nothing', supersededRun({ databaseId: 1, workflowName: 'W', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', status: 'in_progress' }]), false);
+t('DS-1321 a newer run of another event (a review, its jobs skipped) supersedes nothing: the PR waits for its own run',
+  G([run(req[0], 'SUCCESS', 50, '2026-12-02T19:40:00Z'), { ...run(req[1], 'SKIPPED', 51, '2026-12-02T19:41:00Z') }],
+    { runs: [{ databaseId: 50, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, { databaseId: 51, workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'skipped' }] }).state, 'pending');
+t('DS-1321 a newer run of the same event supersedes', supersededRun({ databaseId: 1, workflowName: 'W', event: 'pull_request', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', event: 'pull_request', status: 'completed' }]), true);
 t('DS-1321 a run with no id is never superseded', supersededRun({ name: 'CI', status: 'queued' }, [{ databaseId: 2, name: 'CI', status: 'completed' }]), false);
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and

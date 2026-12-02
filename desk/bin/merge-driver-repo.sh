@@ -113,6 +113,11 @@ say(){
 }
 
 log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
+# An explicit DESK_BATCH, DESK_QUEUE or DESK_AUTOPILOT_STATE pins it to one batch (batches.mjs runBatches):
+# said, so a batch it never lists does not go unsaid.
+for v in DESK_BATCH DESK_QUEUE DESK_AUTOPILOT_STATE; do
+  [ -n "${!v:-}" ] && log "pinned by $v=${!v}: only that batch is watched; every other batch of the repo is left out"
+done
 OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"

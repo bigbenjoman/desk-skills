@@ -208,7 +208,10 @@ export function latestPerCheck(checks) {
 }
 
 // Whether workflow run `r` (as readRuns lists it) is superseded: a run of the same workflow at the same
-// commit created after it (a higher run id, which GitHub gives in creation order) has completed. Such a
+// commit, for the same event, created after it (a higher run id, which GitHub gives in creation order) has
+// completed. Only the same event: a newer run of another trigger (a review or label event whose jobs are
+// all skipped) completes at once while the PR's own run is still to come, and its skipped checks already
+// stand in for that run's in latestPerCheck, so this run is then all that holds the PR. Such a
 // run still listed as queued or in progress holds nothing: its checks give way to the newer run's in
 // latestPerCheck, and GitHub can leave an old run listed so for good (an Actions outage's queued runs,
 // which it then refuses to cancel as completed). A run with no id is never superseded.
@@ -216,7 +219,8 @@ export function supersededRun(r, runs) {
   const id = Number(r?.databaseId);
   if (!Number.isFinite(id)) return false;
   const wf = r.workflowName || r.name;
-  return (runs ?? []).some((o) => (o.workflowName || o.name) === wf && Number(o.databaseId) > id && lc(o.status) === 'completed');
+  return (runs ?? []).some((o) => (o.workflowName || o.name) === wf && (o.event ?? null) === (r.event ?? null)
+    && Number(o.databaseId) > id && lc(o.status) === 'completed');
 }
 
 // An open promotion PR as `gh pr list --json isDraft,mergeable,mergeStateStatus,statusCheckRollup` gives
@@ -908,7 +912,7 @@ export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: 
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
 export const readRuns = (repo, sha) =>
-  JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,status,conclusion']));
+  JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,event,status,conclusion']));
 
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
