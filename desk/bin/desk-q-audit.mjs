@@ -30,8 +30,8 @@
 // a pass does with them, and the one write here.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
 import { endedNormally } from './harvest.mjs';
 import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
 

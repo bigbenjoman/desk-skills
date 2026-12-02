@@ -179,7 +179,6 @@ import {
   spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
-import { statusLines as findingsStatus } from './desk-findings.mjs';
 import {
   auditViews,
   baseFixLive,
@@ -212,6 +211,7 @@ import {
   wquantile,
 } from './desk-q-eta.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
   PROGRESS_CEILING,
@@ -448,9 +448,11 @@ const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
 // A state column: the longest label, "◆ needs you", and two spaces before the next column.
 const STATE_W = 13;
 
-const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); };
+// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
+const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
+const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? sliceWhole(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -3261,7 +3263,7 @@ const repoUses = (repos, bySlug) => byRepo(repos).map((r) => ({ slug: r.slug, na
 function fitCell(segs, w, right = false) {
   const out = [];
   let room = w;
-  for (const [s, k] of segs) { if (room <= 0) break; const t = String(s).slice(0, room); out.push([t, k]); room -= t.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; const t = sliceWhole(String(s), room); out.push([t, k]); room -= t.length; }
   const gap = [' '.repeat(Math.max(0, room)), null];
   return right ? [gap, ...out] : [...out, gap];
 }
@@ -4761,15 +4763,18 @@ function afterPrs(r, x) {
   return open.length && open.every((b) => prOf(r, b)) ? `after ${open.map((b) => prOf(r, b)).join(', ')}` : null;
 }
 
-// Coloured runs cut to `max` columns as `cut` would, then padded to `w`.
-function fitSegs(segs, max, w) {
-  const len = segs.reduce((a, [s]) => a + s.length, 0);
-  let room = len > max ? max - 1 : len;
+// Coloured runs cut to `max` columns as `cut` would.
+function cutSegs(segs, max) {
+  if (segs.reduce((a, [s]) => a + s.length, 0) <= max) return segs;
   const out = [];
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([s.slice(0, room), k]); room -= s.length; }
-  if (len > max) out.push(['…', null]);
-  out.push([' '.repeat(Math.max(0, w - Math.min(len, max))), null]);
-  return out;
+  let room = max - 1;
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
+  return [...out, ['…', null]];
+}
+// Coloured runs cut to `max` columns, then padded to `w`.
+function fitSegs(segs, max, w) {
+  const out = cutSegs(segs, max);
+  return [...out, [' '.repeat(Math.max(0, w - out.reduce((a, [s]) => a + s.length, 0))), null]];
 }
 
 // WHAT IT NEEDS takes NEED_W while the title keeps TITLE_MIN; narrower than that, the title is cut
@@ -6096,7 +6101,7 @@ export const OPT_ON = SELECT_BG, OPT_BOLD = `1;${SELECT_BG}`, OPT_GREY = `${GREY
 export const forgetLogins = () => { lastLogins = null; };
 
 // What the screen draws with, beside what is exported where it is defined.
-export { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
+export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,

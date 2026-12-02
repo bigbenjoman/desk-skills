@@ -21,7 +21,7 @@ import { repoStateOf, configValues, isNone } from './desk-env.mjs';
 import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { fixItems } from './fix-tries.mjs';
+import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 
@@ -687,6 +687,10 @@ export function cloudFixReply({ comments = [], reviews = [], opener = null, sinc
   return at.length ? new Date(Math.max(...at)).toISOString() : null;
 }
 
+// How a review fix try in a cloud session disputes a finding (dispute-judge.mjs): in a PR comment, since
+// the session has no log desk reads, posted before the push desk reads its comments at (pass.mjs cloudFixPr).
+export const CLOUD_DISPUTE_LINE = disputeLine('in a PR comment posted before your last push');
+
 // What the fix try `fix` (a ticket's `fix` record) asks of PR #`pr`, as lines, from the items
 // fix-tries.mjs fixItems reads off it for every fix brief: the findings and gaps of a review, the red
 // checks it is to fix and those it is to leave red, or the review threads and body findings.
@@ -698,6 +702,8 @@ function fixAsks(fix) {
   if (f.kind === 'review') {
     lines.push(`The review posted on its head ${String(f.head ?? '').slice(0, 12)} is not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}.`);
     list('Fix each finding it lists:', it.findings);
+    if (it.findings.length) lines.push('', CLOUD_DISPUTE_LINE);
+    if (f.upheld?.length) lines.push('', ...upheldLines(f.upheld));
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);
