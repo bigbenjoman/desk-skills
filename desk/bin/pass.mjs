@@ -329,8 +329,10 @@ import {
 import * as E from './desk-env.mjs';
 import {
   addFindings,
-  createdNumber,
   findingEntry,
+  ghIssueCreate,
+  ghRun as ghFindingsRun,
+  jiraFor,
   runStep as findingsStep,
   unreadableNote,
   workerFindings,
@@ -9455,22 +9457,17 @@ if (!DRY) {
           return followUpVia({
             grant, row: E.permissionKey(id),
             ask: (text) => addAsk(E.repoStateOf(STATE), text),
+            // desk-findings' create path: jiraFor on a Jira-tracked repo (its §4 size field, §3
+            // jira-assign-self, a body file removed once sent), else this repo's GitHub issues.
             create: (title, body) => {
-              // desk-jira sends a body only from inside $DESK_STATE; gh reads it from the same file.
-              const d = join(STATE, 'reviews', 'follow-ups');
-              mkdirSync(d, { recursive: true });
-              const f = join(d, `${createHash('sha1').update(title).digest('hex').slice(0, 8)}.md`);
               if (onJira) {
-                const sized = E.jiraSized(body, 'S');
-                writeFileSync(f, sized.body);
-                const r = shOut('desk-jira', ['create', 'Bug', title, f, ...sized.args, 'labels=serious'], { env: { ...process.env, DESK_STATE: STATE } });
-                const key = E.createdJiraKey(r.out);
-                return key ? { ok: true, ref: key } : { ok: false, why: `desk-jira create: ${r.out.split('\n').pop()}` };
+                const jira = jiraFor(E, GH_REPO);
+                if (!jira) return { ok: false, why: 'the repo has no Jira project row to file in' };
+                const r = jira.create(title, body, 'S', 'serious');
+                return r.ok ? { ok: true, ref: r.out } : { ok: false, why: `desk-jira create: ${r.err}` };
               }
-              writeFileSync(f, body);
-              const r = shOut('gh', ['issue', 'create', '--repo', GH_REPO, '--title', title, '--body-file', f]);
-              const made = r.ok ? createdNumber(r.out) : null;
-              return made ? { ok: true, ref: `#${made.number}` } : { ok: false, why: `gh issue create: ${r.out.split('\n').pop()}` };
+              const r = ghIssueCreate(ghFindingsRun, GH_REPO, title, body);
+              return r.ok ? { ok: true, ref: `#${r.ref}` } : { ok: false, why: `gh issue create: ${r.err}` };
             },
           });
         })(),
