@@ -304,9 +304,10 @@ function notifyLine(q, needsYou) {
 // A PR held for a person by a §4 Merge hold and green at the head the merge driver recorded (hold_green),
 // as one push keyed on that head: the supervisor sends a key once while it stays, so a head is pushed
 // once. A ticket's PR, read from `queue.tickets`; the epic PR, from `queue.promotion`; and a desk PR no
-// ticket owns, from `queue.ticketless_hold_green` while `ticketless_prs` still lists it open. A PR
-// already merged or closed is never pushed. A base-red repair's (`isRepair`) is urgent, since nothing
-// else merges into the red base before it.
+// ticket owns, from `queue.ticketless_hold_green` while `ticketless_prs` still lists it open; a
+// Dependabot PR, from `queue.dependabot_hold_green`, which the merge driver empties of PRs no longer
+// open. A PR already merged or closed is never pushed. A base-red repair's (`isRepair`) is urgent, since
+// nothing else merges into the red base before it.
 const FINAL = new Set(['MERGED', 'CLOSED']);
 export function heldGreenPushes(queue, slug, isRepair = () => false) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
@@ -322,13 +323,16 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
   }
   const open = new Set((queue?.ticketless_prs ?? []).map((x) => Number(x.pr)));
   for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {
-    if (held(g, g?.hold) && open.has(Number(g.pr))) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold });
+    if (held(g, g?.hold) && open.has(Number(g.pr))) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold, who: 'A desk PR no ticket owns' });
   }
-  return recs.map(({ id, g, hold }) => {
+  for (const g of Object.values(queue?.dependabot_hold_green ?? {})) {
+    if (held(g, g?.hold)) recs.push({ id: `dependabot-${g.pr}`, g, hold: g.hold, who: 'A Dependabot PR' });
+  }
+  return recs.map(({ id, g, hold, who }) => {
     const urgent = id !== 'epic' && isRepair(id);
     return {
       key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
-      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : id.startsWith('pr-') ? 'A desk PR no ticket owns' : id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
+      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
     };
   });
 }

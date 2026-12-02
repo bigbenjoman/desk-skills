@@ -535,6 +535,9 @@ const vsnap = (tickets, fields = {}) => {
   const tl = { ticketless_hold_green: { 80: { pr: 80, head: 'abababababab', hold }, 81: { pr: 81, head: 'cdcdcdcd', hold } }, ticketless_prs: [{ pr: 80 }] };
   t('DS-1157 AC4 a desk PR no ticket owns, held and green, is one push while it is still open', j(heldGreenPushes({ tickets: {}, ...tl }, 'acme__w')),
     j([{ key: 'hold:acme__w:pr-80:abababababab', text: `A desk PR no ticket owns: PR #80 is green at ababababa and waits on you to merge it, under its ${hold}` }]));
+  t('DS-1157 AC4 a Dependabot PR held and green is one push, named as one; a record the driver dropped (null) is not',
+    j(heldGreenPushes({ tickets: {}, dependabot_hold_green: { 90: { pr: 90, head: '0123456789ab', hold }, 91: null } }, 'acme__w')),
+    j([{ key: 'hold:acme__w:dependabot-90:0123456789ab', text: `A Dependabot PR: PR #90 is green at 012345678 and waits on you to merge it, under its ${hold}` }]));
   t('DS-1157 AC5 a red-main repair held for a person is one urgent push', j(pushes[1]),
     j({ key: 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef', text: `URGENT: base-red-main-20261201120000: PR #44 is green at beefbeefb and waits on you to merge it, under its ${hold}. It repairs the red base, so nothing else merges until it does` }));
   const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });

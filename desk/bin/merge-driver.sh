@@ -1055,11 +1055,14 @@ EOF_CHECKS
 # held_green <key> <n> <sha> <gate state> [<hold>]: a PR held for a person records its head while it is
 # green there (hold_green), for the pass's one push per head; any other state clears it. A ticket's goes
 # on the ticket, the epic PR's on the queue's promotion, and a PR no ticket owns, which has no note,
-# under ticketless_hold_green by number with its hold (`merge hold: <first hold>`).
+# under ticketless_hold_green by number with its hold (`merge hold: <first hold>`); a Dependabot PR's
+# the same way under dependabot_hold_green, which dependabot_prs empties of PRs no longer open.
 held_green(){
-  local was rec field=""
+  local was rec field="" map
   if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then field=promotion.hold_green; was=$(jq -r '.promotion.hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
-  elif [ -n "$TICKETLESS" ]; then field="ticketless_hold_green.$2"; was=$(jq -r --arg n "$2" '(.ticketless_hold_green // {})[$n].head // ""' "$DESK_QUEUE" 2>/dev/null)
+  elif [ -n "$TICKETLESS" ]; then
+    map=ticketless_hold_green; [ -n "$DEPENDABOT_PR" ] && map=dependabot_hold_green
+    field="$map.$2"; was=$(jq -r --arg m "$map" --arg n "$2" '(.[$m] // {})[$n].head // ""' "$DESK_QUEUE" 2>/dev/null)
   elif [ -n "$1" ]; then was=$(jq -r --arg k "$1" '.tickets[$k].hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
   else return 0; fi
   if [ "$4" = pass ]; then
@@ -1217,7 +1220,8 @@ $lines
 EOF_DEPENDABOT
 }
 
-# dependabot_drop_asks " <open n> ... " -> drops the ask of every PR not in the list, and its file.
+# dependabot_drop_asks " <open n> ... " -> drops the ask of every PR not in the list, and its file, and
+# the held-green record (held_green) of every PR not in it, so a merged or closed one is never pushed.
 dependabot_drop_asks(){
   local f n
   for f in "$SD"/dependabot-ask-*; do
@@ -1225,6 +1229,10 @@ dependabot_drop_asks(){
     n="${f##*-}"
     case "$1" in *" $n "*) continue ;; esac
     node "$DEPENDABOT" drop "$DESK_STATE" "$(cut -f1 "$f")" >/dev/null 2>&1 && rm -f "$f"
+  done
+  for n in $(jq -r '(.dependabot_hold_green // {}) | to_entries[] | select(.value != null) | .key' "$DESK_QUEUE" 2>/dev/null); do
+    case "$1" in *" $n "*) continue ;; esac
+    node "$Q" set-batch "dependabot_hold_green.$n=null" >/dev/null 2>&1 || true
   done
 }
 
