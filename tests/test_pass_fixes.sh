@@ -330,8 +330,14 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.
 out2=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-1223 AC3 two repairs merged within the day and main still red: no third is admitted, and needs-you holds one item naming the failing check and both repairs" \
   '[ "$(field "$(keyat "$AT1")" state)" = null ] && [ "$(jq --arg a "$K0 (PR #950), $K1 (PR #951)" "[.asks[] | select(.text | contains(\$a) and contains(\"still red on \\\"Lint\\\"\"))] | length" "$T/state-fb/asks.json")" = 1 ] && [ "$(field "$K1" cap_asked)" != null ] && printf "%s\n" "$out2" | sed -n "/^WAITING ON YOU:/,\$p" | grep -qF "main: RED BASE REPAIR — 2 repairs of main merged within 24 hours ($K0 (PR #950), $K1 (PR #951))"'
-# Dropped rows are still read for the cap, so their merges are moved past the day for the cases below.
-q set "$K0" merged_at="$(isoago 90000)"; q set "$K1" merged_at="$(isoago 90000)"
+# Dropped and archived rows are still read for the cap, so their merges are moved past the day for the
+# cases below. The pass has archived both by now (done, PR merged), where `q set` refuses them, so the
+# archive is re-dated in place too.
+OLD=$(isoago 90000); ARC="${DESK_QUEUE%.json}.archive.json"
+q set "$K0" merged_at="$OLD"; q set "$K1" merged_at="$OLD"
+if [ -f "$ARC" ]; then
+  jq --arg at "$OLD" --arg k0 "$K0" --arg k1 "$K1" 'reduce ($k0, $k1) as $k (.; if .tickets[$k] then .tickets[$k].merged_at = $at else . end)' "$ARC" > "$ARC.tmp" && mv "$ARC.tmp" "$ARC"
+fi
 q drop "$K0"; q drop "$K1"; q set-batch base_red=null
 # A red main whose run failed only at an install step is the runner's: its failed run is re-run once
 # and no repair admitted, nothing more while the rerun goes, and the repair once it fails again.
