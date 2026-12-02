@@ -162,7 +162,8 @@ for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
 # ---- DS-1228: an empty standing queue is still swept; an empty named batch is not ------------------
 # The standing queue has no ticket, only a fenced desk PR no ticket owns, and an open Dependabot patch PR
 # that §4 Dependabot merge `patch` admits, each green and clean-reviewed; both named batches have no
-# ticket either. Two sweeps: the first confirms the green heads, the second merges.
+# ticket either. Three sweeps: the first confirms the green heads, and each after merges one, since a
+# loop that merges waits for the base to move before the next.
 write_rv_config; printf '| Main deploys production | `no` |\n| Dependabot merge | `patch` |\n' >> "$T/config-rv.md"
 SHA301=e301111111111111111111111111111111111111; SHA302=e302222222222222222222222222222222222222
 cp "$T/prs.json" "$T/prs.kept"; for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; done
@@ -172,7 +173,7 @@ vp 301 "$SHA301" "$CLEAN"; vp 302 "$SHA302" "$CLEAN"
 jq -n --arg sha "$SHA301" --arg pl "$T/vp-301.json" --arg sha2 "$SHA302" --arg pl2 "$T/vp-302.json" \
   '{ "301": { head: "fix/stray-301", base: "main", sha: $sha, state: "open", draft: false, title: "fix: stray 301", payload: $pl, checks: [["test", "SUCCESS"]] },
      "302": { head: "dependabot/npm_and_yarn/lodash-4.17.21", base: "main", sha: $sha2, state: "open", draft: false, title: "Bump lodash from 4.17.20 to 4.17.21", author: "app/dependabot", feedback: "", payload: $pl2, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
-: > "$T/merges.log"; rm -f "$SS/merge-driver"/green-*; echo 1 > "$T/sleep.pass"
+: > "$T/merges.log"; rm -f "$SS/merge-driver"/green-*; echo 2 > "$T/sleep.pass"
 DESK_CONFIG="$T/config-rv.md" sweep; rm -f "$T/sleep.pass"
 check "DS-1228 AC1: an empty standing queue is swept, and a Dependabot patch PR §4 Dependabot merge admits, green and clean-reviewed, merges pinned to its head" 'grep -qx "302 main $SHA302" "$T/merges.log" && echo "$out" | grep -q "#302 MERGED (a Dependabot PR)"'
 check "DS-1228 AC2: an empty standing queue is swept, and a desk PR no ticket owns, green and clean-reviewed, merges pinned to its head" 'grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED (a desk PR no ticket owns)" && echo "$out" | grep -q "merge driver up: .*base=main .*tickets=\[\]"'

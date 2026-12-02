@@ -35,8 +35,9 @@
 //     (question-arms.mjs), an idle tick included;
 //   - once every batch has run, starts the repo's one merge driver (merge-driver.sh --all-batches) when a
 //     batch's pass left tickets to merge (where §3 autopilot-merge and pr-merge-green are both `yes`, or
-//     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself)
-//     and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
+//     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself),
+//     or, under §3's own grant, the standing batch has a desk PR no ticket owns or §4 Dependabot merge
+//     admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
 //     own <state>/merge-driver.lock.d is a session's driver of that batch, which it leaves), its output in that batch's
 //     <state>/merge-driver.log. A running driver logs nothing; once the one it started has stopped, the
 //     next tick logs why from that log (and keeps it in the standing batch's supervisor.json), and after
@@ -115,6 +116,7 @@ import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
+import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
@@ -415,10 +417,24 @@ function toMerge(q) {
   return rows.filter((t) => t.state === 'done' && t.result?.pr != null && prOpen(t.result.pr)).map((t) => t.key);
 }
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
-// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A batch
-// with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none.
-const ticketlessToMerge = (q) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs) || !Object.keys(q.tickets ?? {}).length ? []
+// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
+// batch with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none; the
+// standing batch is swept with none.
+const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
+  || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
+// Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
+// with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
+// standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
+// idle batch runs no pass: after a reboot nothing else would start the driver for them.
+function standingWantsDriver(batches) {
+  const b = batches.find((x) => !x.name);
+  let q;
+  try { q = b && readQueue(b.queue); } catch { return false; }
+  if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
+  if (ticketlessToMerge(q, true).length) return true;
+  try { return admits(E.configValue('dependabot-merge'), 'patch'); } catch { return false; }
+}
 
 // What a pass's verdict says needs the person, one item per ticket or entry, as pass.mjs's NOTIFY
 // line names them. An idle batch can still carry parked and failed tickets, named before the finish.
@@ -1186,16 +1202,16 @@ function driverRound(batches) {
     if (lines.length) logTo(state)([`== ${stamp()} merge driver`, ...lines]);
     return;
   }
-  try { lines.push(...watchOrStart(state)); } finally { dropLock(state); }
+  try { lines.push(...watchOrStart(state, batches)); } finally { dropLock(state); }
   if (lines.length) logTo(state)([`== ${stamp()} merge driver`, ...lines]);
 }
-function watchOrStart(state) {
+function watchOrStart(state, batches) {
   const s = readState(state);
   const lines = [];
   const was = JSON.stringify(s.driver ?? null);
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
-  if (driverWanted && !holder) {
+  if (!holder && (driverWanted || standingWantsDriver(batches))) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its
     // output goes to its log from the first line, so what it says before it takes --log is kept too.
     const env = { ...process.env };
