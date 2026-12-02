@@ -12,6 +12,8 @@
 //   repo      this repo's slug
 //   dry       a dry run
 
+import { runsInCloud } from './shared.mjs';
+
 // The park.clears_when kind of a ticket parked until its lock slot is granted.
 export const LOCK_PARK_KIND = 'lock';
 
@@ -21,7 +23,8 @@ export function endedWhy(key, t) {
   if (t.state === 'done' || t.state === 'failed') return `${key} is ${t.state}`;
   if (t.state === 'parked' && t.park?.clears_when?.kind !== LOCK_PARK_KIND) return `${key} is parked on something other than the lock`;
   // A handoff or fix try moved to a cloud session (pass.mjs spawnCloud, pushed-cloud) never resumes here.
-  if (t.location === 'cloud') return `${key} runs in a cloud session`;
+  // runsInCloud, not location alone: a local try on a cloud-opened PR keeps location=cloud and resumes here.
+  if (runsInCloud(t)) return `${key} runs in a cloud session`;
   return null;
 }
 

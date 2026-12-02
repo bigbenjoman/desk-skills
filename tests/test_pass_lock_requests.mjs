@@ -21,6 +21,8 @@ t('DS-1178 AC4 a request whose ticket is done, failed, dropped from every batch 
 t('DS-1178 AC4 one parked on the lock, running or pending is kept', ['DS-3', 'DS-4', 'DS-6'].map((k) => endedWhy(k, tickets.get(k))), [null, null, null]);
 t('DS-1178 one whose ticket now runs in a cloud session (pushed-cloud) is dropped, as no local resume comes',
   endedWhy('DS-7', { state: 'running', location: 'cloud' }), 'DS-7 runs in a cloud session');
+t('DS-1178 a local try on a cloud-opened PR keeps location=cloud but resumes here, so it is kept',
+  endedWhy('DS-8', { state: 'running', location: 'cloud', cloud: { pr_at: '2026-12-01T10:00:00Z' }, result: { pr: 7 } }), null);
 t('DS-1178 each drop says why, and the report names it', decideLockRequests(snap()).filter((a) => a.type === 'out').map((a) => a.line).slice(0, 2),
   ['DS-1 lock request: DS-1 is done, so its lock request is dropped', 'DS-2 lock request: DS-2 is parked on something other than the lock, so its lock request is dropped']);
 t('DS-1178 the queue is moved on after the drops while a request waits away', decideLockRequests(snap()).at(-1), { type: 'advance-requests' });
