@@ -133,9 +133,10 @@ import {
   withLeaseInput,
 } from './batch-state.mjs';
 import {
-  builtKeys,
   listBatches,
+  mergeAfterKinds,
   prState as batchPrState,
+  repoBatchKeys,
   repoTickets,
 } from './batches.mjs';
 import { isEndpointModel } from './bench-gate.mjs';
@@ -9530,14 +9531,17 @@ for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'spec
 // An approved spine merges under the batch's merge rules: the merge driver where §3 grants it, else
 // the person.
 const merger = spineMerger(qNow);
-// A ticket's merge_after keys split into the person's steps and the tickets a worker builds in one of the
-// repo's batches (batches.mjs builtKeys), which order the merge and are nobody's step (DS-1221).
-let builtNow;
+// A ticket's merge_after keys by what holds them (batches.mjs mergeAfterKinds), as needs-you reads them
+// (DS-1221): the person's steps; tickets in no batch nothing builds, to admit; and the merge order, a
+// ticket a worker builds in one of the repo's batches or another ticket's code triage gated the merge on.
+let batchKeysNow;
 const mergeWaits = (t) => {
-  const after = keysOf(t.merge_after);
-  const built = after.length ? (builtNow ??= builtKeys(REPO_SLUG, [qNow])) : new Set();
-  return { steps: after.filter((k) => !built.has(k)), order: after.filter((k) => built.has(k)) };
+  let rec = null;
+  try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
+  const m = mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() });
+  return { steps: m.steps, admit: m.admit, order: [...m.order, ...m.gate] };
 };
+const admitWords = (keys) => `${keys.join(', ')}, in no batch, so nothing builds ${keys.length === 1 ? 'it' : 'them'}: admit ${keys.length === 1 ? 'it' : 'them'} with /desk-admit ${keys.join(' ')}`;
 for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true && r.state === 'done' && r.result?.pr != null)) {
   const n = t.result.pr;
   if (merger.driver) continue;
@@ -9547,8 +9551,12 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
     sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${w.steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
     continue;
   }
+  if (w.admit.length) {
+    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${admitWords(w.admit)}: do not merge it yet; the pass that reads ${w.admit.length === 1 ? 'it' : 'them'} Done lifts the hold`);
+    continue;
+  }
   if (w.order.length) {
-    sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order, built by a worker): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
+    sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
     continue;
   }
   sayWait('step', `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
@@ -9573,13 +9581,17 @@ if (!merger.driver && undrafted.length) {
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
-    const { steps, order } = mergeWaits(t);
+    const { steps, admit, order } = mergeWaits(t);
     if (steps.length) {
       sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after your step ${steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
       continue;
     }
+    if (admit.length) {
+      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to you to merge`);
+      continue;
+    }
     if (order.length) {
-      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order, built by a worker): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to you to merge`);
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to you to merge`);
       continue;
     }
     const firsts = keysOf(t.merge_order);

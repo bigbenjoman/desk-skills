@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
-import { personStepPark, prStatusOf, readQueue } from './batch-state.mjs';
+import { personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -65,11 +65,41 @@ export function repoTickets(slug, batches = allBatches(slug)) {
 // merge_after key among them is another ticket's code that the plan or a move ordered a merge behind,
 // lifted as that ticket is done (pass/parks.mjs decideMergeHolds), so never the person's step (DS-1221).
 export function builtKeys(slug, queues = []) {
+  return batchKeys(slug, queues).built;
+}
+// builtKeys' read, with the keys it leaves out as the person's steps (`parked`).
+function batchKeys(slug, queues) {
   let disk = [];
   try { disk = slug ? repoTickets(slug, listBatches(slug)) : []; } catch { /* no batches listed: the queues passed */ }
   const tickets = [...queues.flatMap((q) => Object.entries(q?.tickets ?? {}).map(([key, t]) => ({ ...t, key: t?.key ?? key }))), ...disk];
-  return new Set(tickets.filter((t) => !personStepPark(t)).map((t) => t.key));
+  const parked = new Set(tickets.filter((t) => personStepPark(t)).map((t) => t.key));
+  return { built: new Set(tickets.filter((t) => !personStepPark(t)).map((t) => t.key)), parked };
 }
+// Ticket `t`'s merge_after keys by what holds them, so needs-you, the pass, desk-q and the merge driver
+// word each alike (DS-1221): `order`, a ticket a worker builds in one of the repo's batches; `gate`,
+// another ticket's code in no batch that triage called needed only to merge (triageGate); `steps`, the
+// person's step (parked in a batch on a Person-step label, read as one from `t`'s triage record `rec` by
+// personStep, as plan-batch and intake read it, or a key the record does not list: one queue.mjs admit
+// --hold-merge was told is a step, or one the pass lifts as unlinked); `admit`, a blocker the record
+// lists that is none of these: a ticket in no batch that nothing builds, which the person admits.
+// `keys` (repo `slug`, in-memory `queues`) is batchKeys' read where the caller has one.
+export function mergeAfterKinds(t, { slug = null, queues = [], rec = null, stepLabels = [], inputLabels = [], keys = null } = {}) {
+  const out = { order: [], gate: [], steps: [], admit: [] };
+  const after = String(t?.merge_after ?? '').split('|').filter(Boolean);
+  if (!after.length) return out;
+  const { built, parked } = keys ?? batchKeys(slug, queues);
+  const blockers = Array.isArray(rec?.blockers) ? rec.blockers : [];
+  for (const k of after) {
+    const bl = blockers.find((x) => x?.key === k);
+    if (built.has(k)) out.order.push(k);
+    else if (bl && triageGate(bl, rec, stepLabels, inputLabels)) out.gate.push(k);
+    else if (parked.has(k) || !bl || personStep(bl, rec, stepLabels, inputLabels)) out.steps.push(k);
+    else out.admit.push(k);
+  }
+  return out;
+}
+// batchKeys for callers that read several tickets' kinds in one go.
+export const repoBatchKeys = (slug, queues = []) => batchKeys(slug, queues);
 
 // The batch whose queue holds `key`: its entry from listBatches, or null when none does. A key in two
 // batches is a broken invariant, and refused naming both rather than picking one.

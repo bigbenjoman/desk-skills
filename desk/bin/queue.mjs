@@ -45,7 +45,7 @@ import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions
 import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows } from './batches.mjs';
+import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
@@ -1896,6 +1896,19 @@ switch (cmd) {
   case 'get': {
     const t = found(q, args[0]);
     console.log(JSON.stringify(t.state === 'running' && t.location !== 'cloud' ? { ...t, live: liveOf(t) } : t, null, 2));
+    break;
+  }
+
+  // queue.mjs merge-after <TICKET>: its merge_after keys by what holds them (batches.mjs mergeAfterKinds),
+  // tab-separated, each list comma-separated: the person's steps, then tickets in no batch to admit,
+  // then the merge order (another ticket's code). The merge driver words its hold from it (DS-1221).
+  case 'merge-after': {
+    const t = found(q, args[0]);
+    let rec = null, slug = null;
+    try { rec = readTriage(stateDir(), t.key); } catch { /* no record: no key reads as a step from it */ }
+    try { slug = repoSlug(); } catch { /* outside a repo: this batch alone */ }
+    const m = mergeAfterKinds(t, { slug, queues: [q], rec, stepLabels: personStepLabels(), inputLabels: personInputLabels() });
+    console.log([m.steps, m.admit, [...m.order, ...m.gate]].map((l) => l.join(', ')).join('\t'));
     break;
   }
 

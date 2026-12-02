@@ -192,8 +192,6 @@ import {
   openQuestion,
   ownPr,
   personOnlyStep,
-  personStep,
-  personStepPark,
   planFirst,
   planFirstPutOff,
   planFirstWaits,
@@ -209,19 +207,19 @@ import {
   shippedSet,
   spinePark,
   targetsText,
-  triageGate,
   triagePark as parkedAtTriage,
   unpromotedHolds,
 } from './batch-state.mjs';
 import {
   batchHolding,
-  builtKeys,
   copiesElsewhere,
   copyWhere,
   finishedOnRecord,
   listBatches,
+  mergeAfterKinds,
   otherRunningBatches,
   queuedCopies,
+  repoBatchKeys,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -1373,37 +1371,24 @@ const waitingOn = (slug, key, at) => listBatches(slug)
     return Object.values(q.tickets ?? {}).filter((t) => keysOf(t.merge_after).includes(key) || startSteps(q, t, stepOf).includes(key));
   })
   .filter((t) => !t.merged_at && t.state !== 'failed').map((t) => t.key).sort();
-// Whether ticket `t`'s merge_after key `k` is no step of the person's but a blocker triage called needed
-// only to merge (batch-state.mjs triageGate): another ticket's code, which the pass lifts once it is Done
-// and landed, with nothing for the person to do.
-const mergeGate = (b, t, k) => {
-  const rec = triageOf(b, t.key);
-  const bl = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === k);
-  return triageGate(bl, rec, personStepLabels(b.slug), personInputLabels(b.slug));
-};
-// Whether `t`'s triage record reads its merge_after key `k`, in no batch, as the person's step
-// (personStep: a Person-step or Person-input label, a step named at triage, a Task worded as one), as
-// plan-batch and intake read a blocker before holding a merge on it. One that does not is a ticket
-// nobody builds, which the person admits rather than takes (queue.mjs drop leaves it named, DS-1221).
-const ownStep = (b, t, k) => {
-  const rec = triageOf(b, t.key);
-  const bl = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === k);
-  return !!bl && personStep(bl, rec, personStepLabels(b.slug), personInputLabels(b.slug)) != null;
-};
 function stepItems(batches) {
   const waits = new Map();
   const add = (k, w) => waits.set(k, [...(waits.get(k) ?? []), w]);
-  // A merge_after key a worker builds in one of the repo's batches orders the merge, and is no step.
-  let built;
-  const inBatch = (k) => (built ??= builtKeys(batches[0]?.slug, batches.map((b) => b.q))).has(k);
-  // One parked in a batch on a Person-step label is the person's step whatever triage read.
-  const parkedStep = (k) => batches.some((b) => personStepPark(b.q?.tickets?.[k]));
+  // Each merge_after key by what holds it (batches.mjs mergeAfterKinds): one a worker builds in one of
+  // the repo's batches orders the merge, and a triage merge gate is another ticket's code, so neither is
+  // an item; the person's step is one, and a ticket in no batch nothing builds is one offered as admit.
+  let keys;
+  const kinds = (b, t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(batches[0]?.slug, batches.map((x) => x.q))),
+    rec: triageOf(b, t.key), stepLabels: personStepLabels(b.slug), inputLabels: personInputLabels(b.slug) });
   for (const b of batches) {
     for (const t of Object.values(b.q?.tickets ?? {})) {
       if (t.merged_at || t.state === 'failed') continue;
       const starts = startSteps(b.q, t, b.ctx?.stepOf);
       for (const k of starts) add(k, { b, t, start: true });
-      for (const k of keysOf(t.merge_after)) if (!starts.includes(k) && !mergeGate(b, t, k) && !inBatch(k)) add(k, { b, t, step: parkedStep(k) || ownStep(b, t, k) });
+      if (!keysOf(t.merge_after).length) continue;
+      const m = kinds(b, t);
+      for (const k of m.steps) if (!starts.includes(k)) add(k, { b, t, step: true });
+      for (const k of m.admit) if (!starts.includes(k)) add(k, { b, t, step: false });
     }
   }
   const standing = batches.find((b) => b.batch == null);
