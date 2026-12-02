@@ -341,7 +341,7 @@ const said = (r) => {
 const ADMIT_TIMEOUT_MS = 30 * 60 * 1000;
 // The variables that pin a desk script to this batch's state: the admit goes behind the home repo's
 // standing queue, whichever batch files it.
-const BATCH_VARS = /^DESK_(AUTOPILOT_STATE|QUEUE|BATCH|DEFAULT_BRANCH)$/;
+const BATCH_VARS = new Set(['DESK_AUTOPILOT_STATE', 'DESK_QUEUE', 'DESK_BATCH', 'DESK_DEFAULT_BRANCH']);
 // A body desk-jira reads from a .md file in a temp folder of its own (desk-jira sends a body only from a
 // temp dir, the repo or $DESK_STATE), removed once sent.
 const withBodyFile = (body, fn) => {
@@ -363,7 +363,7 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
   const perm = (id) => { try { return here ? E.permission(id) : E.repoPermission(slug, id); } catch { return 'no'; } };
   const tracker = cfg('tracker').toLowerCase(), project = cfg('jira-project');
   if (!/^jira\b/.test(tracker) || !/^[A-Z][A-Z0-9_]*$/.test(project)) return null;
-  const env = Object.fromEntries(Object.entries(here ? process.env : E.otherRepoEnv()).filter(([k]) => !BATCH_VARS.test(k)));
+  const env = Object.fromEntries(Object.entries(here ? process.env : E.otherRepoEnv()).filter(([k]) => !BATCH_VARS.has(k)));
   if (!here) env.DESK_REPO_DIR = dir;
   const at = here ? {} : { cwd: dir };
   const jiraRun = (args) => said(run('desk-jira', args, { env, ...at, timeout: 60_000 }));
