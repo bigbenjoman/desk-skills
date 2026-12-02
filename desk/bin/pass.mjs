@@ -7789,6 +7789,9 @@ const intakeAdmit = (key, extra = []) => {
 }
 
 // ---- candidates for a free slot ---------------------------------------------
+// The time the supervisor started this pass (DESK_PASS_AT), else now. The candidate reads below are
+// stamped with it, so the supervisor's timer on an idle batch, from the same start, finds them due.
+const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // A standing batch the supervisor runs, with a slot free and nothing ready to take it, names the
 // person's own unstarted assigned tickets as ready to admit, and with config §3b "Propose candidates
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
@@ -7801,8 +7804,8 @@ const admitCandidate = (key) => {
 };
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
-  epicLines.push(...slotLines({ state: STATE, dry: DRY, ownOnly: !slotCandidatesOn() }));
-  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, dry: DRY, admit: admitCandidate,
+  epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
 }
@@ -7816,7 +7819,6 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 // read is kept beside that copy (promotion-read.json): a merged PR is not asked again, and an open or
 // closed one (the person may reopen it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed,
 // however many tickets, passes or admissions wait on the epic.
-const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 const archivedPrState = (dir, pr) => {
   const file = join(dir, 'promotion-read.json');
   let kept = null;
