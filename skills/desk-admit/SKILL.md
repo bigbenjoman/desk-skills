@@ -7,7 +7,7 @@ description: >-
   in the supervisor's queue", "get this into autopilot", or asks what to admit next ("a slot is free,
   what should go in?", "candidates for the batch"). Not for planning a new batch with approvals
   (that is desk-autopilot) or working one ticket in this session (that is desk-ticket).
-argument-hint: "<TICKET>... [--front] [--base <branch>]"
+argument-hint: "<TICKET>... [--front]"
 ---
 
 # desk-admit
@@ -96,7 +96,7 @@ item naming its tickets, whose `/desk-admit` is this step for all of them at onc
 ## 1. Admit
 
 ```bash
-node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--session] [--base <branch>]
+node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--session]
 ```
 
 - `<TICKET>...`: every ticket the user named, in one call, so a blocker named alongside what it
@@ -107,23 +107,17 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--ses
   (`queue.mjs move`): the line after `is already in batch` says which.
 - `--session`: only when this session runs the batch (it started it with `/desk-autopilot`, and
   runs its passes); step 2's `is run by a session` row says when.
-- `--base <branch>`: only when the user asks for one ticket's PR to target a feature branch
-  ("target feat/X", "put it on the epic branch"). It admits that one ticket alone (never its epic or
-  siblings) into the batch running on `<branch>`, or one it starts there (`started batch <name> on
-  <branch> for <TICKET> alone`, handed to the supervisor once the ticket is in). The branch must be on
-  origin. A blocker whose code is already on `<branch>` does not hold it (`not held behind <B>, whose
-  code is already on <branch>`). A ticket already in a batch is moved with the `queue.mjs transfer
-  <TICKET> --base <branch>` the refusal names, or `onto` in `/desk-needs-you`.
+- `--base <branch>`: read `references/base.md`.
 
 It triages each ticket afresh (a minute or two each), as many at once as config §3b
 "Triage concurrency" allows, and admits each one as soon as it and its blockers in the call are
 triaged (at one at a time, a ticket behind another in the call waits for the last triage).
-**With more than 3 tickets, start the call in the background** (`run_in_background`, at the longest
-timeout the tool takes) and wait for its notification; with 3 or fewer, give it your longest
-foreground timeout, and if it moves to the background, wait the same way. Never run it again while
+**With more than 3 tickets, start the call in the background** (`run_in_background`, at the tool's
+longest timeout) and wait for its notification; with 3 or fewer, give it your longest
+timeout, and if it moves to the background, wait the same way. Never run it again while
 it runs. Its `triage: started`, `triage: done` and `waiting:` lines are progress, and its last is a
 `summary:` of the call. In the background they land in its output file: read it when the user asks
-how it is going.
+how it goes.
 An epic's children, and a ticket joining another batch, are triaged in turn, each with its own
 `triage:` lines, and no other triage starts and nothing else is placed until that ends.
 Exit 0: every ticket was admitted
