@@ -872,6 +872,7 @@ import {
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import { parseStatus, parseTransitions } from './pass/review-move.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -7968,13 +7969,11 @@ const TRACKER_HANDLERS = {
   'post-once': (a) => postOnce(a.key, a.mark, a.body),
   status: (a) => {
     const r = shOut('desk-jira', ['get', a.key, '--json']);
-    let status = null;
-    try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
-    return { ok: r.ok, status, out: lastLine(r.out) };
+    return { ok: r.ok, ...parseStatus(r.ok ? r.out : ''), out: lastLine(r.out) };
   },
   transitions: (a) => {
     const r = shOut('desk-jira', ['transitions', a.key]);
-    return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
+    return { ok: r.ok, out: lastLine(r.out), list: r.ok ? parseTransitions(r.out) : [] };
   },
   transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
 };
@@ -8610,7 +8609,9 @@ runSteps({
     tickets: queue().tickets, dry: DRY, repo: GH_REPO, now: new Date().toISOString(), tracker: onTracker(),
     comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
     close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
-    done: String(E.configValue('done-state') ?? '').trim(),
+    move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
+    done: String(E.configValue('done-state') ?? '').trim(), review: String(E.configValue('review-state') ?? '').trim(),
+    inProgress: String(E.configValue('in-progress-state') ?? '').trim(),
   }),
   decide: decideTrackerDone,
   handlers: {
