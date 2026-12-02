@@ -737,5 +737,17 @@ rmSync(gtmp, { recursive: true, force: true });
       { pr: 3970, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:05:00.000Z' },
       { pr: 3968, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z' }], since: '2026-12-01T01:05:00.000Z' }] }));
   t('DS-1213 AC2 no offline check, no record', offlineRecord([]), null);
+
+  // DS-1154: a light loop's runs carry its base; its full read replaces that base's runs and keeps the rest.
+  const od = scratch('ds1154-offline-');
+  const run = (pr, base) => ({ pr, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z', ...(base ? { base } : {}) });
+  writeFileSync(join(od, 'offline-runners.json'), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera', since: '2026-12-01T01:10:00.000Z',
+    runs: [run(1, 'feat/z'), run(2), run(3, 'feat/w')] }] }));
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 4, base: 'feat/z' })}\n`);
+  const orec = (...a) => { spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'offline-record', od, join(od, 'seen'), ...a]);
+    return JSON.parse(readFileSync(join(od, 'offline-runners.json'), 'utf8')).runners[0].runs.map((u) => `${u.pr}${u.base ? `@${u.base}` : ''}`).sort().join(' '); };
+  t('DS-1154 --replace-base drops that base\'s kept runs, keeps the batch\'s and other bases\', adds what it saw',
+    orec('--keep', '--replace-base', 'feat/z'), '2 3@feat/w 4@feat/z');
+  t('DS-1154 --keep alone keeps every run, its base with it', orec('--keep'), '2 3@feat/w 4@feat/z');
 }
 process.exit(fails ? 1 : 0);

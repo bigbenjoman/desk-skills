@@ -1459,7 +1459,8 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
   fi
   sha=$(printf '%s' "$g" | jq -r .sha); ms=$(printf '%s' "$g" | jq -r .mergeState); state=$(printf '%s' "$g" | jq -r .gate.state)
   # Checks queued on an offline self-hosted runner, for the loop's record of those runners (offline_record).
-  printf '%s' "$g" | jq -c --argjson n "$n" '.gate.offline[]? | . + {pr: $n}' >> "$SD/offline-seen" 2>/dev/null
+  # The light loop's carry its base, so its next full read replaces them (offline_record).
+  printf '%s' "$g" | jq -c --argjson n "$n" --arg b "$BASE_ONLY" '.gate.offline[]? | . + {pr: $n} + (if $b == "" then {} else {base: $b} end)' >> "$SD/offline-seen" 2>/dev/null
   # The epic PR merges the batch base into §0 Default branch.
   [ -n "$EPIC_KEY" ] && want=$(printf '%s' "$g" | jq -r .defaultBranch)
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
@@ -1841,8 +1842,9 @@ outcome(){ if [ -n "${MERGE_DRIVER_SWEEP:-}" ]; then SWEEP_RC="$1"; fi; }
 # one item per runner (gate.mjs offline-record); a loop that read every ready PR and found none removes
 # it. offline_record --keep, for a loop that read only some, adds what it found to what is kept. The
 # light loop (--base) reads only its base's PRs, so it always keeps: the record is the batch driver's too.
+# Where it read every PR into its base, it replaces that base's runs, so a recovered check leaves the record.
 offline_record(){
-  if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then set -- --keep "$@"; fi
+  if [ -n "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ]; then set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
   node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true
 }
 pause(){
