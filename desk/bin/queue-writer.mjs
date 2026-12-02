@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
+import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { parkKindOf, bareHold } from './batch-state.mjs';
@@ -50,19 +51,32 @@ export function coerce(v) {
   return v === 'null' ? null : v === 'true' ? true : v === 'false' ? false : /^-?\d+$/.test(v) ? Number(v) : v;
 }
 
-// A new park, with its kind (`kind` where the writer names one, else the one its question opens as) and
-// its failure class (failure-class.mjs parkClass) whether or not the lever is on.
-export const newPark = (question, since = new Date().toISOString(), kind = null) => ({ question, since,
-  kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question) });
+// A new park, with its kind (`kind` where the writer names one, else the one its question opens as), its
+// failure class (failure-class.mjs parkClass) whether or not the lever is on, and its cause
+// (park-cause.mjs), with `lacks` where it needed a human capability that is named: the worker's own
+// (`lacks`) where it gave one, else the one its question names.
+export const newPark = (question, since = new Date().toISOString(), kind = null, lacks = null) => {
+  const park = { question, since, kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question) };
+  const c = parkCauseOf({ ...park, lacks });
+  return { ...park, cause: c.cause, ...(c.lacks ? { lacks: c.lacks } : {}) };
+};
 
-// `park <KEY> [--kind <kind>] <question…>`'s arguments after the key: { question, kind }. A kind that is
-// not one of PARK_KINDS is refused.
+// `park <KEY> [--kind <kind>] [--lacks <capability>] <question…>`'s arguments after the key:
+// { question, kind, lacks }. A kind that is not one of PARK_KINDS is refused, and so is an empty lacks.
 export function parkArgs(args) {
-  const at = args.indexOf('--kind');
-  if (at < 0) return { question: args.join(' '), kind: null };
-  const kind = args[at + 1];
-  if (!PARK_KINDS.includes(kind)) throw new Error(`bad park kind "${kind ?? ''}" (want: ${PARK_KINDS.join('|')})`);
-  return { question: args.filter((_, i) => i !== at && i !== at + 1).join(' '), kind };
+  const rest = [...args];
+  const take = (flag) => {
+    const at = rest.indexOf(flag);
+    if (at < 0) return null;
+    const v = rest[at + 1];
+    rest.splice(at, 2);
+    return v ?? '';
+  };
+  const kind = take('--kind');
+  if (kind != null && !PARK_KINDS.includes(kind)) throw new Error(`bad park kind "${kind}" (want: ${PARK_KINDS.join('|')})`);
+  const lacks = take('--lacks');
+  if (lacks != null && !lacks.trim()) throw new Error('--lacks wants the command or permission the worker lacked');
+  return { question: rest.join(' '), kind, lacks };
 }
 
 // pass.mjs spawns eligible tickets in `.tickets` key order. A ticket's place in that order is its
@@ -230,7 +244,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     let out;
     try {
       if (cmd === 'set') { const freed = applySet(t, more); out = `${key}: ${more.join(' ')}${freed}`; }
-      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind); out = `${key} parked`; }
+      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind, p.lacks); out = `${key} parked`; }
       else out = `${key} ${toFront(mine, key)}`;
     } catch (e) { return { ok: false, why: e.message }; }
     ops.push(args);

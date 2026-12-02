@@ -138,6 +138,8 @@ if ! EFFORT="$(node "$DESK_ENV_MJS" effort "$START" 2>/dev/null </dev/null)"; th
   echo "FAIL: $(node "$DESK_ENV_MJS" effort "$START" 2>&1 >/dev/null </dev/null) — refusing to spawn $TICKET" >&2
   exit 1
 fi
+# A fix try's own effort (AUTOPILOT_EFFORT: a Fable escalation try's, fix-tries.mjs escalationStep) wins.
+case "${AUTOPILOT_EFFORT:-}" in low|medium|high|xhigh|max) EFFORT="$AUTOPILOT_EFFORT" ;; esac
 EFFORT_ARGS=()
 [ "$EFFORT" != default ] && EFFORT_ARGS=(--effort "$EFFORT")
 
