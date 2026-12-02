@@ -10331,9 +10331,10 @@ runPhase({
     let handle = null;
     try { handle = E.githubHandle() || null; } catch { /* unread: nothing is listed or dropped */ }
     const others = REPO_SLUG == null ? [] : listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
-    const { tickets, heads } = repoOwners(others, readQueue, { tickets: Object.values(qx.tickets), heads: qx.base ? [qx.base] : [] });
+    const { tickets, heads, unread } = repoOwners(others, readQueue, { tickets: Object.values(qx.tickets), heads: qx.base ? [qx.base] : [] });
+    // A batch whose queue cannot be read may own any of the PRs, so the record stays as it is (prs unread).
     let prs = null;
-    if (handle) {
+    if (handle && !unread.length) {
       const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
         '--json', 'number,title,headRefName,baseRefName,body,createdAt,author']);
       try { prs = r.ok ? JSON.parse(r.out || '[]') : null; } catch { prs = null; }

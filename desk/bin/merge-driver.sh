@@ -1962,7 +1962,8 @@ offline_record(){
     if [ -n "$OFFLINE_PARTIAL" ] || [ -s "$SD/light-unread" ]; then set -- --keep "$@"
     else set -- --keep --replace-base "$BASE_ONLY" "$@"; fi
   elif [ -z "$BASE_ONLY" ] && [ "${1:-}" != "--keep" ] && [ -s "$SD/light-bases" ]; then
-    while IFS= read -r b; do [ -z "$b" ] || set -- "$@" --keep-base "$b"; done < "$SD/light-bases"
+    # The sweep writes it with no final newline, so the last base is read too.
+    while IFS= read -r b || [ -n "$b" ]; do [ -z "$b" ] || set -- "$@" --keep-base "$b"; done < "$SD/light-bases"
   fi
   node "$GATE" offline-record "$DESK_STATE" "$SD/offline-seen" "$@" >/dev/null 2>&1 || true
 }
