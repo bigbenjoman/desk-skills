@@ -382,11 +382,14 @@ export const PUSHED_CLOUD_ROW = 'pushed-cloud';
 // session opens its own and the pass adopts the PR opened after it started (so no Decisions restart,
 // which needs a PR, reaches one). Nor one whose last round parked past the stage it handed off to
 // (requeueStage): spawnHandoff resumes that round, with its park and the person's answer in the
-// briefing, and a cloud session would be given neither. Either needs a ticket the
+// briefing, and a cloud session would be given neither. Nor one the person has spoken on: a saved
+// answer (`answered()` -> true where the ticket's answer file or briefing holds one), a park it was
+// requeued from (`prev_park`) or a park a pass cleared (`cleared`). writeBrief carries each of those,
+// binding, into every local handoff's briefing, and the cloud handoff's brief carries none. Either needs a ticket the
 // triage record lets run in the cloud (cloud_ok), not pinned here (location=auto), with no effort lever
 // (no cloud session can be given an effort), and a worktree holding nothing origin lacks (`unpushed()`,
 // unpushedIn's count, or null where git could not say).
-export function pushedCloud(t, { on = false, route = null, effort = false, unpushed = () => null, pr = () => null } = {}) {
+export function pushedCloud(t, { on = false, route = null, effort = false, unpushed = () => null, pr = () => null, answered = () => false } = {}) {
   if (!on || !t || toResume(t)) return null;
   const f = t.fix && !t.fix.finished ? t.fix : null;
   const kind = toHandoff(t) ? 'handoff' : f && f.pr != null && !f.escalate && !route && cloudTakes(f) && (!cloudPrHere(t) || t.cloud?.local_pr) ? 'fix' : null;
@@ -404,6 +407,8 @@ export function pushedCloud(t, { on = false, route = null, effort = false, unpus
     if (open != null || t.cloud?.pr_at != null) return no(`it has a PR already${open != null ? ` (#${open})` : ''}, which a new cloud session would not take over`);
     const next = requeueStage(t);
     if (next?.from === 'round') return no(`its last round parked at Stage ${next.stage}, past the Stage ${t.handoff_stage} it handed off to, so it resumes that round here with the answer it was given`);
+    const heard = t.prev_park?.question ? 'it was requeued from a park' : t.cleared?.what ? 'a pass cleared its last park' : answered() ? 'it has an answer from you' : null;
+    if (heard) return no(`${heard}, which its briefing here carries as binding and a cloud session would not be given`);
   }
   return { kind, ok: true, why: null };
 }

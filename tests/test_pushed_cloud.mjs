@@ -35,6 +35,14 @@ t('a handoff whose PR is read from GitHub stays local', pushedCloud(handoff('H')
 t('a handoff whose last round parked past its stage stays local, saying why', pushedCloud(handoff('H', { last_round: { stage: '5' } }), clean).why,
   'its last round parked at Stage 5, past the Stage 3 it handed off to, so it resumes that round here with the answer it was given');
 t('a handoff whose last round is at or before its stage may still go', pushedCloud(handoff('H', { last_round: { stage: '3' } }), clean).ok, true);
+// The person's word on a ticket rides in its local briefing as binding (writeBrief), whatever stage the
+// handoff names; the cloud handoff's brief carries none of it, so such a handoff stays here.
+t('a handoff with an answer from you stays local, saying why', pushedCloud(handoff('H'), { ...clean, answered: () => true }).why,
+  'it has an answer from you, which its briefing here carries as binding and a cloud session would not be given');
+t('a handoff requeued from a park stays local, its last round at the handoff stage', pushedCloud(handoff('H', { last_round: { stage: '3' }, prev_park: { question: 'Which copy?' } }), clean).why,
+  'it was requeued from a park, which its briefing here carries as binding and a cloud session would not be given');
+t('a handoff whose last park a pass cleared stays local', pushedCloud(handoff('H', { cleared: { what: 'PR #9 merged' } }), clean).ok, false);
+t('a fix try with an answer still may go: cloudRelay carries answers to its session', pushedCloud(fixTry('F'), { ...clean, answered: () => true }).ok, true);
 t('a round of an unfinished fix try is no resume point, so it may still go', pushedCloud(handoff('H', { last_round: { stage: '5' }, fix: { kind: 'review', pr: null } }), clean).ok, true);
 t('a resume of a killed worker is neither', pushedCloud(handoff('H', { resume: 'pending' }), clean), null);
 t('a fix try a cloud session cannot take (a sync) is neither', pushedCloud(fixTry('F', { fix: { kind: 'sync', pr: 1908 } }), clean), null);
@@ -86,6 +94,8 @@ const { threw, calls } = withNoIo(() => {
   t('AC3 unpushed commits: the fix try waits for a local slot', j([last(uf).type, last(uf).full]), j(['skip', true]));
   const parkedPast = run(handoff('H', { last_round: { stage: '5' } }), clean);
   t('a handoff past which its last round parked waits for a local slot, never the cloud, and says why', j([last(parkedPast).type, last(parkedPast).full, /resumes that round here/.test(said(parkedPast)[0])]), j(['skip', true, true]));
+  const answered = run(handoff('H'), { ...clean, answered: () => true });
+  t('a handoff with an answer from you waits for a local slot, never the cloud, and says why', j([last(answered).type, last(answered).full, /an answer from you/.test(said(answered)[0])]), j(['skip', true, true]));
   const parkedHere = run(handoff('H', { last_round: { stage: '5' } }), clean, { full: false });
   t('and with a local slot free it resumes here as a handoff, as before', last(parkedHere).how, 'handoff');
 

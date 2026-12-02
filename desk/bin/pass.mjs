@@ -5022,7 +5022,15 @@ const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : c
 // worked here may run in a new cloud session from its pushed branch while no local slot is free and a
 // cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.
 const PUSHED_CLOUD = (() => { try { return /^on$/i.test(String(E.configValue(PUSHED_CLOUD_ROW) ?? '').trim().replace(/^`|`$/g, '')); } catch { return false; } })();
-const pushedOf = (t) => pushedCloud(t, { on: PUSHED_CLOUD, route: cloudFixOf(t), effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t), pr: () => handoffPr(t) });
+// A handoff with an answer saved for it stays here, where writeBrief carries it (pass/shared.mjs pushedCloud).
+const answeredHere = (t) => {
+  // A file that is there but cannot be read counts as holding one: the handoff then stays here.
+  const read = (f) => { try { return existsSync(f) ? readFileSync(f, 'utf8') : ''; } catch { return null; } };
+  const answers = read(join(STATE, 'answers', `${t.key}.txt`));
+  const brief = read(join(STATE, 'briefings', `${t.key}.md`));
+  return answers == null || brief == null || answers.trim() !== '' || brief.includes(ANSWER_HEAD);
+};
+const pushedOf = (t) => pushedCloud(t, { on: PUSHED_CLOUD, route: cloudFixOf(t), effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t), pr: () => handoffPr(t), answered: () => answeredHere(t) });
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
 function worktreeUnpushed(t) {
