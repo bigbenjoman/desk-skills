@@ -9471,24 +9471,29 @@ if (!merger.driver && undrafted.length) {
       sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
       continue;
     }
-    // Changes requested are put first, as they were before any try this pass sent: the person checks the
-    // threads either way. A stuck owed review is still said as its own hold.
-    const changesAsked = feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED';
-    if (changesAsked && sentNow.get(t.key) !== 'stuck') {
-      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`);
-      continue;
-    }
-    // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
-    if (sentNow.has(t.key)) {
-      if (sentNow.get(t.key) === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
-      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key)} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
-      continue;
-    }
     // A head a fix try pushed CI-first still owes its desk review whatever route the fix tries step took:
     // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
     // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
     // next pass reads the head again and sends its review try, so the wait is not the person's.
-    if (reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks })) {
+    const sent = sentNow.get(t.key);
+    const owed = !sent && reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks });
+    // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
+    // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
+    // is said as its own hold.
+    if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED' && sent !== 'stuck') {
+      const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`
+        : owed ? ', and a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head'
+          : `, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`;
+      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
+      continue;
+    }
+    // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
+    if (sent) {
+      if (sent === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
+      continue;
+    }
+    if (owed) {
       sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
       continue;
     }
