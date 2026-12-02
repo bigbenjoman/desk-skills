@@ -461,6 +461,7 @@ import {
   RUNNER_FIX,
   UPLOAD_CRASHED,
   cellPlan,
+  parseVerdict,
   reviewStep,
 } from './undraft.mjs';
 import {
@@ -957,7 +958,7 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
     // is said to.
     const it = found.length === 1 && found[0].startsWith('1 ') ? 'it' : 'them';
     const review = found.length ? draftReviewOf(r, t, reads) : null;
-    const rf = review ? reviewFix(t, { pr: t.result.pr, head: /\bsha=([0-9a-f]{40})\b/.exec(review.body ?? '')?.[1] ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: null }) : null;
+    const rf = review ? reviewFix(t, { pr: t.result.pr, head: parseVerdict(review.body)?.sha ?? null, verdict: Object.fromEntries(kv), body: review.body, comments: null }) : null;
     if (rf?.call === 'stuck') return stuckPlain(r, n, { why: rf.why }, t, reads);
     if (rf?.call === 'requeue') {
       const named = rf.fix.findings.map((f) => `${f.sev} ${one(f.text)}`).join('; ');
