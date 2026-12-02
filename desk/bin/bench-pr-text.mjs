@@ -306,7 +306,7 @@ export function renderPrTextReport({ out, run, joined }) {
     ['Median quota points per description', (f) => model(f, orNone(f.points, String))],
   ];
   const text = [`# PR text report: ${out}`, '', `${run.tasks.length} task(s) · sides ${SIDES.map((s) => s.name).join(', ')}${run.seed ? ` · seed ${run.seed}` : ''}`, ''];
-  if (!joined) text.push(`Blind scores: ${NOT_SCORED}. Score the sheets \`bench-blind.mjs export --out ${out}\` wrote, then run \`bench-blind.mjs join\`.`, '');
+  if (!joined) text.push(`Blind scores: ${NOT_SCORED}. Score the sheets \`bench-blind.mjs export --out ${out}\` wrote with \`bench-blind.mjs judge --out ${out}\`, then run \`bench-blind.mjs join\`.`, '');
   else if (joined.left_out?.length) text.push(`Blind scores: ${joined.left_out.length} sheet(s) left out, none of their scores counted: ${joined.left_out.map((l) => `${l.task} (${l.why})`).join('; ')}.`, '');
   if (run.leftOut?.length) text.push('## Left out', '', ...run.leftOut.map((l) => `- ${l.task}: ${l.why}`), '');
   if (figures.some((f) => f.ran.join('\n') !== figures[0].ran.join('\n'))) text.push(`The sides did not run the same tasks (${figures.map((f) => `${f.side} ran ${f.ran.length}`).join(', ')}), so read each column on its own.`, '');
