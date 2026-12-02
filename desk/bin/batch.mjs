@@ -4,7 +4,9 @@
 // feature batch per epic, each on its own branch, beside the standing batch.
 //   node batch.mjs start <EPIC> <branch>   a batch named <EPIC> in batches/<EPIC>/, its epic and base set,
 //                                          not handed to the supervisor; refused on a base no §4
-//                                          Required check's workflow runs on (gate.mjs admissionRefusal)
+//                                          Required check's workflow runs on (gate.mjs admissionRefusal);
+//                                          --no-epic sets no epic: a batch named after its branch for
+//                                          tickets admitted onto it one by one (intake.mjs admit --base)
 //   node batch.mjs discard <EPIC>          removes a batch no ticket has started in and the supervisor does
 //                                          not run: its queue and state folders, and its branch from origin
 //                                          when that holds no commit the default branch lacks;
@@ -65,7 +67,7 @@ function queueCmd(epic, args) {
 
 // -> lines saying what was made. The base's other rules (a valid name, never a production branch, on
 // origin) are queue.mjs set-batch base='s; it clears the default branch rather than refusing it.
-function start(epic, branch, slug = E.repoSlug()) {
+function start(epic, branch, { noEpic = false } = {}, slug = E.repoSlug()) {
   checkName(epic);
   if (!branch) refuse(`no batch started for ${epic}: no branch was given`);
   if (branch === defaultBranch()) refuse(`no batch started for ${epic}: ${branch} is the default branch, and a feature batch runs on the epic's own branch`);
@@ -86,7 +88,7 @@ function start(epic, branch, slug = E.repoSlug()) {
   if (never) refuse(`no batch started for ${epic}: ${never}`);
   const failed = queueCmd(epic, ['init', epic]);
   if (failed) throw new Error(`queue.mjs init ${epic} failed: ${failed}`);
-  const why = queueCmd(epic, ['set-batch', `epic=${epic}`, `base=${branch}`, `started_at=${new Date().toISOString()}`]);
+  const why = queueCmd(epic, ['set-batch', ...(noEpic ? [] : [`epic=${epic}`]), `base=${branch}`, `started_at=${new Date().toISOString()}`]);
   if (why) {
     rmSync(dirname(own.queue), { recursive: true, force: true });
     rmSync(own.state, { recursive: true, force: true });
@@ -367,7 +369,10 @@ if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     let lines;
-    if (cmd === 'start' && rest.length === 2) lines = start(rest[0], rest[1]);
+    if (cmd === 'start' && rest.filter((a) => a !== '--no-epic').length === 2) {
+      const [epic, branch] = rest.filter((a) => a !== '--no-epic');
+      lines = start(epic, branch, { noEpic: rest.includes('--no-epic') });
+    }
     else if (cmd === 'discard' && rest.filter((a) => a !== '--keep-triage').length === 1) lines = discard(rest.find((a) => a !== '--keep-triage'), { keepTriage: rest.includes('--keep-triage') });
     else if (cmd === 'archive' && rest.length === 1) {
       checkName(rest[0]);
@@ -376,7 +381,7 @@ if (isMain) {
       const a = archiveCheck(b);
       lines = a.archived ? a.log : a.lines.length ? a.lines : [`batch ${rest[0]} is not archived: its promotion PR is not merged or closed and its base is not an empty one ${EMPTY_BASE_DAYS} days old, or a ticket still runs or waits to run`];
     } else {
-      console.error('usage: batch.mjs start <EPIC> <branch> | discard <EPIC> [--keep-triage] | archive <EPIC>');
+      console.error('usage: batch.mjs start <EPIC> <branch> [--no-epic] | discard <EPIC> [--keep-triage] | archive <EPIC>');
       process.exit(EXIT.SHOW_PERSON);
     }
     console.log(lines.join('\n'));

@@ -7,7 +7,7 @@ description: >-
   in the supervisor's queue", "get this into autopilot", or asks what to admit next ("a slot is free,
   what should go in?", "candidates for the batch"). Not for planning a new batch with approvals
   (that is desk-autopilot) or working one ticket in this session (that is desk-ticket).
-argument-hint: "<TICKET>... [--front]"
+argument-hint: "<TICKET>... [--front] [--base <branch>]"
 ---
 
 # desk-admit
@@ -96,7 +96,7 @@ item naming its tickets, whose `/desk-admit` is this step for all of them at onc
 ## 1. Admit
 
 ```bash
-node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--session]
+node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--session] [--base <branch>]
 ```
 
 - `<TICKET>...`: every ticket the user named, in one call, so a blocker named alongside what it
@@ -107,6 +107,13 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--ses
   (`queue.mjs move`): the line after `is already in batch` says which.
 - `--session`: only when this session runs the batch (it started it with `/desk-autopilot`, and
   runs its passes); step 2's `is run by a session` row says when.
+- `--base <branch>`: only when the user asks for one ticket's PR to target a feature branch
+  ("target feat/X", "put it on the epic branch"). It admits that one ticket alone (never its epic or
+  siblings) into the batch running on `<branch>`, or one it starts there (`started batch <name> on
+  <branch> for <TICKET> alone`, handed to the supervisor once the ticket is in). The branch must be on
+  origin. A blocker whose code is already on `<branch>` does not hold it (`not held behind <B>, whose
+  code is already on <branch>`). A ticket already in a batch is moved with the `queue.mjs transfer
+  <TICKET> --base <branch>` the refusal names, or `onto` in `/desk-needs-you`.
 
 It triages each ticket afresh (a minute or two each), as many at once as config §3b
 "Triage concurrency" allows, and admits each one as soon as it and its blockers in the call are

@@ -45,7 +45,7 @@ import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions
 import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds } from './batches.mjs';
+import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, dropStarted } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
@@ -1104,8 +1104,9 @@ function carryAnswers(key, to) {
 // Move `key` from this queue `q` (whose lock is held) to the running batch `to` (`standing` for the
 // standing batch), under that batch's queue lock too. It joins from this batch's triage record with its
 // answers, held behind its blockers there, the unfinished tickets it collides with and the holds it had
-// here, and its next worker is cut from that batch's base.
-function transfer(q, key, to) {
+// here, and its next worker is cut from that batch's base. With `handOver`, that batch (one transfer
+// --base started for it) is handed to the supervisor in the same write.
+function transfer(q, key, to, { handOver = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   if (t.result?.pr != null && t.pr_status?.state !== 'CLOSED') throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first. Nothing was moved`);
@@ -1200,6 +1201,7 @@ function transfer(q, key, to) {
   carryAnswers(key, dest.state);
   const from = listBatches(repoSlug()).find((b) => resolve(b.queue) === resolve(QUEUE)) ?? { name: q.batch };
   tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString() };
+  if (handOver) tq.supervised = true;
   // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
@@ -1526,10 +1528,19 @@ switch (cmd) {
 
   // Move one ticket from this batch to another running batch in the repo (one admitted to the wrong
   // base), holding both queue locks: out of this queue, and into that one from its triage record.
+  // --base <branch>: into the batch running on that feature branch, or one started there for it alone
+  // (batches.mjs batchOnBase) and handed to the supervisor as it takes the ticket; a batch started here
+  // is taken back if the move is refused.
   case 'transfer': {
     const [key, to] = args;
-    if (!key || !to) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing>');
-    console.log(transfer(q, key, to));
+    if (!key || !to || (to === '--base' && !args[2])) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>>');
+    if (to !== '--base') { console.log(transfer(q, key, to)); break; }
+    ticket(q, key);
+    const b = batchOnBase(args[2]);
+    if (b.why) throw new Error(`${key} not moved onto ${args[2]}: ${b.why}. Nothing was moved`);
+    let said;
+    try { said = transfer(q, key, b.name, { handOver: b.started }); } catch (e) { dropStarted(b); throw e; }
+    console.log(b.started ? `${said}; batch ${b.name} was started on ${b.base} for it and handed to the supervisor` : said);
     break;
   }
 

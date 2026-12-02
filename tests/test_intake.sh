@@ -1026,6 +1026,40 @@ Promise.all(process.argv.slice(1).map((f) => import(f))).then(([p, r, m]) => {
 });' "$B/pass/parks.mjs" "$B/pass/run-phase.mjs" "$T/bin/intake.mjs"); }
 out=$(released1942 2>&1)
 check "#1942 AC2 the next pass releases it against its feature base, saying so" 'printf "%s\n" "$out" | grep -qx "state=triaged park=null held_by=null held_outside=null outside_read=null" && printf "%s\n" "$out" | grep -qx "front SV-1" && printf "%s\n" "$out" | grep -qx "outside hold: SV-1: H-6, H-7 merged and on feat/x, though not Done in Jira; RELEASED"'
+# ---- DS-1319: one ticket admitted onto a feature branch alone (admit --base) ------------------------
+# S-1 is blocked by H-1, whose PR merged into feat/x, and by H-5, whose PR is still open; neither is
+# Done in Jira. The standing batch runs on main.
+running_batch; rm -f "$T/triage.batch"
+FX="$DESK_HOME/repos/acme__widgets/batches/feat-x"; FXS="$HOME/.desk-autopilot/acme__widgets/batches/feat-x"
+fget(){ jget "$FX/queue.json" "$1"; }
+rec S-1 A '"blockers":[{"key":"H-1","category":"indeterminate"},{"key":"H-5","category":"indeterminate"}]'
+before=$(cat "$DESK_QUEUE")
+out=$(admit S-1 --base feat/x); rc=$?
+check "DS-1319 AC1: admit --base starts a batch on that branch, named after it, and admits the ticket there alone" \
+  '[ $rc -eq 0 ] && [ "$(fget base)" = feat/x ] && [ "$(fget epic)" = undefined ] && [ "$(jq -c ".tickets | keys" "$FX/queue.json")" = "[\"S-1\"]" ] && grep -qx "started batch feat-x on feat/x for S-1 alone" <<< "$out"'
+check "DS-1319 AC1: that batch is handed to the supervisor once the ticket is in, and the standing queue is untouched" \
+  '[ "$(fget supervised)" = true ] && grep -qx "batch feat-x on feat/x is handed to the supervisor" <<< "$out" && [ "$(cat "$DESK_QUEUE")" = "$before" ]'
+check "DS-1319 AC1: its triage runs in that batch, on its base" 'grep -qx "S-1 feat-x unpinned" "$T/triage.batch"'
+check "DS-1319 AC2: it is not held behind a blocker whose code is already on the branch, only behind one whose PR is still open" \
+  '[ "$(fget tickets.S-1.held_outside)" = H-5 ] && grep -qx "admitted S-1 by hand into feature batch feat-x (lane A, size S), waiting for H-5, outside the batch, until it is Done and on feat/x, not held behind H-1, whose code is already on feat/x" <<< "$out"'
+rec S-2 A
+out=$(admit S-2 --base feat/x); rc=$?
+check "DS-1319 AC1: a second ticket onto the same branch joins the batch running there, starting none" \
+  '[ $rc -eq 0 ] && [ "$(fget tickets.S-2.state)" = triaged ] && ! grep -q "^started batch" <<< "$out" && [ "$(jq -r "select(.base == \"feat/x\") | .batch" "$DESK_HOME/repos/acme__widgets/batches/"*/queue.json | wc -l | tr -d " ")" = 1 ]'
+rec S-3 A; rec S-4 A
+out=$(admit S-3 --base feat/nope); rc=$?
+check "DS-1319 AC1: a branch not on origin admits nothing and starts no batch" \
+  '[ $rc -eq 11 ] && grep -qx "admits nothing: feat/nope is not on origin: push it, or name a branch that is" <<< "$out" && [ ! -e "$DESK_HOME/repos/acme__widgets/batches/feat-nope" ]'
+out=$(admit S-3 S-4 --base feat/x); rc=$?
+check "DS-1319 AC1: --base takes one ticket, with no other" '[ $rc -eq 11 ] && grep -q "^admits nothing: --base admits one ticket at a time onto feat/x" <<< "$out" && [ "$(fget tickets.S-3)" = undefined ]'
+out=$(admit R --base feat/x); rc=$?
+check "DS-1319 a ticket already in the standing batch is pointed at transfer --base" '[ $rc -eq 11 ] && grep -q "^admits nothing: R is already in batch b1 (running): move it onto feat/x with node .*queue.mjs transfer R --base feat/x" <<< "$out"'
+# S-5 is refused in triage (lane C): a batch started for it alone is taken back, the branch left as it was.
+rm -rf "$FX" "$FXS"; rec S-5 C
+out=$(admit S-5 --base feat/x); rc=$?
+check "DS-1319 a batch started for a ticket that is then refused is taken back, leaving the branch" \
+  '[ $rc -eq 11 ] && [ ! -e "$FX" ] && [ ! -e "$FXS" ] && grep -qx "batch feat-x on feat/x took no ticket, so it is removed; feat/x is left as it was" <<< "$out" && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/x)" ]'
+rm -rf "$FX" "$FXS"
 hg push -q origin --delete h2 epic/H4 feat/x h6 h7
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"
 check "DS-811 one merged only into main is not elsewhere" '[ "$(unpromoted M-1)" = null ]'

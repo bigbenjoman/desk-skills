@@ -3276,9 +3276,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const items = () => N.collect({ word: 'ds811' }).items;
   const keys = () => items().map((i) => i.t.key).sort().join();
   const i705 = items().find((i) => i.t.key === 'unpromoted:DS-705:DS-692');
-  t('DS-811 AC1 one held item for the hold, naming the base and its promotion PR, offering promote first then start',
-    `${i705?.kind} ${/^DS-705 is held behind DS-692 \("Adopt the lever"\), Done since \d{4}-\d\d-\d\d, whose code merged into feat\/DS-631-levers-auto-trial-adopt, not main\. No PR promotes feat\/DS-631-levers-auto-trial-adopt into main, so nothing lands it\. Promote feat\/DS-631-levers-auto-trial-adopt, or start DS-705 without DS-692/.test(i705?.need ?? '')} ${i705?.actions.map(([a]) => a).join()}`,
-    'held true promote,start,not-now');
+  t('DS-811 AC1 DS-1319 AC3 one held item for the hold, naming the base and its promotion PR, offering promote first, then onto the base, then start',
+    `${i705?.kind} ${/^DS-705 is held behind DS-692 \("Adopt the lever"\), Done since \d{4}-\d\d-\d\d, whose code merged into feat\/DS-631-levers-auto-trial-adopt, not main\. No PR promotes feat\/DS-631-levers-auto-trial-adopt into main, so nothing lands it\. Promote feat\/DS-631-levers-auto-trial-adopt, move DS-705 onto feat\/DS-631-levers-auto-trial-adopt, or start DS-705 without DS-692/.test(i705?.need ?? '')} ${i705?.actions.map(([a]) => a).join()}`,
+    'held true promote,onto,start,not-now');
+  t('DS-1319 AC3 onto says it moves the ticket onto the branch its blocker merged into',
+    i705?.actions.find(([a]) => a === 'onto')?.[2], 'moves DS-705 onto feat/DS-631-levers-auto-trial-adopt, where DS-692 merged, into the batch running there or one started there for it alone; its PR then targets feat/DS-631-levers-auto-trial-adopt, and that batch\'s next pass lifts the hold');
   t('DS-811 AC2 a blocker Done under a day lists nothing, and no held ticket is listed on its own', keys(), 'unpromoted:DS-705:DS-692,unpromoted:DS-707:DS-694,unpromoted:DS-708:DS-695');
   t('DS-811 AC5 listed again with nothing answered, it is still one item', items().filter((i) => i.t.key === 'unpromoted:DS-705:DS-692').length, 1);
   const before = readFileSync(GH_LOG, 'utf8');
@@ -3302,6 +3304,33 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const q708 = queueOf('ds811').tickets['DS-708'];
   t('DS-811 AC4 start lifts that hold and queues it', `${s.ok} ${q708.state} ${q708.held_by ?? null} ${q708.held_outside ?? null} ${q708.unpromoted ?? null} ${q708.freed_from}`, 'true triaged null null null DS-695');
   t('DS-811 AC4 and its item leaves the list', items().some((i) => i.t.key === 'unpromoted:DS-708:DS-695'), false);
+}
+
+// DS-1319 AC3: onto moves the held ticket onto the branch its blocker merged into: a batch is started
+// there for it alone, named after the branch and handed to the supervisor, and the standing queue lets
+// it go. The repo's origin is a local bare repo holding that branch.
+{
+  const BASE = 'feat/SV-4153-exit-survey';
+  put('ds1319', { port: 5319, beat: 1, supervised: true, pattern: 'SV-[0-9]+', tickets: {
+    'SV-4155': { state: 'parked', lane: 'A', held_by: 'SV-4154', held_outside: 'SV-4154', park: { question: 'held by orchestrator: blocked by SV-4154 — starts once SV-4154 is Done and on the base', since: minsAgo(3000) },
+      unpromoted: { 'SV-4154': { branch: BASE, pr: null, state: 'none', since: minsAgo(48 * 60) } } },
+  }, triage: { 'SV-4155': { ticket: 'SV-4155', lane: 'A', blockers: [{ key: 'SV-4154', category: 'done', resolution: 'Done', summary: 'The survey' }] } } });
+  const root = join(T, 'repos', 'ds1319');
+  const bare = join(T, 'origins', 'ds1319.git');
+  const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  g('init', '-q', '--bare', bare);
+  g('-C', root, 'remote', 'set-url', 'origin', bare);
+  g('-C', root, 'commit', '-q', '--allow-empty', '-m', 'init');
+  g('-C', root, 'push', '-q', 'origin', `HEAD:refs/heads/main`, `HEAD:refs/heads/${BASE}`);
+  const r = N.record({ word: 'ds1319', ticket: 'unpromoted:SV-4155:SV-4154', action: 'onto' });
+  const fq = join(env.DESK_HOME, 'repos', 'acme__ds1319', 'batches', 'feat-SV-4153-exit-survey', 'queue.json');
+  const moved = existsSync(fq) ? JSON.parse(readFileSync(fq, 'utf8')) : {};
+  t('DS-1319 AC3 onto moves it into a batch started on that branch for it alone, handed to the supervisor',
+    `${r.ok} ${moved.base} ${moved.epic ?? null} ${moved.supervised} ${Object.keys(moved.tickets ?? {}).join()} ${moved.tickets?.['SV-4155']?.held_outside}`,
+    `true ${BASE} null true SV-4155 SV-4154`);
+  t('DS-1319 AC3 and says so', /^ds1319 unpromoted:SV-4155:SV-4154: SV-4155 moved from the standing batch to batch feat-SV-4153-exit-survey: .*; batch feat-SV-4153-exit-survey was started on feat\/SV-4153-exit-survey for it and handed to the supervisor \(queue\.mjs transfer --base\); that batch's next pass lifts the hold on SV-4154 once it reads it on feat\/SV-4153-exit-survey\./.test(r.line), true);
+  t('DS-1319 AC3 the standing queue no longer holds it, and its item leaves the list',
+    `${queueOf('ds1319').tickets['SV-4155'] ?? null} ${N.collect({ word: 'ds1319' }).items.some((i) => i.t.key === 'unpromoted:SV-4155:SV-4154')}`, 'null false');
 }
 
 // DS-1102: a promotion PR that conflicts with its base or fails a check does not answer the promote
