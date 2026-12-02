@@ -74,9 +74,9 @@ Repo configs are kept. More in [Install and update](docs/guide/install.md).
 
 ## Why desk
 
-Coding agents can write a fix. Getting it **merged** is the slow part: a self-review, a PR body, CI,
-review comments, a branch that fell behind, then the ticket left in the wrong column. desk does all of
-it, the same way every time, and it stops to ask only when a person really has to decide.
+Coding agents can write a fix. Getting it **merged** takes more steps: a self-review, a PR body, CI,
+review comments, a branch that fell behind, then the ticket left in the wrong column. desk runs all of
+them in a fixed order, and it stops to ask only when a person really has to decide.
 
 - **Whole tickets, not just diffs.** One command reads the ticket and takes it all the way: triage,
   build, self-review, screenshots, PR, CI, merge, ticket transition.
@@ -97,7 +97,7 @@ it, the same way every time, and it stops to ask only when a person really has t
 
 ## How it works
 
-`/desk-ticket` runs the same pipeline on every ticket. It sends the work down the cheapest route that
+`/desk-ticket` runs the same pipeline on every ticket. It sends the work down the smallest lane that
 can solve it, and always finishes with the same tail.
 
 ```mermaid
