@@ -25,11 +25,7 @@
 // later head of the PR is reviewed locally again (round 2 on), and only a local review at a later head
 // with no P0 or P1 lifts it (a `shadow_hold` event, outcome `lifted`). A clean cloud verdict alone does
 // not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
-// A PR that merged before its review was logged is still reviewed: a missed hold's P0s and P1s are
-// filed as a follow-up linked to the merged PR (runShadows' followUp; the pass files it in the
-// repo's tracker under its create grant, §3 jira-create or gh-issue-create, else puts it to the person
-// once), retried each pass until done. The pass lists a held PR as held, never as READY TO MERGE
-// (heldLabel).
+// The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
 // Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
 // the cloud one missed, by severity, and any missed hold (summaryLines).
 //
@@ -285,11 +281,8 @@ function giveUp(i, why) {
 //   readLedger() -> the trial's record (trialFromLedger), or null with no ledger (the file stands in)
 //   cleanup(item)                          room() -> why no worker may start now, or null
 //   outFile(item) -> where the worker writes its body
-//   followUp(item, findings, head) -> { ok, url?, put?, why? }: files a missed hold's P0s and P1s as an
-//     issue linked to the PR merged at `head` (followUpIssue), or puts it to the person once (`put`);
-//     null files none
 //   -> { logged: [item], held: [item], started: [item], failed: [text], summary: [line] | null, line }
-export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile, followUp = null }) {
+export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile }) {
   const file = shadowFile(slug);
   const out = { logged: [], held: [], started: [], failed: [], notes: [], summary: null, line: null };
   if (!existsSync(file)) return out;
@@ -337,7 +330,7 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       if (held.length || (round > 1 && !clean)) {
         const pr = prHead(item.pr);
         const h = { active: true, posted: false, head: item.head, findings: held.map((f) => ({ sev: f.sev, at: f.at })), since: item.hold?.since ?? iso };
-        if (pr?.state === 'MERGED') { hold = { ...h, active: false, missed: true, follow_up_due: { head: pr.head }, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged` }; outcome = { outcome: 'missed', head: pr.head }; }
+        if (pr?.state === 'MERGED') { hold = { ...h, active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged` }; outcome = { outcome: 'missed', head: pr.head }; }
         else if (pr?.state === 'CLOSED') hold = { ...h, active: false, why: `PR #${item.pr} is closed` };
         else if (!pr) hold = { ...h, why: `PR #${item.pr} could not be read; the review is posted on a later pass` };
         else if (pr.head !== item.head) hold = { ...h, why: `PR #${item.pr} moved to ${short(pr.head)}; that head is reviewed locally next` };
@@ -381,7 +374,7 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
         withFile(file, (q) => {
           const i = q.items[idOf(item)];
           if (!same(i)) return;
-          Object.assign(i.hold, { active: false, missed: true, follow_up_due: { head: pr.head }, why: `PR #${item.pr} merged at ${short(pr.head)} with its P0/P1 not fixed`, ...(u ? { unlogged: u } : {}) });
+          Object.assign(i.hold, { active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} with its P0/P1 not fixed`, ...(u ? { unlogged: u } : {}) });
           (i.outcomes ??= []).push({ outcome: 'missed', head_sha: pr.head, at: iso });
         });
         out.notes.push(`${item.ticket} PR #${item.pr} merged under its shadow hold: a missed hold`);
@@ -418,34 +411,6 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       }
     } catch (err) {
       out.failed.push(`${item.ticket} shadow hold not kept this pass: ${String(err?.message ?? err).split('\n')[0]}`);
-    }
-  }
-
-  // Each missed hold's P0s and P1s, filed as a follow-up issue linked to the merged PR, once. Claimed
-  // under the lock first, so a sibling batch's pass does not file it as well; one not filed is tried again.
-  for (const item of followUp ? Object.values(load(file).items).filter((i) => i.hold?.follow_up_due) : []) {
-    try {
-      const claim = withFile(file, (q) => {
-        const i = q.items[idOf(item)];
-        if (!i?.hold?.follow_up_due || now - Date.parse(i.hold.filing_at ?? 0) < RECORDING_MS) return null;
-        i.hold.filing_at = iso;
-        return { ...i };
-      });
-      if (!claim) continue;
-      const findings = blocking(claim.missed).length ? blocking(claim.missed) : (claim.hold.findings ?? []);
-      let r;
-      try { r = followUp(claim, findings, claim.hold.follow_up_due.head); } catch (e) { r = { ok: false, why: e?.message ?? String(e) }; }
-      withFile(file, (q) => {
-        const i = q.items[idOf(item)];
-        if (!i?.hold?.follow_up_due) return;
-        delete i.hold.filing_at;
-        if (r?.ok) { i.hold.follow_up = r.url ?? (r.put ? 'put to the person' : true); delete i.hold.follow_up_due; }
-      });
-      out.notes.push(r?.ok
-        ? `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up ${r.put ? 'put to you to file' : `filed${r.url ? ` (${r.url})` : ''}`}`
-        : `${item.ticket} PR #${item.pr} merged with ${findings.length} P0/P1 its shadow review found: follow-up not filed (${String(r?.why ?? 'no reason given').split('\n')[0]}), tried again next pass`);
-    } catch (err) {
-      out.failed.push(`${item.ticket} shadow follow-up not filed this pass: ${String(err?.message ?? err).split('\n')[0]}`);
     }
   }
 
@@ -502,34 +467,6 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
   ];
   out.line = parts.length ? `shadow reviews: ${parts.join(', ')}` : null;
   return out;
-}
-
-// Text as one Markdown code span on one line: a backtick in it becomes ', a brace a parenthesis, a line
-// break a space. Jira wiki markup escapes a brace inside {{…}}, and ticket-lint.mjs then reads a quoted
-// {code:…} or {noformat} tag as a block that nothing closes, blanking every later line of the body.
-const codeSpan = (s) => `\`${String(s).replace(/`/g, "'").replace(/\{/g, '(').replace(/\}/g, ')').replace(/\s*\n\s*/g, ' ').trim()}\``;
-
-// The follow-up issue for a missed hold: PR `item.pr` merged at `head` with `findings` (its P0s and P1s
-// the shadow review found) not fixed. -> { title, body }. The body carries an Acceptance criteria
-// section and a Design section reading "No UI.", which desk-jira's create lint (ticket-lint.mjs)
-// requires of every ticket, so the same body files on a Jira-tracked repo as on GitHub.
-export function followUpIssue(item, findings, head) {
-  const reviewed = item.hold?.head ?? item.head;
-  return {
-    title: `${item.ticket}: follow-up to #${item.pr}, ${findings.length} P0/P1 its shadow review found after it merged`,
-    body: [
-      `PR #${item.pr} (${item.ticket}) merged at ${head} before desk's local cross-vendor review of its cloud verdict was logged, or with what that review found not fixed. Follow-up to #${item.pr}.`, '',
-      '## Findings',
-      `desk's local review at ${reviewed} found:`, '',
-      // Each finding's own words as a code span, so a word in them ("TBD", "decide") reads as quoted,
-      // not as a decision this ticket leaves open.
-      ...findings.map((f) => `- ${f.sev} ${f.at ?? '(no file:line)'}${f.text && f.text !== f.at ? `: ${codeSpan(f.text)}` : ''}`), '',
-      '## Acceptance criteria',
-      `1. AC1: Given the default branch after PR #${item.pr} merged, when each finding listed under Findings is checked there, then it is fixed, or shown not to apply with the reason written on this ticket.`, '',
-      '## Design',
-      'No UI.',
-    ].join('\n'),
-  };
 }
 
 // The trial's summary from its record (trialFromLedger): the findings the local review had that the

@@ -293,13 +293,6 @@ for (let n = 1; n <= 10; n++) {
   const i6 = JSON.parse(readFileSync(f2, 'utf8')).items['issue-6#6'];
   t('issue-1557 a held PR merged anyway is a missed hold, logged and said', [m.holds, i6.hold.active, rm.line.includes('merged under its shadow hold: a missed hold')], [[{ pr: 6, outcome: 'missed', head: sha(6) }], false, true]);
   t('issue-1557 with no ledger the file stands in for the summary, and says so', S.summaryLines(S.trialFromCache(JSON.parse(readFileSync(f2, 'utf8'))))[0].endsWith('read from shadow-review.json: the ticket ledger is off'), true);
-  t('issue-1981 a held PR merged anyway has its P0 filed as a follow-up once a filer is given', [i6.hold.follow_up_due?.head, i6.hold.follow_up], [sha(6), undefined]);
-  const filed = [];
-  m.deps.followUp = (item, findings, head) => { filed.push({ pr: item.pr, head, findings: findings.map((x) => [x.sev, x.at]) }); return { ok: true, url: 'https://example.test/issues/77' }; };
-  const rf = await S.runShadows({ ...m.deps, now: NOW + 4 * MIN });
-  t('issue-1981 AC3 the follow-up names the merged PR\'s P0, once', [filed, JSON.parse(readFileSync(f2, 'utf8')).items['issue-6#6'].hold.follow_up, rf.line.includes('follow-up filed (https://example.test/issues/77)')], [[{ pr: 6, head: sha(6), findings: [['P0', 'src/q.ts:1']] }], 'https://example.test/issues/77', true]);
-  await S.runShadows({ ...m.deps, now: NOW + 5 * MIN });
-  t('issue-1981 AC3 and is not filed again', filed.length, 1);
   t('issue-1557 a round 1 review failed for good holds no merge', S.heldBy({ x: { ticket: 'issue-9', pr: 9, head: sha(9), state: 'failed', round: 1 } }, 9), null);
 }
 
@@ -315,29 +308,18 @@ for (let n = 1; n <= 10; n++) {
   t('issue-1981 none where the repo has no file', S.shadowItems('no-such-repo'), {});
 }
 
-// issue-1981 AC3/AC4: a cloud PR merged before its shadow review was logged is reviewed anyway, and a
-// missed P0 is filed as a follow-up linked to it; a filing that fails is tried again on the next pass.
+// issue-1981 AC3 (narrowed to the title): a cloud PR merged before its shadow review was logged is
+// reviewed anyway, and a P0 it finds is logged as a missed hold.
 {
   const f = S.shadowFile('merged-early');
   S.enroll(f, { ticket: 'issue-1973', pr: 1973, head: sha(1973), body: body(sha(1973)), now: NOW });
   const w2 = world({ local: { 1973: body(sha(1973), { p0: ['src/merge.ts:3 drops the hold'] }) }, pr: { 1973: { state: 'MERGED', head: sha(1973) } } });
   w2.deps.slug = 'merged-early';
-  const filed = [];
-  let fileOk = false;
-  w2.deps.followUp = (item, findings, head) => { if (!fileOk) return { ok: false, why: 'gh: 502' }; filed.push({ pr: item.pr, head, findings: findings.map((x) => `${x.sev} ${x.at} ${x.text}`) }); return { ok: true, url: 'https://example.test/issues/90' }; };
   const r1 = await S.runShadows({ ...w2.deps, now: NOW + MIN });
   t('issue-1981 AC3 a PR merged before its review is logged still has its shadow review run', r1.started.map((i) => i.pr), [1973]);
   w2.endedKeys.add(1973);
-  const r2 = await S.runShadows({ ...w2.deps, now: NOW + 2 * MIN });
-  t('issue-1981 AC4 a missed P0 after merge: a missed hold, its follow-up tried', [w2.holds, r2.line.includes('follow-up not filed (gh: 502), tried again next pass')], [[{ pr: 1973, outcome: 'missed', head: sha(1973) }], true]);
-  fileOk = true;
-  const r3 = await S.runShadows({ ...w2.deps, now: NOW + 3 * MIN });
-  t('issue-1981 AC4 a missed P0 after merge files a follow-up, linked to the merged PR', [filed, r3.line.includes('follow-up filed (https://example.test/issues/90)')], [[{ pr: 1973, head: sha(1973), findings: ['P0 src/merge.ts:3 src/merge.ts:3 drops the hold'] }], true]);
-  const issue = S.followUpIssue({ ticket: 'issue-1973', pr: 1973, head: sha(1973) }, [{ sev: 'P0', at: 'src/merge.ts:3', text: 'src/merge.ts:3 drops the hold' }], sha(1973));
-  t('issue-1981 AC3 the follow-up issue names the PR, the finding and links back', [issue.title, issue.body.includes('- P0 src/merge.ts:3: `src/merge.ts:3 drops the hold`'), issue.body.includes('Follow-up to #1973.')], ['issue-1973: follow-up to #1973, 1 P0/P1 its shadow review found after it merged', true, true]);
-  t('issue-1981 the follow-up quotes each finding as a code span, so its words leave no decision open', S.followUpIssue({ ticket: 'a', pr: 1, head: sha(1) }, [{ sev: 'P1', at: 'x.ts:1', text: 'x.ts:1 TBD `y`\nz' }], sha(1)).body.includes("- P1 x.ts:1: `x.ts:1 TBD 'y' z`"), true);
-  t('issue-1981 the follow-up turns braces in a finding into parentheses, so a quoted {code:...} tag opens no wiki block', S.followUpIssue({ ticket: 'a', pr: 1, head: sha(1) }, [{ sev: 'P0', at: 'x.ts:1', text: 'x.ts:1 opens {code:bash} and {noformat}' }], sha(1)).body.includes("- P0 x.ts:1: `x.ts:1 opens (code:bash) and (noformat)`"), true);
-  t('issue-1981 the follow-up carries the sections the create lint requires: Acceptance criteria with an AC, and Design reading No UI.', [/^## Acceptance criteria\n1\. AC1: Given /m.test(issue.body), /^## Design\nNo UI\.$/m.test(issue.body)], [true, true]);
+  await S.runShadows({ ...w2.deps, now: NOW + 2 * MIN });
+  t('issue-1981 AC3 a P0 it finds after the merge is logged as a missed hold', w2.holds, [{ pr: 1973, outcome: 'missed', head: sha(1973) }]);
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');

@@ -56,53 +56,6 @@ mkdir -p "$(dirname "$SHADOW_F")"
 printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"running","round":1,"session":"sid-shadow","started_at":"%s","tries":0,"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}\n' "$SHA21" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SHADOW_F"
 mpj "$T/config-ask.md"
 check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".waiting[]" | grep -q "gh pr merge 121"'
-# Its finding quotes a {code:bash} tag, which Jira wiki markup would read as a block nothing closes.
-# issue-1981: a cloud PR merged with a P0 its shadow review found has a follow-up filed only where §3
-# gh-issue-create is yes; otherwise it is put to the person once with the issue's text, and nothing is filed.
-SHADOW_DUE=$(printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"logged","round":1,"tries":0,"first":{"head":"%s"},"missed":[{"sev":"P0","at":"src/a.ts:3","text":"src/a.ts:3 drops the write under {code:bash}"}],"hold":{"active":false,"missed":true,"head":"%s","findings":[{"sev":"P0","at":"src/a.ts:3"}],"follow_up_due":{"head":"%s"}},"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}' "$SHA21" "$SHA21" "$SHA21" "$SHA21")
-printf '%s\n' "$SHADOW_DUE" > "$SHADOW_F"
-: > "$T/gh.log"
-mpj "$T/config-ask.md"
-check "issue-1981: with §3 gh-issue-create not yes, the follow-up is put to the person and no issue is filed" 'js ".waiting[]" | grep -qF "T-21: FOLLOW-UP TO FILE — PR #121 merged with 1 P0/P1 its shadow review found" && js ".waiting[]" | grep -qF "P0 src/a.ts:3: \`src/a.ts:3 drops the write under (code:bash)\`" && ! grep -q "^issue create" "$T/gh.log"'
-mpj "$T/config-ask.md"
-check "issue-1981: and put to the person once, not on every pass" '! js ".waiting[]" | grep -q "FOLLOW-UP TO FILE" && ! grep -q "^issue create" "$T/gh.log"'
-sed 's/^| `pr-ready` | Undraft | `yes` | `yes` |$/&\n| `gh-issue-create` | Open a GitHub issue | `ask` | `yes` |/' "$T/config-ask.md" > "$T/config-issue.md"
-printf '%s\n' "$SHADOW_DUE" > "$SHADOW_F"
-mpj "$T/config-issue.md"
-check "issue-1981: with §3 gh-issue-create yes, the follow-up issue is filed once, linked to the merged PR" '[ "$(grep -c "^issue create --repo acme/widgets --title T-21: follow-up to #121" "$T/gh.log")" = 1 ] && ! js ".waiting[]" | grep -q "FOLLOW-UP TO FILE" && grep -q "issues/900" "$SHADOW_F"'
-mpj "$T/config-issue.md"
-check "issue-1981: and not filed again on the next pass" '[ "$(grep -c "^issue create" "$T/gh.log")" = 1 ]'
-# issue-1981: on a Jira-tracked repo the follow-up goes to Jira, under §3 jira-create, never to a GitHub
-# issue: put to the person while jira-create is not yes, filed once with desk-jira create where it is.
-# The fake desk-jira's create lints the body as the real one does before it files anything: the body
-# file through desk-jira's own markdown-to-wiki conversion, then ticket-lint.mjs, refused on a blocking finding.
-awk '/^md_to_wiki\(\) \{/,/^}$/' "$SRC/bin/desk-jira" > "$T/md-to-wiki.sh"
-cat > "$T/stub/desk-jira" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$T/jira-create.log"
-case "\$1" in
-  create)
-    . "$T/md-to-wiki.sh"
-    wiki=\$(md_to_wiki < "\$4") || { echo "desk-jira: could not convert \$4" >&2; exit 2; }
-    findings=\$(jq -n --arg t "\$2" --arg text "\$wiki" '{key: "the new ticket", type: \$t, text: \$text, wiki: true, blocks: [], parent: null, siblings: [], facts: []}' | node "$B/ticket-lint.mjs") \
-      || { printf 'desk-jira: not created: the ticket has blocking findings (ticket-template.md):\n%s\n' "\$findings" >&2; exit 1; }
-    echo "created T-900" ;;
-  search) echo '{"issues": []}' ;;
-  *) exit 1 ;;
-esac
-EOF
-chmod +x "$T/stub/desk-jira"; : > "$T/jira-create.log"
-sed 's/^| Tracker | `none` |$/| Tracker | `jira` |/' "$T/config-issue.md" > "$T/config-jira-ask.md"
-sed 's/^| `pr-ready` | Undraft | `yes` | `yes` |$/&\n| `jira-create` | Create Jira tickets | `ask` | `yes` |/' "$T/config-jira-ask.md" > "$T/config-jira.md"
-printf '%s\n' "$SHADOW_DUE" > "$SHADOW_F"; : > "$T/gh.log"
-mpj "$T/config-jira-ask.md"
-check "issue-1981: Jira-tracked, with §3 jira-create not yes, the follow-up is put to the person, naming jira-create, and nothing is filed" 'js ".waiting[]" | grep -qF "T-21: FOLLOW-UP TO FILE — PR #121 merged with 1 P0/P1 its shadow review found, and config §3 jira-create is" && js ".waiting[]" | grep -qF "so desk files no Jira ticket" && ! grep -q "^create" "$T/jira-create.log" && ! grep -q "^issue create" "$T/gh.log"'
-printf '%s\n' "$SHADOW_DUE" > "$SHADOW_F"
-mpj "$T/config-jira.md"
-check "issue-1981: Jira-tracked, with §3 jira-create yes, the follow-up is filed once in Jira, never as a GitHub issue, even with gh-issue-create yes" '[ "$(grep -c "^create Bug T-21: follow-up to #121" "$T/jira-create.log")" = 1 ] && ! grep -q "^issue create" "$T/gh.log" && ! js ".waiting[]" | grep -q "FOLLOW-UP TO FILE" && grep -q "\"follow_up\": *\"T-900\"" "$SHADOW_F"'
-mpj "$T/config-jira.md"
-check "issue-1981: and not filed again in Jira on the next pass" '[ "$(grep -c "^create" "$T/jira-create.log")" = 1 ]'
-rm -f "$T/stub/desk-jira"
 rm -f "$SHADOW_F"
 
 q set-batch approved.merge=true
