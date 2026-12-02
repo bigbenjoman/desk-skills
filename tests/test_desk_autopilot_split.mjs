@@ -93,6 +93,10 @@ const REWRITTEN = [
   ['#1420', 'each time you schedule the next pass, record it', 1], // the next pass is scheduled before the pass's output is acted on
   ['DS-1103', 'and no spec under the acceptance directory is still marked expected-fail or skipped)', 1], // a pass also needs the promotion PR's required checks green, its review gates aside while a draft
   ['#1938', 'then borrows what is left after each other live batch below its own', 1], // a borrowing batch borrows nothing while another live batch's first claim is open
+  ['DS-1110', 'whatever the question names. A question in the register', 1], // a put-off belongs to one ticket, cause and subject, and lasts until a deadline
+  ['DS-1110', 'none is `{}`, which matches on the question\'s text alone)', 1], // it matches on the ticket too
+  ['DS-1110', 'not-now.mjs check "<question>" --inputs', 1], // check and clear take the ticket
+  ['DS-1110', 'it never expires by age.', 1], // a put-off lapses at its deadline, and an old register is migrated
 ];
 checkSplit({ t, label: 'AC4', before, files, read, headings: 46, minRows: 100, rewritten: REWRITTEN });
 const deep = before.split('\n').filter((l) => /^#### /.test(l));
