@@ -134,22 +134,22 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   first row you meet and leave the next for a requeue: each round costs the person an answer.
 
   **Read a row of several items whole.** `desk-env cmds dev-cmd`, `desk-env list env-files` and
-  `desk-env cmds test-signin` print every app's item; `desk-env get` prints only a row's first, so it
-  never tells you an app is missing from a row. An app `drift --app` does not name for a row has that
+  `desk-env cmds test-signin` print every app's item; `desk-env get` prints only a row's first item.
+  An app `drift --app` does not name for a row has that
   row: a park never says it is missing.
 
   **A Dev server item and a Test sign-in item for the app?** Capture from your own dev server on your
   port, signed in as that user, by `desk-pr`'s `screenshot-surfaces.md` "Signed in with a sign-in
-  token", whether or not the PR has a preview: never park for a preview you cannot sign in to. Its
-  script refuses an env file whose key is not a development instance's: that is a park naming the
+  token", whether or not the PR has a preview: never park for a preview you cannot sign in to. An
+  item `<dir>: none` means no sign-in: capture signed out. Its script refuses an env file whose key is not a development instance's: that is a park naming the
   env file and the reason (`AUTOPILOT_PARK: screenshots for <dir>: <env file> holds a CLERK_SECRET_KEY
   that is not a development instance's (sk_test_), so I will not sign in with it`), never a reason to
   find another key.
 
   **No §4 Dev server item for the app you changed, or a page behind sign-in and no §4 Test sign-in
   item for it?** (`desk-env cmds dev-cmd`, or `desk-env cmds test-signin`, has no line whose
-  directory holds the screen.) Its dev command is refused, or it has no user to sign in as, so
-  capture from the PR's preview instead:
+  directory holds the screen.) Its dev command is refused, or there is no user, so capture from the
+  PR's preview:
   open the draft PR first, then read the preview's URL from the host's bot comment
   (`gh pr view <n> --json comments`) or the branch's deployment (`desk-gh read
   repos/<repo>/deployments -X GET -f ref=<branch>`, then its statuses' `environment_url`). Use it
