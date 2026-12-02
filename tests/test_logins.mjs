@@ -683,6 +683,10 @@ t('DS-1275 the file round-trips with its Go rows, in place, and its Repos table'
 t('DS-1275 the Go row keeps its place in the Logins table', /`default` \| `~\/\.claude`[^\n]*\n\| `opencode-go`[^\n]*\n\| `codex`/.test(gsText), true);
 t('DS-1275 a pin naming no kind is named and left out', parseSubscriptions(GO_FILE.replace('`claude default` | `-`', '`someone` | `-`')).errors[0], 'line 17: acme__web: a pin is <kind> <name> (claude, codex, opencode-go), a Claude account\'s email, or -');
 t('DS-1275 a file with no Repos table has its pins in the repos\' rows', parseSubscriptions(ROWS([])).pinsMigrated, false);
+t('DS-1275 an empty Repos table still holds the pins, so no list migrates again', parseSubscriptions(renderSubscriptions(gs.logins, [], { pinsMigrated: true })).pinsMigrated, true);
+const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |',
+  '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
+t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
 console.log(fails ? `${fails} FAILED` : 'all logins checks passed');
 process.exit(fails ? 1 : 0);

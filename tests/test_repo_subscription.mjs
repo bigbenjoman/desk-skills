@@ -294,6 +294,10 @@ t('DS-1275 AC4 a repo set up later runs on its config row\'s account', resolved(
 t('DS-1275 AC4 the next list moves it into the Repos table, by name as c1 is bound to a@x.io', `${repoOf(listed(), 'acme__late').coding} ${readFileSync(S2, 'utf8').includes('| `acme__late` | `claude c1` | `-` |')}`, '1 true');
 writeFileSync(lateCfg, readFileSync(lateCfg, 'utf8').replace('`a@x.io`', '`b@x.io`'));
 t('DS-1275 AC4 and from then on its row there decides', resolved(lateCfg, ENV), 'a@x.io ~/.claude-logins/c1 row');
+// c1 is bound to a@x.io: signed in to another account, its by-name pin takes no work, as an email pin.
+account(join(H, '.claude-logins', 'c1'), 'z@x.io');
+t('DS-1275 a by-name pin to a folder now signed in to another account resolves to no login', resolved(lateCfg, ENV), 'exit 4');
+account(join(H, '.claude-logins', 'c1'), 'a@x.io');
 const p4 = sub(['set', 'ai-agents', 'reviews', '4']);
 t('DS-1275 AC11 ai-agents is reviewed by 4', `${p4.code} ${repoOf(listed(), 'acme__ai-agents').reviews} ${repoOf(listed(), 'acme__ai-agents').reviews_pinned}`, '0 4 true');
 t('DS-1275 a repo coded and reviewed on two subscriptions is not the same reviewer', repoOf(listed(), 'acme__ai-agents').same_reviewer, false);

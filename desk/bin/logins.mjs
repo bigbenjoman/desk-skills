@@ -248,7 +248,12 @@ export function parseSubscriptions(text, { exists = true } = {}) {
     if (!line.startsWith('|')) { header = null; return; }
     const c = splitRow(line).map(unquote);
     if (c.every((x) => /^:?-{2,}:?$/.test(x) || x === '')) return;
-    if (!header) { header = c.map((x) => x.toLowerCase()); return; }
+    if (!header) {
+      header = c.map((x) => x.toLowerCase());
+      // A Repos table with no rows yet still holds the pins: no repo's config row is read.
+      if (header.join('|') === REPOS_HEADER) repos ??= [];
+      return;
+    }
     const at = `line ${i + 1}`;
     if (header.join('|') === FEE_HEADER) {
       const [tool, name, plan, usdText] = c;
@@ -784,6 +789,8 @@ export function repoSubscription(subs, { value, source, pin = undefined }) {
     const s = pinTarget(subs, pin);
     const named = { pin: pinWord(pin), fallback: null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
+    // A folder bound to an account takes the repo's work only while it is signed in to it, as an email pin.
+    if (s.account && claudeAccount(s).email?.toLowerCase() !== s.account) return { ...named, email: s.account, login: null, source: 'unknown email', off: null };
     const email = accountOf(s);
     return s.rule === 'off' ? { ...named, email, login: null, source: 'unknown email', off: s } : { ...named, email, login: s, source, off: null };
   }
@@ -980,7 +987,7 @@ export function withBenchGo(subs, keyFile) {
   const go = subs.go ?? [];
   if (go.some((g) => g.dir === dir) || subs.removed.some((r) => r.tool === GO && r.dir === dir)) return subs;
   const base = basename(dir).replace(/\.key$/, '');
-  const name = NAME.test(base) && !go.some((g) => g.name === base) ? base : 'bench';
+  const name = [base, 'bench', ...go.map((_, i) => `bench-${i + 2}`)].find((n) => NAME.test(n) && !go.some((g) => g.name === n));
   return { ...subs, go: [...go, goRow({ name, dir, source: 'bench', seq: subs.nextSeq ?? 0 })], nextSeq: (subs.nextSeq ?? 0) + 1 };
 }
 
