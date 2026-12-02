@@ -59,7 +59,10 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   t('a secret missing, asked with ?, is a human capability', j(made('the STRIPE api key is missing from the env: can you add it?')), j(['missing decision', HUMAN_CAPABILITY, 'secrets']));
   // A third-party credential lacked, then the person asked to supply it, names no tool or env of the worker's.
   for (const [q, lacks] of [['the STRIPE api key is missing: can you add it?', 'secrets'], ['The Sentry auth token has expired: can you re-issue it?', 'sign-in'],
-    ['The Resend API key is missing, please add the key?', 'secrets']]) {
+    ['The Resend API key is missing, please add the key?', 'secrets'], ['The Google OAuth client secret is missing: can you add it?', 'secrets'],
+    ['The SendGrid API key is missing from the project settings: can you add it?', 'secrets'], ['The Azure tenant token has expired: can you re-issue it?', 'sign-in'],
+    ['For the customer portal, the Stripe API key is missing: can you add it?', 'secrets'], ['The Slack user token has expired: can you re-issue it?', 'sign-in'],
+    ['The deploy token in the repo settings is missing: can you add it?', 'secrets'], ['The API key for the test user is missing: can you add it?', 'secrets']]) {
     t(`a lacked credential the person is asked to supply is a human capability: ${q}`, j(made(q)), j(['missing decision', HUMAN_CAPABILITY, lacks]));
   }
   // However the worker asks, a question naming its own side (a tool, its push, its env, an env var) is its capability.

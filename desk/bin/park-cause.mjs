@@ -86,9 +86,14 @@ const SUPPLY = new RegExp(String.raw`^[^.:;,!?\n—–]*?(?:${BOUNDARY})\s*(?:(?
   String.raw`(?:(?:add|set|provide|grant|re-?issue|rotate|renew|refresh|regenerate|generate|create|share|paste|put|give me)\s+` +
   String.raw`(?:it|one|them|that|a new one|(?:the|a|my|a new) (?:new )?(?:[\w-]+ ){0,2}(?:keys?|tokens?|secrets?|credentials?|passwords?))\b` +
   String.raw`|(?:sign|log)(?: me)? (?:back )?in\b|re-?auth(?:enticate)?\b)`, 'i');
-// A lack that is the product's: its owner a user of the product, or the thing lacked a screen's part
-// ("The API key field is missing from the settings page", "When a user's token has expired").
-const PRODUCTS = /\b(?:users?|customers?|visitors?|guests?|members?|merchants?|clients?|tenants?|subscribers?|people)\b|\b(?:fields?|inputs?|buttons?|columns?|pages?|tabs?|sections?|screens?|links?|labels?|banners?|modals?|dialogs?|forms?|settings)\b/i;
+// A lack that is the product's: a user of the product owning it ("When a user's token has expired",
+// "for customers", "users without an API key"), or the thing lacked a screen's part ("The API key field
+// is missing from the settings page"). Only in those positions: "OAuth client secret", "the Azure
+// tenant token" or "missing from the project settings" name the worker's own credential.
+const PEOPLE = String.raw`(?:user|customer|visitor|guest|member|merchant|client|tenant|subscriber)`;
+const PRODUCTS = new RegExp(String.raw`\b${PEOPLE}(?:'s|’s|s'|s’)(?=\s)|\b(?:for|of) (?:the |our |a |all |new )?${PEOPLE}s?\b|\b${PEOPLE}s? (?:without|with no|have no|has no|lacking)\b` +
+  String.raw`|${SECRET}\s+(?:fields?|inputs?|buttons?|columns?|tabs?|sections?|links?|labels?|banners?|modals?|dialogs?|forms?)\b` +
+  String.raw`|\bfrom the (?:[\w-]+ ){0,2}(?:page|screen|tab|form|modal|dialog)\b`, 'i');
 const lackThenSupply = (q) => LACKED.some(([re, , level]) => {
   if (level !== 'lack') return false;
   const m = re.exec(q);
@@ -97,7 +102,7 @@ const lackThenSupply = (q) => LACKED.some(([re, , level]) => {
   const s = SUPPLY.exec(q.slice(end));
   if (!s) return false;
   const before = q.slice(0, m.index);
-  const from = Math.max(...[...'.:;!?\n'].map((c) => before.lastIndexOf(c))) + 1;
+  const from = Math.max(...[...'.:;,!?\n'].map((c) => before.lastIndexOf(c))) + 1;
   return !PRODUCTS.test(q.slice(from, end + s[0].length));
 });
 // A park's own words end at its tail of steps not reached.
