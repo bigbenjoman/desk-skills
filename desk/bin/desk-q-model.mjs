@@ -304,6 +304,10 @@ import {
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
+import {
+  HUMAN_CAPABILITY,
+  PARK_CAUSES,
+} from './park-cause.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -3569,7 +3573,7 @@ const bandsOf = (r) => [
   ...(sessionStalled(r) ? [band(`${r.name}: ${r.session ? `the loop in session ${r.session}` : "the session's loop"} has stopped, so no passes run. ${resumeLine(r, '')}`)] : []),
   ...(r.stall?.cannotStart ? [band(`${r.name}: the supervisor cannot start, so no passes run: ${String(r.stall.cannotStart.why ?? 'it logged nothing').replace(/\.$/, '')}. Check it: desk-q ${r.repo} supervisor`)] : []),
   ...(r.stall?.errors ? [band(`${r.name}: the last ${r.stall.errors.n} passes errored: ${r.stall.errors.error.replace(/\.$/, '')}. ${errorsFix(r)}`)] : []),
-  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
+  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : handsOver(r) ? ` The supervisor takes it over at its next tick, or run: ${handOverCmd(r)}` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
 ];
 
 // A pass's hold reason with the order of its listed batches and its "(this pass)" mark left out, so
@@ -3937,10 +3941,16 @@ export function withoutHidden(notes, hidden) {
   return out;
 }
 
-// The note for a session-run batch the repo sets to the supervisor: running, its next batch hands
-// over; stopped, how to resume it, which hands it over.
+// The note for a session-run batch the repo sets to the supervisor: running, the session that runs
+// it, that the supervisor takes it over once that session runs no pass for two intervals
+// (supervisor.mjs takeOver), and the command that hands it over now; stopped, how to resume it, which
+// hands it over.
+const handOverCmd = (r) => `node ~/.claude/desk/bin/queue.mjs${r.batch ? ` --batch ${r.batch}` : ''} set-batch supervised=true`;
 function handOverNote(r) {
-  if (r.live) return greyNote(r.repo, 'set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.');
+  const who = r.loop ?? r.session;
+  if (r.live) {
+    return { ...greyNote(r.repo, `set to the supervisor, but ${who ? `session ${who}` : 'a session'} runs this batch. The supervisor takes it over once that session runs no pass for two intervals. To hand it over now, run in ${r.name}:`), cmd: handOverCmd(r) };
+  }
   return warnNote(`▲ ${r.repo}`, `${r.last == null ? 'no pass yet' : 'passes stopped'}. To resume: run /desk-autopilot in ${r.repo}; it hands the batch to the supervisor.`);
 }
 
@@ -4847,6 +4857,33 @@ function stuckHead(r, now) {
   const [lead, top = ''] = line.split('; top: ');
   return [segLine([[`${lead}; top: `, GREY], ...top.split(' · ').flatMap((p, i) => [...(i ? [[' · ', GREY]] : []), [p, null]])])];
 }
+// `desk-q parks [<repo>]`: each repo's parks in the last `days` by cause (stuck-time.mjs parksByCause),
+// a table of cause, parks and hours stuck, and under human capability what its parks lacked. A repo
+// is its standing batch's row; `slug` keeps to that repo.
+export const PARKS_DAYS = 7;
+export function parksScreen(repos, slug, { now = Date.now(), days = PARKS_DAYS } = {}) {
+  const shown = repos.filter((r) => !r.batch && (slug == null || r.slug === slug));
+  const out = [`Parks by cause · last ${days} day${days === 1 ? '' : 's'}`];
+  const CW = Math.max(24, ...PARK_CAUSES.map((c) => c.length + 2));
+  for (const r of shown) {
+    out.push('');
+    if (!r.stateDir) { out.push(`${r.name} · no autopilot state yet`); continue; }
+    let live = null;
+    try { live = ST.liveOf(listBatches(r.slug)); } catch { /* every batch read as live */ }
+    const s = ST.parksByCause(repoStateOf(r.stateDir), { now, days, live });
+    if (!s.parks) { out.push(`${r.name} · no parks in the last ${days} day${days === 1 ? '' : 's'}`); continue; }
+    out.push(`${r.name} · ${s.parks} park${s.parks === 1 ? '' : 's'} · ${ST.fmtHours(s.hours)} stuck`);
+    out.push(`  ${pad('CAUSE', CW)}${rpad('PARKS', 6)}${rpad('STUCK', 8)}`);
+    for (const c of s.causes) {
+      out.push(`  ${pad(c.cause, CW)}${rpad(c.parks, 6)}${rpad(ST.fmtHours(c.hours), 8)}`);
+      if (c.cause === HUMAN_CAPABILITY && s.lacks.length) {
+        out.push(`    lacked: ${s.lacks.map((l) => `${l.lacks ?? 'not named'} ×${l.parks}`).join(' · ')}`);
+      }
+    }
+  }
+  return out.join('\n');
+}
+
 // The batch's last desk findings filing run and what it filed or commented on (desk-findings.mjs), once
 // it has findings or a run.
 const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
@@ -5375,7 +5412,15 @@ const SHIPS = ['ships', 'when'];
 const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'ships', 'days'];
 const isWrite = (v) => v.kind === 'move' || v.kind === 'workers';
 // A command that prints a line rather than opening a view.
-const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'resolve'].includes(v.kind);
+const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'parks', 'resolve'].includes(v.kind);
+// `--days=<n>`'s whole number of days, PARKS_DAYS without it.
+function daysFlag(words) {
+  const f = words.find((a) => a.startsWith('--days='));
+  if (f == null) return PARKS_DAYS;
+  const n = /^--days=(\d+)$/.exec(f)?.[1];
+  if (!n || Number(n) < 1) throw new Usage(`${f} is not a number of days: give --days=<n>, n from 1.`);
+  return Number(n);
+}
 // The view a ships or days word names.
 const etaView = (word, slug) => ({ kind: word.toLowerCase() === 'days' ? 'days' : 'timeline', slug });
 
@@ -5391,6 +5436,10 @@ function target(repos, words) {
   if (repoWord.toLowerCase() === 'levers') {
     if (verb) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q levers [--plain].`);
     return { kind: 'levers' };
+  }
+  if (repoWord.toLowerCase() === 'parks') {
+    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q parks [<repo>] [--days=<n>].`);
+    return { kind: 'parks', slug: verb ? resolveRepo(repos, verb).slug : null, days: daysFlag(words) };
   }
   // `resolve <repo> <id> <option> [<text>]`: a needs-you item answered as /desk-needs-you records it.
   if (repoWord.toLowerCase() === 'resolve') {
@@ -5651,8 +5700,8 @@ function supervisor(r, op) {
 }
 
 function checkFlags(argv) {
-  const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a));
-  if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json.`);
+  const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a) && !a.startsWith('--days='));
+  if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json, --days=<n> (parks).`);
 }
 
 function loadOrRefuse(now, word = null) {
@@ -5680,7 +5729,7 @@ function scopeWord(argv) {
   const [first, verb] = argv.filter((a) => !a.startsWith('--'));
   if (argv.includes('--json')) return ['repo', 'ticket'].includes(first?.toLowerCase()) && verb ? verb : null;
   if (first?.toLowerCase() === 'resolve') return verb ?? null;
-  return first && !['costs', ...SHIPS, 'days', 'levers'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
+  return first && !['costs', ...SHIPS, 'days', 'levers', 'parks'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
 }
 
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
@@ -5695,6 +5744,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q resolve <repo> <id> <option> ["<text>"]\n'
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
+    + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
     + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
   checkFlags(argv);
@@ -5704,6 +5754,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   const v = target(repos, argv);
   if (v.kind === 'levers') return leversCommand(argv, { now, opener, rebuild, say });
   if (v.kind === 'supervisor') return apply(repos, v);
+  if (v.kind === 'parks') return parksScreen(repos, v.slug, { now, days: v.days });
   if (v.kind === 'resolve') return resolveCommand(v, needsYou);
   if (v.kind === 'overview') return overview(repos, { all: v.all, now });
   // Piped, the Timeline is drawn as plain text; --plain asks for the one-line-per-ticket list instead.

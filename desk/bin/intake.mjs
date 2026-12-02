@@ -166,8 +166,10 @@ export function intakeReasons(r) {
   if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
-  // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a file.
-  if (r.fill) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with gh issue edit ${r.fill.issue} --repo ${r.fill.repo} --body-file ${r.fill.path}, then admit it again`);
+  // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a
+  // file. On Jira, the desk-jira edit that writes it, the description in a file it names.
+  if (r.fill?.jira) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with ${r.fill.jira}, then admit it again`);
+  else if (r.fill) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with gh issue edit ${r.fill.issue} --repo ${r.fill.repo} --body-file ${r.fill.path}, then admit it again`);
   if (r.facts_error) out.push(`its Jira facts could not be read (${r.facts_error})`);
   const { ask } = triageCalls(r);
   if (ask.length) out.push(`open question(s): ${ask.join(' · ')}`);

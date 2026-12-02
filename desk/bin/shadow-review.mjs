@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// The shadow trial of cloud-posted verdicts (issue-1557): before a verdict a cloud session posted
-// replaces desk's local review, the first SHADOW_LIMIT cloud PRs whose verdict the pass takes at their
-// head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) are also reviewed here, at that
-// same head, in the background. Nothing waits on it: the PR goes on as part 3 lets it.
+// The shadow review of cloud-posted verdicts (issue-1557, issue-1981): every cloud PR whose verdict the
+// pass takes at its head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) is also reviewed
+// here, at that same head, in the background, so it gets the cross-vendor review a local PR gets. Not
+// one whose cloud verdict is cross-vendor already (its marker's vendor=codex-cross), nor any where §3b
+// "Shadow review of cloud PRs" is `off` (shadowOn). The first SHADOW_LIMIT logged make the trial whose
+// summary the pass prints once; the reviews go on past it.
 //
 // Each enrolled PR is an item in <repo state>/shadow-review.json, keyed `<ticket>#<pr>`, holding the
 // cloud review's findings as its posted body lists them. One shadow review runs at a time per repo,
@@ -23,6 +25,7 @@
 // later head of the PR is reviewed locally again (round 2 on), and only a local review at a later head
 // with no P0 or P1 lifts it (a `shadow_hold` event, outcome `lifted`). A clean cloud verdict alone does
 // not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
+// The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
 // Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
 // the cloud one missed, by severity, and any missed hold (summaryLines).
 //
@@ -42,7 +45,10 @@ import { ledgerOn } from './queue-ledger.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { reviewFindings } from './fix-tries.mjs';
 
+// The trial's size: its summary is printed once this many PRs are logged. Enrollment is not capped.
 export const SHADOW_LIMIT = 10;
+// §3b "Shadow review of cloud PRs": `on` (unset, or anything but `off`) or `off`.
+export const shadowOn = (value) => String(value ?? '').trim().toLowerCase() !== 'off';
 // Two findings in one file this many lines apart or fewer are the same finding.
 export const LINE_NEAR = 3;
 export const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -158,31 +164,46 @@ const taken = (q, trial) => new Set([
   ...Object.values(q.items).filter(pending).map((i) => itemId(i.ticket, i.pr)),
 ]);
 
-// Whether ticket `ticket`'s PR `pr` is one the trial still takes: not taken already, and fewer than
-// SHADOW_LIMIT PRs taken. `trial` is the record (trialFromLedger), or null to read it from the file.
-// Read without the lock, so the pass asks GitHub for nothing it would not enroll; enroll asks again under it.
+// Whether ticket `ticket`'s PR `pr` is one to review still: not taken already. `trial` is the record
+// (trialFromLedger), or null to read it from the file. Read without the lock, so the pass asks GitHub
+// for nothing it would not enroll; enroll asks again under it.
 export function wanted(file, ticket, pr, trial = null) {
   if (!ticket || pr == null) return false;
   const q = load(file);
   const t = taken(q, trial ?? trialFromCache(q));
-  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr)) && t.size < SHADOW_LIMIT;
+  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr));
 }
 
 // Enrolls ticket `ticket`'s cloud PR `pr`, its verdict taken at `head` from the cloud review `body`
 // (the posted desk-review the pass read there), to be reviewed locally at that head against `base`
-// (the PR's base branch, or null where the read had none). -> the item, or null where the trial does
-// not take it (wanted) or the body has no verdict at the head.
+// (the PR's base branch, or null where the read had none). -> the item, or null where it is taken
+// already (wanted), the body has no verdict at the head, or that verdict is cross-vendor already.
 export function enroll(file, { ticket, pr, head, base = null, body, trial = null, now = Date.now() }) {
   const cloud = reviewSide(body, head);
-  if (!cloud || !wanted(file, ticket, pr, trial)) return null;
+  if (!cloud || crossVendor(body) || !wanted(file, ticket, pr, trial)) return null;
   return withFile(file, (q) => {
     const id = itemId(ticket, pr);
     const t = taken(q, trial ?? trialFromCache(q));
-    if (q.items[id] || t.has(id) || t.size >= SHADOW_LIMIT) return null;
+    if (q.items[id] || t.has(id)) return null;
     q.items[id] = { ticket, pr: Number(pr), head, base, key: shadowKey(ticket), state: 'queued', round: 1, queued_at: new Date(now).toISOString(), tries: 0, cloud };
     return { ...q.items[id] };
   });
 }
+
+// Whether a desk-review body's verdict is cross-vendor (codex read the diff cold and refuted across vendors).
+export const crossVendor = (body) => parseVerdict(body)?.vendor === 'codex-cross';
+
+// What the pass prints beside PR `pr` in place of READY TO MERGE, or null where nothing holds it.
+export function heldLabel(items, pr) {
+  for (const i of Object.values(items ?? {})) {
+    if (Number(i.pr) !== Number(pr)) continue;
+    if (pending(i)) return 'held by shadow review (not logged yet)';
+    if (i.hold?.active) return 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
+  }
+  return null;
+}
+// The items of repo `slug`'s shadow-review.json ({} where there is none or it cannot be read).
+export const shadowItems = (slug) => load(shadowFile(slug)).items;
 
 // Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet, or a
 // logged review found a P0/P1 the cloud one missed and no local review at a later head is clean yet.
@@ -222,7 +243,7 @@ export function shadowTask({ pr, head, base, repo, out }) {
 export function shadowBrief({ ticket, pr, head, repo }) {
   return [
     `## Local review of PR #${pr}`, '',
-    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. It is one of the first ${SHADOW_LIMIT} cloud PRs reviewed here as well, at the same head, so the two reviews can be compared.`,
+    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. Every cloud PR is reviewed here as well, at the same head, so it gets the cross-vendor review a local PR gets.`,
     'Review it as you would any PR, at that commit, with the review your config names. The cloud review is left out of this briefing on purpose.', '',
   ].join('\n');
 }

@@ -189,6 +189,49 @@ check "DS-500 AC1 its worker's task and briefing name the file and the criteria 
   'grep -q "^G5-1 .*Your task is protected files try 1 of 2 on PR #950" "$T/spawns" && grep -q "^- apps/portal/apps/web/package.json$" "$T/state-g500/briefings/G5-1.md" && grep -q "acceptance criteria" "$T/state-g500/briefings/G5-1.md"'
 IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$was500"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
 
+# ---- DS-1212: the pass's label backstop. A PR desk opened with no ticket key, red only on a PR-title gate
+# that wants a key or the waiver label, gets §4 Ticketless PR label from the pass under §3 pr-edit, once per
+# head; a ticketed key, or the same head again, is stuck as before.
+cp "$T/stub/gh" "$T/stub/gh-before-1212"
+cat > "$T/stub/gh" <<EOF
+#!$NODE
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync('$T/gh-calls', a.join(' ') + '\n');
+const job = a[0] === 'api' && /check-runs\/(\d+)\/annotations(?:\?per_page=100)?$/.exec(a[1] ?? '');
+if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync('$T/fx/' + a[2] + '.json', 'utf8')); } catch { process.exit(1); } }
+else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
+else if (a[0] === 'pr' && a[1] === 'edit') process.exit(0);
+else if (job) { try { process.stdout.write(fs.readFileSync('$T/fx/notes-' + job[1] + '.json', 'utf8')); } catch { process.exit(1); } }
+else process.exit(1);
+EOF
+node -e 'const fs = require("fs"); const [from, to] = process.argv.slice(1); fs.writeFileSync(to, fs.readFileSync(from, "utf8").replace(/^\| Checks workers can.t fix .*$/m, "| State checks | `PR title` |").replace(/^(\| `autopilot-workers` .*)$/m, "$1\n| `pr-edit` | Edit PRs | `yes` | `yes` |") + "\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `T-[0-9]+` |\n| Ticketless PR label | `no-jira` |\n")' "$T/config-f.md" "$T/config-wl.md"
+was1212="$DESK_CONFIG|$DESK_QUEUE|$DESK_AUTOPILOT_STATE"
+export DESK_CONFIG="$T/config-wl.md" DESK_QUEUE="$T/queue-wl.json" DESK_AUTOPILOT_STATE="$T/state-wl"
+mkdir -p "$T/state-wl/logs" "$T/state-wl/merge-driver"
+# titlegate <n> <head> <job>: PR #n open, out of draft, red only on PR title, whose job says no key was found.
+titlegate(){
+  node -e 'const [dir, n, head, job] = process.argv.slice(1); const fs = require("fs");
+    const checks = [{ __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "" },
+      { __typename: "CheckRun", name: "PR title", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: `https://github.com/acme/widgets/actions/runs/${job}/job/${job}` }];
+    fs.writeFileSync(`${dir}/${n}.json`, JSON.stringify({ state: "OPEN", url: `https://github.com/acme/widgets/pull/${n}`, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", headRefOid: head, statusCheckRollup: checks, commits: [{ oid: head, committedDate: "2025-10-20T09:00:00Z" }] }));
+    fs.writeFileSync(`${dir}/notes-${job}.json`, JSON.stringify([{ annotation_level: "failure", message: "No Jira key found. Add one, or apply the no-jira label" }]));' "$T/fx" "$@"
+}
+RKW="base-red-main-20261201090000"
+q init wl; q set-batch concurrency=5
+q add "$RKW"; q set "$RKW" state=done lane=A "branch=fix/$RKW" result.pr=960; titlegate 960 "$H1" 96001
+q add T-77; q set T-77 state=done lane=A branch=fix/T-77 result.pr=961; titlegate 961 "$H1" 96101
+: > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1212 AC2 a ticketless repair red on a title gate wanting a key gets the waiver label from the pass, under §3 pr-edit" \
+  'grep -qx "pr edit 960 --repo acme/widgets --add-label no-jira" "$T/gh-calls" && [ "$(field "$RKW" waiver_label | jq -c "[.pr, .head, .label]")" = "[960,\"$H1\",\"no-jira\"]" ] && echo "$out" | grep -qF "$RKW: PR #960 was red on \"PR title\" for want of a ticket key: added §4 Ticketless PR label no-jira under §3 pr-edit" && ! echo "$out" | grep -q "$RKW: STUCK"'
+check "DS-1212 AC2 a ticketed key gets no label and is stuck naming the cause, as before" \
+  '! grep -q "pr edit 961" "$T/gh-calls" && echo "$out" | grep -qF "T-77: STUCK — PR #961: red on \"PR title\", a PR-title gate wanting a ticket key or a waiver label"'
+: > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1212 AC2 still red at the same head, the label is not added again: it is stuck naming the cause" \
+  '! grep -q "pr edit" "$T/gh-calls" && echo "$out" | grep -qF "$RKW: STUCK — PR #960: red on \"PR title\", a PR-title gate wanting a ticket key or a waiver label, with §4 Ticketless PR label no-jira"'
+IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$was1212"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE
+cp "$T/stub/gh-before-1212" "$T/stub/gh"
+
 # ---- DS-280: the pass records the driver's reruns and its last, when the PR last changed, and when each
 # row entered its group. F-5's PR is red on Lint after one rerun with its fix tries spent; nothing merges
 # or reruns here, so it needs you (with a try left, the try would go at once: issue-1747).
