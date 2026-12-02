@@ -82,6 +82,7 @@ import {
   batchConcurrency,
   batchSettled,
   blockerThrough,
+  capacityHold,
   childDone,
   coverageBrief,
   crashShowsPerson,
@@ -3997,7 +3998,8 @@ const linkLines = [];
   const notStarted = (t) => !t.worktree && (t.state === 'triaged' || isHeld(t) || parkedAtTriage(t));
   const started = (t) => !!t.worktree && !['done', 'failed'].includes(t.state);
   const due = Object.values(qL.tickets).filter((t) => {
-    if (!onJira || !(notStarted(t) || started(t))) return false;
+    // A capacity hold's links are read once queue.mjs release returns it, never re-parked under it.
+    if (!onJira || capacityHold(t) || !(notStarted(t) || started(t))) return false;
     if (t.outside_blockers_read && Date.now() - Date.parse(t.outside_blockers_read) < INTAKE_EVERY_MS) return false;
     const k = E.ticketKind(t.key);
     return k.ok && k.kind === 'tracker' && !!triageRec(t.key);
@@ -9631,8 +9633,11 @@ const parksOf = new Map(heldNow.map((t) => [t, waitingOnPark(qNow, t, prState)])
 const onPark = [...parksOf.keys()];
 // Held behind no blocker, for no other reason (bareHold): released below, never STUCK.
 const bareNow = heldNow.filter(bareHold);
-const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
+// Held back for capacity (queue.mjs hold --for): only its release starts it, and it is nobody's to act on.
+const onCapacity = heldNow.filter(capacityHold);
+const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !capacityHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
 if (onDate.length) out.push(`HELD: ${onDate.map((t) => `${t.key} (until ${dateHeld(t).until})`).join(', ')}`);
+if (onCapacity.length) out.push(`HELD FOR CAPACITY: ${onCapacity.map((t) => `${t.key} (${t.park?.held_for || '?'})`).join(', ')}: queue.mjs release <KEY> starts one`);
 // Held on a condition (queue.mjs hold --until), released below by its own phase once that is met.
 const onUntil = heldNow.filter((t) => untilHeld(t));
 if (onUntil.length) out.push(`HELD: ${onUntil.map((t) => `${t.key} (${untilWords(untilHeld(t))})`).join(', ')}`);
