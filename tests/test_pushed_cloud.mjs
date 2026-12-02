@@ -39,6 +39,8 @@ t('a round of an unfinished fix try is no resume point, so it may still go', pus
 t('a resume of a killed worker is neither', pushedCloud(handoff('H', { resume: 'pending' }), clean), null);
 t('a fix try a cloud session cannot take (a sync) is neither', pushedCloud(fixTry('F', { fix: { kind: 'sync', pr: 1908 } }), clean), null);
 t('a fix try cloudFixRoute already routes is left to it', pushedCloud(fixTry('F'), { ...clean, route: 'new' }), null);
+// An escalation try sets its model, effort and Codex diagnosis at a local start (pass.mjs cloudFixOf).
+for (const step of ['rebuild', 'fable', 'clean']) t(`an escalation try (${step}) is neither: it runs on a local worker`, pushedCloud(fixTry('F', { fix: { kind: 'review', pr: 1908, escalate: step } }), clean), null);
 t('a fix try with no PR is neither', pushedCloud(fixTry('F', { fix: { kind: 'review', pr: null } }), clean), null);
 t('a finished fix try is neither', pushedCloud(fixTry('F', { fix: { kind: 'review', pr: 1908, finished: true } }), clean), null);
 t('a fix try on a PR a cloud session opened is cloudFixRoute\'s', pushedCloud(fixTry('F', { location: 'cloud', cloud: { pr_at: AT } }), clean), null);

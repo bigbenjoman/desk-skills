@@ -165,8 +165,9 @@ export function conflictFilesIn(o) {
 // reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
 // reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
 // keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
-// (fix-tries.mjs budgetSpent).
-export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+// (fix-tries.mjs budgetSpent), and an escalation try its step (`escalate`), so a step is made once
+// (fix-tries.mjs escalationStep).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}), ...(f.escalate ? { escalate: f.escalate } : {}) });
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
@@ -375,7 +376,8 @@ export const PUSHED_CLOUD_ROW = 'pushed-cloud';
 // row is off (`on`) or it is neither, else { kind: 'handoff' | 'fix', ok, why }, `ok` where it may and
 // `why` why not. A resume of a killed worker is neither: its session is on this computer. A fix try goes
 // so only where cloudFixRoute (`route`) gave it no cloud route of its own, its kind is one a cloud
-// session takes (cloudTakes), and its PR is one built here (one a cloud session opened is cloudFixRoute's).
+// session takes (cloudTakes), its PR is one built here (one a cloud session opened is cloudFixRoute's),
+// and it is no escalation step (fix-tries.mjs escalationStep), which sets its model and effort at a local start.
 // A handoff goes so only with no PR yet (`pr()` -> its open PR's number, or null), since a new cloud
 // session opens its own and the pass adopts the PR opened after it started (so no Decisions restart,
 // which needs a PR, reaches one). Nor one whose last round parked past the stage it handed off to
@@ -387,7 +389,7 @@ export const PUSHED_CLOUD_ROW = 'pushed-cloud';
 export function pushedCloud(t, { on = false, route = null, effort = false, unpushed = () => null, pr = () => null } = {}) {
   if (!on || !t || toResume(t)) return null;
   const f = t.fix && !t.fix.finished ? t.fix : null;
-  const kind = toHandoff(t) ? 'handoff' : f && f.pr != null && !route && cloudTakes(f) && (!cloudPrHere(t) || t.cloud?.local_pr) ? 'fix' : null;
+  const kind = toHandoff(t) ? 'handoff' : f && f.pr != null && !f.escalate && !route && cloudTakes(f) && (!cloudPrHere(t) || t.cloud?.local_pr) ? 'fix' : null;
   if (!kind) return null;
   const no = (why) => ({ kind, ok: false, why });
   if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
