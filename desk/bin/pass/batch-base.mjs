@@ -67,16 +67,13 @@ import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notSta
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
   : `; its unpushed ${String(x.kept.sha).slice(0, 12)} could not be kept on a ref (${x.kept.error})`);
 
 const loginText = (l) => `login ${l?.name ?? l?.dir ?? '?'}`;
-
-// How long a base sync waits for the preview-build slot before it claims the next free unit.
-export const SLOT_FRONT_MS = 30 * 60 * 1000;
 
 // ---- batch base ------------------------------------------------------------
 export function* decideBaseSync(s) {

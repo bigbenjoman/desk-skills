@@ -315,6 +315,7 @@ import {
 } from './pass/report.mjs';
 import {
   FRESH_LOG_MS,
+  SLOT_FRONT_MS,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
@@ -3615,7 +3616,7 @@ function holdCopy(h, g, now = Date.now()) {
     // Named by batch, since the base is one batch's: which one stalled, and why.
     case 'base': {
       const whose = `${andList(g.map(batchName))}'s base`;
-      if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: 'Nothing to do: it syncs once the slot frees, and claims the next free one after 30 minutes.' };
+      if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: `Nothing to do: it syncs once the slot frees, and claims the next free one after ${SLOT_FRONT_MS / 60000} minutes.` };
       return r.q?.base_fix?.running
         ? { what: `${whose} needs fixing before new work can start from it.`, grey: true, then: 'Nothing to do: a worker is fixing it.' }
         : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };

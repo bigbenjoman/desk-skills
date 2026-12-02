@@ -39,6 +39,10 @@ export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 
+// How long a base sync waits for the preview-build slot before it claims the next free unit
+// (pass/batch-base.mjs), as desk-q's note on the wait says.
+export const SLOT_FRONT_MS = 30 * 60 * 1000;
+
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.
 export const LIMIT_GRACE_MS = 30 * 60 * 1000;

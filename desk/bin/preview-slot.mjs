@@ -68,8 +68,8 @@ export function reclaimClosedUnits({ prState = ghPrState, units = teamUnits() } 
 // base gate); 0 otherwise. `front`: the caller has waited past its bound, so a refusal claims the next
 // free unit (leases.mjs --front). `reclaim`: a unit the branch already holds under its other label is
 // taken as it stands, and on a refusal the units of PRs no longer open are released and the take tried
-// once more (reclaimClosedUnits, `prState` its reader).
-export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0, front = false, reclaim = false, prState }) {
+// once more (reclaimClosedUnits).
+export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0, front = false, reclaim = false }) {
   if (dry || !previewOn()) return {};
   const raw = openPr(branch);
   const pr = /^\d+$/.test(String(raw ?? '')) ? String(raw) : null;
@@ -81,7 +81,7 @@ export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false
     return { said, code: leaseCli(args, { env: LEASE_ENV, out: (s) => said.push(s), err: (s) => said.push(s) }) };
   };
   let { said, code } = take();
-  if ((code === 3 || code === 75) && reclaim && reclaimClosedUnits(prState ? { prState } : {}) > 0) ({ said, code } = take());
+  if ((code === 3 || code === 75) && reclaim && reclaimClosedUnits() > 0) ({ said, code } = take());
   if (code === 3 || code === 75) return { wait: `waits on the preview build for ${args[2]}: ${String(said.at(-1) ?? 'refused').replace(/^refused: /, '').split('\n')[0]}` };
   if (code !== 0) return { failed: code };
   const id = said.find((l) => /^L-\w+$/.test(l));
