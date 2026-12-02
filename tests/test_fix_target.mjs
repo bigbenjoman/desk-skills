@@ -217,6 +217,7 @@ t('DS-1133 AC4 the manual-merge report holds an owed head with no clean read thi
 t('DS-1133 AC4 but not one with a clean verdict read at that head this pass', reviewOwedHold(owedT, greenReady, { cleanNow: new Set([`T-1@${H2}`]) }), false);
 t('DS-1133 AC4 a clean read at another head does not lift it', reviewOwedHold(owedT, greenReady, { cleanNow: new Set([`T-1@${H1}`]) }), true);
 t('DS-1133 AC4 nor is it held under a merge grant (the driver waits on the verdict)', reviewOwedHold(owedT, greenReady, { grant: true }), false);
+t('DS-1133 AC4 nor with no §4 Local review command, where no verdict is read and no review try goes', reviewOwedHold(owedT, greenReady, { review: false }), false);
 t('DS-1133 AC4 nor where the head owes no review', reviewOwedHold({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, { ...greenReady, head: try1.fix.head }), false);
 const extChecks = [{ name: 'Outside review', kind: 'external', login: 'bot' }];
 const extPassed = { ...greenReady, checks: [...greenReady.checks, { name: 'Outside review', status: 'completed', conclusion: 'success' }] };

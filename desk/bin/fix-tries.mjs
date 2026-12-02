@@ -1960,12 +1960,14 @@ export function ciReviewOwed(t, head) {
 }
 
 // Whether a green ready PR the person merges (no merge driver) is held for its head's desk review: with no
-// merge grant, the head owes one (ciReviewOwed), no §4 State check of kind external passed at it (that
-// reviewer's review is its review), and this pass read no clean verdict at that head (`cleanNow`, a Set of
-// `<key>@<head>`). It reads none of the fix tries step's routes, so a review-thread read that failed, or a
-// review try picked but not requeued, still holds the head rather than putting it to the person unreviewed.
-export function reviewOwedHold(t, s, { grant = false, cleanNow = new Set(), stateChecks = [] } = {}) {
-  if (grant || !s?.head || !ciReviewOwed(t, s.head)) return false;
+// merge grant and a §4 Local review command set (`review`: with none, the pass reads no verdict and sends no
+// review try, so nothing could lift the hold), the head owes one (ciReviewOwed), no §4 State check of kind
+// external passed at it (that reviewer's review is its review), and this pass read no clean verdict at that
+// head (`cleanNow`, a Set of `<key>@<head>`). It reads none of the fix tries step's routes, so a review-thread
+// read that failed, or a review try picked but not requeued, still holds the head rather than putting it to
+// the person unreviewed.
+export function reviewOwedHold(t, s, { grant = false, review = true, cleanNow = new Set(), stateChecks = [] } = {}) {
+  if (grant || !review || !s?.head || !ciReviewOwed(t, s.head)) return false;
   if (externalPassed(s.checks, stateChecks)) return false;
   return !cleanNow.has(`${t.key}@${s.head}`);
 }
