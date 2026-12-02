@@ -455,7 +455,8 @@ How to turn what you find into rows:
   already holds the grant its signed-in pages need, so a worker can sign in as them for screenshots.
   The email is a fact only the user has: never guess one, and never take a password. A user the
   repo's seed files create is read, not guessed: offer it as the Recommended option. `none` is a
-  fine answer where no app has a page behind sign-in. `desk-env drift --app <dir>` names an app with
+  fine answer where no app has a page behind sign-in, and `` `<dir>: none` `` for an app other than the
+  root that has none while another does. `desk-env drift --app <dir>` names an app with
   a Dev server item and no item here `NOSIGNIN`; propose its item on every run, a re-run's
   included.
 - **Test sign-in permissions.** For each app with a Test sign-in item, ask which permissions its
