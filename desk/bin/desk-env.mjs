@@ -2903,6 +2903,37 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   return { section: sec, label: t.label, line };
 }
 
+// Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
+// a lone `none` replaced, the row's note kept; the row added from the template where the config has
+// none. A lever the row already names changes nothing.  -> { slug, was: [item], now: [item], changed }
+export function addRepoLever(slug, lever, root = deskConfigRoot()) {
+  const config = join(root, 'repos', String(slug), 'config.md');
+  if (!/^[\w.-]+$/.test(String(slug)) || !existsSync(config)) throw new DeskConfigError(`desk-env add-lever: no repo config for "${slug}" under ${join(root, 'repos')}`);
+  if (!LEVERS.includes(lever)) throw new DeskConfigError(`desk-env add-lever: ${lever} is not a lever desk knows`);
+  const row = CONFIG_ROWS.levers.row;
+  const text = readFileSync(config, 'utf8');
+  const r = tableRows(text).find((x) => x.section === '3b' && x.id === norm(row));
+  if (!r) {
+    addTemplateRow({ config, section: '3b', row, value: lever });
+    return { slug, was: [], now: [lever], changed: true };
+  }
+  const col = settingCol(r.header);
+  const cell = r.cells[col] ?? '';
+  const was = cellItems(cell);
+  if (leverRow(was).on.includes(lever)) return { slug, was, now: was, changed: false };
+  const now = [...was.filter((x) => !leverWords([x]).every((w) => isNone(w))), lever];
+  const note = cell.trim().slice(stripTrailingNote(cell.trim()).length).trim();
+  const cells = r.cells.slice();
+  cells[col] = `${now.map((x) => `\`${x}\``).join(' ')}${note ? ` ${note}` : ''}`;
+  const lines = text.split('\n');
+  lines[r.i] = joinRow(cells);
+  const tmp = `${config}.tmp-${process.pid}`;
+  writeFileSync(tmp, lines.join('\n'));
+  renameSync(tmp, config);
+  snapshot = null;
+  return { slug, was, now, changed: true };
+}
+
 // Sets a declared row's value in place, keeping its note. false when the config has no such row.
 function setRowValue(config, section, row, value) {
   const text = readFileSync(config, 'utf8');
