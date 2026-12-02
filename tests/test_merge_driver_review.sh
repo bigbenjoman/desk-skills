@@ -50,13 +50,16 @@ vp 201 "$SHA202" "$CLEAN"
 rv_prs reads "201|feat/T-201|$SHA201|feat(rail): T-201 live classes|"
 rvloop
 check "DS-1247 AC1: a green PR's feedback and verdict reads send its review-threads query once in the loop" '[ "$(threads_reads 201)" = 1 ] && echo "$out" | grep -q "#201 green at d20111111, HELD with no clean review at its head: its review verdict is for d20222222"'
+# One driver process loops three times: the thread holding it in loop 1 is gone by loop 2, so loop 2 reads
+# it afresh, marks the PR green on its clean verdict, and loop 3 merges it. A read kept from loop 1 would hold it.
 vp 201 "$SHA201" "$CLEAN"
 jq --arg n 201 '.[$n].extra = [{ id: "X", isResolved: false, path: "src/a.txt", line: 1, comments: { nodes: [{ author: { login: "someone" }, body: "a comment", pullRequestReview: null }] } }]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
-: > "$T/gh.log"; rvloop
-check "DS-1247 AC2: a thread opened since the last loop is read on the next, and holds it" '[ -z "$(merged)" ] && [ "$(threads_reads 201)" = 1 ] && echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)"'
-jq --arg n 201 'del(.[$n].extra)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
-: > "$T/gh.log"; rvloop; rvloop
-check "DS-1247 AC2: once it is resolved and the verdict is at the head, the next loops read both and it merges, one read a loop" '[ "$(merged)" = 201 ] && [ "$(threads_reads 201)" = 2 ]'
+printf '#!/bin/sh\njq %s "%s/prs.json" > "%s/prs.tmp" && mv "%s/prs.tmp" "%s/prs.json"\n' "'del(.[\"201\"].extra)'" "$T" "$T" "$T" "$T" "$T" > "$T/between.1"; chmod +x "$T/between.1"
+: > "$T/gh.log"; rm -f "$T/sleeps"
+out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=3 FAKE_BETWEEN="$T/between" DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
+rm -f "$T/between.1" "$T/sleeps"
+check "DS-1247 AC2: in one driver, a thread open in loop 1 holds it, and loop 2 reads the threads afresh" 'echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)" && [ "$(echo "$out" | grep -c "#201 has outstanding review feedback")" = 1 ]'
+check "DS-1247 AC2: once the thread is gone and the verdict is at the head, it merges, with one threads read a loop" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log" && [ "$(threads_reads 201)" = 3 ]'
 
 vp 201 "$SHA201" -
 vp 202 "$SHA202" 'p0=0 p1=0 p2=1 deferred=0 gaps=0 unrefuted=0 partial=0'
