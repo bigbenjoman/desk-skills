@@ -88,7 +88,9 @@ L = lines();
 t('AC8 the role and identity of each call', L.slice(4).map((x) => [x.role, x.identity]),
   [['worker', 'login octo'], ['background', 'app installation'], ['mirror', 'app installation 42']]);
 t('AC8 no token is written to the log', readdirSync(LOG).some((f) => /SECRET|INSTALLATION/.test(readFileSync(join(LOG, f), 'utf8'))), false);
-t('AC8 a token in GITHUB_TOKEN is named by its variable', identityOf({ HOME: T, GITHUB_TOKEN: 'gho_x' }), 'token in GITHUB_TOKEN');
+const tok = (v) => identityOf({ HOME: T, GITHUB_TOKEN: v });
+t('AC8 a token in GITHUB_TOKEN is named by its variable and a fingerprint, never itself',
+  [/^token in GITHUB_TOKEN [0-9a-f]{8}$/.test(tok('gho_x')), tok('gho_x').includes('gho_x'), tok('gho_x') === tok('gho_x'), tok('gho_x') === tok('gho_y')], [true, false, true, false]);
 t('AC8 no token and no gh login reads unknown', identityOf({ HOME: join(T, 'nowhere') }), 'unknown');
 
 // AC4: a log that cannot be written leaves the call alone.
@@ -150,6 +152,8 @@ t('callerIn: node script', callerIn('/usr/local/bin/node /h/.claude/desk/release
 t('callerIn: bash script', callerIn('bash /h/.claude/desk/bin/merge-driver.sh --batch b'), 'merge-driver.sh');
 t('callerIn: a script under a folder with a space', callerIn('node /Users/Jane Doe/.claude/desk/bin/pass.mjs'), 'pass.mjs');
 t('callerIn: a shell running a command defers', callerIn('/bin/zsh -c eval gh pr view'), null);
+t('callerIn: a tool call\'s shell, sourcing its snapshot, defers', callerIn('/bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval gh pr view'), null);
+t('callerIn: a login shell defers', callerIn('-zsh'), null);
 t('callerIn: node -e defers', callerIn('node -e console.log(1)'), null);
 t('callerIn: a program', callerIn('claude -p hello --model x'), 'claude');
 t('callerIn: node running the Claude Code CLI', callerIn('node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -p x'), 'claude');

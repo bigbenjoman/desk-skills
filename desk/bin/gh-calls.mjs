@@ -21,7 +21,9 @@ import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdir
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { isClaudeProcess } from './leases.mjs';
+import { passThrough } from './lock-orphans.mjs';
 import { localDay } from './machine.mjs';
 import { psRows } from './ps-rows.mjs';
 
@@ -136,14 +138,16 @@ const LAUNCHERS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'node', '
   'setsid', 'nohup', 'xargs', 'sudo', 'exec', 'login', 'flock', 'caffeinate', 'with-lock.sh']);
 const SCRIPT = /\.(mjs|cjs|js|sh|py)$/;
 // The caller named by one process's command line: the script a launcher runs (`node pass.mjs`, `bash
-// merge-driver.sh`), or the program itself (`claude`), or null for a launcher running no script
-// (`zsh -c gh …`, `node -e …`), which defers to its parent. ps joins argv with spaces, so a script is
+// merge-driver.sh`), or the program itself (`claude`), or null for a shell running a command string or
+// a login shell (lock-orphans.mjs passThrough: `zsh -c source <snapshot>.sh && eval gh …`, how a tool
+// call runs gh) or a launcher running no script (`node -e …`), which defers to its parent. ps joins argv with spaces, so a script is
 // found as the first word ending in a script's name: a folder holding a space splits its path, not its
 // name.
 export function callerIn(cmdline) {
   const line = String(cmdline ?? '').trim();
   if (!line) return null;
   if (isClaudeProcess(line)) return 'claude';
+  if (passThrough(line)) return null;
   const words = line.split(/\s+/);
   const first = basename(words[0]).replace(/^-/, '');
   if (!LAUNCHERS.has(first)) return first;
@@ -170,13 +174,14 @@ export function callerOf(ppid = process.ppid, rows = () => psRows('pid=,ppid=,ar
 
 // Whose token gh uses, never the token: DESK_GH_IDENTITY where set (the mirror names its App
 // installation so); a token in GH_TOKEN or GITHUB_TOKEN, which gh takes before its own login, as
-// `app installation` for an installation token (ghs_) or `token in <VAR>`; else gh's own login for
+// `app installation` for an installation token (ghs_), else `token in <VAR> <fingerprint>`, the first
+// 8 hex of its SHA-256, so two accounts' tokens count apart; else gh's own login for
 // github.com, read from its hosts.yml (GH_CONFIG_DIR, else $XDG_CONFIG_HOME/gh, else ~/.config/gh), as
 // `login <user>`; else unknown. Never an API call.
 export function identityOf(env = process.env) {
   if (env.DESK_GH_IDENTITY) return env.DESK_GH_IDENTITY;
   for (const v of ['GH_TOKEN', 'GITHUB_TOKEN']) {
-    if (env[v]) return env[v].startsWith('ghs_') ? 'app installation' : `token in ${v}`;
+    if (env[v]) return env[v].startsWith('ghs_') ? 'app installation' : `token in ${v} ${createHash('sha256').update(env[v]).digest('hex').slice(0, 8)}`;
   }
   const dir = env.GH_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'gh');
   try {
@@ -245,11 +250,12 @@ export function wrap(args, env = process.env) {
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
     for (const s of SIGNALS) process.on(s, forward);
-    let head = '';
+    let head = '', broken = false;
     if (include) {
       // A reader that closes early ends gh as the closed pipe would have, rather than leaving it
-      // blocked on a pipe nobody drains.
-      process.stdout.on('error', () => { child.stdout.unpipe(process.stdout); child.stdout.resume(); forward('SIGPIPE'); });
+      // blocked on a pipe nobody drains, and the wrapper exits as a write to it would (141), even
+      // where gh had already finished.
+      process.stdout.on('error', () => { broken = true; child.stdout.unpipe(process.stdout); child.stdout.resume(); forward('SIGPIPE'); });
       child.stdout.on('data', (c) => { if (head.length < 512) head += c.toString('latin1'); });
       child.stdout.pipe(process.stdout);
     }
@@ -269,7 +275,7 @@ export function wrap(args, env = process.env) {
       if (signal) {
         process.exitCode = 128 + (osConstants.signals[signal] ?? 0);
         if (signal !== 'SIGPIPE') try { process.kill(process.pid, signal); } catch { /* the exit code says it */ }
-      } else process.exitCode = code ?? 1;
+      } else process.exitCode = broken ? 128 + osConstants.signals.SIGPIPE : code ?? 1;
       done();
     });
   });
