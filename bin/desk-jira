@@ -1054,6 +1054,22 @@ size_field() {  # [names json]
          "${PROJECT:-none}" "$(jq -r 'join(", ")' <<<"$fit")" >&2 ;;
   esac
 }
+# size=<option> names the size field, since Jira has no field called size; fields_from_args then
+# shapes the value as for that field. Sets SIZED, the pairs with each size= renamed to the field's id.
+SIZED=()
+size_pairs() {  # pairs...
+  local a sf='' v
+  SIZED=()
+  for a in "$@"; do
+    if [[ "$a" == size=* || "$a" == Size=* ]]; then
+      [[ -n "$sf" ]] || sf=$(size_field) || exit 2
+      [[ -n "$sf" ]] || die 'desk-jira: size= needs a size field: add the "Size field" row to config §4'
+      v="${a#*=}"
+      a="$sf=${v:-null}"
+    fi
+    SIZED+=("$a")
+  done
+}
 # jq: the size field's value from a fields object, by option name; null with no size field.
 JQ_SIZE='def size_of($sf): if $sf == "" then null else (.[$sf] | if type == "object" then (.value // .name) else . end) end;'
 
@@ -1180,7 +1196,7 @@ Bodies:        a .md file (create's description, comment, edit description=@file
 Field values:  field=@file reads a file · JSON passes through · a bare value is wrapped
                (customfield_12345=P1 -> {"value":"P1"}, assignee=me -> your accountId,
                assignee=none or null -> no one, assignee=<accountId> -> that account,
-               labels=a,b -> ["a","b"], the array Jira takes)
+               labels=a,b -> ["a","b"], the array Jira takes; on edit, size=S -> the §4 Size field)
                parent=ABC-12 files the new issue under that epic or story; on edit, an empty
                parent= takes the issue out of its epic or story (read back, so it fails if it stays)
 
@@ -1533,7 +1549,7 @@ case "$cmd" in
       --arg p "$PROJECT" --arg t "$type" --arg s "$summary" --arg d "$desc" --argjson e "$extra" \
       '{fields: ({project:{key:$p}, issuetype:{name:$t}, summary:$s, description:$d} + $e)}')
     key=$(json POST 'api/2/issue' -d "$payload" | jq -r '.key')
-    echo "created $key  https://$SITE/browse/$key"
+    echo "created $key  $BASE/browse/$key"
     # A 201 is not proof a field landed (a project can drop one), so read back the assignee and
     # every field given but the description.
     names=$(printf '%s' "$extra" | jq -r '[keys[] | select(. != "description" and . != "assignee")] + ["assignee"] | join(",")')
@@ -1675,6 +1691,7 @@ case "$cmd" in
     check=0; pairs=()
     for a in ${REST[@]+"${REST[@]}"}; do if [[ "$a" == --check ]]; then check=1; else pairs+=("$a"); fi; done
     [[ ${#pairs[@]} -ge 1 ]] || die 'usage: desk-jira edit <KEY> <field=value ...> [--approved <text>] [--check]'
+    size_pairs "${pairs[@]}"; pairs=("${SIZED[@]}")
     f=$(fields_from_args "${pairs[@]}") || exit 2
     # Said before the rules, so a raise they refuse still shows what it would hold.
     hold_count "$key" "$f"

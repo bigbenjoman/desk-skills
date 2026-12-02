@@ -189,6 +189,14 @@ list. Holding it again replaces the condition and reason. To let it start, `queu
 state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
 held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
 
+**With no condition desk can read, hold it for capacity.** `queue.mjs hold <TICKET> --for "<why, and
+until when>" [--by <who>]` holds a queued or triaged ticket back to free capacity for other work. No
+pass, blocker or merge releases it: only `queue.mjs release <TICKET>`, which returns it to the state it
+was held from (a handed-off ticket resumes at its handoff stage). The pass shows it under
+`HELD FOR CAPACITY`, desk-q lists it under Held by the orchestrator, and needs-you lists it apart,
+never as the person's. Holding it again updates the reason. Never park a ticket only to free capacity
+(`queue.mjs park … "held for …"`): a park is counted as needing the person.
+
 **A link to the ticket's own epic never holds it.** An epic is Done only once its children are, so a
 ticket linked "is blocked by" its Jira parent epic, or by the epic its batch runs, would wait for ever.
 Triage leaves that link out of the ticket's blockers, the pass lifts any hold already on it and prints

@@ -55,6 +55,8 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs ticketless-label <id>   print the §4 Ticketless PR label a PR for <id> opens with, nothing for a
+//                                             ticketed id or row `none`; with §3 pr-edit short of yes, why on stderr, exit 3
 //   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
 //                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
@@ -255,7 +257,7 @@ import {
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf,
+  signinPermissionsOf, testSigninOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -966,6 +968,55 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Ticketless PR label: the label the repo's PR-title gate takes in place of a ticket key (a waiver,
+// e.g. `no-jira`), as written. null when the row is unset or `none`.
+// This repo's, or repo `slug`'s.
+export function ticketlessLabel(slug = null) {
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    return v && !isNone(v) ? String(v).trim() : null;
+  } catch { return null; }
+}
+// What a PR desk opens for `key` carries at creation where its title holds no ticket key (ticketKind
+// reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
+// label, under §3 pr-edit. -> null (a ticketed key, or no label set) | { label } | { label: null, why }.
+export function ticketlessLabelFor(key) {
+  return ticketKind(key).kind === 'tracker' ? null : ticketlessWaiver();
+}
+// §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
+// -> null (row unset or none) | { label } | { label: null, why }.
+export function ticketlessWaiver(slug = null) {
+  const label = ticketlessLabel(slug);
+  if (!label) return null;
+  let perm = 'no';
+  try { perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit'); } catch { /* unreadable is no */ }
+  return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
+}
+// `gh pr create` (`create`, its arguments) with `waiver`'s label added (ticketlessWaiver). `run(args)`
+// runs gh -> { ok, out }; `opened()` reads the open PR from the same head -> { ok, out }. A create that
+// fails is read for a PR it opened before its label step failed; one refused over the label itself is
+// tried once without it, so a misnamed row never keeps a PR from opening. Any other failure stands.
+// -> { made: run's answer for the create that stands, note: a line to report, or null }.
+export function createLabelled(run, create, waiver, opened) {
+  if (!waiver?.label) return { made: run(create), note: waiver?.why ?? null };
+  const made = run([...create, '--label', waiver.label]);
+  if (made.ok) return { made, note: null };
+  const last = String(made.out ?? '').trim().split('\n').pop();
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { made: { ...was, ok: true }, note: `gh pr create with §4 Ticketless PR label ${waiver.label} failed (${last}), but the PR is open: check it carries the label` };
+  if (!/label/i.test(made.out ?? '')) return { made, note: null };
+  const plain = run(create);
+  return { made: plain, note: plain.ok ? `gh pr create refused §4 Ticketless PR label ${waiver.label} (${last}), so it opened without it: check the row names a label the repo has` : null };
+}
+// A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
+// (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.
+const CONVENTIONAL = /^[a-z]+(\([a-z0-9./_-]+\))?!?: \S/;
+export function ticketlessTitle(subject, { type = 'fix', slug = null } = {}) {
+  let row = null;
+  try { row = slug == null ? configValue('pr-title') : repoConfigValue(slug, 'pr-title'); } catch { /* unset */ }
+  const s = String(subject ?? '').trim();
+  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `${type}: ${s}` : s;
+}
 // §4 Priority proposal labels: patterns for a label proposing a new priority, which a person promotes or
 // rejects (priority-proposal.mjs), as written: a pattern is not lowercased, so its groups stay as given.
 export function proposalLabelPatterns(slug = null) {
@@ -1765,9 +1816,13 @@ const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 // A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
 // create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
-export function jiraSized(body, size = 'S') {
-  let field = '';
-  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+// `field`: the Size field as another repo's config gives it (desk-findings.mjs files in desk's home repo).
+export function jiraSized(body, size = 'S', field = undefined) {
+  if (field === undefined) {
+    field = '';
+    try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  }
+  field = String(field ?? '').trim();
   return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
 }
 // §4 Size field's custom field id, or null where it is unset or unread.
@@ -2670,7 +2725,7 @@ export async function appPermissionGaps(parsed, root, dir, { fetch = globalThis.
   if (!named || isNone(named)) return [];
   const need = [...new Set(named.map(signinPermissionsOf).filter((x) => x && appDirOf(x.dir) === app).flatMap((x) => x.perms))];
   const signin = configValuesIn(parsed, 'test-signin');
-  const email = !need.length || !signin || isNone(signin) ? null : signin.map((x) => parseCommandItem(x)).find((x) => appDirOf(x.dir) === app)?.cmd;
+  const email = !need.length || !signin || isNone(signin) ? null : signin.map(testSigninOf).find((x) => x && appDirOf(x.dir) === app)?.email;
   if (!email) return [];
   const gap = (more) => [{ row: 'Test sign-in permissions', dir: app, email, need, ...more }];
   const env = configValuesIn(parsed, 'env-files');
@@ -2800,6 +2855,37 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   renameSync(tmp, config);
   snapshot = null;
   return { section: sec, label: t.label, line };
+}
+
+// Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
+// a lone `none` replaced, the row's note kept; the row added from the template where the config has
+// none. A lever the row already names changes nothing.  -> { slug, was: [item], now: [item], changed }
+export function addRepoLever(slug, lever, root = deskConfigRoot()) {
+  const config = join(root, 'repos', String(slug), 'config.md');
+  if (!/^[\w.-]+$/.test(String(slug)) || !existsSync(config)) throw new DeskConfigError(`desk-env add-lever: no repo config for "${slug}" under ${join(root, 'repos')}`);
+  if (!LEVERS.includes(lever)) throw new DeskConfigError(`desk-env add-lever: ${lever} is not a lever desk knows`);
+  const row = CONFIG_ROWS.levers.row;
+  const text = readFileSync(config, 'utf8');
+  const r = tableRows(text).find((x) => x.section === '3b' && x.id === norm(row));
+  if (!r) {
+    addTemplateRow({ config, section: '3b', row, value: lever });
+    return { slug, was: [], now: [lever], changed: true };
+  }
+  const col = settingCol(r.header);
+  const cell = r.cells[col] ?? '';
+  const was = cellItems(cell);
+  if (leverRow(was).on.includes(lever)) return { slug, was, now: was, changed: false };
+  const now = [...was.filter((x) => !leverWords([x]).every((w) => isNone(w))), lever];
+  const note = cell.trim().slice(stripTrailingNote(cell.trim()).length).trim();
+  const cells = r.cells.slice();
+  cells[col] = `${now.map((x) => `\`${x}\``).join(' ')}${note ? ` ${note}` : ''}`;
+  const lines = text.split('\n');
+  lines[r.i] = joinRow(cells);
+  const tmp = `${config}.tmp-${process.pid}`;
+  writeFileSync(tmp, lines.join('\n'));
+  renameSync(tmp, config);
+  snapshot = null;
+  return { slug, was, now, changed: true };
 }
 
 // Sets a declared row's value in place, keeping its note. false when the config has no such row.
@@ -3116,7 +3202,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
@@ -3281,6 +3367,13 @@ if (isMain) {
         const r = ticketKind(args[0]);
         if (!r.ok) { console.error(`desk: ${r.error}`); process.exit(2); }
         console.log(r.kind);
+        break;
+      }
+      case 'ticketless-label': {
+        if (!args[0]) { console.error('usage: desk-env ticketless-label <TICKET>'); process.exit(2); }
+        const w = ticketlessLabelFor(args[0]);
+        if (w?.label) console.log(w.label);
+        else if (w?.why) { console.error(`desk: ${w.why}`); process.exit(3); }
         break;
       }
       case 'tracker-change': {
