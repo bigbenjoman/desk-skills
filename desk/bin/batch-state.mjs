@@ -586,10 +586,20 @@ const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)
 // What follows a split "to" is a request of its own only when it opens with a read verb ("to look at
 // …"): anything else is where the request before it sends its object ("to DS-1170"), so no read.
 const toRead = (s) => READ_VERB.test(s.trim().replace(FILLER, '')) && readRequest(s.trim().replace(FILLER, ''));
-const allReads = (asked) => asked.split(REQUESTS).map((s) => s.split(TO_VERB)).every(([head, ...tos]) => {
-  const first = head.trim().replace(FILLER, '');
-  return (!first || readRequest(first)) && tos.every(toRead);
-});
+// A statement only ever stands before the question's first read request ("No worker has a browser: read
+// …"). Once a read verb has opened a request, every later piece opens with one too, so a piece after it
+// that names the browser and a place (", on DS-1170 in Chrome") is where that read sends its object, and
+// no read.
+function allReads(asked) {
+  let readSeen = false;
+  return asked.split(REQUESTS).map((s) => s.split(TO_VERB)).every(([head, ...tos]) => {
+    const first = head.trim().replace(FILLER, '');
+    if (first && readSeen && !READ_VERB.test(first)) return false;
+    if (first && !readRequest(first)) return false;
+    if (first && READ_VERB.test(first)) readSeen = true;
+    return tos.every(toRead);
+  });
+}
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');

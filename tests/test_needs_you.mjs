@@ -2223,7 +2223,15 @@ t('DS-1170 AC3 a screenshot, snapshot or render makes a file that goes somewhere
   'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170.',
   'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x.',
   'Find the Zendesk ticket in Chrome, into DS-1170.',
-].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none,none');
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 in Chrome.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 via the browser.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 for the workers.',
+  'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a statement stands only before the first read request, never after one', [
+  'No worker has a browser: read the Zendesk ticket in Chrome.',
+  'Read the Zendesk ticket in Chrome. No worker has a browser.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
 t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
   'Navigate to the Stripe dashboard in Chrome and read the last charge.',
   'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',
