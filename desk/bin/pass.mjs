@@ -10596,7 +10596,7 @@ if (!DRY) {
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
     duration_ms: Date.now() - Date.parse(PASS_AT),
-    // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs): desk-q's count.
+    // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs).
     waiting_on_you: report.waiting.length,
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
     collisions,
