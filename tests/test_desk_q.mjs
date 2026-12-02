@@ -1717,9 +1717,8 @@ t('DS-215 AC16 (DS-279 AC14) at 104 columns home drops DONE and MERGING, no line
 t('DS-215 AC16 (DS-279 AC14) at 120 columns the done column comes back, no line wider; at 160 the row says it has a ready ticket with no free slot',
   `${cols215(f120)} ${wider(f120, 120)} | ${f160.find((l) => l.startsWith('  mixed '))?.endsWith(' of 2 · cap 3 · 1 ready with no free slot')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS 0 | true');
-// DS-1242 (undoing DS-1192 AC6): a repo's row no longer gives the lines its last pass listed under
-// WAITING ON YOU (passes.jsonl waiting_on_you), which counted items put off; NEEDS YOU alone counts
-// what waits on the person.
+// DS-1242: a repo's row leaves out the lines its last pass listed under WAITING ON YOU (passes.jsonl
+// waiting_on_you), which count items put off; NEEDS YOU alone counts what waits on the person.
 put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'parked', park: { question: 'which copy?' } } } } });
 writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3 })}\n`);
 const ov1192 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30 }));
