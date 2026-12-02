@@ -144,10 +144,21 @@ How to turn what you find into rows:
   (umask 077; mkdir -p <CREDS>; IFS= read -rs t; rm -f <CREDS>/sentry-token; printf %s "$t" > <CREDS>/sentry-token)
   ```
 
-  Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each
-  `desk-env sentry:` line it prints on stderr is a reason Sentry is off (the file missing, empty, not
-  theirs, or readable by others); say it, have the user fix it (`chmod 600` for a mode), and run it
-  again. Never read, print or copy the token yourself.
+  Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each line
+  it prints on stderr is a reason Sentry is off (the file missing, empty, not theirs, or readable by
+  others); say it, have the user fix it (`chmod 600` for a mode), and run it again. Never read, print
+  or copy the token yourself.
+
+  The three §3b Sentry rows: with §4 Sentry org `none`, write `none` for the Sentry anomaly rule and
+  investigator labels and `0` for investigations per day, unasked, and say so. Otherwise ask them as
+  the template has them; for the anomaly rule, offer the template's example
+  (`is:unresolved level:error; events >= 20; users >= 3`) beside `none`, and say an issue must reach
+  both counts before an investigator starts.
+
+  On a re-run, a `MISSING` §4 Sentry row is asked as a new setup asks it, by this paragraph. Unless
+  the org is then `none`, also ask `sentry-read` and `investigator-run` (round 9c of
+  `permission-rows.md`) and the three §3b Sentry rows, whatever they hold: an update fills those five
+  in as `no`, `none` and `0` before you run, so `drift` does not name them as `MISSING`.
 - **How list rows are written.** Every row that holds a list (checks, env files, commands,
   database variables, patterns, holds, staging and Vercel apps) gets **one backtick span per item**:
   `` `Lint, Type Check & Build` `Verify script sign-off` ``. The scripts never split on commas, so a

@@ -170,10 +170,6 @@ location `cloud`, against that all-`medium` stretch, since the first step moves 
 Recommended is `local`; say that `cloud` runs each ticket that needs nothing on this computer in a
 Claude Code cloud session, whose tokens and cost are not reported, so its cost cannot be compared
 with local. At `cloud`, run the trust check (`references/step-1-this-computer.md`, *Cloud trust*) and *Cloud environment*.
-With §4 Sentry org `none`, write `none` for the Sentry anomaly rule and investigator labels and `0`
-for investigations per day, unasked, and say so. Otherwise ask them as the template has them; for the
-anomaly rule, offer the template's example (`is:unresolved level:error; events >= 20; users >= 3`)
-beside `none`, and say an issue must reach both counts before an investigator starts.
 
 **Phase 0 levers are not asked.** A new config gets `none` (every lever off). On a re-run keep what
 the row holds, never turning a lever on or off for the user, and run `desk-env levers`: say its `on:`
@@ -208,12 +204,6 @@ location: a path only, never the token.
 - Ask what they want to change instead of re-interviewing. The `MISSING` rows are asked; a
   `STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer;
   nothing else is asked unless the user names it.
-- **A `MISSING` §4 Sentry row** is asked as a new setup asks it: follow the *Sentry* paragraph of
-  `references/step-1-detect.md` (the scan for the org and projects, the token file the user writes,
-  then `desk-env sentry`). Unless the org is then `none`, also ask `sentry-read` and
-  `investigator-run` from round 9c of `references/permission-rows.md`, and the three §3b Sentry rows
-  as a new setup asks them, whatever they hold: an update fills those five in as `no`, `none` and `0`
-  before you run, so `drift` does not name them as `MISSING`.
 - Each `desk-env drift` line below is offered whether or not the user asked to change the row.
 - An `UNBOUND` line names a §4 Unit tests or Typecheck item with no worker cap (Jest) or no
   `--concurrency` (`turbo run`), so one locked run can take the machine. Offer the bounded
