@@ -105,6 +105,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
+import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
@@ -450,8 +451,11 @@ const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` 
 // ---- one interval ----------------------------------------------------------------------------
 // launchd or systemd runs `tick`, which starts the interval's work detached and returns at once: neither
 // starts a tick while one runs, so a pass still going at the next interval could not otherwise be logged.
+// Everything the tick starts runs gh through the GitHub call log's wrapper, unless the machine profile
+// turns it off (gh-calls.mjs).
 function tick() {
-  const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
+  const env = { ...process.env, PATH: ghCallPath(process.env.PATH, E.machineBehaviour) };
+  const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env, detached: true, stdio: 'inherit' });
   child.unref();
 }
 
