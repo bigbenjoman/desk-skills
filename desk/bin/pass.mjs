@@ -826,7 +826,10 @@ import {
   repoLogin,
   signedOut,
 } from './pass/start-login.mjs';
-import { decideTicketless, repoOwners } from './pass/ticketless-prs.mjs';
+import {
+  decideTicketless,
+  repoOwners,
+} from './pass/ticketless-prs.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import {
   decideRelease,
