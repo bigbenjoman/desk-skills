@@ -786,6 +786,8 @@ case "\$2" in
   *) exit 0 ;;
 esac
 echo "\$2" >> "$T/calls.actions"
+# Another batch's health check writing the repo-wide record while this one's read runs.
+[ "\$f" = runners ] && [ -f "$T/runner.during" ] && mv "$T/runner.during" "$T/state/runner.json"
 [ "\$(cat "$T/mode.actions" 2>/dev/null || echo ok)" = out ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
 cat "$T/actions.\$f.json" 2>/dev/null
 exit 0
@@ -870,6 +872,21 @@ rm -f "$T/actions.queued.json"; runners2 online offline; ha
 check "DS-1129 a read cut short keeps a set only another batch holds, so the repo-wide pause stays" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ]'
 runners2 online online; ha
 check "DS-1129 a read cut short lifts another batch'\''s pause once its held runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
+# Another batch writes an x64 pause while this batch's read runs: an ok read never weighed it, so it
+# leaves it in place, and the next read, which does, lifts it once both runners are online.
+printf '{"workflow_runs":[{"id":77,"name":"CI","created_at":"%s"}]}\n' "$(ago 50)" > "$T/actions.queued.json"
+rm -f "$T/state/health.json"; runners2 offline online; ha
+jq -c --arg t "$(ago 1)" '.blocked = [["self-hosted","linux","arm64"],["self-hosted","linux","x64"]] | .checked = $t' "$T/state/runner.json" > "$T/runner.during"
+rec_before=$(cat "$T/runner.during")
+rm -f "$T/actions.queued.json"; runners2 online offline; ha
+check "DS-1129 an ok read leaves a pause another batch wrote while it ran" '[ ! -f "$T/runner.during" ] && [ "$(runner_ok)" = true ] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ]'
+rm -f "$T/state/health.json"; runners2 online online; ha
+check "DS-1129 the next read weighs that pause and lifts it once its runner is online" '[ "$(runner_rec)" = true ]'
+# A missing runner found while another batch writes its own pause keeps that pause'\''s label set too.
+printf '{"workflow_runs":[{"id":77,"name":"CI","created_at":"%s"}]}\n' "$(ago 50)" > "$T/actions.queued.json"
+jq -c --arg t "$(ago 1)" '.ok = false | .blocked = [["self-hosted","linux","x64"]] | .checked = $t' "$T/state/runner.json" > "$T/runner.during"
+rm -f "$T/state/health.json"; runners2 offline online; ha
+check "DS-1129 a missing runner written over another batch'\''s new pause keeps both label sets" '[ "$(runner_rec)" = false ] && [ "$(jq -c .blocked "$T/state/runner.json")" = "[[\"self-hosted\",\"linux\",\"arm64\"],[\"self-hosted\",\"linux\",\"x64\"]]" ]'
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"; queued 40 '["self-hosted","linux","arm64"]'; runners online
 
 rm -f "$T/state/health.json"; runners none; ha

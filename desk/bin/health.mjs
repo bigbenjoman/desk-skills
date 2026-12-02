@@ -403,6 +403,8 @@ const DEPLOY_WORKFLOW = /deploy/i;
 // The repo-wide record of the runner check, beside every batch's state, which each batch's merge
 // driver reads (merge-driver.sh), so one batch's finding pauses them all.
 export const runnerFile = (state) => join(E.repoStateOf(state), 'runner.json');
+const readRunnerFile = (state) => { try { return JSON.parse(readFileSync(runnerFile(state), 'utf8')); } catch { return null; } };
+const uniqueSets = (sets) => [...new Map(sets.map((l) => [l.join(), l])).values()];
 async function ghRead(path, timeoutMs) {
   const r = await runCommand(['gh', 'api', path], timeoutMs, undefined, true);
   const name = path.split('?')[0];
@@ -468,7 +470,7 @@ async function runnerCheck(repo, now, timeoutMs, held = null) {
   // Every distinct label set a stuck job waits on, so a later cut read lifts the pause only once each has a runner.
   // A cut read also keeps every held set: its job may sit past the cut, so only a full read drops one.
   const sets = [...stuck.map((j) => j.labels), ...(cut && held ? held : [])];
-  const blocked = [...new Map(sets.map((l) => [l.join(), l])).values()];
+  const blocked = uniqueSets(sets);
   return {
     ok: false, runner, names: named.map((r) => r.name), labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
     why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and none is online: ${runner}${more}`,
@@ -621,6 +623,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   let runner = null;
   let deploy = null;
   let at;
+  // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
+  const holdsRunner = (rec) => rec?.ok === false && now - Date.parse(rec.checked ?? '') < RUNNER_HOLD_MS;
+  // The repo-wide record as this run's runner read found it.
+  let shared = null;
   const calls = {};
   // A server error whose retry is not yet due is not run again: its last result stands.
   let waiting = new Set();
@@ -641,14 +647,12 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const retryMs = env.DESK_HEALTH_RETRY_MS != null && Number(env.DESK_HEALTH_RETRY_MS) >= 0 ? Number(env.DESK_HEALTH_RETRY_MS) : RETRY_DELAY_MS;
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
     const due = wanted.filter((id) => !waiting.has(id));
-    // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
-    const holds = (rec) => rec?.ok === false && now - Date.parse(rec.checked ?? '') < RUNNER_HOLD_MS;
-    const heldRunner = holds(prev?.runner) ? prev.runner : null;
+    const heldRunner = holdsRunner(prev?.runner) ? prev.runner : null;
     // A cut read keeps the sets every batch holds, not just this one's: the pause it may lift is the
     // repo-wide runner.json, which another batch's read may have written.
-    const shared = (() => { try { return JSON.parse(readFileSync(runnerFile(state), 'utf8')); } catch { return null; } })();
-    const heldBoth = [...(heldSets(heldRunner) ?? []), ...(holds(shared) ? heldSets(shared) ?? [] : [])];
-    const held = heldBoth.length ? [...new Map(heldBoth.map((l) => [l.join(), l])).values()] : null;
+    shared = readRunnerFile(state);
+    const heldBoth = [...(heldSets(heldRunner) ?? []), ...(holdsRunner(shared) ? heldSets(shared) ?? [] : [])];
+    const held = heldBoth.length ? uniqueSets(heldBoth) : null;
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
@@ -743,8 +747,12 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runner?.ok != null && runner.checked === at) {
-      const was = (() => { try { return JSON.parse(readFileSync(runnerFile(state), 'utf8')); } catch { return null; } })();
-      if (!(Date.parse(was?.checked ?? '') > now)) writeJsonAtomic(runnerFile(state), { at, ...runner });
+      const was = readRunnerFile(state);
+      // A pause another batch wrote while this read ran is one it never weighed: an ok read leaves it
+      // for that batch's next read to lift, and a missing runner keeps its label sets beside its own.
+      const newer = holdsRunner(was) && was.checked !== shared?.checked;
+      const blocked = newer ? { blocked: uniqueSets([...runner.blocked ?? [], ...heldSets(was) ?? []]) } : {};
+      if (!(Date.parse(was?.checked ?? '') > now) && !(newer && runner.ok)) writeJsonAtomic(runnerFile(state), { at, ...runner, ...blocked });
     }
   }
 
