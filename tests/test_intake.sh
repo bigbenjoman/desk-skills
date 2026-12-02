@@ -68,7 +68,7 @@ echo "\$*" >> "$T/jira.calls"
 [ "\$1" = create ] && { echo "created E-11"; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.json" ] && { cat "$T/get/\$2.json"; exit 0; }
 [ "\$1" = edit ] && [ -f "$T/edit.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
-[ "\$1" = edit ] && { k="\$2"; shift 2; for a in "\$@"; do f="\${a%%=*}"; v="\${a#*=}"; case "\$v" in @*) case "\${v#@}" in "\$DESK_STATE"/*) ;; *) echo "desk-jira: refusing to send \${v#@}: not inside the repo, \$DESK_STATE or a temp directory" >&2; exit 1 ;; esac; jq --arg f "\$f" --rawfile v "\${v#@}" '.fields[\$f] = \$v' "$T/get/\$k.json" ;; *) jq --arg f "\$f" --arg v "\$v" '.fields[\$f] = {value: \$v}' "$T/get/\$k.json" ;; esac > "$T/get/\$k.tmp" && mv "$T/get/\$k.tmp" "$T/get/\$k.json"; done; echo "updated \$k - read back:"; for a in "\$@"; do f="\${a%%=*}"; echo "  \$f: \$(jq -r --arg f "\$f" '.fields[\$f] | if type == "object" then .value else . end' "$T/get/\$k.json")"; done; exit 0; }
+[ "\$1" = edit ] && { k="\$2"; shift 2; for a in "\$@"; do f="\${a%%=*}"; v="\${a#*=}"; case "\$v" in @*) inside=; [ -n "\${DESK_STATE:-}" ] && case "\${v#@}" in "\$DESK_STATE"/*) inside=1 ;; esac; [ -n "\$inside" ] || { echo "desk-jira: refusing to send \${v#@}: not inside the repo, \$DESK_STATE or a temp directory" >&2; exit 1; }; jq --arg f "\$f" --rawfile v "\${v#@}" '.fields[\$f] = \$v' "$T/get/\$k.json" ;; *) jq --arg f "\$f" --arg v "\$v" '.fields[\$f] = {value: \$v}' "$T/get/\$k.json" ;; esac > "$T/get/\$k.tmp" && mv "$T/get/\$k.tmp" "$T/get/\$k.json"; done; echo "updated \$k - read back:"; for a in "\$@"; do f="\${a%%=*}"; echo "  \$f: \$(jq -r --arg f "\$f" '.fields[\$f] | if type == "object" then .value else . end' "$T/get/\$k.json")"; done; exit 0; }
 [ "\$1" = lint ] && { if [ -f "$T/lint/\$2.json" ]; then cat "$T/lint/\$2.json"; exit 1; fi; echo '[]'; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.fails" ] && { echo "desk-jira: HTTP 404 from Jira" >&2; exit 1; }
 [ "\$1" = link ] && [ -f "$T/link.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
@@ -684,6 +684,8 @@ G="$T/state/tickets/gwt-filled.md"; before=$(cat "$G")
 rec gwt-filled A '"renders":false'
 out=$(admit gwt-filled --session); rc=$?
 check "#1488 filled criteria and a Given/When/Then line in the prose are left as written, and the ticket is admitted" '[ "$(cat "$G")" = "$before" ] && ! grep -qF "TICKET FILE EDIT gwt-filled" <<< "$out" && grep -q "^admitted gwt-filled by hand" <<< "$out"'
+# The stub refuses an @file outside a set DESK_STATE, as desk-jira refuses one outside the repo,
+# $DESK_STATE or a temp directory: admit's draft lives in the state dir, so it must pass DESK_STATE.
 # DS-1230: a Jira ticket refused only for a missing "No UI." line or an unset Size, where triage found
 # nothing renders or judged its size, is written through desk-jira edit under §3 jira-edit yes, its
 # read-back printed, linted again and admitted; at any other grant the JIRA EDIT block awaits approval.
