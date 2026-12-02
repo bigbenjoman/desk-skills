@@ -882,6 +882,9 @@ import {
 } from './preview-slot.mjs';
 import {
   promotionRef,
+  STANDING_ROW,
+  standingOn,
+  standingPromotion,
   urgentPromotion,
 } from './promotion.mjs';
 import {
@@ -9973,6 +9976,13 @@ if (!DRY && PROMOTION_REF) {
     });
     if (u) push.push(u.push);
   } catch (e) { lines.push(`promotion: the production-broken check could not run: ${e.message}`); }
+}
+// The standing promotion item is the repo's, so only its standing batch reads it.
+if (!DRY && PROMOTION_REF && !E.batchName() && standingOn(E.configValue(STANDING_ROW))) {
+  try {
+    const s = standingPromotion({ inputs: { slug: SLUG, root: E.repoRoot(), ghRepo: GH_REPO, def: REPO_DEFAULT, ref: PROMOTION_REF }, state: STATE });
+    if (s.line) lines.push(s.line);
+  } catch (e) { lines.push(`promotion: the standing item could not be read: ${e.message}`); }
 }
 if (CHECKIN.ok && !DRY) {
   const d = await checkin({ times: CHECKIN.times, self: SLUG, list: digestRepos({ self: { slug: SLUG, batch: E.batchName(), state: STATE, queue: QUEUE_FILE, self: true } }) });

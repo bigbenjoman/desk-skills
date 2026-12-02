@@ -924,6 +924,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'main-deploys-prod|4|Main deploys production', // DS-1121
     'production|4|Production', // DS-1165: post-merge reads it
     'codex-risky-paths|3b|Codex risky paths',
+    'promotion-cmd|4|Promotion command', // DS-1164
+    'promotion-standing-item|4|Promotion: standing item', // DS-1164
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');

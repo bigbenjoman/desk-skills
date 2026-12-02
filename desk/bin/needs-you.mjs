@@ -448,7 +448,7 @@ import { promotionTitle } from './pass/promotion-pr.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
-import { promotionRef } from './promotion.mjs';
+import { clearRefused, goPromote, promotedAlready, promotionRef, readPromotionState, STANDING_ROW, standingOn, standingText } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
@@ -1724,6 +1724,42 @@ function promotionItems(r) {
       since: timeOf(red.since) } }];
 }
 
+// ---- the standing production promotion (promotion.mjs standingPromotion) ---------------------------
+// With config §4 "Promotion: standing item" on, the standing batch lists one `promote:<slug>` item while
+// its pass found the default branch ahead of the Promotion ref and green: go records the person's go for
+// the SHA the item shows and runs §4 Promotion command for exactly that SHA, here and now. A promotion
+// refused (the SHA left the default branch or went red, or the command failed) is one
+// `promote:<slug>:refused` item saying why, in place of the standing item for that SHA, until done.
+const PROMOTE = 'promote:';
+function standingPromotionItems(r) {
+  if (r.batch != null || !r.stateDir || !standingOn(repoConfigValue(r.slug, STANDING_ROW))) return [];
+  const s = readPromotionState(r.stateDir), st = s.standing, def = defaultOf(r), out = [];
+  if (s.refused?.sha) {
+    out.push({ r, t: { key: `${PROMOTE}${r.slug}:refused` }, item: { kind: 'promotion-refused', repoLevel: true, refused: s.refused,
+      need: `promoting ${s.refused.sha.slice(0, 12)} to ${s.refused.target} was refused, so nothing was promoted: ${s.refused.why}. Say done once read; the standing item lists again while ${def} is ahead of it and green, for a new go`,
+      actions: [['done', 'clears it, so the standing item can ask a go for what is green then'], ['not-now']],
+      since: timeOf(s.refused.at) } });
+  }
+  if (st?.sha && !promotedAlready(s, st) && s.refused?.sha !== st.sha) {
+    out.push({ r, t: { key: `${PROMOTE}${r.slug}` }, item: { kind: 'promote', repoLevel: true, standing: st,
+      need: `${standingText(st, def)}. ${def} is green at that commit, and only that commit is promoted`,
+      putOffNeed: `Promote ${st.sha} to ${st.target}`,
+      actions: [['go', `records your go for ${st.sha.slice(0, 12)} to ${st.target} and runs §4 Promotion command for exactly that commit, in this session`], ['not-now']],
+      since: timeOf(st.oldest_at) ?? timeOf(st.at) } });
+  }
+  return out;
+}
+
+// go on the standing item: recorded and promoted (promotion.mjs goPromote), as the item showed it.
+function standingGo(i, say) {
+  const st = i.standing, r = i.r;
+  const inputs = { slug: r.slug, root: repoDirs(r.slug).root, ghRepo: ghRepoOf(r), def: defaultOf(r), ref: repoConfigValue(r.slug, 'promotion-ref') };
+  if (!inputs.root) return say(false, 'nothing recorded: config §2 "Primary repo root" is unset, so there is nowhere to run §4 Promotion command.');
+  const by = repoConfigValue(r.slug, 'name') || process.env.USER || 'person';
+  const g = goPromote({ inputs, state: r.stateDir, sha: st.sha, cmd: repoConfigValue(r.slug, 'promotion-cmd'), by });
+  return say(g.ok, g.line);
+}
+
 // ---- the base red under a batch's PRs (fix-tries.mjs againstBase, kept on each ticket as base_red) ---
 // A check red on the base holds every PR it fails on without a fix try (BASE RED), and no worker repairs
 // the base. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
@@ -2816,7 +2852,7 @@ export function needsCount(r) {
     putOff += off.length;
     offItems.push(...off);
   }
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
@@ -2922,6 +2958,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(offlineRunnerItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
   for (const f of inScope.flatMap(promotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
+  for (const f of inScope.flatMap(standingPromotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
     for (const s of reviewerItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
@@ -3173,7 +3210,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 export function record({ word, ticket, action, text = '', now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3641,6 +3678,11 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.finished) return startNoPr(i, say);
   if (i.planFirst) return say(true, `nothing recorded. Open the batch's session, or an interactive one in ${rootOf(i.r)}, and run /desk-ticket ${i.ticket}: it claims ${i.ticket}${i.planFirst.length > 1 ? `, and ${andList(i.planFirst.slice(1))} wait for a session to take ${i.planFirst.length === 2 ? 'it' : 'them'} on` : ''}.`);
   if (i.promotion != null) return say(true, `noted: the next pass reads promotion PR #${i.promotion}'s checks again, and this item goes once they pass.`);
+  if (i.kind === 'promote') return standingGo(i, say);
+  if (i.kind === 'promotion-refused') {
+    try { clearRefused(i.r.stateDir); } catch (e) { return say(false, `it could not be cleared (${one(e.message)}), so it stays on your list.`); }
+    return say(true, 'cleared, so it is off your list; the standing item lists again for a new go while the default branch is ahead and green.');
+  }
   if (i.blocker) return say(true, `noted: the next pass that reads ${i.ticket}'s blockers clears this once ${i.blocker} is no longer linked, and lifts any hold on it.`);
   if (i.kind === REVIEWER) return say(true, 'noted: the next pass checks the account again, and lifts the hold on every PR it names once the check passes.');
   if (i.kind === 'ask' && i.choice && verb !== 'done') {

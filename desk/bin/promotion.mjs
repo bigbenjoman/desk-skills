@@ -1,12 +1,16 @@
 // The daily promotion window: going to production is asked once a day, in the last check-in slot,
 // as one question per repo covering everything merged to the default branch since config §4
 // "Promotion ref", with a staging-check page listing what each PR leaves a person to look at. A
-// merged fix for a production breakage is asked at once (urgentPromotion). Skills never deploy
-// production: a "go" is recorded in the batch notes, and the repo's own promotion steps are the person's.
+// merged fix for a production breakage is asked at once (urgentPromotion). A "go" on that question is
+// recorded in the batch notes, and the repo's own promotion steps are the person's.
+// With config §4 "Promotion: standing item" on, a repo has one standing item instead, answerable any
+// time, whose go runs §4 Promotion command for exactly the commit it showed (standingPromotion, goPromote).
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
 import { execGit } from './remote-git.mjs';
+import { parseCommandItem } from './config-schema.mjs';
 
 // A PR title or body line that starts this way is a fix for a live production breakage.
 export const PRODUCTION_BROKEN = /^\s*production broken\b/i;
@@ -97,10 +101,11 @@ export function renderStagingPage({ slug, ref, range, prs, loose = [], staging }
 }
 
 const run = (cmd, args) => execGit(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const firstLine = (e) => String(e?.stderr || e?.message || e || '').trim().split('\n')[0];
 
-// One repo's promotion: {why} when it has no Promotion ref or the range cannot be read, {empty: true}
-// when nothing landed since it, else {range, prs, loose, fetched, page}. `exec` runs git and gh.
-export function promotionFor({ slug, root, ghRepo, def, ref: raw, staging, exec = run }) {
+// The range from the Promotion ref to the default branch, fetched first: {ref, from, to, log, fetched},
+// or {why} when the ref is unset or either end does not resolve.
+function readRange({ root, def, ref: raw, exec }) {
   const r = promotionRef(raw);
   if (r.why) return { why: r.why };
   const git = (...a) => exec('git', ['-C', root, ...a]);
@@ -112,9 +117,19 @@ export function promotionFor({ slug, root, ghRepo, def, ref: raw, staging, exec 
     to = git('rev-parse', '--verify', `origin/${def}^{commit}`);
     log = git('log', '--first-parent', '--format=%H%x09%s', `${from}..${to}`);
   } catch (e) {
-    return { why: `config §4 "Promotion ref" \`${r.ref}\` or \`origin/${def}\` does not resolve in ${root}: ${String(e.stderr ?? e.message).trim().split('\n')[0]}` };
+    return { why: `config §4 "Promotion ref" \`${r.ref}\` or \`origin/${def}\` does not resolve in ${root}: ${firstLine(e)}` };
   }
   if (!FULL_SHA.test(from) || !FULL_SHA.test(to)) return { why: `could not read the range ${r.ref}..origin/${def} in ${root}` };
+  return { ref: r.ref, from, to, log, fetched };
+}
+
+// One repo's promotion: {why} when it has no Promotion ref or the range cannot be read, {empty: true}
+// when nothing landed since it, else {range, prs, loose, fetched, page}. `exec` runs git and gh.
+export function promotionFor({ slug, root, ghRepo, def, ref: raw, staging, exec = run }) {
+  const rr = readRange({ root, def, ref: raw, exec });
+  if (rr.why) return { why: rr.why };
+  const r = { ref: rr.ref };
+  const { from, to, log, fetched } = rr;
   const c = rangeCommits(log);
   if (!c.prs.length && !c.loose.length) return { empty: true };
   const prs = c.prs.map((n) => {
@@ -193,3 +208,140 @@ export function urgentPromotion({ inputs, state, dir, merged = [], now = new Dat
   updatePromotionState(state, { urgent: [...pushed, ...fresh.map((x) => x.number)], offered: p.range, urgent_push: push });
   return { push, page: q.page };
 }
+
+// ---- the standing item -----------------------------------------------------------------------------
+// While config §4 "Promotion: standing item" is on, each pass of the standing batch records what one
+// standing item offers (`standing` in promotion.json): the default branch's tip while it is ahead of the
+// Promotion ref and green, else nothing. A "go" on it records the repo, the SHA it showed, the target
+// (the Promotion ref), who and when (`approvals`), then runs §4 Promotion command for exactly that SHA
+// and target. A go is used once and only for its own target. Its SHA must still be on the default
+// branch and green when the command would run; otherwise nothing runs and `refused` says why until it is
+// cleared or a later go is recorded.
+export const STANDING_ROW = 'promotion-standing-item';
+export const standingOn = (raw) => String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'on';
+
+// A check run that ends this way passes, as branch protection counts a skipped one.
+const PASSED = new Set(['success', 'skipped']);
+
+// Whether commit `sha` is green on GitHub: every latest check run on it completed and passed, its
+// combined commit status (where it has any statuses) is success, and at least one check passed.
+// -> {green: true} or {green: false, why}.
+export function shaGreen({ ghRepo, sha, exec = run }) {
+  const at = sha.slice(0, 12);
+  let runs, status;
+  try {
+    runs = String(exec('gh', ['api', '--paginate', `repos/${ghRepo}/commits/${sha}/check-runs?filter=latest&per_page=100`, '--jq', '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv']) ?? '')
+      .split('\n').filter(Boolean).map((l) => { const [name, st, conclusion] = l.split('\t'); return { name, status: st, conclusion }; });
+    status = JSON.parse(exec('gh', ['api', `repos/${ghRepo}/commits/${sha}/status`, '--jq', '{state, total_count}']));
+  } catch (e) {
+    return { green: false, why: `the checks on ${at} could not be read: ${firstLine(e)}` };
+  }
+  const open = runs.filter((c) => c.status !== 'completed');
+  if (open.length) return { green: false, why: `${open.map((c) => `"${c.name}"`).join(', ')} still running on ${at}` };
+  const bad = runs.filter((c) => !PASSED.has(c.conclusion));
+  if (bad.length) return { green: false, why: `${bad.map((c) => `"${c.name}" ${c.conclusion || 'without a conclusion'}`).join(', ')} on ${at}` };
+  const statuses = Number(status?.total_count) || 0;
+  if (statuses && status.state !== 'success') return { green: false, why: `its commit status is ${status.state} on ${at}` };
+  if (!statuses && !runs.some((c) => c.conclusion === 'success')) return { green: false, why: `no check has passed on ${at}` };
+  return { green: true };
+}
+
+// A pass's read of the standing item: writes `standing` (or null) and returns {standing, line}, `line`
+// saying why there is no item where that is worth a line in the pass output.
+export function standingPromotion({ inputs, state, now = new Date(), exec = run }) {
+  const set = (standing, line = null) => { updatePromotionState(state, { standing }); return { standing, line }; };
+  const rr = readRange({ ...inputs, exec });
+  if (rr.why) return set(null, `promotion: no standing item: ${rr.why}`);
+  const c = rangeCommits(rr.log);
+  if (!c.prs.length && !c.loose.length) return set(null);
+  const g = shaGreen({ ghRepo: inputs.ghRepo, sha: rr.to, exec });
+  if (!g.green) return set(null, `promotion: no standing item while ${inputs.def} is not green: ${g.why}`);
+  let oldest = null;
+  try {
+    const dates = String(exec('git', ['-C', inputs.root, 'log', '--first-parent', '--format=%cI', `${rr.from}..${rr.to}`]) ?? '').split('\n').filter(Boolean);
+    oldest = dates.at(-1) ?? null;
+  } catch { /* the item says no age */ }
+  return set({ sha: rr.to, from: rr.from, target: rr.ref, prs: c.prs.length, loose: c.loose.length, oldest_at: oldest, at: now.toISOString() });
+}
+
+// The standing item's words: "Promote: 3 PRs, oldest 26 h, main 0123456789ab to origin/production".
+export function standingText(s, def = 'main', now = Date.now()) {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const what = [s.prs || !s.loose ? n(s.prs, 'PR', 'PRs') : null, s.loose ? n(s.loose, 'commit with no PR', 'commits with no PR') : null].filter(Boolean).join(' and ');
+  const t = Date.parse(s.oldest_at ?? '');
+  const age = Number.isFinite(t) ? `, oldest ${Math.max(0, Math.floor((now - t) / 3600000))} h` : '';
+  return `Promote: ${what}${age}, ${def} ${s.sha.slice(0, 12)} to ${s.target}`;
+}
+
+// Whether a go for this SHA and target already ran, so its standing item is answered.
+export const promotedAlready = (s, st) => (s.approvals ?? []).some((a) => a.sha === st.sha && a.target === st.target && a.promoted_at);
+
+// Records a go: {repo, sha, target, by, at}, appended to `approvals`, and clears any refusal.
+export function recordGo({ slug, state, sha, target, by, now = new Date() }) {
+  if (!FULL_SHA.test(String(sha ?? ''))) return { ok: false, why: `'${sha}' is not a full commit SHA` };
+  if (!String(target ?? '').trim()) return { ok: false, why: 'a go needs the target it promotes to' };
+  const go = { repo: slug, sha, target, by, at: now.toISOString() };
+  updatePromotionState(state, { approvals: [...(readPromotionState(state).approvals ?? []), go], refused: null });
+  return { ok: true, go };
+}
+
+// A command item with `{sha}` and `{target}` filled; with no `{sha}` the SHA goes last, as an argument.
+// -> {dir, cmd} or {why}.
+const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+export function promotionCommand(raw, { sha, target }) {
+  if (raw == null || /^TODO\b/.test(String(raw).trim())) return { why: 'config §4 "Promotion command" is unset' };
+  if (E.isNone(raw)) return { why: 'config §4 "Promotion command" is none' };
+  const { dir, cmd } = parseCommandItem(raw);
+  const filled = cmd.replaceAll('{sha}', sha).replaceAll('{target}', shellQuote(target));
+  return { dir, cmd: cmd.includes('{sha}') ? filled : `${filled} ${sha}` };
+}
+
+const runShell = (cmd, cwd) => execFileSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30 * 60 * 1000 });
+
+// Runs the newest unused go for `target`: refused, with `refused` recorded and the go spent, where its SHA
+// is no longer on the default branch or no longer green, or the command fails. Another target's go is
+// never used. -> {ok, sha, out} or {ok: false, why}.
+export function promoteApproved({ inputs, state, target, cmd: raw, now = new Date(), exec = run, shell = runShell }) {
+  const s = readPromotionState(state);
+  const approvals = s.approvals ?? [];
+  const i = approvals.findLastIndex((a) => a.repo === inputs.slug && a.target === target && !a.promoted_at && !a.refused_at);
+  if (i < 0) return { ok: false, why: `no unused go is recorded for ${inputs.slug} to ${target}` };
+  const go = approvals[i];
+  const spend = (mark) => {
+    const after = readPromotionState(state);
+    const list = (after.approvals ?? []).map((a) => (a.sha === go.sha && a.at === go.at && a.target === go.target ? { ...a, ...mark } : a));
+    updatePromotionState(state, { approvals: list, ...(mark.refused_at ? { refused: { sha: go.sha, target, why: mark.why, at: mark.refused_at } } : {}) });
+  };
+  const refuse = (why) => { spend({ refused_at: now.toISOString(), why }); return { ok: false, why }; };
+  const at = go.sha.slice(0, 12);
+  const git = (...a) => exec('git', ['-C', inputs.root, ...a]);
+  try { git('fetch', '-q', 'origin'); } catch { /* judged on the refs as they are */ }
+  try { git('merge-base', '--is-ancestor', go.sha, `origin/${inputs.def}`); } catch {
+    return refuse(`${at} is no longer on origin/${inputs.def}`);
+  }
+  const g = shaGreen({ ghRepo: inputs.ghRepo, sha: go.sha, exec });
+  if (!g.green) return refuse(`${at} is no longer green: ${g.why}`);
+  const c = promotionCommand(raw, { sha: go.sha, target });
+  if (c.why) return refuse(c.why);
+  let out;
+  try { out = shell(c.cmd, join(inputs.root, c.dir)); } catch (e) {
+    return refuse(`§4 Promotion command \`${c.cmd}\` failed: ${firstLine(e)}`);
+  }
+  spend({ promoted_at: now.toISOString() });
+  return { ok: true, sha: go.sha, target, out: String(out ?? '').trim() };
+}
+
+// A go on the standing item, as the session the person answered in runs it: the go recorded for the
+// SHA the item showed and the Promotion ref as its target, then promoted. -> {ok, line}.
+export function goPromote({ inputs, state, sha, cmd, by, now = new Date(), exec = run, shell = runShell }) {
+  const r = promotionRef(inputs.ref);
+  if (r.why) return { ok: false, line: `nothing recorded: ${r.why}` };
+  const g = recordGo({ slug: inputs.slug, state, sha, target: r.ref, by, now });
+  if (!g.ok) return { ok: false, line: `nothing recorded: ${g.why}` };
+  const p = promoteApproved({ inputs, state, target: r.ref, cmd, now, exec, shell });
+  if (!p.ok) return { ok: false, line: `go recorded for ${sha.slice(0, 12)} to ${r.ref} by ${by}, and the promotion was refused: ${p.why}` };
+  return { ok: true, line: `go recorded for ${sha.slice(0, 12)} to ${r.ref} by ${by}, and §4 Promotion command promoted exactly that commit.${p.out ? ` It printed: ${p.out.split('\n').slice(-3).join(' / ')}` : ''}` };
+}
+
+// Clears a refusal once the person has read it.
+export const clearRefused = (state) => updatePromotionState(state, { refused: null });
