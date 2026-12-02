@@ -15,7 +15,10 @@
 //
 // A tick acts only on a batch the orchestrator handed over at Stage 4 (`queue.mjs set-batch
 // supervised=true`), so a batch still being triaged or planned never gets a pass before Stage 3 asks;
-// the log says so once per batch. For a handed-over batch, each tick:
+// the log says so once per batch. The one batch it takes over itself is a session's (`supervised` unset)
+// in a repo whose config §3b "Batches run by" is `supervisor`, once that session has run a pass and then
+// none for two pass intervals (takeOver): its loop stopped, and a standing batch has no next batch to
+// hand over at Stage 4. For a handed-over batch, each tick:
 //   - skips, saying so in the log, while a pass holds <state>/orchestrator.lock or the previous tick's
 //     run still holds <state>/supervisor.lock;
 //   - first reads every declared config row through `desk-env get --json`: a fatal error (a value the
@@ -115,10 +118,10 @@ import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
-import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform } from './run-by.mjs';
+import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { lastBeat, writeBeat } from './borrow.mjs';
+import { lastBeat, writeBeat, dueTick } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './desk-findings.mjs';
@@ -763,13 +766,21 @@ function batchInterval(intake) {
   // What intake did goes in the pass's report; a tick that runs no pass logs it alone.
   const intakeAlone = () => { if (intake.length) log([`== ${stamp()} intake`, ...intake]); };
   if (q.supervised !== true) {
-    intakeAlone();
-    // Said once per batch, so a batch never handed over is not mistaken for a supervisor that stopped.
-    if (s.unsupervised !== (q.batch ?? null)) {
-      log([`== ${stamp()} batch ${q.batch ?? '?'} is not handed over: no pass until Stage 4 runs queue.mjs set-batch supervised=true`]);
-      writeState(state, { ...s, unsupervised: q.batch ?? null });
+    const t = takeOver(state, q);
+    if (t.took) {
+      log([`== ${stamp()} ${t.line}`]);
+      try { q = readQueue(E.queueFile()); } catch (e) { log([`== ${stamp()} queue unreadable, no pass run: ${describeCrash(e)}`, ...intake]); return; }
     }
-    return;
+    if (q.supervised !== true) {
+      intakeAlone();
+      if (t.line && !t.took) log([`== ${stamp()} ${t.line}`]);
+      // Said once per batch, so a batch never handed over is not mistaken for a supervisor that stopped.
+      else if (s.unsupervised !== (q.batch ?? null)) {
+        log([`== ${stamp()} batch ${q.batch ?? '?'} is not handed over: ${t.wait ?? 'no pass until Stage 4 runs queue.mjs set-batch supervised=true'}`]);
+        writeState(state, { ...s, unsupervised: q.batch ?? null });
+      }
+      return;
+    }
   }
   // An answer leaves its ticket parked, so it does not change the fingerprint: an answer to an item
   // handed on, or to any park since the batch went idle, ends idle by itself, so a pass lists it and a
@@ -822,6 +833,42 @@ function batchInterval(intake) {
       runPass(state, q, s, log, stamp, intake);
     }
   } finally { dropLock(state); }
+}
+
+// A batch a session runs, taken over by the supervisor: config §3b "Batches run by" is `supervisor`,
+// the batch's `supervised` is unset (as a session's own queue.mjs init leaves it; false is a batch taken
+// back on purpose, which is left), a pass has run (with none, Stage 3 has not asked yet), none holds the
+// orchestrator lock now, and the session has run no pass for two pass intervals (the installed one), nor
+// for one interval past the next pass its loop recorded. Then queue.mjs set-batch supervised=true, and
+// this tick runs the batch's pass. A batch its session still runs is left, and the log says once when
+// the supervisor takes it over, and the command that hands it over now.
+//   -> { took, line: what to log now, or null; wait: why it is left, for the once-per-batch line, or null }
+function takeOver(state, q) {
+  const none = { took: false, line: null, wait: null };
+  if (q.supervised != null) return none;
+  let by;
+  try { by = runBySetting(E.configValue('batches-run-by')).value; } catch { return none; }
+  if (by !== 'supervisor') return none;
+  const beat = lastBeat(state, E.queueFile());
+  const last = Math.max(beat?.pass ?? -Infinity, Date.parse(q.pass?.at ?? '') || -Infinity);
+  if (!Number.isFinite(last)) return none;
+  const every = (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
+  const due = dueTick(beat);
+  const at = Math.max(last + 2 * every, due != null ? due + every : -Infinity);
+  const name = q.batch ?? '?';
+  const cmd = `queue.mjs${E.batchName() ? ` --batch ${E.batchName()}` : ''} set-batch supervised=true`;
+  const since = new Date(last).toISOString();
+  const holder = orchestratorHolder(state);
+  if (holder || Date.now() < at) {
+    const who = beat?.loop ?? beat?.session;
+    return { ...none, wait: `Batches run by is supervisor, but ${who ? `session ${who}` : 'a session'} runs it (last pass ${since}${holder ? `, one running now as pid ${holder}` : ''}). `
+      + `The supervisor takes it over once that session runs no pass for two intervals (${(2 * every) / 1000}s); to hand it over now, run ${cmd}` };
+  }
+  const r = spawnSync(process.execPath, [join(HERE, 'queue.mjs'), 'set-batch', 'supervised=true'], { cwd: process.cwd(), env: process.env, encoding: 'utf8' });
+  if (r.status !== 0) {
+    return { ...none, line: `batch ${name}: could not take it over from its session (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop()}); the next tick tries again` };
+  }
+  return { took: true, line: `batch ${name} taken over from its session: Batches run by is supervisor, and the session has run no pass since ${since}, over two intervals (${(2 * every) / 1000}s) (queue.mjs set-batch supervised=true)`, wait: null };
 }
 
 // The config check before a pass: every declared row read through `desk-env get --json`. A fatal error
