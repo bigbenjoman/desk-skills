@@ -135,7 +135,9 @@ import {
 } from './batch-state.mjs';
 import {
   listBatches,
+  mergeAfterKinds,
   prState as batchPrState,
+  repoBatchKeys,
   repoTickets,
 } from './batches.mjs';
 import { isEndpointModel } from './bench-gate.mjs';
@@ -5572,7 +5574,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       sync: (a) => (PR_READS.clear(), refsMoved++, syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
-        slot: baseSyncSlot(BASE, slotOpts()) })),
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) })),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -9798,12 +9800,32 @@ for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'spec
 // An approved spine merges under the batch's merge rules: the merge driver where §3 grants it, else
 // the person.
 const merger = spineMerger(qNow);
+// A ticket's merge_after keys by what holds them (batches.mjs mergeAfterKinds), as needs-you reads them
+// (DS-1221): the person's steps; tickets in no batch nothing builds, to admit; and the merge order, a
+// ticket a worker builds in one of the repo's batches or another ticket's code triage gated the merge on.
+let batchKeysNow;
+const mergeWaits = (t) => {
+  let rec = null;
+  try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
+  const m = mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() });
+  return { steps: m.steps, admit: m.admit, order: [...m.order, ...m.gate] };
+};
+const admitWords = (keys) => `${keys.join(', ')}, in no batch, so nothing builds ${keys.length === 1 ? 'it' : 'them'}: admit ${keys.length === 1 ? 'it' : 'them'} with /desk-admit ${keys.join(' ')}`;
 for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true && r.state === 'done' && r.result?.pr != null)) {
   const n = t.result.pr;
   if (merger.driver) continue;
   if (readPr(n) === 'MERGED') continue;
-  if (keysOf(t.merge_after).length) {
-    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${keysOf(t.merge_after).join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
+  const w = mergeWaits(t);
+  if (w.steps.length) {
+    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${w.steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
+    continue;
+  }
+  if (w.admit.length) {
+    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${admitWords(w.admit)}: do not merge it yet; the pass that reads ${w.admit.length === 1 ? 'it' : 'them'} Done lifts the hold`);
+    continue;
+  }
+  if (w.order.length) {
+    sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
     continue;
   }
   sayWait('step', `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
@@ -9828,9 +9850,17 @@ if (!merger.driver && undrafted.length) {
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
-    const steps = keysOf(t.merge_after);
+    const { steps, admit, order } = mergeWaits(t);
     if (steps.length) {
       sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after your step ${steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
+      continue;
+    }
+    if (admit.length) {
+      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${admitWords(admit)}: do not merge it yet; the pass that reads ${admit.length === 1 ? 'it' : 'them'} Done lifts the hold and puts it to you to merge`);
+      continue;
+    }
+    if (order.length) {
+      sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${order.length === 1 ? 'it' : 'them'} done lifts the hold and puts it to you to merge`);
       continue;
     }
     const firsts = keysOf(t.merge_order);
@@ -10399,7 +10429,7 @@ runPhase({
   report,
 });
 const HOLD = holdOf({
-  spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
+  spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
   lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
   person: PERSON.on ? { floor: PERSON.rows.floor, used: PERSON_USED, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),
@@ -10504,7 +10534,7 @@ if (!DRY) {
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
     duration_ms: Date.now() - Date.parse(PASS_AT),
-    // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs): desk-q's count.
+    // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs).
     waiting_on_you: report.waiting.length,
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
     collisions,

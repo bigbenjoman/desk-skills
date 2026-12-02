@@ -8,7 +8,8 @@
 //   macOS - its latest run on main that ran the suite failed or was cancelled (a cancelled run is
 //           usually the job timeout, which GitHub reports as cancelled), or its latest such run that
 //           was not cancelled is more than STALE_MS old with no run on main queued or in progress. A run that passed with only its plan job
-//           run (the schedule, skipping the suite because a lane run had just passed) counts as neither.
+//           run (the schedule, skipping the suite because a lane run had just passed) counts as neither,
+//           nor does a run cancelled before any shard started (a waiting push run a newer push replaced).
 // While one is red, one issue labelled ci-main-red is open and assigned to OWNER; it is commented when
 // a run goes red, and commented and closed once every lane is green and fresh.
 //
@@ -53,6 +54,10 @@ export function withTrigger(runs, trigger) {
 // A macOS run that concluded success with no job run but its plan skipped the suite (the quiet-day gate).
 export const PLAN_JOB = 'macOS plan';
 export const ranSuite = (jobs) => jobs.some((j) => j.name !== PLAN_JOB && j.conclusion !== 'skipped');
+// A cancelled macOS run whose shards never reached a runner (no steps), or that had no jobs at all: the
+// waiting push run a newer push replaced in the shared concurrency group. It says nothing about the code.
+// One cancelled at its time limit started its shards, and stays red.
+export const shardStarted = (jobs) => jobs.some((j) => j.name !== PLAN_JOB && (j.steps?.length ?? 0) > 0);
 
 // -> { red, line }
 export function testsLane(runs) {
@@ -61,7 +66,7 @@ export function testsLane(runs) {
   return { red: FAILED.has(r.conclusion), line: `tests: ${short(r)}` };
 }
 
-// `runs` newest first; a run with `skipped: true` skipped the suite. `running`: a run on main is queued or
+// `runs` newest first; a run with `skipped: true` skipped the suite, or was cancelled before a shard started. `running`: a run on main is queued or
 // in progress, so it is the latest run and the lane is not stale (the nightly gate can leave up to about
 // 48 h between suite runs, and a push in that gap finishes its tests run first). -> { red, line }
 export function macosLane(runs, now, running = false) {
@@ -168,17 +173,24 @@ function alarm(env, now) {
   const mine = (name, keep) => (trigger?.name === name && keep(trigger) ? trigger : null);
   const tests = withTrigger(runList('tests.yml', ['--event', 'push', '--limit', '10']), mine('tests', (r) => r.event === 'push'));
   const macos = withTrigger(runList('nightly-macos.yml', ['--limit', '50']), mine('macOS', () => true));
-  // Only a success can be a skipped suite; look up jobs newest first until one ran it.
+  // Only a success or a cancelled run can have skipped the suite; look up jobs newest first until one ran it.
+  const jobsOf = (r) => JSON.parse(gh(['run', 'view', String(r.databaseId), '--json', 'jobs'])).jobs ?? [];
+  const passedOver = (r) => { r.skipped = !shardStarted(jobsOf(r)); };
   for (const r of macos) {
-    if (r.conclusion === 'success') r.skipped = !ranSuite(JSON.parse(gh(['run', 'view', String(r.databaseId), '--json', 'jobs'])).jobs ?? []);
+    if (r.conclusion === 'success') r.skipped = !ranSuite(jobsOf(r));
+    else if (r.conclusion === 'cancelled') passedOver(r);
     if (!r.skipped && !SILENT.has(r.conclusion)) break;
   }
+  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it.
+  const mac = trigger?.name === 'macOS' && trigger.conclusion === 'cancelled' ? trigger : null;
+  if (mac && mac.skipped === undefined) passedOver(mac);
+  const said = mac?.skipped ? null : trigger;
   const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running)];
   for (const l of lanes) console.log(l.line);
   const issue = openIssue(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
-  const d = decide({ lanes, issue, trigger });
+  const d = decide({ lanes, issue, trigger: said });
   const assign = (n) => assignTo(n, env.OWNER);
   if (d.action === 'create') {
     const n = createIssue(LABEL, 'main is red: a CI lane on main is failing, cancelled or stale', d.body);
