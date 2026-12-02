@@ -4729,6 +4729,33 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-836 AC2 once the pass drops the record, no item', N.collect({ word: 'gone836' }).items.filter((i) => i.kind === 'ticketless').length, 0);
 }
 
+// ---- DS-1235: a PR no ticket owns waiting on its requested reviewer is theirs, not the person's
+{
+  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  // #3907 as recorded on studia-web: the person's own PR, no desk fence, a review requested from mousedown.
+  const rec = { pr: 3907, title: 'feat(home): the new hero', branch: 'feat/home-hero', since: minsAgo(3 * 24 * 60), fence: false, waiting_on: ['mousedown'] };
+  put('review1235', { port: 4935, beat: 1, batch: { ticketless_prs: [rec] }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
+  const c = N.collect({ word: 'review1235' });
+  const standing = () => loadRepos(Date.now(), 'review1235').find((r) => r.slug === 'acme__review1235' && r.batch == null);
+  t('DS-1235 AC1 a ticketless PR waiting on its requested reviewer is not the person\'s item', c.items.filter((i) => i.kind === 'ticketless').length, 0);
+  t('DS-1235 AC1 it is listed as waiting on that reviewer', c.waiting.map((i) => `${i.t.key} ${i.waitingOn.join()} | ${i.need}`).join(),
+    'ticketless:3907 mousedown | PR #3907 ("feat(home): the new hero") from feat/home-hero into main waits on mousedown, its requested reviewer: it is yours again once the review is answered');
+  t('DS-1235 AC1 the list says it waits on the reviewer, not that it needs the person', N.listText(c),
+    'Nothing needs you in review1235. Waiting on mousedown: PR #3907, a review requested from them; yours again once it is answered.');
+  t('DS-1235 AC1 desk-q\'s count leaves it out', `${N.needsCount(standing()).items.filter((i) => i.item.kind === 'ticketless').length} ${N.needsCount(standing()).shown}`, '0 0');
+  const j1235 = N.listItems({ word: 'review1235', reads: null });
+  t('DS-1235 AC1 list --json counts it out and lists it under waiting', `${j1235.items.filter((i) => i.kind === 'ticketless').length} ${JSON.stringify(j1235.waiting.map(({ key, pr, waiting_on }) => ({ key, pr, waiting_on })))}`,
+    '0 [{"key":"ticketless:3907","pr":3907,"waiting_on":["mousedown"]}]');
+  t('DS-1235 AC2 the idle unblock push does not choose it, waiting three days', pickUnblock(c.items, 'acme__review1235', Date.now()), null);
+  // The review answered (approved or changes requested): GitHub drops the request, so the next pass records none.
+  const { waiting_on: _, ...answered } = rec;
+  put('answered1235', { port: 4936, beat: 1, batch: { ticketless_prs: [answered] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+  const a = N.collect({ word: 'answered1235' });
+  t('DS-1235 AC3 once the review is answered it is the person\'s item again', `${a.items.filter((i) => i.kind === 'ticketless').map((i) => i.t.key).join()} ${a.waiting.length}`, 'ticketless:3907 0');
+  t('DS-1235 AC3 and desk-q counts it again', N.needsCount(loadRepos(Date.now(), 'answered1235').find((r) => r.slug === 'acme__answered1235' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);
+  t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
+}
+
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done
 {
   const cloud = (id, extra = {}) => ({ session: `session_${id}`, url: `https://claude.ai/code/session_${id}?from=cli`, started: minsAgo(300), ...extra });
