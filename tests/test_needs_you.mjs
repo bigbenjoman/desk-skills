@@ -2097,6 +2097,20 @@ t('DS-1170 AC3 a request opening with a verb that is no read is never a read, an
   'Open the Stripe dashboard in Chrome. Not reached: the Jira transition, so click Confirm in Chrome.',
   'No worker has a browser: open https://example.com/a.b/c in Chrome and say what it shows.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,write,read');
+t('DS-1170 AC3 a request is read whole, not by its first word: a write after a preposition, pronoun, modal or "where you", or "open" making something, is never a read', [
+  'No worker has a browser: in Chrome refund the duplicate charge on the Stripe dashboard.',
+  'Open the Stripe dashboard in Chrome; it needs refunding.',
+  'Open the PR in Chrome; you should close it.',
+  'Check the dashboard in Chrome where you refund the charge.',
+  'Open the Stripe dashboard in Chrome. Could you refund the duplicate charge?',
+  'Open a pull request from the feature branch in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none');
+t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
+  'Open the Zendesk ticket in Chrome and read what the customer asked.',
+  'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+  'Untick the box in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,write');
 t('DS-1170 the not-reached tail is not read for write words', BS.browserStep('No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked. Not reached: the PR, post the review comment, the Jira transition.'), 'read');
 const laneDGap = { lane: 'D', lane_reason: 'a new screen', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: null, snapshot: null }] } };
 t('DS-1170 AC1 a lane D park waiting only on its canvas being saved or snapshotted is a design snapshot; one asking to confirm its lane is not',

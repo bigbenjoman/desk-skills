@@ -415,18 +415,34 @@ export function designParkUrls(question) {
 // browser, and is never pushed; a write (submit, click, post, change a setting) is asked per action, as
 // any park is. It fails closed: once a browser is named, a write word anywhere in the question (its
 // not-reached tail aside, when that is only a list of steps) makes it a write, and it is a read only
-// when every request in it opens with a read word or a word that is no verb (READ_HEAD), so an
-// unlisted verb ("refund it", "close it") makes it neither: a miss asks the person, where a false
-// read would leave a write unasked.
+// when every request in it is one (readRequest): it opens with a read verb and embeds no request of its
+// own, or it is a statement every word of which is in a closed vocabulary. So an unlisted verb
+// anywhere ("refund it", "in Chrome refund it", "it needs refunding", "could you close it") makes it
+// neither: a miss asks the person, where a false read would leave a write unasked.
 const BROWSER = /\b(?:browser|chrome|chromium|claude[- ]in[- ]chrome|signed-in profile)\b/i;
-const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick\w*|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied))\b/i;
+const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick(?:s|ed|ing)?|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied))\b/i;
 const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|captur\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
-// How a request may open and still be a read: a read verb, or a word that is no verb (an article, a
-// pronoun, a question word, an auxiliary, a preposition, desk's own nouns), a ticket key or a non-word.
-const READ_HEAD = /^(?:(?:read|view|look|see|seen|check|inspect|open|captur|screenshot|snapshot|cop(?:y|ies|ied)|find|found|verif|show|render|compar|not(?:e|es|ed|ing)\b|list|count|measur|describ|summari[sz]|quot|brows|visit|go|navigat|scroll|search|load|watch|preview|examin|review|say|tell (?:me|us|desk)|report)\w*|(?:the|a|an|this|that|these|those|it|its|they|them|their|there|here|what|which|who|whom|whose|where|when|why|how|whether|if|i|me|my|you|your|we|our|us|he|she|his|her|no|not|none|nothing|nobody|any|every|each|all|both|some|one|only|is|are|was|were|be|been|has|have|had|needs?|can|cannot|can't|could|would|should|will|may|might|must|do|does|did|in|on|at|from|with|via|for|of|as|by|into|inside|under|after|before|once|while|until|workers?|desk|claude|chrome|chromium|browser|signed-in|use|using)\b|[A-Z][A-Z0-9]+-\d+\b|[^A-Za-z])/i;
-const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so|to)\s+/i;
+// A request read whole, never by its first word alone. It is a read when it opens with a read verb
+// (READ_VERB; "open" only with a definite object, as "open a pull request" makes one) and holds no
+// request of its own after it (EMBEDDED: a person, a modal, a need, "where you refund it"); or when
+// it is a statement every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a
+// URL or a non-word. Anything else (a modal or pronoun head, a verb after a preposition) is no read.
+const READ_VERB = /^(?:read|view|look|see|seen|check|inspect|open|captur|screenshot|snapshot|cop(?:y|ies|ied)|find|found|verif|show|render|compar|not(?:e|es|ed|ing)\b|list|count|measur|describ|summari[sz]|quot|brows|visit|go|navigat|scroll|search|load|watch|preview|examin|review|say|tell (?:me|us|desk)|report)\w*/i;
+const OPEN_NEW = /^open\w*\s+(?:a|an|new|another|one)\b/i;
+const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly)\b/i;
+const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'they', 'them', 'their', 'there', 'here',
+  'no', 'not', 'none', 'nothing', 'nobody', 'any', 'every', 'each', 'all', 'both', 'some', 'one', 'only', 'is', 'are', 'was', 'were',
+  'be', 'been', 'has', 'have', 'had', 'cannot', "can't", 'in', 'on', 'at', 'from', 'with', 'without', 'via', 'for', 'of', 'as', 'by',
+  'into', 'inside', 'under', 'worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile', 'signed-in',
+  'session', 'sessions', 'interactive', 'headless', 'autopilot', 'use', 'using']);
+const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || /^[A-Z][A-Z0-9]+-\d+$/.test(w) || /^https?:\/\//i.test(w) || !/[A-Za-z]/.test(w);
+const readRequest = (s) => (READ_VERB.test(s) ? !OPEN_NEW.test(s) && !EMBEDDED.test(s.replace(READ_VERB, ''))
+  : s.split(/\s+/).map((w) => w.replace(/^[^\w:/]+|[^\w]+$/g, '')).filter(Boolean).every(statementWord));
+// A request ends at a stop or a conjunction, and at "to" before a verb ("in Chrome to look at"), not
+// before a place ("go to the dashboard", "go to Stripe").
+const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+|\s+to\s+(?=[a-z])(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b)/;
 const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
-const allReads = (asked) => asked.split(REQUESTS).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every((s) => READ_HEAD.test(s));
+const allReads = (asked) => asked.split(REQUESTS).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
