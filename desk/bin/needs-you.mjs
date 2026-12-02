@@ -2031,7 +2031,9 @@ function linkItem(r, t, b, kind = 'wontDo') {
 // A ticket held behind a blocker outside its batch that has been Done a day or more, with its PR merged
 // into another branch that no PR has promoted, waits for ever unless that branch is promoted. Each such
 // hold is one item, `unpromoted:<KEY>:<BLOCKER>`, naming the branch and its promotion PR's state: promote
-// opens that PR (or names the open one) and leaves the ticket held until it merges; start lifts the
+// opens that PR (or names the open one) and leaves the ticket held until it merges; onto moves the
+// ticket onto that branch, where the blocker's code is, into the batch running there or one started
+// there for it alone (queue.mjs transfer --base), whose pass lifts the hold; start lifts the
 // hold on that blocker alone. Once promote has named a PR, the item is listed again only if that PR
 // conflicts with its base, goes red or is no longer open: only a draft or open one (gate.mjs
 // promotionStatus) answers it. While the blocker also has a PR still open (open_blocker_pr), that PR's
@@ -2052,8 +2054,9 @@ function unpromotedItem(r, t, b, u) {
   const where = u.pr == null ? `No PR promotes ${u.branch} into ${def}, so nothing lands it`
     : `Promotion PR #${u.pr}, ${u.branch} into ${def}, is ${promotionState(u)}, and ${t.key} waits until it merges`;
   return { kind: 'held', ticket: t.key, waitsOn: b, unpromoted: u,
-    need: `${t.key} is held behind ${about}, Done since ${u.since.slice(0, 10)}, whose code merged into ${u.branch}, not ${def}. ${where}. Promote ${u.branch}, or start ${t.key} without ${b}`,
-    actions: [['promote', promote], ['start', null, `lifts ${t.key}'s hold on ${b} alone and queues it, without ${b}'s code`], ['not-now']],
+    need: `${t.key} is held behind ${about}, Done since ${u.since.slice(0, 10)}, whose code merged into ${u.branch}, not ${def}. ${where}. Promote ${u.branch}, move ${t.key} onto ${u.branch}, or start ${t.key} without ${b}`,
+    actions: [['promote', promote], ['onto', null, `moves ${t.key} onto ${u.branch}, where ${b} merged, into the batch running there or one started there for it alone; its PR then targets ${u.branch}, and that batch's next pass lifts the hold`],
+      ['start', null, `lifts ${t.key}'s hold on ${b} alone and queues it, without ${b}'s code`], ['not-now']],
     since: timeOf(u.since) };
 }
 // Promote: the open PR from the branch into the default branch, read now, else one opened ready for
@@ -2086,6 +2089,12 @@ function promoteBase(i, say) {
   // A PR that cannot merge as it stands does not answer the promote: the item stays until it can.
   const stays = ['conflicting', 'red'].includes(state) ? `this item stays until it ${state === 'red' ? 'is green' : `merges cleanly into ${def}`}` : 'this item comes back if it conflicts, goes red or closes';
   return say(true, `${how}; ${i.ticket} stays held behind ${i.waitsOn} until it merges, and ${stays}.`);
+}
+// Onto: the ticket moved onto the branch its blocker merged into, as move moves one (queue.mjs transfer),
+// into the batch running there or one started there for it alone and handed to the supervisor.
+function ontoBase(i, say) {
+  const q = queueCmd(i.r, ['transfer', i.ticket, '--base', i.unpromoted.branch]);
+  return q.ok ? say(true, `${q.out} (queue.mjs transfer --base); that batch's next pass lifts the hold on ${i.waitsOn} once it reads it on ${i.unpromoted.branch}.`) : say(false, `onto refused: ${q.out}`);
 }
 // Start: the ticket's hold on that blocker lifted, as a link item frees one (freeCommand), and its record
 // of the blocker dropped; queued at the front where nothing else holds it.
@@ -3758,7 +3767,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     return say(true, 'recorded done, so it is off your list.');
   }
   if (i.proposal) return proposalAnswer(i, verb, text, reads ?? READS, now, say);
-  if (i.unpromoted) return verb === 'promote' ? promoteBase(i, say) : startWithout(i, say);
+  if (i.unpromoted) return verb === 'promote' ? promoteBase(i, say) : verb === 'onto' ? ontoBase(i, say) : startWithout(i, say);
   if (i.finished) return startNoPr(i, say);
   if (i.planFirst) return say(true, `nothing recorded. Open the batch's session, or an interactive one in ${rootOf(i.r)}, and run /desk-ticket ${i.ticket}: it claims ${i.ticket}${i.planFirst.length > 1 ? `, and ${andList(i.planFirst.slice(1))} wait for a session to take ${i.planFirst.length === 2 ? 'it' : 'them'} on` : ''}.`);
   if (i.promotion != null) return say(true, `noted: the next pass reads promotion PR #${i.promotion}'s checks again, and this item goes once they pass.`);
