@@ -61,7 +61,7 @@
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep, STEP_TYPES } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
-import { owesReopen } from '../queue-store.mjs';
+import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
@@ -221,7 +221,7 @@ export function* decidePrStatus(s) {
       // prStates is this repo's PRs by number: a status naming another repo's PR (needs-you's
       // elsewhereDone) never fills the slot of this repo's PR of the same number.
       if (!t.pr_status.url || !s.repo || repoOfPr(t.pr_status.url) === repoOfPr(`https://github.com/${s.repo}/pull/${n}`)) prStates[n] = t.pr_status.state;
-      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t))) { yield* fold(); continue; }
+      if (t.pr_status.state !== 'MERGED' || (t.merged_at && !postMergeOwed(t, n) && !commitOwed(t) && !laterMerge(t, n, t.pr_status))) { yield* fold(); continue; }
       if (t.pr_status.merged_at && !commitOwed(t)) st = t.pr_status;
     }
     if (!st) {
@@ -259,8 +259,9 @@ export function* decidePrStatus(s) {
     yield* fold();
     // merged_at on the ticket and its eta-history line (queue.mjs merged keeps the first merge time and
     // appends a key once), with who merged it, which the ledger records as one merged event. The merge log
-    // is read again here, after the PR's read: a merger records its line only once it has merged.
-    if (st.state === 'MERGED' && !t.merged_at && !s.dry) {
+    // is read again here, after the PR's read: a merger records its line only once it has merged. A later
+    // PR's merge is recorded too (laterMerge).
+    if (st.state === 'MERGED' && (!t.merged_at || laterMerge(t, n, st)) && !s.dry) {
       const own = s.ledger && ownRepoPr(s, t, n);
       const log = own ? ((yield { type: 'merge-log' }) ?? { events: s.mergeLog }).events : null;
       const merge = own ? mergerOf(s, n, st, log) : null;
