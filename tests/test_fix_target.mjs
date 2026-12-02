@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render, VerdictError } from '../skills/desk-review/bin/verdict.mjs';
-import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, verdictTry, feedbackFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
+import { reviewChecks, withChecks, checkKind, reviewFix, reviewTry, fixTarget, verifyTarget, worktreeFile, regressionsBrief, fixBrief, fixTask, triesMade, draftChecksFix, budgetTries, ciReviewOwed, reviewOwedHold, verdictTry, feedbackFix, FIX_TRIES_MAX } from '../desk/bin/fix-tries.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { undraftCall } from '../desk/bin/undraft.mjs';
 import { scratch } from './scratch.mjs';
@@ -210,6 +210,17 @@ const rvSpent = reviewTry({ key: 'T-1', fix_tries: [rec(readyTry), rec(rv.fix), 
 t('DS-1133 AC4 a review try stuck at the owed head is not the feedback route\'s, so it holds the merge', `${rvSpent?.call} ${rvSpent?.feedback}`, 'stuck undefined');
 const redReady = { ...greenReady, checks: [{ name: 'tests', status: 'completed', conclusion: 'failure' }] };
 t('DS-1133 AC4 a red one gets no review try', verdictTry({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, redReady, { required: ['tests'], atHead: () => owedAt }), null);
+// The manual-merge report holds an owed head whatever route the fix tries step took (a failed thread read,
+// a review try not requeued), unless this pass read a clean verdict at it or an outside reviewer passed it.
+const owedT = { key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] };
+t('DS-1133 AC4 the manual-merge report holds an owed head with no clean read this pass', reviewOwedHold(owedT, greenReady), true);
+t('DS-1133 AC4 but not one with a clean verdict read at that head this pass', reviewOwedHold(owedT, greenReady, { cleanNow: new Set([`T-1@${H2}`]) }), false);
+t('DS-1133 AC4 a clean read at another head does not lift it', reviewOwedHold(owedT, greenReady, { cleanNow: new Set([`T-1@${H1}`]) }), true);
+t('DS-1133 AC4 nor is it held under a merge grant (the driver waits on the verdict)', reviewOwedHold(owedT, greenReady, { grant: true }), false);
+t('DS-1133 AC4 nor where the head owes no review', reviewOwedHold({ key: 'T-1', fix: done(readyTry), fix_tries: [rec(readyTry)] }, { ...greenReady, head: try1.fix.head }), false);
+const extChecks = [{ name: 'Outside review', kind: 'external', login: 'bot' }];
+const extPassed = { ...greenReady, checks: [...greenReady.checks, { name: 'Outside review', status: 'completed', conclusion: 'success' }] };
+t('DS-1133 AC4 nor where an outside reviewer\'s state check passed at the head', reviewOwedHold(owedT, extPassed, { stateChecks: extChecks }), false);
 t('DS-1133 AC4 the person\'s own try still self-reviews', fixTask({ key: 'T-1', fix: { ...try1.fix, person: true } }).includes('self-review it (Stage 4b)'), true);
 const cfg = { localReview: '/desk-review', clean: 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0', handle: 'me', required: ['tests'] };
 const pr = (conclusion) => ({ number: 9, head: H1, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviews: [], checks: [{ name: 'tests', status: 'completed', conclusion, runId: 5 }] });
