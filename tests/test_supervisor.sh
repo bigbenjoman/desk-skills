@@ -1250,6 +1250,46 @@ waitlines "$T/rel.calls" 1
 check "issue-1727 AC2: a tick from release A while current is B spawns B's merge-driver.sh" '[ "$(cat "$T/rel.calls" 2>/dev/null)" = "sNew --all-batches --log" ]'
 rm -f "$DESK_HOME/current"
 
+# ---- DS-1231: Batches run by supervisor takes over a batch its session stopped running ----------
+# A session's own batch (`supervised` unset) in a repo whose §3b "Batches run by" is supervisor: left
+# while its session ran a pass within two intervals (no agent is installed now, so 180s each), taken
+# over (supervised=true, logged, and its pass run) once it has run none for longer.
+(
+  export DESK_AUTOPILOT_STATE="$T/s1231" DESK_QUEUE="$T/q1231.json"
+  L="$T/s1231/supervisor.log"; f0=$FAIL
+  config yes yes
+  printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Batches run by | `supervisor` | `%s` |\n' supervisor >> "$T/cfg/repos/acme__widgets/config.md"
+  queue null '{}' '{"A":{"key":"A","state":"ready"}}' d1; verdict "$NOTHING"
+  supq(){ node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).supervised)' "$DESK_QUEUE"; }
+  BF=$(node -e 'import(process.argv[1]).then((m) => console.log(m.beatFile(process.argv[2], process.argv[3])))' "$B/borrow.mjs" "$T/s1231" "$DESK_QUEUE")
+  mkdir -p "$T/s1231/orchestrators"
+  # beat <minutes ago>: the session's last pass then.
+  # beat <minutes ago> [<loop interval in minutes>]: the session's last pass then, and the next pass its loop recorded.
+  beat(){ node -e 'const p = Date.now() - Number(process.argv[3]) * 60000, t = new Date(p).toISOString(), n = process.argv[4]; require("fs").writeFileSync(process.argv[1], JSON.stringify({ queue: process.argv[2], batch: "d1", pid: 1, at: t, pass: t, session: "sess-1231", ...(n ? { next: new Date(p + Number(n) * 60000).toISOString() } : {}) }))' "$BF" "$DESK_QUEUE" "$1" "${2:-}"; }
+  n=$(count "$T/pass.calls")
+  # No pass yet: still being triaged or planned, so it is left as any batch not handed over is.
+  tick >/dev/null
+  check "DS-1231: a batch with no pass yet is not taken over" '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = "$n" ] && grep -q "batch d1 is not handed over: no pass until Stage 4" "$L"'
+  beat 2; tick >/dev/null; tick >/dev/null
+  check "DS-1231 AC2: a batch whose session ran a pass within two intervals is left alone, and the log says once which session and the command, after its no-pass line" \
+    '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = "$n" ] && [ "$(grep -c "batch d1 is not handed over: Batches run by is supervisor, but session sess-1231 runs it" "$L")" = 1 ] && grep -q "once that session runs no pass for two intervals (360s); to hand it over now, run queue.mjs set-batch supervised=true" "$L"'
+  beat 7 10; tick >/dev/null
+  check "DS-1231: a session whose loop recorded a 10-minute interval is left while its last pass is within two of those" '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = "$n" ]'
+  beat 7; tick >/dev/null
+  check "DS-1231 AC1: once its session has run no pass for over two intervals, the supervisor takes it over, logs it and runs its pass" \
+    '[ "$(supq)" = true ] && [ "$(count "$T/pass.calls")" = $((n + 1)) ] && grep -q "batch d1 taken over from its session: Batches run by is supervisor, and the session has run no pass since .*, over two intervals (360s)" "$L"'
+  # Set to session, or taken back on purpose (supervised false): never taken over, however stale.
+  queue null '{}' '{"A":{"key":"A","state":"ready"}}' d2; beat 60
+  sed -i.bak 's/| `supervisor` | `supervisor` |/| `supervisor` | `session` |/' "$T/cfg/repos/acme__widgets/config.md"
+  tick >/dev/null
+  check "DS-1231: Batches run by session leaves a stale session batch alone" '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = $((n + 1)) ]'
+  sed -i.bak 's/| `supervisor` | `session` |/| `supervisor` | `supervisor` |/' "$T/cfg/repos/acme__widgets/config.md"
+  queue false '{}' '{"A":{"key":"A","state":"ready"}}' d3; beat 60; tick >/dev/null
+  check "DS-1231: a batch taken back on purpose (supervised false) is not taken over" '[ "$(supq)" = false ] && [ "$(count "$T/pass.calls")" = $((n + 1)) ]'
+  [ "$FAIL" -eq "$f0" ]
+) || FAIL=$((FAIL + 1))
+config yes yes
+
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"
 echo "$PASS checks passed, $FAIL failed"
