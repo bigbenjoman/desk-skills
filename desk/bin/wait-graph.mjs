@@ -12,8 +12,8 @@
 // Read only: the pass logs it against its NOTIFY line (compareLine) and each cycle once (reportCycles,
 // which keeps only its own markers), and desk-q's hold view reads its walks (queueGraph). buildGraph is
 // pure; loadBatches reads every batch from disk for it.
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { blockerThrough, holdsKept, ownPr, parkKind, readQueue, settlesByScript } from './batch-state.mjs';
@@ -194,23 +194,38 @@ const CLAIM_MS = 30 * 60 * 1000;
 export function reportCycles(graph, { dir = cyclesDir(), complete = true, dry = false, now = Date.now() } = {}) {
   const cycles = graph.cycles;
   const file = (c) => join(dir, `${createHash('sha256').update(c.sig).digest('hex').slice(0, 24)}.json`);
-  const record = (c, delivered) => `${JSON.stringify({ ids: c.ids, at: new Date(now).toISOString(), delivered })}\n`;
+  // This pass's own claims carry its token, so it never marks delivered a marker another pass has since
+  // dropped (its cycle gone) or taken over.
+  const token = `${process.pid}-${randomBytes(6).toString('hex')}`;
+  const record = (c, delivered) => `${JSON.stringify({ ids: c.ids, at: new Date(now).toISOString(), delivered, token })}\n`;
   if (!dry) mkdirSync(dir, { recursive: true });
   const claimed = cycles.filter((c) => (dry ? !existsSync(file(c)) : claim(file(c), record(c, false), now)));
   if (complete && !dry) {
     const keep = new Set(cycles.map((c) => basename(file(c))));
     for (const f of readdirSync(dir)) if (f.endsWith('.json') && !keep.has(f)) rmSync(join(dir, f), { force: true });
   }
+  const ours = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')).token === token; } catch { return false; } };
   return {
     lines: claimed.map((c) => cycleLine(graph, c)),
-    delivered: () => { if (!dry) for (const c of claimed) writeFileSync(file(c), record(c, true)); },
+    delivered: () => { if (!dry) for (const c of claimed) if (ours(file(c))) publish(file(c), record(c, true), true); },
   };
 }
 
-// Takes the marker at `f`: a new one by creating it exclusively, or one a dead pass left undelivered by
-// renaming it aside, which only one pass can do; a pass that moved a fresh claim instead puts it back.
+// Writes `body` to `f` whole: to a file of its own first, then linked in place (`exclusive`: only where
+// nothing is, which only one pass can do) or renamed over it, so no pass ever reads half a marker.
+function publish(f, body, replace = false) {
+  const tmp = `${f}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmp, body);
+  try {
+    if (replace) { renameSync(tmp, f); return true; }
+    try { linkSync(tmp, f); return true; } catch (e) { if (e?.code === 'EEXIST') return false; throw e; }
+  } finally { rmSync(tmp, { force: true }); }
+}
+
+// Takes the marker at `f`: a new one, or one a dead pass left undelivered, by moving it aside, which only
+// one pass can do; a pass that moved a fresh claim instead puts it back.
 function claim(f, body, now) {
-  try { writeFileSync(f, body, { flag: 'wx' }); return true; } catch (e) { if (e?.code !== 'EEXIST') throw e; }
+  if (publish(f, body)) return true;
   const stale = (text) => { try { const m = JSON.parse(text); return m.delivered === false && now - Date.parse(m.at) > CLAIM_MS; } catch { return false; } };
   let text = '';
   try { text = readFileSync(f, 'utf8'); } catch { return false; }
@@ -219,7 +234,7 @@ function claim(f, body, now) {
   try { renameSync(f, aside); } catch { return false; }
   if (readFileSync(aside, 'utf8') !== text) { try { renameSync(aside, f); } catch { /* another claim is in place */ } return false; }
   rmSync(aside, { force: true });
-  try { writeFileSync(f, body, { flag: 'wx' }); return true; } catch { return false; }
+  return publish(f, body);
 }
 
 function cycleLine(graph, c) {

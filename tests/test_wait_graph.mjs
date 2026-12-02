@@ -3,7 +3,7 @@
 // covers: desk/bin/wait-graph.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -236,6 +236,14 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1141 its undelivered claim holds the report back for 30 minutes', reportCycles(crossing(), { dir: lapse, now: at + 10 * min }).length, 0);
   t('DS-1141 after that the cycle is reported again', reportCycles(crossing(), { dir: lapse, now: at + 31 * min }).length, 1);
   t('DS-1141 a delivered report stands however old', reportCycles(crossing(), { dir: lapse, now: at + 600 * min }).length, 0);
+  t('DS-1141 every marker is written whole: no temporary or moved-aside file is left', j(readdirSync(lapse).filter((f) => !f.endsWith('.json'))), j([]));
+
+  // A pass that claims the cycle, then delivers after another pass dropped it as gone, records nothing.
+  const late = join(T, 'cycles-late');
+  const slow = reportCyclesOf(crossing(), { dir: late });
+  reportCycles(none, { dir: late });
+  slow.delivered();
+  t('DS-1141 a late delivery does not record a cycle another pass dropped', reportCycles(crossing(), { dir: late }).length, 1);
 
   // A dry run lists the cycle and records nothing, so the next live pass still reports it.
   const dryDir = join(T, 'cycles-dry');
