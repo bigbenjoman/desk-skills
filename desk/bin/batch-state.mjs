@@ -545,13 +545,17 @@ function objectOnly(rest) {
 // A statement's words are trimmed of anything but letters and digits in any script, so a request in
 // another script ("返金して") stays a word STATEMENT does not hold, and one whose letters leave no word is
 // no read.
+// "say" and "tell me" answer here, so one naming a place ("tell us in Slack", "say it on the ticket")
+// is a post there, and no read.
+const REPORT_VERB = /^(?:say|tell (?:me|us|desk))\b/i;
+const PLACE = /\b(?:in|on|at|of|from|with|via|inside|about|to|across|through|within|into|onto|over|under)\b/i;
 const readRequest = (s) => {
   if (!READ_VERB.test(s)) {
     const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
     return !(/\p{L}/u.test(s) && !words.length) && words.every(statementWord);
   }
   const rest = s.replace(READ_VERB, '');
-  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && objectOnly(rest);
+  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
 };
 // A request ends at a stop or a conjunction in any case ("AND refund it"), and at "to" before anything
 // but a determiner or pronoun ("in Chrome to look at", "to Void it"; not "go to the dashboard"). So

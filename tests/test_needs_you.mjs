@@ -2199,6 +2199,12 @@ t('DS-1170 AC3 a capture moves money, so it is a write in every form', [
   'Capture the Shopify order in Chrome.',
   'No worker has a browser: the charge needs capturing in Chrome.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write');
+t('DS-1170 AC3 "say" or "tell us" naming a place is a post there, never a read; answering here still is', [
+  'Read the Zendesk ticket in Chrome and tell us in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and say on the ticket what it shows.',
+  'Read the Zendesk ticket in Chrome and tell desk via email what the customer asked.',
+  'Read the Zendesk ticket in Chrome and tell us what the customer asked.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,read');
 t('DS-1170 AC3 a request in another script is a word, never trimmed away into a statement', [
   'Read the Stripe dashboard in Chrome and 返金して。',
   'No worker has a browser: 返金して in Chrome.',
