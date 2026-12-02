@@ -438,7 +438,7 @@ const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|
 // none: a copy names a destination too many ways ("to", "as", "in Vercel"). Or it is a statement
 // every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a non-word.
 // Anything else (a modal or pronoun head, a verb after a preposition) is no read.
-const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)?|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
 const OPEN_DEFINITE = /^open\w*\s+(?:(?:the|this|that|these|those|its|their|his|her|my|our|it|them)\b|[\w-]+['’]s\b|https?:\/\/|[A-Z][A-Z0-9]+-\d+\b)/i;
 const OPEN_NEW = (s) => /^open\w*\b/i.test(s) && !OPEN_DEFINITE.test(s);
 const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
@@ -447,7 +447,9 @@ const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', '
   'be', 'been', 'has', 'have', 'had', 'cannot', "can't", 'in', 'on', 'at', 'from', 'with', 'without', 'via', 'for', 'of', 'as', 'by',
   'into', 'inside', 'under', 'worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile', 'signed-in',
   'session', 'sessions', 'interactive', 'headless', 'autopilot', 'use', 'using']);
-const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || /^[A-Z][A-Z0-9]+-\d+$/.test(w) || /^https?:\/\//i.test(w) || !/[A-Za-z]/.test(w);
+// A URL is one only in plain ASCII URL characters, so nothing glued on ("…/ch_1↪refund") rides in it.
+const URL_TOKEN = /^https?:\/\/[A-Za-z0-9._~:/?#@=%-]+$/i;
+const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || /^[A-Z][A-Z0-9]+-\d+$/.test(w) || URL_TOKEN.test(w) || !/\p{L}/u.test(w);
 // The words of a read's object, by kind: a determiner, an object pronoun, a word opening a question
 // clause ("say what it shows"), and the function words that are neither content nor a second verb.
 const DETERMINER = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'their', 'his', 'her', 'my', 'your', 'our',
@@ -477,7 +479,7 @@ const OBJECT_WORD = new Set([
   'images', 'screenshot', 'screenshots', 'snapshot', 'frame', 'frames', 'component', 'components', 'story', 'stories',
   'settings', 'usage', 'billing', 'pricing', 'listing', 'landing', 'heading', 'webhook', 'webhooks', 'endpoint', 'endpoints',
   'delivery', 'deliveries', 'attempt', 'attempts', 'last', 'latest', 'first', 'current', 'recent', 'new', 'old', 'duplicate',
-  'same', 'live', 'staging', 'production', 'public', 'failed', 'today', 'yesterday', 'week', 'month']);
+  'same', 'staging', 'production', 'public', 'failed', 'today', 'yesterday', 'week', 'month']);
 // Of those, the ones that are verbs too ("charge customers", "email users", "answer"): each may stand
 // only as the head of its noun phrase, last before a function word or the end, never before a word it
 // could act on. The browser's name ends its phrase the same way ("in Chrome answer").
@@ -494,7 +496,7 @@ const ADJECTIVE = new Set(['last', 'latest', 'first', 'current', 'recent', 'new'
 // Words that may follow "what" or "how" in a read's object, as in "say what the customer asked".
 const CLAUSE_WORD = new Set(['asked', 'asks', 'says', 'said', 'shows', 'showed', 'shown', 'contains', 'wrote', 'written', 'reads',
   'lists', 'listed', 'looks', 'like', 'means', 'meant']);
-const LISTED = (w, raw) => OBJECT_WORD.has(w) || /^[A-Z][A-Z0-9]+-\d+$/.test(raw) || /^https?:\/\/\S+$/i.test(raw) || /^#?\d+$/.test(w);
+const LISTED = (w, raw) => OBJECT_WORD.has(w) || /^[A-Z][A-Z0-9]+-\d+$/.test(raw) || URL_TOKEN.test(raw) || /^#?\d+$/.test(w);
 function objectOnly(rest) {
   const words = rest.trim().split(/\s+/).filter(Boolean);
   if (words.some((w) => JOINT.test(w))) return false;

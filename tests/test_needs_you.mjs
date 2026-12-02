@@ -2149,7 +2149,10 @@ t('DS-1170 AC3 a copy is never a read, and a read\'s object holds only listed wo
   'Open the Stripe dashboard email customers in Chrome.',
   'Open the Zendesk ticket in Chrome answer.',
   'Open the Stripe dashboard duplicate charges in Chrome.',
-].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none');
+  'Open the Vercel dashboard in Chrome and go live with the latest deployment.',
+  'Open https://dashboard.stripe.com/charges/ch_1↪refund in Chrome.',
+  'No worker has a browser: https://dashboard.stripe.com/charges/ch_1↪refund in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none');
 t('DS-1170 AC1 "open" with a possessive, a URL or a ticket key is a read, as is a verb-noun heading its phrase', [
   "Open Stripe's dashboard in Chrome and read the last charge.",
   'Open SV-2295 in Chrome and read what the customer asked.',
