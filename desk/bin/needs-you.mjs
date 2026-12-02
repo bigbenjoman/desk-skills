@@ -15,11 +15,15 @@
 //       its PR, the exact text its park waits for approval of, and its `contract` (needs-you-contract.mjs
 //       contractOf). Items of one batch sharing a cause are listed as one line naming each (`dependants`,
 //       in the JSON on the first; the rest name it as `root`)
-//   needs-you.mjs record <repo> <TICKET> <action> ["<text>"]
+//   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
 //       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
 //       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
 //       desk app can say an item it shows was answered elsewhere (recordsLogPath, readRecords).
-//       resume "<answer>"  answer it (digest.mjs answer), then requeue it, or mark it answered and
+//       --by decider: the supervisor's decider recording, on a PR's review gaps, the review's own
+//       recommendation it took for the person under config §3 autopilot-judgement (decider.mjs
+//       takeGaps): the PR comment, the ask ledger and the fix name it as desk's take, and it is kept
+//       out of the ticket's Decisions, which hold only the person's rulings
+//       resume "<answer>"   answer it (digest.mjs answer), then requeue it, or mark it answered and
 //                           name the session to ask. On a lane C or D session item whose step the
 //                           person has done, "<what was done>": handed back to a worker that starts at
 //                           self-review, with it in its briefing (queue.mjs handback), or, parked before
@@ -601,7 +605,10 @@ function prEvidence(r, t, reads, gaps) {
   const body = String(reads.pr(r, t.result.pr, ',body').v?.body ?? '');
   return Object.fromEntries(Object.entries(evidenceIn(body, gaps)).map(([ac, lines]) => [ac, lines.map(one)]));
 }
-const prComment = (text) => `The person's call on this PR's review gaps, recorded through desk-needs-you:\n\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nA worker on this branch carries it out.`;
+// `by` 'decider': a review's own recommendation the decider took for the person (record answer --by decider).
+export const prComment = (text, by = null) => `${by === 'decider'
+  ? 'Desk\'s take on this PR\'s review gaps, not the person\'s call: the review\'s own recommendation, taken by the decider under config §3 autopilot-judgement and recorded through desk-needs-you'
+  : 'The person\'s call on this PR\'s review gaps, recorded through desk-needs-you'}:\n\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nA worker on this branch carries it out.`;
 // Every open PR takes an instruction for a worker on it, whatever else the item offers.
 const SEND_BACK = ['resume', null, 'resume "<instruction>" keeps it for the next worker and sends the ticket back to a worker on the PR'];
 // Why a PR in this state takes no instruction, or null for an open one.
@@ -3256,7 +3263,9 @@ const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue']
 export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs', override: 'needs', move: 'needs', promote: 'may' };
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
-export function record({ word, ticket, action, text = '', now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
+// `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
+// comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
+export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
   if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
@@ -3300,13 +3309,13 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // An action recorded on a park answers its ask (ask-ledger.mjs), by the person, in this session where
   // one is named: answer.mjs records it too where the action goes through it, and the ledger keeps the first.
   const asked = (ok) => (ok && ASK_ANSWERS.includes(verb) && x.t.state === 'parked' && x.t.park?.since && !isHeld(x.t)
-    ? askAnswered(r.queuePath, { key: ticket, since: x.t.park.since, by: 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('')
+    ? askAnswered(r.queuePath, { key: ticket, since: x.t.park.since, by: by === 'decider' ? 'decider' : 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('')
     : '');
   const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${asked(ok)}`, message });
   if (TEXT_ACTIONS[verb] === 'needs' && !text.trim()) return say(false, verb === 'move' ? 'move needs the batch to move it to.' : `${verb} needs the text to record.`);
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
-  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, list: digestList(r), via: 'needs-you', now: new Date(now) });
+  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
   const putOff = () => addPutOff(putOffEntry({ ...putOffKey(r, x.t, item), ticket, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
@@ -3326,11 +3335,11 @@ export function record({ word, ticket, action, text = '', now = Date.now(), repo
   // on the gaps, so a criterion it names goes into the ticket file's Decisions (answer.mjs --decision).
   const gapsAnswer = () => {
     const pr = x.t.result.pr;
-    try { execFileSync('gh', ['pr', 'comment', String(pr), '--repo', ghRepoOf(r), '--body', prComment(text)], { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { execFileSync('gh', ['pr', 'comment', String(pr), '--repo', ghRepoOf(r), '--body', prComment(text, by)], { stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { return say(false, `not posted on PR #${pr} (${one(e.stderr || e.message)}), so nothing was recorded.`); }
     const a = ans(true);
     if (!a.ok) return say(false, `posted on PR #${pr}, but not recorded: ${a.why}`);
-    const no = sendFix(gapsFix({ pr, head: x.t.pr_status?.head, ready: x.t.pr_status?.isDraft === false, answer: text }));
+    const no = sendFix(gapsFix({ pr, head: x.t.pr_status?.head, ready: x.t.pr_status?.isDraft === false, answer: text, by }));
     if (no) return say(false, `posted on PR #${pr} and in its briefing, but ${no}`);
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
@@ -3903,10 +3912,14 @@ export function run(argv, { reads } = {}) {
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
     else if (cmd === 'record' && rest.length >= 3) {
+      // --by decider: the decider recording a review gap's recommendation it took for the person.
+      const byAt = rest.indexOf('--by');
+      const by = byAt >= 0 ? rest.splice(byAt, 2)[1] ?? '' : null;
+      if (by != null && by !== 'decider') return end(EXIT.SHOW_PERSON, `--by takes decider, not '${by}'\n`);
       const [word, ticket, verb, ...more] = rest;
       // An override names its decision id before the choice.
       const [action, text] = verb === 'override' ? [`override ${more[0] ?? ''}`, more.slice(1).join(' ')] : [verb, more.join(' ')];
-      const res = record({ word, ticket, action, text, ...at });
+      const res = record({ word, ticket, action, text, by, ...at });
       lines.push(res.line);
       if (res.message) lines.push(`MESSAGE ${res.message.to ?? '(no batch name recorded)'}: ${res.message.text}`);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
@@ -3928,7 +3941,7 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, session: rest[by + 1] });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] | move <repo> <TICKET> <batch> | left [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n`);
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }
