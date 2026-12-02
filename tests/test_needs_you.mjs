@@ -2128,6 +2128,22 @@ t('DS-1170 AC3 a read\'s object is one noun phrase: a dash, "&" or bracket joini
   'Open the GitHub dashboard in Chrome AND please open two pull requests from the release branches.',
   'Open the Stripe invoice in Chrome, the duplicate one void it.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a copy with a destination, "open" without a definite object, and an arrow joining an action are never a read', [
+  'No worker has a browser: copy the webhook secret from the Stripe dashboard to the Vercel environment variables in Chrome.',
+  'Copy the Google Drive spreadsheet to the Finance folder in Chrome.',
+  'Copy the invoice in Chrome into the Finance folder.',
+  'Open the GitHub dashboard in Chrome and open draft pull requests from the release branches.',
+  'Open the duplicate charge in Chrome → refund $25.',
+  'Open the duplicate charge in Chrome => refund $25.',
+  'Open the duplicate charge in Chrome -> refund $25.',
+  'Open the duplicate charge in Chrome ~ refund it.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
+t('DS-1170 AC1 "open" with a possessive, a URL or a ticket key, and a copy with no destination, are reads', [
+  "Open Stripe's dashboard in Chrome and read the last charge.",
+  'Open SV-2295 in Chrome and read what the customer asked.',
+  'Open https://example.com/a in Chrome and say what it shows.',
+  'Copy the error message from the Sentry issue in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,read');
 t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
   'Open the Zendesk ticket in Chrome and read what the customer asked.',
   'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',
