@@ -969,6 +969,9 @@ t('DS-1212 AC3 with the row set, it names the label and how to re-trigger the ga
 t('DS-1212 AC3 a missing-key line after another error line is still read', /§4 Ticketless PR label is none/.test(fixCall(tk(), pr([ok('tests'), readRed({ errors: ['Validating the PR title', KEY_LINE], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.why ?? ''), true);
 const kDraft = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [readRed({ errors: [KEY_LINE], log_errors: [] })], checks: [ok('tests'), readRed({ errors: [KEY_LINE], log_errors: [] })] }, readCtx({ ticketlessLabel: null }));
 t('DS-1212 AC3 a draft red on it says the same', `${kDraft?.call} ${/^PR title · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(kDraft?.why ?? '')}`, 'stuck true');
+t('DS-1212 AC2 a ready PR stuck on a missing key names the check for the pass\'s label backstop', JSON.stringify(kNone?.waiver), '["PR title"]');
+t('DS-1212 AC2 so does a draft', JSON.stringify(kDraft?.waiver), '["PR title"]');
+t('DS-1212 AC2 a title gate red on anything else carries none', fixCall(tk(), pr([ok('tests'), readRed({ errors: ['No release type found in pull request title'], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.waiver, undefined);
 const quoted1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix HTTP 502 on upload"'] })]), readCtx());
 t('#1435 AC3 so is one whose quoted title reads like a read error', `${quoted1435?.call} ${quoted1435?.why}`, `${own1435?.call} ${own1435?.why}`);
 // A draft's: beside a red code check whose tries are spent, the read-error state check is re-run first.

@@ -8998,6 +8998,26 @@ function refreshBranch(t, n, head, c) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
+// The backstop for a PR desk opened with no ticket key that is red on a PR-title gate wanting a key (the
+// stuck call's `waiver`, fix-tries.mjs missingKeyClears): its worker left §4 Ticketless PR label off, or
+// gh's label step failed after the PR opened. Under §3 pr-edit yes the pass adds the label itself, once per
+// head; adding it fires the PR's `labeled` event, which re-runs a gate that offers a waiver label. A
+// ticketed key, the row none, pr-edit short of yes, a failed edit, or a head the label was already
+// added at, is stuck as before. -> true when the label was added (or would be, in a dry run).
+function addWaiverLabel(t, n, head, checks) {
+  const w = E.ticketlessLabelFor(t.key);
+  if (!w?.label) return false;
+  if (t.waiver_label?.pr === n && t.waiver_label.head === head) return false;
+  const named = checks.map((x) => `"${x}"`).join(', ');
+  if (DRY) { out.push(`fix tries (dry run): would add §4 Ticketless PR label ${w.label} to PR #${n} (${t.key}), red on ${named} for want of a ticket key`); return true; }
+  const r = shOut('gh', ['pr', 'edit', String(n), '--repo', GH_REPO, '--add-label', w.label]);
+  if (!r.ok) { report.recovered.push(`${t.key}: PR #${n} is red on ${named} for want of a ticket key, and adding §4 Ticketless PR label ${w.label} failed (${lastLine(r.out)})`); return false; }
+  const rec = { pr: n, head, label: w.label, at: PASS_AT };
+  q('set', t.key, `waiver_label=${JSON.stringify(rec)}`);
+  t.waiver_label = rec;
+  report.recovered.push(`${t.key}: PR #${n} was red on ${named} for want of a ticket key: added §4 Ticketless PR label ${w.label} under §3 pr-edit, whose labeled event re-runs the gate`);
+  return true;
+}
 function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
   // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
   const c = adoptedCall(n, c0, E.adoptedTicketless(t));
@@ -9034,6 +9054,7 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     return;
   }
   if (c.call === 'stuck') {
+    if (c.waiver?.length && addWaiverLabel(t, n, head, c.waiver)) return;
     sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
