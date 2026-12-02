@@ -424,7 +424,8 @@ const heldSets = (rec) => {
 // label it asks for. -> { ok: true }, { ok: null, why } where a read failed, or { ok: false, runner,
 // labels, job, workflow, url, since, waiting, why }: `runner` names the runners that would take it, or
 // says none is registered.
-// `held` is every label set the last good read found stuck (heldSets), while it still pauses merges.
+// `held` is every label set still pausing merges (heldSets): this batch's last good read's, and the
+// repo-wide runner.json's, which any batch may have written.
 async function runnerCheck(repo, now, timeoutMs, held = null) {
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
   // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
@@ -641,12 +642,18 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
     const due = wanted.filter((id) => !waiting.has(id));
     // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
-    const heldRunner = prev?.runner?.ok === false && now - Date.parse(prev.runner.checked ?? '') < RUNNER_HOLD_MS ? prev.runner : null;
+    const holds = (rec) => rec?.ok === false && now - Date.parse(rec.checked ?? '') < RUNNER_HOLD_MS;
+    const heldRunner = holds(prev?.runner) ? prev.runner : null;
+    // A cut read keeps the sets every batch holds, not just this one's: the pause it may lift is the
+    // repo-wide runner.json, which another batch's read may have written.
+    const shared = (() => { try { return JSON.parse(readFileSync(runnerFile(state), 'utf8')); } catch { return null; } })();
+    const heldBoth = [...(heldSets(heldRunner) ?? []), ...(holds(shared) ? heldSets(shared) ?? [] : [])];
+    const held = heldBoth.length ? [...new Map(heldBoth.map((l) => [l.join(), l])).values()] : null;
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs) : null,
-      repo ? runnerCheck(repo, now, timeoutMs, heldSets(heldRunner)) : null,
+      repo ? runnerCheck(repo, now, timeoutMs, held) : null,
       repo && branch ? deployCheck(repo, branch, timeoutMs) : null,
     ]);
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.

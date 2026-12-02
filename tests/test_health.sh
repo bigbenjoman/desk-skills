@@ -860,6 +860,16 @@ rm -f "$T/actions.queued.json"; runners2 online offline; ha
 check "DS-1129 a read cut short keeps the pause while a second held runner is still offline" '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]]'
 runners2 online online; ha
 check "DS-1129 a read cut short clears the pause once every held runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
+# This batch holds only arm64, while the repo-wide record another batch wrote holds x64 too: a cut read
+# that finds no stuck job keeps the pause until the x64 runner is back as well.
+printf '{"workflow_runs":[{"id":77,"name":"CI","created_at":"%s"}]}\n' "$(ago 50)" > "$T/actions.queued.json"
+rm -f "$T/state/health.json"; runners2 offline offline; ha
+jq -c --arg t "$(ago 1)" '.blocked = [["self-hosted","linux","arm64"],["self-hosted","linux","x64"]] | .checked = $t' "$T/state/runner.json" > "$T/runner.other" && mv "$T/runner.other" "$T/state/runner.json"
+rec_before=$(cat "$T/state/runner.json")
+rm -f "$T/actions.queued.json"; runners2 online offline; ha
+check "DS-1129 a read cut short keeps a set only another batch holds, so the repo-wide pause stays" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ]'
+runners2 online online; ha
+check "DS-1129 a read cut short lifts another batch'\''s pause once its held runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"; queued 40 '["self-hosted","linux","arm64"]'; runners online
 
 rm -f "$T/state/health.json"; runners none; ha
