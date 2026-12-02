@@ -65,7 +65,7 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
   // However the worker asks, a question naming its own side (a tool, its push, its env, an env var) is its capability.
   for (const [q, lacks] of [['gh is not logged in, can you sign in?', 'sign-in'], ['the STRIPE api key is missing from the env - can you add it?', 'secrets'],
     ['gh auth token has expired. Run gh auth login?', 'sign-in'], ['The push was refused by the branch rule; should I open a PR?', null],
-    ['STRIPE_SECRET_KEY is not set, can you add it?', 'secrets']]) {
+    ['STRIPE_SECRET_KEY is not set, can you add it?', 'secrets'], ['git push denied: can you push it?', null], ['gh token expired, can you sign in?', 'sign-in']]) {
     t(`a capability question naming the worker's side is a human capability: ${q}`, j(made(q).slice(1)), j([HUMAN_CAPABILITY, lacks]));
   }
   t('remember-me on the login page is a product decision', j(made('Keep remember-me on the login page?')), j(['missing decision', 'product decision', null]));
@@ -80,7 +80,12 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
     // A tool, the push or an upper-case name the question holds, but not as the subject of the refusal or lack.
     'Subscriptions in PAST_DUE are not allowed to export: hide the button or show it disabled?', 'Show the push notification prompt to visitors not logged in?',
     'Could guests who are not allowed to deploy see the Vercel button?', 'NEXT_PUBLIC_BANNER_TEXT is empty: what copy should the banner show?',
-    'Users without an API key see an error: can you add a prompt to create one?']) {
+    'Users without an API key see an error: can you add a prompt to create one?',
+    // A lack then an option the product could take, or a request about the product's own screen or users.
+    'When a customer\'s API key is missing, generate one automatically or show an error?', 'The user\'s token has expired: refresh it silently or log them out?',
+    'Merchants\' webhook secret missing on legacy plans: create a new one or block checkout?', 'When the session has expired, re-authenticate silently or show the login page?',
+    'New users have no API key: generate one at sign-up?', 'The API key field is missing from the settings page: can you add it?',
+    'When a user\'s token has expired, could you refresh it silently?']) {
     t(`a product question holding refusal or lack words is a product decision: ${q}`, j(made(q)), j(['missing decision', 'product decision', null]));
   }
   t('a product question with a Not reached tail is no human capability', made('Show the pricing page to visitors not logged in? Not reached: the PR, the Jira comment.')[1] === HUMAN_CAPABILITY, false);

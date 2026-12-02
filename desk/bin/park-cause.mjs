@@ -69,25 +69,36 @@ const WORKER = /\bI(?:'m|'ve| am| was| have| need| lack| cannot| can't| could no
 
 // A clause whose subject is the worker's side (a tool it runs, its push, its worktree or env), opening
 // the clause and then said to be refused or lacking: "gh is not logged in", "The push was refused",
-// "gh auth token has expired". Only as the clause's subject: a product question naming one elsewhere
-// ("Could guests who are not allowed to deploy see the Vercel button?", "Show the push notification
-// prompt to visitors not logged in?") is about the product's users, not the worker.
-const SIDE_LACK = new RegExp(String.raw`(?:^|[.:;,!?\n—–]|\s-\s)\s*(?:the |my |our |this )?` +
+// "gh auth token has expired", "git push denied". Only as the clause's subject: a product question
+// naming one elsewhere ("Could guests who are not allowed to deploy see the Vercel button?", "Show the
+// push notification prompt to visitors not logged in?") is about the product's users, not the worker.
+const BOUNDARY = String.raw`[.:;,!?\n—–]|\s-\s`;
+const SIDE_LACK = new RegExp(String.raw`(?:^|${BOUNDARY})\s*(?:the |my |our |this )?` +
   String.raw`(?:gh|git|docker|codex|pnpm|npm|yarn|bun|uv|pip|psql|aws|gcloud|vercel|desk-jira|desk-env|push(?!\s+notifications?\b)|pushing|worktree|runner|sandbox|shell|env(?:ironment)?(?: file)?|\.env)\b` +
-  String.raw`[^.:;,!?\n—–]{0,30}?\b(?:is|was|are|were|has|have|had|got|gets)(?: (?:been|still|now))*\s+` +
+  String.raw`[^.:;,!?\n—–]{0,30}?\b(?:(?:is|was|are|were|has|have|had|got|gets)(?: (?:been|still|now))*\s+)?` +
   String.raw`(?:not (?:signed in|logged in|authenticated|granted|allowed|permitted|set)|refused|denied|missing|expired|unset|blank|empty)\b`, 'i');
-// After a lack (a secret or sign-in missing or expired), a later clause asking the person to supply it:
-// "the STRIPE api key is missing: can you add it?", "The Sentry auth token has expired: can you re-issue
-// it?". Only a verb that supplies a credential, with it or the credential as its object, or a sign-in:
-// a product question's request is for the product ("… no API key. Could you confirm?").
-const SUPPLY = new RegExp(String.raw`^[^.:;,!?\n—–]*?(?:[.:;,!?\n—–]|\s-\s)\s*(?:(?:can|could|would|will) you (?:please )?|please )?` +
+// After a lack (a secret or sign-in missing or expired), a later clause asking the person, as you or
+// please, to supply it: "the STRIPE api key is missing: can you add it?", "The Sentry auth token has
+// expired: can you re-issue it?". Only a verb that supplies a credential, with it or the credential as
+// its object, or a sign-in of the person's own. A bare imperative is an option a product question
+// offers ("…, generate one automatically or show an error?"), never a request.
+const SUPPLY = new RegExp(String.raw`^[^.:;,!?\n—–]*?(?:${BOUNDARY})\s*(?:(?:can|could|would|will) you (?:please )?|please )` +
   String.raw`(?:(?:add|set|provide|grant|re-?issue|rotate|renew|refresh|regenerate|generate|create|share|paste|put|give me)\s+` +
   String.raw`(?:it|one|them|that|a new one|(?:the|a|my|a new) (?:new )?(?:[\w-]+ ){0,2}(?:keys?|tokens?|secrets?|credentials?|passwords?))\b` +
   String.raw`|(?:sign|log)(?: me)? (?:back )?in\b|re-?auth(?:enticate)?\b)`, 'i');
+// A lack that is the product's: its owner a user of the product, or the thing lacked a screen's part
+// ("The API key field is missing from the settings page", "When a user's token has expired").
+const PRODUCTS = /\b(?:users?|customers?|visitors?|guests?|members?|merchants?|clients?|tenants?|subscribers?|people)\b|\b(?:fields?|inputs?|buttons?|columns?|pages?|tabs?|sections?|screens?|links?|labels?|banners?|modals?|dialogs?|forms?|settings)\b/i;
 const lackThenSupply = (q) => LACKED.some(([re, , level]) => {
   if (level !== 'lack') return false;
   const m = re.exec(q);
-  return m != null && SUPPLY.test(q.slice(m.index + m[0].length));
+  if (!m) return false;
+  const end = m.index + m[0].length;
+  const s = SUPPLY.exec(q.slice(end));
+  if (!s) return false;
+  const before = q.slice(0, m.index);
+  const from = Math.max(...[...'.:;!?\n'].map((c) => before.lastIndexOf(c))) + 1;
+  return !PRODUCTS.test(q.slice(from, end + s[0].length));
 });
 // A park's own words end at its tail of steps not reached.
 const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
