@@ -471,14 +471,17 @@ for (let grew = true; grew;) {
 // link it does not have of its own (transfer carries only its own Jira blockers). Its merge order counts
 // as its start holds do: one that merges only after a ticket staying here would wait, on that epic's base,
 // for this batch's promotion, which a ticket here left merging after it may itself be waiting on.
+// So does a hold on a ticket queued in this batch but not in this plan (held_outside or merge_after),
+// which reaches that epic's base only through this batch's promotion too.
 const movesOn = (t) => [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])];
+const queuedHere = (t) => [...(outsideHolds[t] ?? []), ...(mergeAfter[t] ?? [])].filter((p) => Object.hasOwn(rowNow, p) && !byKey[p]);
 for (let shrank = true; shrank;) {
   shrank = false;
   for (const t of Object.keys(moves)) {
-    const bad = movesOn(t).find((p) => moves[p] !== moves[t] || !ownLinkTo(t, p));
+    const bad = movesOn(t).find((p) => moves[p] !== moves[t] || !ownLinkTo(t, p)) ?? queuedHere(t)[0];
     if (!bad) continue;
     stayWhy[t] = moves[bad] === moves[t] ? `${t} inherits its link to ${bad}, which joins batch ${moves[t]}, from its container story`
-      : `it ${preds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins batch ${moves[bad]}` : 'stays in this batch'}`;
+      : `it ${preds[t]?.includes(bad) || outsideHolds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins batch ${moves[bad]}` : 'stays in this batch'}`;
     delete moves[t];
     delete moveWhy[t];
     shrank = true;
