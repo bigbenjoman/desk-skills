@@ -465,7 +465,9 @@ async function runnerCheck(repo, now, timeoutMs, held = null) {
   const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
   const more = stuck.length > 1 ? `; ${stuck.length - 1} more job(s) wait the same way` : '';
   // Every distinct label set a stuck job waits on, so a later cut read lifts the pause only once each has a runner.
-  const blocked = [...new Map(stuck.map((j) => [j.labels.join(), j.labels])).values()];
+  // A cut read also keeps each held set still without an online runner: its job may sit past the cut.
+  const sets = [...stuck.map((j) => j.labels), ...(cut && held ? held.filter((l) => !online(l)) : [])];
+  const blocked = [...new Map(sets.map((l) => [l.join(), l])).values()];
   return {
     ok: false, runner, names: named.map((r) => r.name), labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
     why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and none is online: ${runner}${more}`,

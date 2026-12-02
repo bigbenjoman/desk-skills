@@ -851,6 +851,10 @@ printf '{"workflow_runs":[{"id":77,"name":"CI","created_at":"%s"}]}\n' "$(ago 50
 printf '{"jobs":[{"name":"arm","status":"queued","labels":["self-hosted","linux","arm64"],"created_at":"%s"},{"name":"x86","status":"queued","labels":["self-hosted","linux","x64"],"created_at":"%s"}]}\n' "$(ago 50)" "$(ago 40)" > "$T/actions.jobs.json"
 rm -f "$T/state/health.json"; runners2 offline offline; ha
 check "DS-1129 two missing runners record both label sets" '[ "$(runner_rec)" = false ] && [ "$(jq -c .blocked "$T/state/runner.json")" = "[[\"self-hosted\",\"linux\",\"arm64\"],[\"self-hosted\",\"linux\",\"x64\"]]" ]'
+# A read cut short that finds only the arm64 job (the x64 one now past the cut) keeps both sets.
+printf '{"jobs":[{"name":"arm","status":"queued","labels":["self-hosted","linux","arm64"],"created_at":"%s"}]}\n' "$(ago 50)" > "$T/actions.jobs.json"
+ha
+check "DS-1129 a read cut short that finds one stuck set keeps the other held set" '[ "$(runner_rec)" = false ] && [ "$(jq -c .blocked "$T/state/runner.json")" = "[[\"self-hosted\",\"linux\",\"arm64\"],[\"self-hosted\",\"linux\",\"x64\"]]" ]'
 rm -f "$T/actions.queued.json"; runners2 online offline; ha
 check "DS-1129 a read cut short keeps the pause while a second held runner is still offline" '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && [[ "$keys" =~ :runner ]]'
 runners2 online online; ha
