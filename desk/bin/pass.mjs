@@ -5852,9 +5852,10 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
 let EXPEDITE_TOOK = false;
 let EXPEDITE_WHY = null;
-// The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor (localFor).
+// The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
+// shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
 const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0);
-const localFor = (t) => Math.min(ticketsFor(t), PERSON_ROOM);
+const localFor = (t) => Math.min(ticketsFor(t), localSlots);
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
 // pass freed an own slot instead).
