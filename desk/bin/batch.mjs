@@ -9,7 +9,8 @@
 //                                          tickets admitted onto it one by one (intake.mjs admit --base)
 //   node batch.mjs discard <EPIC>          removes a batch no ticket has started in and the supervisor does
 //                                          not run: its queue and state folders, and its branch from origin
-//                                          when that holds no commit the default branch lacks;
+//                                          when that holds no commit the default branch lacks (never the
+//                                          branch of a batch with no epic, which was there before it);
 //                                          --keep-triage keeps its state's triage/ records; on a slot
 //                                          holding only those, removes them
 //   node batch.mjs archive <EPIC>          the supervisor's archive check, once, now
@@ -122,7 +123,9 @@ function discard(epic, { keepTriage = false } = {}, slug = E.repoSlug()) {
   if (kept) for (const f of readdirSync(b.state)) { if (f !== 'triage') rmSync(join(b.state, f), { recursive: true, force: true }); }
   else rmSync(b.state, { recursive: true, force: true });
   const lines = [`batch ${epic} discarded: removed ${dirname(b.queue)} and ${kept ? `everything in ${b.state} but its triage records, which its next start reuses` : b.state}`];
-  if (q.base) lines.push(branchFate(q.base));
+  // A batch with no epic (start --no-epic) was started on a branch that was already there: the person's,
+  // which other PRs may target, so it is never deleted with the batch.
+  if (q.base) lines.push(q.epic ? branchFate(q.base) : `${q.base} left on origin: batch ${epic} names no epic, so the branch was there before it`);
   return lines;
 }
 

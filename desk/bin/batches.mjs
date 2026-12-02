@@ -1,7 +1,7 @@
 // A repo's batches: its standing batch, then one named batch per epic in `batches/<name>/` beside its
 // queue. An archived batch sits under `batches/.done/` and is not listed. A ticket's key finds the one
 // batch that holds it.
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -305,10 +305,10 @@ export function liveBatch(name) {
 // admit --base, queue.mjs transfer --base): the one already running there, or one started there for it
 // (batch.mjs start --no-epic) unless `mayStart` is false (`cannot` then says why not), named after the
 // branch as slotFor names one and not yet handed to the supervisor. The branch must be on origin, and is fetched so its blockers are read against it. ->
-// {name, queue, state, base, started, adopted} or {why}. One started here carries a start mark until the
-// caller hands it over (clearStartMark) or takes it back with dropStarted, which leaves the branch alone;
-// one a cut-off run left unsupervised is taken over (adopted) on the same terms, and one a live run is
-// still starting is refused.
+// {name, queue, state, base, started, adopted} or {why}. One started here carries a start mark
+// until the caller hands it over (clearStartMark) or settles it with settleStarted, which leaves the
+// branch alone; one a cut-off run left unsupervised is taken over (adopted) on the same terms, and one a
+// live run is still starting is refused.
 export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
   const def = E.configValue('default-branch') || 'main';
   if (!branch || branch === def) return { why: `${branch || 'no branch'} is not a feature branch: --base names a branch other than the default branch ${def}` };
@@ -324,7 +324,7 @@ export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
     // One a --base start left unsupervised: taken over while the start that made it is still running
     // would race its hand-over or its removal, so it is refused then; once that start has gone (cut off
     // before it handed over), this run takes it as its own, to hand over or take back.
-    const m = readJsonOr(join(live.b.state, START_MARK));
+    const m = startMark(live.b);
     if (m?.pid && m.pid !== process.pid && alive(m.pid)) return { why: `batch ${live.b.name} on ${branch} is being started by another run (pid ${m.pid}) and is not handed to the supervisor yet: try again once that run has finished` };
     markStart(live.b);
     return { ...live.b, base: branch, started: true, adopted: true };
@@ -340,30 +340,39 @@ export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
   markStart(b);
   return { ...b, base: branch, started: true };
 }
-// In the state of a batch batchOnBase started (or took over) from then until it is handed over or taken
-// back: epic-plan.mjs's start mark, so a run cut off in between leaves a batch clearAbandoned discards.
-export const START_MARK = 'epic-start.json';
-const readJsonOr = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
-function markStart(b) {
-  try { writeFileSync(join(b.state, START_MARK), `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`); } catch { /* no state folder: nothing to mark */ }
+// The start mark: in a batch's state ({pid, at}) from its start until it is handed to the supervisor, so
+// a start cut off in between (the supervisor's intake timeout, a killed run) leaves it behind by a pid
+// that has exited. What becomes of a cut-off one (epic-plan.mjs clearAbandoned) follows from whose start
+// it was, which its queue says: an epic's feature batch (epic-plan.mjs startEpic) names its epic, and is
+// discarded with the branch and children its start brought; one batchOnBase started or took over names
+// none, and is never discarded, since its ticket and its branch were there before it (settleStarted).
+const START_MARK = 'epic-start.json';
+export function markStart(b) {
+  mkdirSync(b.state, { recursive: true });
+  writeFileSync(join(b.state, START_MARK), `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
 }
-// Clears that mark once the batch is handed to the supervisor.
+// That mark, or null where the batch carries none that can be read.
+export function startMark(b) { try { return JSON.parse(readFileSync(join(b.state, START_MARK), 'utf8')); } catch { return null; } }
+// Clears it once the batch is handed to the supervisor.
 export function clearStartMark(b) { if (b?.state) rmSync(join(b.state, START_MARK), { force: true }); }
-// Takes back a batch batchOnBase started that holds no ticket: its queue and state folders. Its branch
-// was there before it and stays. One that holds a ticket (left by a run cut off before it handed over)
-// is handed over instead.
-export function dropStarted(b) {
-  if (!b?.started || !b.name) return;
+// Settles a batch batchOnBase started or took over that is not handed over with a ticket of this run's:
+// one the run admitted nothing into, and one a cut-off --base start left behind. One that holds a ticket
+// (admitted or moved in before the cut-off) is handed to the supervisor rather than left to none; one
+// that holds none is taken back, its queue and state folders removed. Its branch was there before it and
+// stays. -> {handed: [keys]}, {removed: true}, or {why} with nothing changed.
+export function settleStarted(b) {
   let q;
-  try { q = readQueue(b.queue); } catch { return; }
-  if (Object.keys(q.tickets ?? {}).length) {
-    // It holds a ticket another run moved in: hand it over rather than leave it to no supervisor.
+  try { q = readQueue(b.queue); } catch (e) { return { why: `its queue cannot be read (${e.message})` }; }
+  const keys = Object.keys(q.tickets ?? {});
+  if (keys.length) {
     const h = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs'), 'set-batch', 'supervised=true'], { encoding: 'utf8', env: batchEnv(b) });
-    if (h.status === 0) clearStartMark(b);
-    return h.status === 0 ? Object.keys(q.tickets).join(' ') : null;
+    if (h.status !== 0) return { why: `${h.stderr}${h.stdout}`.trim().split('\n').pop().replace(/^queue: /, '') || `queue.mjs set-batch exited ${h.status}` };
+    clearStartMark(b);
+    return { handed: keys };
   }
   rmSync(dirname(b.queue), { recursive: true, force: true });
   rmSync(b.state, { recursive: true, force: true });
+  return { removed: true };
 }
 
 // The feature batch of the epic that triage record `rec` names, when it is listed but its last

@@ -8,13 +8,13 @@
 // startEpic is the /desk-autopilot epic flow's Stages 0 to 2 (desk-autopilot's epic-batch.md and
 // feature-mode.md) with the person's plan approval moved to needs-you. Anything that fails before the
 // batch is handed over discards it (batch.mjs discard), so a refusal leaves nothing behind.
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { FEATURE_PLAN_PREFIX, readQueue, planPark } from './batch-state.mjs';
-import { listBatches, START_MARK } from './batches.mjs';
+import { listBatches, markStart, startMark, clearStartMark, settleStarted } from './batches.mjs';
 import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
 import { admissionRefusal } from './gate.mjs';
@@ -80,26 +80,38 @@ export function triageErrorClass(t) {
 const KEPT = 'kept.json';
 export const KEPT_TRIAGE_MS = 6 * 60 * 60 * 1000;
 
-// In a batch's state from its start until it is handed to the supervisor. A start killed in between
-// (the supervisor's intake timeout) never reaches its discard, so the next one finds this left behind
-// by a pid that has exited. batches.mjs batchOnBase marks a --base start the same way.
+// A start killed before its hand-over (the supervisor's intake timeout) never reaches its own discard,
+// so the next intake finds its start mark (batches.mjs markStart) left behind by a pid that has exited.
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
-// Discards each feature batch whose epic's start was cut off, which would otherwise read as live and
-// refuse every later epic. -> [{batch, text}], one per batch found.
+// Settles each named batch whose start was cut off, by whose start it was. An epic's feature batch is
+// discarded: it would otherwise read as live and refuse every later epic, and its branch and children
+// are the start's to take back. One that names no epic was started by admit --base or transfer --base
+// (batches.mjs batchOnBase) and is never discarded, which would remove a ticket already admitted into it
+// and could delete a branch the person had before it: it is handed to the supervisor if it holds a
+// ticket, and removed, leaving its branch, if it holds none (batches.mjs settleStarted).
+// -> [{batch, epic, text}], one per batch found, `epic` true for an epic's.
 export function clearAbandoned() {
   let all;
   try { all = listBatches().filter((b) => b.name); } catch { return []; /* outside a repo there are none */ }
   const out = [];
   for (const b of all) {
-    const m = readJson(join(b.state, START_MARK), null);
+    const m = startMark(b);
     if (!m || alive(m.pid)) continue;
-    let supervised = false;
-    try { supervised = readQueue(b.queue).supervised === true; } catch { /* unreadable: batch.mjs discard says so */ }
+    let q = null;
+    try { q = readQueue(b.queue); } catch { /* unreadable: batch.mjs discard says so, and removes nothing */ }
     // Cut off after the hand-over: the batch is whole, and only the mark is left.
-    if (supervised) { rmSync(join(b.state, START_MARK), { force: true }); continue; }
+    if (q?.supervised === true) { clearStartMark(b); continue; }
+    if (q && !q.epic) {
+      const s = settleStarted(b);
+      const cut = `batch ${b.name}'s start${q?.base ? ` on ${q.base}` : ''} was cut off (pid ${m.pid})`;
+      out.push({ batch: b.name, epic: false, text: s.handed ? `${cut} before it was handed to the supervisor: it holds ${s.handed.join(' ')}, so it is handed to the supervisor now`
+        : s.removed ? `${cut} before it took a ticket: it is removed${q?.base ? `, and ${q.base} is left as it was` : ''}`
+          : `${cut} before it was handed to the supervisor, and it is not handed over now (${s.why}): queue.mjs --batch ${b.name} set-batch supervised=true hands it over` });
+      continue;
+    }
     const d = node('batch.mjs', ['discard', b.name, '--keep-triage'], batchEnv(b.name));
-    out.push({ batch: b.name, text: `feature batch ${b.name}'s start was cut off (pid ${m.pid}) before it was handed to the supervisor: ${d.status === 0 ? 'discarded' : `not discarded (${lastLine(d)})`}` });
+    out.push({ batch: b.name, epic: true, text: `feature batch ${b.name}'s start was cut off (pid ${m.pid}) before it was handed to the supervisor: ${d.status === 0 ? 'discarded' : `not discarded (${lastLine(d)})`}` });
   }
   return out;
 }
@@ -405,8 +417,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
   const state = env.DESK_AUTOPILOT_STATE;
   const st = node('batch.mjs', ['start', key, branch], env);
   if (st.status !== 0) return { why: lastLine(st).replace(/^batch: /, '') };
-  mkdirSync(state, { recursive: true });
-  writeFileSync(join(state, START_MARK), `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
+  markStart({ state });
   const lines = [];
   const tell = (line) => { lines.push(line); say(line); };
   tell(`started feature batch ${key} on ${branch}, beside the standing batch`);
@@ -487,7 +498,7 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
     ?? children.reduce((w, c) => w ?? admit(c), null)
     ?? q(['set-batch', 'supervised=true']);
   if (why) return discard(`its batch could not be written (${why})`);
-  rmSync(join(state, START_MARK), { force: true });
+  clearStartMark({ state });
   tell(`${key}'s ${children.length} ${children.length === 1 ? 'child is' : 'children are'} held behind it, and its plan waits for you in /desk-needs-you; the batch is handed to the supervisor`);
   return { batch: key, children, lines };
 }

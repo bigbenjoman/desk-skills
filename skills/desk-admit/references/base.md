@@ -13,8 +13,9 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET> --by <who> --base <branch>
   the ticket is in. Starting one needs config §3 `autopilot-workers` `yes`, as any standing start does.
   A batch started for a ticket that is then refused is removed again, and the branch is left as it was.
 - A batch another run is still starting on `<branch>` is not joined (`is being started by another run
-  (pid N)`): admit again once that run ends. One a cut-off run left there unsupervised is taken over
-  and handed to the supervisor, and the next intake discards it if nothing takes it over first.
+  (pid N)`): admit again once that run ends. One a cut-off run left there unsupervised is never
+  discarded: the next intake hands it to the supervisor if it holds a ticket and removes it if it
+  holds none, a `transfer --base` takes it over, and `<branch>` is left as it was every time.
 - Its PR targets `<branch>`. A blocker whose code is already on `<branch>` does not hold it
   (`not held behind <B>, whose code is already on <branch>`).
 - A ticket already in a batch is refused, naming the move: `queue.mjs transfer <TICKET> --base

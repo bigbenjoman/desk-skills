@@ -87,7 +87,7 @@ import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
-import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, dropStarted, clearStartMark } from './batches.mjs';
+import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
@@ -711,8 +711,9 @@ async function intake({ state, query, reg, now }) {
   const isNew = (k) => E.SAFE_ID.test(k) && !q?.tickets?.[k] && !['admitted', 'handed'].includes(reg.tickets[k]?.outcome)
     && !skipped(reg.tickets[k], k) && !away(k);
   // A feature batch whose start was cut off is discarded, and its epic handed on rather than started
-  // again into the same timeout.
-  for (const a of clearAbandoned()) hand(a.batch, `an epic, and ${a.text}`);
+  // again into the same timeout. A cut-off --base start names no epic to hand on: its batch is handed to
+  // the supervisor with the ticket it holds, or removed with none, and that is said.
+  for (const a of clearAbandoned()) { if (a.epic) hand(a.batch, `an epic, and ${a.text}`); else lines.push(`intake: ${a.text}`); }
   // A ticket the search shows done, an epic included, is neither triaged nor admitted, and is said
   // once; one reopened since is taken as any other.
   const open = [];
@@ -970,7 +971,8 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     say(`admits nothing: ${keys[0]} is already in batch ${q.batch ?? '?'} (${q.tickets[keys[0]].state}): move it onto ${base} with node ${join(HERE, 'queue.mjs')} transfer ${keys[0]} --base ${base}, or from /desk-needs-you once it is parked`);
     return done({ refused: keys });
   }
-  // A feature batch whose start was cut off would read as live, and hold its own epic.
+  // A feature batch whose start was cut off would read as live, and hold its own epic; a cut-off --base
+  // start's batch is handed over with its ticket, or removed with none, before one is looked for below.
   for (const a of clearAbandoned()) say(a.text);
 
   // Jira's blockers of each ticket still to triage, which only order the triages: its triage record's
@@ -1209,7 +1211,12 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     const h = queueCmdIn(batchEnv(onto), ['set-batch', 'supervised=true']);
     if (h.status === 0) clearStartMark(onto);
     say(h.status === 0 ? `batch ${onto.name} on ${base} is handed to the supervisor` : `batch ${onto.name} on ${base} was not handed to the supervisor (${lastLine(h)}): queue.mjs --batch ${onto.name} set-batch supervised=true hands it over`);
-  } else if (onto?.started) { const kept = dropStarted(onto); say(kept ? `batch ${onto.name} on ${base} took no ticket here but holds ${kept}, so it is handed to the supervisor` : `batch ${onto.name} on ${base} took no ticket, so it is removed; ${base} is left as it was`); }
+  } else if (onto?.started) {
+    const s = settleStarted(onto);
+    say(s.handed ? `batch ${onto.name} on ${base} took no ticket here but holds ${s.handed.join(' ')}, so it is handed to the supervisor`
+      : s.removed ? `batch ${onto.name} on ${base} took no ticket, so it is removed; ${base} is left as it was`
+        : `batch ${onto.name} on ${base} took no ticket and is neither removed nor handed to the supervisor (${s.why}): queue.mjs --batch ${onto.name} set-batch supervised=true hands it over`);
+  }
   const theirs = admitted.length + epics.length - ours.length;
   // A session ends its loop once a pass finds the batch idle, and a lost loop runs none either: then
   // nothing runs the next pass until this session restarts the loop.

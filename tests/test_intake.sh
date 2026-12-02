@@ -1073,6 +1073,32 @@ rm -f "$FXS/epic-start.json"
 out=$(admit S-6 --base feat/x); rc=$?
 check "DS-1319 one left unsupervised by a run that has gone is taken over and handed to the supervisor" \
   '[ $rc -eq 0 ] && [ "$(fget supervised)" = true ] && [ "$(fget tickets.S-6.state)" = triaged ] && grep -qx "batch feat-x on feat/x is handed to the supervisor" <<< "$out" && [ ! -e "$FXS/epic-start.json" ]'
+# A --base start cut off before its hand-over leaves its batch unsupervised, marked by a pid that has
+# exited, on a branch the person had before it: feat/y holds no commit main lacks, so a discard would
+# delete it from origin. The next intake never discards that batch. Holding no ticket, it is removed
+# alone, and one is started afresh for the ticket admitted.
+hg push -q origin origin/main:refs/heads/feat/y; dead=$(sh -c 'echo $$')
+FY="$DESK_HOME/repos/acme__widgets/batches/feat-y"; FYS="$HOME/.desk-autopilot/acme__widgets/batches/feat-y"
+yget(){ jget "$FY/queue.json" "$1"; }
+(cd "$T/repo" && node "$T/bin/batch.mjs" start feat-y feat/y --no-epic > /dev/null 2>&1)
+printf '{"pid":%s}\n' "$dead" > "$FYS/epic-start.json"; rec S-7 A
+out=$(admit S-7 --base feat/y); rc=$?
+check "DS-1319 a --base start cut off before it took a ticket is removed, leaving its branch, and one is started afresh" \
+  '[ $rc -eq 0 ] && grep -qx "batch feat-y.s start on feat/y was cut off (pid $dead) before it took a ticket: it is removed, and feat/y is left as it was" <<< "$out" && grep -qx "started batch feat-y on feat/y for S-7 alone" <<< "$out" && [ "$(yget supervised)" = true ] && [ "$(yget tickets.S-7.state)" = triaged ] && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/y)" ]'
+# Cut off after its ticket was admitted and before the hand-over, it holds a ticket the intake register
+# already counts as admitted: it is handed to the supervisor with that ticket, and the next one joins it.
+jq 'del(.supervised)' "$FY/queue.json" > "$T/fy.json" && mv "$T/fy.json" "$FY/queue.json"
+printf '{"pid":%s}\n' "$dead" > "$FYS/epic-start.json"; rec S-8 A
+out=$(admit S-8 --base feat/y); rc=$?
+check "DS-1319 a --base start cut off after its ticket was admitted is handed to the supervisor with that ticket, never discarded" \
+  '[ $rc -eq 0 ] && grep -qx "batch feat-y.s start on feat/y was cut off (pid $dead) before it was handed to the supervisor: it holds S-7, so it is handed to the supervisor now" <<< "$out" && ! grep -q "^started batch" <<< "$out" && [ "$(yget supervised)" = true ] && [ "$(yget tickets.S-7.state)" = triaged ] && [ "$(yget tickets.S-8.state)" = triaged ] && [ ! -e "$FYS/epic-start.json" ] && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/y)" ]'
+# Discarded by hand, a batch with no epic leaves its branch too: the branch was there before the batch.
+rm -rf "$FY" "$FYS"
+(cd "$T/repo" && node "$T/bin/batch.mjs" start feat-y feat/y --no-epic > /dev/null 2>&1)
+out=$(cd "$T/repo" && node "$T/bin/batch.mjs" discard feat-y 2>&1); rc=$?
+check "DS-1319 discarding a batch with no epic leaves its branch on origin" \
+  '[ $rc -eq 0 ] && [ ! -e "$FY" ] && grep -qx "feat/y left on origin: batch feat-y names no epic, so the branch was there before it" <<< "$out" && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/y)" ]'
+hg push -q origin --delete feat/y
 rm -rf "$FX" "$FXS"
 hg push -q origin --delete h2 epic/H4 feat/x h6 h7
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"
@@ -1222,6 +1248,17 @@ printf '{"pid":%s}\n' "$dead" > "$ES/O-1/epic-start.json"
 out=$(intake)
 check "DS-351: a feature batch whose start was cut off is discarded, and its epic handed on" '[ ! -e "$EB/O-1" ] && [ ! -e "$ES/O-1" ] && grep -q "^handed: an epic, and feature batch O-1.s start was cut off (pid $dead) before it was handed to the supervisor: discarded$" <<< "$(handed O-1)"'
 check "DS-351: a finished start leaves no mark behind" '[ ! -e "$ES/E-5/epic-start.json" ]'
+# A --base start cut off the same way names no epic. Its batch holds a ticket already admitted, on a
+# branch the person had before it (one with no commit main lacks, which a discard would delete from
+# origin): standing intake hands the batch to the supervisor with its ticket, and hands no epic on.
+hg push -q origin origin/main:refs/heads/feat/cut
+(cd "$T/repo" && node "$T/bin/batch.mjs" start feat-cut feat/cut --no-epic > /dev/null 2>&1)
+jq '.tickets["CU-1"] = {key: "CU-1", state: "triaged"}' "$EB/feat-cut/queue.json" > "$T/cut.json" && mv "$T/cut.json" "$EB/feat-cut/queue.json"
+printf '{"pid":%s}\n' "$dead" > "$ES/feat-cut/epic-start.json"
+out=$(intake)
+check "DS-1319 standing intake hands a cut-off --base start's batch to the supervisor with its ticket, and hands no epic on" \
+  '[ "$(eget feat-cut supervised)" = true ] && [ "$(eget feat-cut tickets.CU-1.state)" = triaged ] && [ ! -e "$ES/feat-cut/epic-start.json" ] && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/cut)" ] && [ "$(handed feat-cut)" = none ] && grep -qx "intake: batch feat-cut.s start on feat/cut was cut off (pid $dead) before it was handed to the supervisor: it holds CU-1, so it is handed to the supervisor now" <<< "$out"'
+rm -rf "$EB/feat-cut" "$ES/feat-cut"; hg push -q origin --delete feat/cut
 
 # ---- DS-354: the person's answer to the plan, acted on by the supervisor -------------------------
 # Answered with the real answer.mjs, as /desk-needs-you records it; each tick runs every batch, with
