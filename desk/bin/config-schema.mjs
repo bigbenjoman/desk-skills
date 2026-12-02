@@ -748,6 +748,7 @@ export const ROWS = Object.freeze([
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
+  v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
   v('batch-priority', '3b', 'Batch priority', 'batch-priority', 'normal', dflt('normal')),
@@ -786,6 +787,7 @@ export const ROWS = Object.freeze([
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
+  v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
@@ -804,6 +806,7 @@ export const ROWS = Object.freeze([
   v('jira-size-field', '4', 'Size field', 'text', 'customfield_10208'),
   l('jira-priority-user-only', '4', 'Priorities only you set', 'text', ['P0', 'P1']),
   l('labels', '4', 'Labels', 'text', ['any']),
+  v('ticketless-label', '4', 'Ticketless PR label', 'text', 'no-jira', dflt('none')),
   l('person-step-labels', '4', 'Person-step labels', 'text', ['ben-step', 'operator-task'], dflt(['none'])),
   l('proposal-labels', '4', 'Priority proposal labels', 'regex', ['lp-proposed-(p[0-9])'], dflt(['none'])),
   l('person-input-labels', '4', 'Person-input labels', 'text', ['ben-input'], dflt(['none'])),

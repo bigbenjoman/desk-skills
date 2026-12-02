@@ -671,6 +671,33 @@ t('DS-586 AC3 a review that cannot be read gives the count and says so', gq['GQ-
   'PR #302 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 the item still offers answer first', gq['GQ-1']?.actions.map((a) => a[0]).join(), 'answer,done,resume,not-now');
 
+// ---- DS-1233: a draft whose verdict lists its P0s at a path:line is never said to lack one. The body is
+// PR #1944's round-9 verdict at 70f4ed5, as posted.
+const R9 = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'ds-1233-round9-verdict.md'), 'utf8');
+const R9_HEAD = /sha=([0-9a-f]{40})/.exec(R9)[1];
+const r9Draft = (pr, extra = {}) => ({ ...draftPr(pr, passed, { call: 'findings', why: `its review verdict at ${R9_HEAD.slice(0, 9)} is not clean (p0=2)`, action: `settle the findings on #${pr}` }), ...extra });
+const spent1233 = [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }];
+put('r1233', { handle: 'me', port: 4233, beat: 1, supervised: true, tickets: {
+  'R-1': r9Draft(1944),
+  'R-2': r9Draft(1945, { fix_tries: spent1233 }),
+  'R-3': r9Draft(1946),
+  'R-4': r9Draft(1947),
+} });
+onGitHub(1944, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
+onGitHub(1945, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
+// The same verdict with its findings' lines cut to prose: no finding line carries a file:line.
+onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
+const r1233 = Object.fromEntries(N.collect({ word: 'r1233' }).items.map((i) => [i.t.key, i]));
+const NO_LINE = /does not list with a file:line/;
+t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
+  'PR #1944 is a draft, and its code review found 2 P0 findings, which it lists with a file:line: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Desk still has 2 of its 2 repairs left for them, so nothing is needed from you yet; the next pass sends them to a worker on its branch, and the review of its new head says whether they are gone.');
+t('DS-1233 AC2 with no tries left, it says the tries ran out and names both findings, as stuckPlain does', r1233['R-2']?.need,
+  'PR #1945\'s code review still has findings after desk\'s 2 repairs (2 review fixes): P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; then merge it on GitHub once its checks are green.');
+t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
+t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
+t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
+  'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+
 // ---- An open PR takes the person's instruction for a worker on it; a merged or closed one says why not.
 const readyPr = (pr, extra = {}) => { const d = draftPr(pr, passed); return { ...d, ...extra, pr_status: { ...d.pr_status, isDraft: false } }; };
 // ---- DS-513: a ready PR stuck on gaps only the person can settle takes their call, as a draft does.
@@ -1380,8 +1407,8 @@ t('DS-583 AC7 a gate listed as approval stuck on its verdict step names that ste
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); const need = psi()['Q-4']?.need; q.tickets['Q-4'].stuck.why = was;
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); return need; })(),
   'PR #144 has no code review desk can read for its latest commit: desk\'s review ran on it twice and posted none it can read. Its "🔐 Review gate" check failed its verdict step: "No PullBot review at f93b2f8a0 yet". Post one (run /desk-review on it); the next pass then takes it on.');
-t('DS-378 AC4 a draft with findings counts them in words', p0['Q-5']?.need,
-  'PR #145 is a draft, and its code review found 2 P1 findings, which it does not list with a file:line a worker can fix, so desk sends no worker to them. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+t('DS-378 AC4 a draft with findings counts them in words (DS-1233 AC3: its review unread, it is not said to lack a file:line)', p0['Q-5']?.need,
+  'PR #145 is a draft, and its code review found 2 P1 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-378 AC4 a conflict names the base', p0['Q-6']?.need,
   'PR #146 is in conflict with main, and desk\'s own repairs did not fix it. Resolve the conflict on its branch; desk then merges it once its checks are green.');
 // ---- DS-435: a conflict says repairs failed only once a conflict try ran, and then what it said.
