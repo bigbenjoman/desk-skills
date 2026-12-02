@@ -2,6 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideDoneWhen } from '../desk/bin/pass/done-when.mjs';
+import { decideTrackerDone } from '../desk/bin/pass/tracker-done.mjs';
 import { doneWhen } from '../desk/bin/done-when.mjs';
 import { shipTimes } from '../desk/bin/ship-times.mjs';
 let fails = 0;
@@ -92,6 +93,31 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: open PRs that cannot be listed hold it too, said and tried next pass', [moves(unlisted.actions), lines(unlisted.actions, 'failed').length], [[], 1]);
   const byId = drive(snap([ticket('T-15')], { records: [shipped('T-15')] }), { transitions: [{ id: '21', to: 'In Review' }, { id: '31', to: 'Done' }] });
   t('DS-1166: the move goes by the transition that leads to Done state', [moves(byId.actions), byId.st['T-15']], [['T-15 31'], 'Done']);
+}
+
+// The tracker Done step every merge owes (pass/tracker-done.mjs) leaves a held move to this step.
+{
+  const merged = (key, fields = {}) => ({ key, state: 'done', result: { pr: 701 }, merge: { pr: 701 }, merged_at: MERGED, tracker_done: 'due', ...fields });
+  const tsnap = (tk, fields = {}) => ({ tickets: { [tk.key]: tk }, tracker: new Set([tk.key]), dry: false, repo: 'o/r', now: NOW, comment: 'yes', commentRow: 'jira-comment', close: 'yes', closeRow: 'jira-close-own-merged', done: 'Done', mode: 'merge', child: false, ...fields });
+  const tdrive = (s) => runSteps({ name: 'tracker Done step', snapshot: () => s, decide: decideTrackerDone, report: { failed: [] }, handlers: {
+    set: () => {}, report: () => {}, out: () => {}, ask: () => {}, 'close-issues': () => {}, 'post-once': () => ({ ok: true, posted: true }),
+    status: () => ({ ok: true, status: 'In Review' }), 'open-prs': () => ({ ok: true, prs: [] }),
+    transitions: () => ({ ok: true, list: [{ id: '31', to: 'Done' }] }), transition: () => ({ ok: true }),
+  } });
+  const cases = [
+    ['one the merge driver held', merged('T-20', { done_when: 'due' }), {}, ['T-20 tracker_done=none']],
+    ['one merged outside the driver, Done when production', merged('T-21'), { mode: 'production' }, ['T-21 tracker_done=none', 'T-21 done_when=due']],
+    ['a batch child merged outside the driver', merged('T-22'), { child: true }, ['T-22 tracker_done=none', 'T-22 done_when=due']],
+    ['any, while Done when is unread', merged('T-23'), { mode: 'unread' }, ['T-23 tracker_done=none', 'T-23 done_when=due']],
+  ];
+  for (const [what, tk, f, want] of cases) {
+    const as = tdrive(tsnap(tk, f));
+    t(`DS-1166: the tracker Done step hands ${what} to the Done when step, moving nothing`, [moves(as), sets(as)], [[], want]);
+  }
+  const plain = tdrive(tsnap(merged('T-24')));
+  t('DS-1166: at merge, on the default branch, the tracker Done step still moves it', moves(plain), ['T-24 31']);
+  const old = tdrive(tsnap(merged('T-25', { done_when: '2026-11-01T00:00:00.000Z' })));
+  t('DS-1166: a hold made on an earlier merge does not hold this one', moves(old), ['T-25 31']);
 }
 
 // The row: production only where §4 Production is set, otherwise merge.

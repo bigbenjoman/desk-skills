@@ -19,7 +19,10 @@ PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 # finish <name>: the suite's last line, and its exit status.
 finish(){ echo "merge driver $1: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; }
-trap 'rm -rf "$T"' EXIT
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
+# A driver a suite started in the background (TERM's check, the lease wait) is stopped with the suite.
+trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 cat > "$T/config.md" <<EOF
@@ -231,7 +234,8 @@ merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
 SD="$T/state/merge-driver"
 
 # The fake desk-jira that moves tickets: each ticket's status in jira-status/<key>, In Progress until a
-# transition moves it; its web links in jira-links/<key> (none without one). A search finds no other ticket.
+# transition moves it (by name, or by the id 31 its one transition to Done lists, as the pass moves it;
+# with $T/jira-transitions, by the ids that file lists and the states they lead to); its web links in jira-links/<key> (none without one). A search finds no other ticket.
 stub_jira_close(){
   mkdir -p "$T/jira-status" "$T/jira-links"
   cat > "$T/stub/desk-jira" <<EOF
@@ -240,9 +244,11 @@ printf '%s\n' "\$*" >> "$T/jira-close.log"
 f="$T/jira-status/\$2"
 case "\$1" in
   get) st="In Progress"; [ -f "\$f" ] && st="\$(cat "\$f")"; jq -n --arg s "\$st" '{fields: {status: {name: \$s}}}' ;;
-  transitions) [ -f "$T/jira-transitions" ] || exit 1; cat "$T/jira-transitions" ;;
-  transition) to="\$3"; [ -f "$T/jira-transitions" ] && to="\$(awk -F'\t' -v w="\$3" '\$1 == w { sub(/^-> /, "", \$3); print \$3 }' "$T/jira-transitions")"; to="\${to:-\$3}"
+  transitions) if [ -f "$T/jira-transitions" ]; then cat "$T/jira-transitions"; else printf '31\tClose\t-> Done\n'; fi ;;
+  transition) to="\$3"; if [ -f "$T/jira-transitions" ]; then to="\$(awk -F'\t' -v w="\$3" '\$1 == w { sub(/^-> /, "", \$3); print \$3 }' "$T/jira-transitions")"; to="\${to:-\$3}"; elif [ "\$to" = 31 ]; then to=Done; fi
     printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
+  comments) exit 0 ;;
+  comment) echo "commented \$2" ;;
   api) k="\${2#api/2/issue/}"
     case "\$k" in
       *'?fields=status') k="\${k%%\?*}"; st="In Progress"; [ -f "$T/jira-status/\$k" ] && st="\$(cat "$T/jira-status/\$k")"

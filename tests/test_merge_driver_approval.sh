@@ -50,6 +50,13 @@ q set T-21 merge_after=OPS-9
 mpj "$T/config-ask.md"
 check "DS-407 AC1: with no merge driver, a green PR waiting on the person's step is held, never put to them to merge" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after your step OPS-9 is Done in Jira: do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE"'
 q set T-21 merge_after=null
+# issue-1981 AC1/AC4: an enrolled cloud PR whose shadow review is not logged is shown held, and gets no merge line.
+SHADOW_F=$(DESK_CONFIG="$T/config-ask.md" node "$B/shadow-review.mjs" file)
+mkdir -p "$(dirname "$SHADOW_F")"
+printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"shadow.T-21","state":"running","round":1,"session":"sid-shadow","started_at":"%s","tries":0,"cloud":{"p0":0,"p1":0,"p2":0,"findings":[]}}}}\n' "$SHA21" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SHADOW_F"
+mpj "$T/config-ask.md"
+check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".message, .waiting[]" | grep -q "gh pr merge 121"'
+rm -f "$SHADOW_F"
 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"
@@ -113,7 +120,9 @@ jq --arg s "$SHA34" '. + { "134": { head: "fix/T-34", base: "main", sha: $s, sta
 cloop "$T/config-noclose.md"; cloop "$T/config-noclose.md"
 check "DS-336 AC3: with jira-close-own-merged not yes, a merge moves nothing" '[ "$(merged)" = "131 132 134" ] && ! grep -q "T-34" "$T/jira-close.log" && echo "$out" | grep -q "#134 T-34 left as it is: config §3 jira-close-own-merged is ask"'
 mpj "$T/config-close.md"
-check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log" && [ "$(grep -c "^transition " "$T/jira-close.log")" = 1 ]'
+check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log"'
+check "DS-1216 a ticket the driver already moved is read Done by the pass, and not moved again" 'echo "$out" | grep -qF "T-31: PR #131 merged, already Done" && [ "$(grep -c "^transition T-31" "$T/jira-close.log")" = 1 ]'
+check "DS-1216 one the driver merged and left as it is, under a row since granted, is moved by the next pass" 'grep -qx "transition T-34 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-34")" = Done ]'
 
 # ---- DS-1166: §4 Done when decides whether the merge or a production deployment makes a ticket Done ----
 awk '{ print } /^\| `pr-ready`/ { print "| `jira-transition` | Transition | `yes` | `yes` |" } /^\| Tracker/ { print "| Review state | `In Review` |"; print "| Done when | `production` |"; print "| Production | `https://example.com` |" }' "$T/config-close.md" > "$T/config-prod.md"
@@ -136,6 +145,8 @@ dcase 161 T-61 "$SHA61" main
 dloop "$T/config-prod.md" T-61; dloop "$T/config-prod.md" T-61
 check "DS-1166 AC2: with Done when at production, the merge moves the ticket to Review state, read back" '[ "$(merged)" = 161 ] && grep -qx "transition T-61 In Review" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-61")" = "In Review" ] && echo "$out" | grep -q "#161 T-61 moved to In Review (read back; §4 Done when is production)"'
 check "DS-1166 AC2: and never to Done, the pass's move recorded as owed on the queue" '! grep -q "transition T-61 Done" "$T/jira-close.log" && [ "$(qf T-61 .done_when)" = due ] && echo "$out" | grep -q "#161 T-61 not moved to Done: config §4 Done when is production"'
+mpj "$T/config-prod.md"
+check "DS-1166 AC2: the pass's tracker Done step leaves it to the Done when step, which waits for production" '! grep -q "transition T-61 Done" "$T/jira-close.log" && [ "$(qf T-61 .done_when)" = due ] && [ "$(qf T-61 .tracker_done)" = none ] && [ "$(cat "$T/jira-status/T-61")" = "In Review" ]'
 dcase 163 T-63 "$SHA63" main
 dloop "$T/config-prod-unset.md" T-63; dloop "$T/config-prod-unset.md" T-63
 check "DS-1166: Done when at production with no §4 Production to read a deployment from reads as merge" '[ "$(merged)" = 163 ] && grep -qx "transition T-63 Done" "$T/jira-close.log" && [ "$(qf T-63 .done_when)" = null ]'
