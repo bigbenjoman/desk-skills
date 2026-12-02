@@ -415,9 +415,9 @@ GL="G1: DRAFT — PR #2037 stays draft: its code review left 1 requirement gap: 
 GM="G2: DRAFT — PR #2038 stays draft: its code review left 1 requirement gap: PERSON'S CALL · AC1 — the price shown differs. Recommended: show the lower price"
 verdict "$(waits "[\"$GL\", \"$GM\"]")"
 out=$(tick)
-check "DS-1241 AC1/AC3: a running ticket's recommended gap is taken without a session or the digest" '[ "$(calls)" = 0 ] && ! handed | grep -q "^G1|" && grep -q "^decider: took for the person under autopilot-judgement: G1 PR #2037 review gap, \"drop them from this ticket as the narrowing comment reads\"; kept for the next worker on the PR, as G1.s worker is running and is left alone" "$LOG"'
+check "DS-1241 AC1/AC3: a running ticket's recommended gap is taken without a session or the digest" '[ "$(calls)" = 0 ] && ! handed | grep -q "^G1|" && grep -q "^decider: took for the person under autopilot-judgement: G1 PR #2037 review gap, \"drop them from this ticket as the narrowing comment reads\"; kept in its briefing for the next worker on the PR, as G1.s worker is running and is left alone" "$LOG"'
 check "DS-1241 AC1: logged as the decider took it for the person" 'grep -q "\"ticket\":\"G1\".*\"chose\":\"drop them from this ticket as the narrowing comment reads\",\"category\":\"review\".*\"source\":\"decider\"" "$T/state/decisions.jsonl"'
-check "DS-1241 AC3: its running worker is left alone" '[ "$(stateof G1)" = running ] && grep -q "\"applied\": false" "$T/state/taken-gaps.json"'
+check "DS-1241 AC3: its running worker is left alone, the answer in its briefing for the next one" '[ "$(stateof G1)" = running ] && grep -q "\"applied\": false" "$T/state/taken-gaps.json" && grep -q "^drop them from this ticket as the narrowing comment reads$" "$T/state/briefings/G1.md"'
 check "DS-1241 AC2: a gap in an ask category is handed on as before" 'handed | grep -q "^G2|G2.s worker is running" && ! grep -q "\"ticket\":\"G2\"" "$T/state/decisions.jsonl"'
 out=$(tick)
 check "DS-1241 AC3: the next tick while it still runs takes it no second time" '[ "$(grep -c "took for the person under autopilot-judgement: G1" "$LOG")" = 1 ] && [ "$(grep -c "\"ticket\":\"G1\"" "$T/state/decisions.jsonl")" = 1 ]'

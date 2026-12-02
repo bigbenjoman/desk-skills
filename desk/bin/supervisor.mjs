@@ -1317,7 +1317,7 @@ function decide(state, s, v, q, now = new Date()) {
     const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'list', E.repoSlug(), '--json', '--no-settle'], { cwd: process.cwd(), encoding: 'utf8' });
     try { withGapText(items, JSON.parse(r.stdout).items); } catch { lines.push(`decider: needs-you's list could not be read for the review gaps it quotes (${String(r.stderr || r.stdout || '').trim().split('\n').pop() || `exit ${r.status}`}), so each such line is sorted as before`); }
   }
-  const { hand, ask, waits, drop, take } = presort(items, state, { judgement });
+  const { hand, ask, waits, drop, take } = presort(items, state, { judgement, workerMay: (row) => E.permission(row) === 'yes' });
   // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
   // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking
   // one is refused or it was taken once already, which hands it on.

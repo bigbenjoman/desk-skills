@@ -1341,8 +1341,11 @@ export function deniedRoute(gap, workerMay) {
 function takenGaps(person, judgement, alone, workerMay) {
   if (judgement !== 'yes' || !alone || !person.length) return [];
   const taken = person.map((gap) => ({ gap, answer: recommendedOf(gap) }));
-  return taken.every((x) => x.answer && !askCategoryIn(x.gap) && !deniedRoute(x.gap, workerMay) && !acceptOnly(x.gap)) ? taken : [];
+  return taken.every((x) => takeableGap(x.gap, workerMay)) ? taken : [];
 }
+// Whether one tagged gap may be settled on its recommendation, as takenGaps and the supervisor's
+// decider (decider.mjs gapCall) both read it.
+export const takeableGap = (gap, workerMay) => !!recommendedOf(gap) && !askCategoryIn(gap) && !deniedRoute(gap, workerMay) && !acceptOnly(gap);
 // A gap the review did not tag whose recommendation needs a denied route is the person's all the same:
 // tagged as their call wherever it is quoted, so a stuck reason gives it up to needs-you (personGapsIn).
 const personLabel = (workerMay) => (g) => (!personsCall(g) && deniedRoute(g, workerMay) ? `PERSON'S CALL · ${g}` : g);

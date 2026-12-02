@@ -50,6 +50,11 @@ t('AC1 the pr-kind item for its ticket and PR gives the gap', gapCall(drafts[0])
 t('AC1 its id and text stay the pass\'s line', `${drafts[0].text === DRAFT} ${drafts[0].id === items([DRAFT], tk('issue-1974', 'running'))[0].id}`, 'true true');
 t('AC1 so a draft\'s recorded gap is taken', presort(drafts, null, { judgement: 'yes' }).take.length, 1);
 
+// A recommendation needing a route §3 denies workers is the person's, as fix-tries.mjs takeableGap reads it for a fix try.
+const dispatch = items([line('W', 7, "PERSON'S CALL · AC6 — the deploy never ran. Recommended: dispatch the deploy workflow")], tk('W', 'done'));
+t('a gap whose recommendation needs a denied route (worker-workflow-dispatch not yes) is not taken', presort(dispatch, null, { judgement: 'yes', workerMay: () => false }).take.length, 0);
+t('and is taken where §3 grants it', presort(dispatch, null, { judgement: 'yes', workerMay: () => true }).take.length, 1);
+
 // ---- AC2: ask categories are handed on as now ----
 for (const [cat, gap] of [
   ['money', "PERSON'S CALL · AC1 — the price shown differs. Recommended: show the lower price"],
@@ -102,12 +107,14 @@ dir = scratch('gap-take-');
 calls = [];
 r = takeGaps(dir, yes.take, { record: ok, repo: 'acme/widgets' });
 t('AC3 with its worker running, needs-you is not run (no requeue, no stop)', calls.length, 0);
-t('AC3 the tick says it is kept for the next worker and the running one left alone', r.lines[0]?.endsWith("kept for the next worker on the PR, as G's worker is running and is left alone"), true);
+t('AC3 the tick says it is kept for the next worker and the running one left alone', r.lines[0]?.endsWith("kept in its briefing for the next worker on the PR, as G's worker is running and is left alone, and posted on the PR once no worker runs"), true);
+const brief = existsSync(join(dir, 'briefings', 'G.md')) ? readFileSync(join(dir, 'briefings', 'G.md'), 'utf8') : '';
+t('AC3 the answer is in its briefing, which the next worker on the PR reads', brief.includes(`${REC}\n\n(The recommended option on PR #2037's review gap marked the person's call, taken by the decider`), true);
 t('AC3 logged as taken now', logged(dir).length, 1);
 const kept = Object.values(readTakenGaps(dir))[0];
 t('AC3 kept for the next worker, not yet recorded on the PR', `${kept?.ticket} ${kept?.pr} ${kept?.applied} ${kept?.answer}`, `G 2037 false ${REC}`);
 r = takeGaps(dir, yes.take, { record: ok });
-t('AC3 a later tick while it runs does nothing again', `${calls.length} ${r.lines.length} ${logged(dir).length}`, '0 0 1');
+t('AC3 a later tick while it runs does nothing again', `${calls.length} ${r.lines.length} ${logged(dir).length} ${readFileSync(join(dir, 'briefings', 'G.md'), 'utf8').split(REC).length - 1}`, '0 0 1 1');
 r = takeGaps(dir, presort(items([line('G', 2037, GAP)], tk('G', 'done')), null, { judgement: 'yes' }).take, { record: ok });
 t('AC3 once the worker is done, the kept answer goes to the next worker on the PR', JSON.stringify(calls), JSON.stringify([['G', REC]]));
 t('AC3 recorded on the PR, and logged no second time', `${Object.values(readTakenGaps(dir))[0]?.applied} ${logged(dir).length}`, 'true 1');

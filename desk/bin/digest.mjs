@@ -52,6 +52,7 @@ import {
   checkinTimesOf,
 } from './config-schema.mjs';
 import { readHanded } from './decider.mjs';
+import { readDecisions } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
   STALL_FOR,
@@ -176,12 +177,6 @@ export function latestSlot(times, now = new Date()) {
 }
 
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
-const readLines = (path) => {
-  if (!existsSync(path)) return [];
-  const out = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) { try { const e = JSON.parse(line); if (e) out.push(e); } catch { /* a torn line */ } }
-  return out;
-};
 const lastFile = (dir) => join(dir, 'last.json');
 const answeredFile = (dir) => join(dir, 'answered.json');
 const questionKey = (slug, ticket, text) => `${slug}/${ticket}/${createHash('sha256').update(String(text)).digest('hex').slice(0, 12)}`;
@@ -216,14 +211,8 @@ function batchFor(list, slug, ticket) {
   return inRepo.find((x) => readJson(x.queue, null)?.tickets?.[ticket]) ?? inRepo.find((x) => !x.batch) ?? inRepo[0] ?? null;
 }
 
-// The decision log split into taken calls, checks made instead of asking, and the overrides recorded
-// against taken calls.
-export function readDecisions(state) {
-  const all = readLines(join(state, 'decisions.jsonl'));
-  const overrides = all.filter((e) => e.override_of);
-  const entries = all.filter((e) => !e.override_of && e.id);
-  return { taken: entries.filter((e) => e.kind !== 'check'), checks: entries.filter((e) => e.kind === 'check'), overrides };
-}
+// The decision log, split (decisions.mjs readDecisions).
+export { readDecisions };
 
 // Is this ticket's park a question the person put off, with the same inputs? An unreadable register
 // puts nothing off.
