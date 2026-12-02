@@ -1,13 +1,16 @@
 // suite: desk findings (the findings log, DESK_FINDING lines, and the daily filing step)
 // layer: L1
 // covers: desk/bin/desk-findings.mjs
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
   checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
-  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft,
+  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft, silentCall,
 } from '../desk/bin/desk-findings.mjs';
+import { runModel } from '../desk/bin/review-misses.mjs';
 import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
 import { scratch } from './scratch.mjs';
@@ -261,5 +264,56 @@ t('a named batch\'s command names it', fileCommand('/s/repo/batches/b2', '/s/rep
 
 t('no findings, no desk-q line', j(statusLines(scratch('desk-findings-empty-'))), '[]');
 t('findings waiting before any run', statusLines(seed().dir)[0], 'Desk findings: 2 findings waiting, none filed yet');
+
+// DS-1236 AC2: nothing desk-findings.mjs loads, statically or by import(), imports it back.
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const FINDINGS = join(BIN, 'desk-findings.mjs');
+function pathBack(start) {
+  const from = new Map([[start, null]]);
+  const todo = [start];
+  while (todo.length) {
+    const f = todo.shift();
+    for (const m of readFileSync(f, 'utf8').matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+\.mjs)['"]/g)) {
+      const to = resolve(dirname(f), m[1]);
+      if (to === start) { const chain = [to]; for (let p = f; p; p = from.get(p)) chain.unshift(p); return chain.map((p) => relative(BIN, p)).join(' -> '); }
+      if (!from.has(to) && existsSync(to)) { from.set(to, f); todo.push(to); }
+    }
+  }
+  return null;
+}
+t('DS-1236 AC2 no module desk-findings.mjs loads imports it back', pathBack(FINDINGS), null);
+
+// DS-1236 AC1: run as a command, `step` and `file` finish and print, with no unsettled top-level await.
+{
+  const T = scratch('desk-findings-cli-');
+  const cfg = join(T, 'config', 'repos', 'acme__widgets', 'config.md');
+  mkdirSync(dirname(cfg), { recursive: true });
+  mkdirSync(join(T, 'state'));
+  writeFileSync(cfg, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
+    '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `desk-file-findings` | File findings | `ask` | `yes` |', ''].join('\n'));
+  const env = { ...process.env, HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_REPO_OVERRIDE: 'acme/widgets',
+    DESK_AUTOPILOT_STATE: join(T, 'state'), DESK_SOURCE_CHECKOUT: join(T, 'no-checkout') };
+  const cli = (...args) => spawnSync(process.execPath, [FINDINGS, ...args], { cwd: T, env, encoding: 'utf8', timeout: 30_000 });
+  const ran = (r) => [r.status, r.signal, r.stdout.trim(), /unsettled top-level await/.test(r.stderr)];
+  // One finding waits, so the step is due and loads its live deps; with no source checkout it files nothing.
+  addFindings([findingEntry({ finding: F1, source: 'pass', ticket: null })], join(T, 'state'));
+  const none = 'desk findings: 1 waiting, but desk records no source checkout with an origin to file them in';
+  t('DS-1236 AC1 `step` finishes and prints its JSON', j(ran(cli('step'))), j([0, null, j({ lines: [none] }), false]));
+  t('DS-1236 AC1 `file` finishes and prints its line', j(ran(cli('file'))), j([0, null, none, false]));
+}
+
+// DS-1236 AC3: a model call that prints nothing is recorded with its exit code and its stderr's first line.
+{
+  const claude = join(scratch('desk-findings-claude-'), 'claude');
+  writeFileSync(claude, '#!/bin/sh\necho "API error: overloaded" >&2\necho "second line" >&2\nexit 3\n', { mode: 0o755 });
+  let how = null;
+  const out = runModel('p', { claude, raw: true, login: () => ({ env: process.env }), failed: (f) => { how = f; } });
+  t('DS-1236 AC3 runModel says how a call that printed nothing ended', j([out, how?.status, how?.stderr.split('\n')[0]]), j([null, 3, 'API error: overloaded']));
+  const { dir } = seed();
+  file(dir, { gh: stubGh().gh, target: () => 'acme/desk', now: clock(NOW), model: () => ({ error: silentCall(how) }) });
+  t('DS-1236 AC3 the run records the exit code and the first stderr line', j(lastRun(dir).failed), j(['model call: the model call printed nothing (exit 3: API error: overloaded)']));
+  t('DS-1236 AC3 and desk-q shows it', statusLines(dir, NOW)[0], 'Desk findings: last filed under an hour ago to acme/desk: nothing filed (model call: the model call printed nothing (exit 3: API error: overloaded)) · 2 findings waiting');
+  t('a call killed at its timeout names the signal', silentCall({ status: null, signal: 'SIGKILL', error: 'ETIMEDOUT', stderr: '' }), 'the model call printed nothing (killed by SIGKILL)');
+}
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

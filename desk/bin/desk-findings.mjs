@@ -369,6 +369,14 @@ export function jiraFor(E, home, { approved = false } = {}) {
   };
 }
 
+// A model call that printed nothing, with how it ended (runModel's `failed`): its exit code, or the signal
+// or error that ended it, and the first line of its stderr.
+export function silentCall(f) {
+  const end = f?.status != null ? `exit ${f.status}` : f?.signal ? `killed by ${f.signal}` : f?.error ?? null;
+  const first = String(f?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 200);
+  return `the model call printed nothing${end ? ` (${end}${first ? `: ${first}` : ''})` : ''}`;
+}
+
 // The defaults the step runs with: gh, the model call, the home repo and the names not to post. Tests
 // pass their own. `refused(login)` is the pass's health check (review-misses.mjs runModel).
 // `approved`: the person passed file --approved, so a §3 Jira row at ask allows the draft's writes (jiraFor).
@@ -376,8 +384,7 @@ export async function liveDeps({ refused, approved = false } = {}) {
   const E = await import('./desk-env.mjs');
   const { runModel, NOT_RUN } = await import('./review-misses.mjs');
   const { markedResult } = await import('./decider.mjs');
-  const { sourceCheckout } = await import('./maintenance.mjs');
-  const src = sourceCheckout();
+  const src = E.sourceCheckout();
   const target = () => {
     if (!src) return null;
     const r = spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
@@ -399,9 +406,10 @@ export async function liveDeps({ refused, approved = false } = {}) {
     model: (prompt) => {
       let text = null;
       try { text = E.workerModels().text; } catch { /* unread row: the default model */ }
-      const out = runModel(prompt, { model: text ?? null, timeout: MODEL_TIMEOUT_MS, raw: true, waitOnHold: true, ...(refused ? { refused } : {}) });
+      let fail = null;
+      const out = runModel(prompt, { model: text ?? null, timeout: MODEL_TIMEOUT_MS, raw: true, waitOnHold: true, failed: (f) => { fail = f; }, ...(refused ? { refused } : {}) });
       if (out === NOT_RUN) return { notRun: 'no login here may take the model call now, or its subscription is held at its usage limit' };
-      if (out == null) return { error: 'the model call printed nothing' };
+      if (out == null) return { error: silentCall(fail) };
       return markedResult(out, MARK);
     },
   };
