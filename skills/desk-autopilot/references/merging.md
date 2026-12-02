@@ -48,8 +48,8 @@ bump stops there. Only the standing batch's driver lists them, after the batch's
 Default branch where §4 Main deploys production is not `no`, it raises one needs-you ask per PR,
 merge or leave, never applied by default: on merge the driver merges it once the rest of the gate
 passes, on leave it holds it for a person, and the ask goes once the PR is closed, or the row goes back
-to `none`. A known limit, shared with a desk PR no ticket owns: the driver runs only for a supervised
-batch with at least one ticket on its queue, so an empty standing queue lists no Dependabot PR.
+to `none`. As with a desk PR no ticket owns, the standing batch's driver lists them even while its
+queue is empty.
 
 **This section applies as written where config §3 `autopilot-merge` and `pr-merge-green` are both
 `yes`, or where the user approved merging this batch at Stage 3 (the queue's `approved.merge` is
