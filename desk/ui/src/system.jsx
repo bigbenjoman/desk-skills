@@ -29,6 +29,7 @@ const BUTTON = {
   outline: 'border-border bg-background text-foreground',
   secondary: 'border-border bg-secondary text-secondary-fg',
   destructive: 'border-destructive bg-destructive text-destructive-fg',
+  ghost: 'border-transparent bg-transparent text-foreground hover:bg-muted',
 };
 export function Button({ variant = 'secondary', className = '', ...props }) {
   return (

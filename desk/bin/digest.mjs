@@ -18,6 +18,7 @@
 // recorded, 11 (show the person) on anything it refuses: EXIT in batch-state.mjs.
 import { ANSWER_VIA_ENV } from './accept-gaps.mjs';
 import {
+  ASK_BY_ENV,
   ASK_LEDGER_ENV,
   askId,
   ledgerOnIn,
@@ -52,6 +53,7 @@ import {
   checkinTimesOf,
 } from './config-schema.mjs';
 import { readHanded } from './decider.mjs';
+import { readDecisions } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
   STALL_FOR,
@@ -183,12 +185,6 @@ export function latestSlot(times, now = new Date()) {
 }
 
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
-const readLines = (path) => {
-  if (!existsSync(path)) return [];
-  const out = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) { try { const e = JSON.parse(line); if (e) out.push(e); } catch { /* a torn line */ } }
-  return out;
-};
 const lastFile = (dir) => join(dir, 'last.json');
 const answeredFile = (dir) => join(dir, 'answered.json');
 const questionKey = (slug, ticket, text) => `${slug}/${ticket}/${createHash('sha256').update(String(text)).digest('hex').slice(0, 12)}`;
@@ -223,14 +219,8 @@ function batchFor(list, slug, ticket) {
   return inRepo.find((x) => readJson(x.queue, null)?.tickets?.[ticket]) ?? inRepo.find((x) => !x.batch) ?? inRepo[0] ?? null;
 }
 
-// The decision log split into taken calls, checks made instead of asking, and the overrides recorded
-// against taken calls.
-export function readDecisions(state) {
-  const all = readLines(join(state, 'decisions.jsonl'));
-  const overrides = all.filter((e) => e.override_of);
-  const entries = all.filter((e) => !e.override_of && e.id);
-  return { taken: entries.filter((e) => e.kind !== 'check'), checks: entries.filter((e) => e.kind === 'check'), overrides };
-}
+// The decision log, split (decisions.mjs readDecisions).
+export { readDecisions };
 
 // Is this ticket's park a question the person put off, with the same inputs? An unreadable register
 // puts nothing off.
@@ -789,7 +779,9 @@ const who = () => {
 // lists a ticket once, its triage unknowns joined into one item, so the answer settles all of them.
 // `decision` marks it as the person's ruling (answer.mjs --decision) where it answers no open question.
 // `via` names the script it comes through (needs-you), which answer.mjs reads (accept-gaps.mjs ANSWER_VIA_ENV).
-export function answer({ slug, ticket, text, decision = false, via = null, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
+// `by` is who answered as answer.mjs reads it (ASK_BY_ENV): 'decider' for a call the decider took; else
+// answer.mjs reads the caller's environment, the person by default.
+export function answer({ slug, ticket, text, decision = false, via = null, by = null, dir = digestDir(), list = repos(), bin = E.runBin(), now = new Date() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const question = openQuestions(r).find((q) => q.ticket === ticket);
@@ -799,7 +791,7 @@ export function answer({ slug, ticket, text, decision = false, via = null, dir =
   let out;
   try {
     out = execFileSync('node', [join(bin, 'answer.mjs'), ticket, '--all', ...(decision ? ['--decision'] : []), text], {
-      encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(via ? { [ANSWER_VIA_ENV]: via } : {}), ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_STATE: r.state, DESK_QUEUE: r.queue, [ASK_LEDGER_ENV]: ledgerOnIn(slug) ? 'on' : 'off', ...(via ? { [ANSWER_VIA_ENV]: via } : {}), ...(by ? { [ASK_BY_ENV]: by } : {}), ...(existsSync(config) ? { DESK_CONFIG: config } : {}) }, stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (e) { return { ok: false, why: `answer.mjs refused: ${`${e.stdout ?? ''}${e.stderr ?? ''}`.trim()}` }; }
   // A "not now" is not settled: the register hides it, and ask-again must be able to bring it back.

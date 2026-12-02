@@ -163,6 +163,17 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
   return { order, gates, moved, changed: moved.length > 0 };
 }
 
+// ---- a shadow review holding a merge: DS-1240 ---------------------------------------------------------
+// A shadow review whose PR's merge it holds (shadow-review.mjs shadowAhead) starts before a new ticket
+// takes a free local slot, so a held cloud PR does not wait behind fresh work. The pass starts it after
+// the spawn loop, within `room` (the slots a shadow review may take: pass.mjs reviewLimit), so new tickets
+// take one fewer than that. `slots` are the local slots new tickets may take; without such a review, or
+// without room for one, they are left as they are. -> the local slots new tickets may take
+export const shadowFirstSlots = (slots, room, ahead) => (ahead && room > 0 ? Math.max(0, Math.min(slots, room - 1)) : slots);
+// The pass's line once that review starts, `ticket` the first new ticket refused the local slot it took.
+export const shadowFirstLine = (item, ticket) =>
+  `${item.key}: shadow review of PR #${item.pr}, holding its merge, took the free local slot ahead of ${ticket}`;
+
 // Config §3b "Queue order: placed tickets": `move-and-say` lets the re-sort move a placed ticket;
 // anything else is `keep`. "Queue order: move threshold" is in minutes; unset or not a whole number is 30.
 const DEFAULT_MOVE_THRESHOLD_MIN = 30;

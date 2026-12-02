@@ -215,7 +215,10 @@ through each step; this is the order:
    ignore it. Until it merges, each cloud PR needs a local review try.
 5. **Smoke it.** `node ~/.claude/desk/bin/cloud-smoke.mjs` starts a real cloud session and checks
    the environment, toolchain, services, migrations and seed, the dev server, one unit test and one
-   signed-in browser test. Set Worker location to `cloud` once it passes.
+   signed-in browser test. Set Worker location to `cloud` once it passes. Cloud sessions start in
+   Auto (`--permission-mode auto`) unless §3b "Cloud sessions start in Auto" is `off`; the smoke's
+   `permission-mode` line says whether its session ran in Auto. Where it did not, the CLI ignores the
+   flag, and the mode dropdown on the session's claude.ai/code page is the only way to Auto.
 
 ## How desk improves itself
 
@@ -292,7 +295,12 @@ person's machine and repo config.
 
 `desk-q` is a full-screen terminal view of every autopilot queue on the computer. It reads the queues
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
-count, switch a supervisor), so it is fast and safe to leave open.
+count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
+
+On a Queue or a ticket's screen, `n` answers the selected needs-you item without leaving desk-q. It
+shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
+type the answer, and `tab` switches between that line and the options. Your choice is recorded by
+the same `needs-you.mjs record` the skill uses, logged as yours.
 
 | Tab | Shows |
 |---|---|
@@ -310,6 +318,7 @@ desk-q whats-new                # What's new as plain text; `desk-q whats-new on
 desk-q storefront               # one repo, by any unique prefix of its name
 desk-q storefront top ABC-763   # move a ticket to the front of the spawn order
 desk-q storefront workers 4     # change the batch's worker count
+desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
 ```

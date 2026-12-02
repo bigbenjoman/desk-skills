@@ -210,6 +210,44 @@ test('AC3 the repair key is a ticket id for the branch the driver merges into, a
   assert.deepEqual([kind('base-red-develop', { DESK_DEFAULT_BRANCH: 'develop' }), kind('base-red-main', { DESK_DEFAULT_BRANCH: 'develop' })], ['base-red', 'exit 2']);
 });
 
+test('DS-1212 AC2 desk-env ticketless-label names the label a repair PR opens with, under §3 pr-edit', () => {
+  const dir = scratch('base-red-label-');
+  const row = (label, perm) => {
+    const cfg = join(dir, `config-${label}-${perm}.md`);
+    writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/widgets\` |\n| Default branch | \`main\` |\n\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`pr-edit\` | Edit PRs | \`yes\` | \`${perm}\` |\n\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`DS-[0-9]+\` |\n| Other work id patterns | \`none\` |\n| Ticketless PR label | \`${label}\` |\n`);
+    return cfg;
+  };
+  const say = (id, cfg) => {
+    const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'ticketless-label', id], { env: { ...process.env, DESK_DEFAULT_BRANCH: '', DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(dir, 'no-queue.json') }, encoding: 'utf8' });
+    return `${r.status} ${r.stdout.trim()}${r.stderr.trim() ? ` | ${r.stderr.trim()}` : ''}`;
+  };
+  const set = row('no-jira', 'yes');
+  assert.deepEqual([say('base-red-main-20261201090000', set), say('DS-12', set), say('base-red-main', row('none', 'yes'))], ['0 no-jira', '0 ', '0 ']);
+  assert.equal(say('base-red-main', row('no-jira', 'ask')), '3  | desk: config §3 pr-edit is "ask", so it opened without §4 Ticketless PR label no-jira');
+});
+
+test('DS-1212 createLabelled: label at create, an opened PR found, a refused label retried, any other failure stands', () => {
+  const runner = (answers) => { const calls = []; return { calls, run: (a) => { calls.push(a.join(' ')); return answers.shift(); } }; };
+  const url = 'https://github.com/acme/widgets/pull/9';
+  let r = runner([{ ok: true, out: url }]);
+  let c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.made.out, c.note], [['pr create --label no-jira'], url, null]);
+  r = runner([{ ok: false, out: 'could not add label' }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: url }));
+  assert.equal(c.made.ok && c.made.out === url && r.calls.length === 1, true);
+  assert.match(c.note, /failed \(could not add label\), but the PR is open: check it carries the label/);
+  r = runner([{ ok: false, out: "could not add label: 'no-jira' not found" }, { ok: true, out: url }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.made.out], [['pr create --label no-jira', 'pr create'], url]);
+  assert.match(c.note, /refused §4 Ticketless PR label no-jira .* so it opened without it/);
+  r = runner([{ ok: false, out: 'HTTP 502' }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: 'no-jira' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls.length, c.made.ok, c.note], [1, false, null]);
+  r = runner([{ ok: true, out: url }]);
+  c = E.createLabelled(r.run, ['pr', 'create'], { label: null, why: 'config §3 pr-edit is "ask"' }, () => ({ ok: true, out: '' }));
+  assert.deepEqual([r.calls, c.note], [['pr create'], 'config §3 pr-edit is "ask"']);
+});
+
 // DS-989: the walk through cachedRead, with every read the inner reader makes counted, and the cache
 // saved and reopened between loops as the driver's processes do.
 const { cachedRead, lsRemoteTip, originIs, RED_KEEP_MS } = await import('../desk/bin/base-red.mjs');
@@ -1012,6 +1050,43 @@ else process.exit(1);
     // A run on the head ends it.
     assert.equal(check(sha('c'), job(BASE, 'success')).state, 'green');
     assert.equal(liveNoCi(state), null);
+  });
+}
+
+// DS-1214: the pass checks the driver's red record against the base read now, so a gate gone green
+// between the driver's loop and the pass is no RED BASE.
+{
+  const { readBaseNow, redNow } = await import('../desk/bin/base-red.mjs');
+  const { decideBaseRed } = await import('../desk/bin/pass/base-gate.mjs');
+  const kept = { branch: 'main', sha: sha('a'), checks: [{ name: 'CI gate', sha: sha('a'), url: 'u/1' }], merges: [], repair_key: 'base-red-main-20261201002434',
+    since: '2026-12-01T00:24:34Z', at: '2026-12-01T02:20:00Z' };
+  const recorded = { branch: 'main', check: 'CI gate', checks: ['CI gate'], since: kept.since, deadline: '2026-12-01T01:24:34Z', merges: [], escalated: '2026-12-01T01:25:00Z' };
+  const at = '2026-12-01T02:24:00Z';
+  const now = (commits) => readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: reader(commits) });
+  test('DS-1214 AC3 a required gate that turns green between cache and pass shows no RED BASE line', () => {
+    // The repair commit's gate passed after the driver's last red read.
+    const s = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'success', 'u/2')] }, [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/1')] } });
+    assert.equal(s.state, 'green');
+    assert.equal(redNow(kept, s), null);
+    const acts = decideBaseRed({ recorded, red: redNow(kept, s), known: true, line: null, repairWait: null, at, dry: false });
+    assert.deepEqual(acts, [{ type: 'set-batch', fields: ['base_red=null'] }]);
+  });
+  test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
+    const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });
+    assert.equal(red.state, 'red');
+    assert.equal(redNow(kept, red), kept);
+    assert.equal(redNow(kept, { state: 'unread', why: 'x' }), kept);
+    assert.equal(redNow(kept, null), kept);
+    const acts = decideBaseRed({ recorded, red: redNow(kept, red), known: true, line: 'l', repairWait: null, at, dry: false });
+    assert.ok(acts.some((a) => a.type === 'report' && /main: RED BASE — it has been red for \d+ minutes/.test(a.line)));
+  });
+  test('DS-1214 AC1 green, unknown and no_ci are no red, as the driver removes its record on each; none (no check to read by) keeps it', () => {
+    for (const state of ['green', 'unknown', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+    assert.equal(redNow(kept, { state: 'none' }), kept);
+    assert.equal(redNow(null, { state: 'red' }), null);
+    assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
+    const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
+    assert.equal(going.state, 'unknown');
   });
 }
 
