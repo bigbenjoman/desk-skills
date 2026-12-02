@@ -4,7 +4,7 @@ import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
-import { shipTargets, shipTimes, ghDeploys } from '../desk/bin/ship-times.mjs';
+import { shipTargets, shipTimes, ghDeploys, shipRecords } from '../desk/bin/ship-times.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -358,6 +358,37 @@ const promotedShip = (name, ownMerged) => postMergeScan({ state: join(tmp, name)
 t('DS-1165 a promotion older than the PR\'s own merge does not ship it', promotedShip('ship-rework', iso(NOW - 10 * H)), 0);
 t('DS-1165 nor does one where the PR\'s own merge time was not read', promotedShip('ship-unread-merge', null), 0);
 t('DS-1165 the promotion after the PR\'s own merge ships it', promotedShip('ship-promoted', iso(NOW - 30 * H)), 1);
+// The PR's merge as queue.mjs merged recorded it dates its promotion too, as the held Done move's does.
+const recordedShip = postMergeScan({ state: join(tmp, 'ship-recorded-merge'), log, runs: () => [], now: NOW, targets: ['prod'],
+  queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: shaP }, tickets: { 'T-K': { merged_at: iso(NOW - 30 * H), merge: { pr: 7, at: iso(NOW - 30 * H) },
+    pr_status: { pr: 7, base: 'epic', merge_commit: 'e'.repeat(40) } } } },
+  deploys: ghDeploys('o/r', repo, ghOf({ production: [dep(1, shaP, 19, ['success'])] })) }).written.filter((x) => x.kind === 'shipped').length;
+t('DS-1166 a recorded merge of the PR, with no merge time on its status, finds the promotion that ships it', recordedShip, 1);
+// DS-1166 round 7 P0: a reworked ticket whose first merge is long gone lists and walks deployments only
+// from its current PR's merge, so its old first merge neither sends the listing past the page cap nor
+// dates its ship time from a deployment made before that PR merged.
+{
+  const sinces = [];
+  const prodList = [dep(2, SHA_B, 5, ['success']), dep(1, SHA_B, 50, ['success'])];
+  const reader = { environments: () => ['production'], list: (_, since) => { sinces.push(since); return prodList; },
+    statuses: (id) => [...prodList.find((d) => d.id === id).statuses].reverse(), contains: () => true };
+  const r = shipRecords({ merges: [{ ticket: 'T-R', pr: 9, merged_at: iso(NOW - 60 * 24 * H), from: iso(NOW - 10 * H), shas: [SHA_B] }],
+    have: [], targets: ['prod'], deploys: reader, at: iso(NOW) });
+  t('DS-1166 a reworked ticket\'s deployments are listed from its watch\'s start, not its first merge', sinces.join(), iso(NOW - 11 * H));
+  t('DS-1166 and a deployment before that is not its ship time', r.written.map((x) => x.deployment.id).join(), '2');
+  const plain = [];
+  shipRecords({ merges: [{ ticket: 'T-P', pr: 9, merged_at: iso(NOW - 10 * H), shas: [SHA_B] }], have: [], targets: ['prod'],
+    deploys: { ...reader, list: (_, since) => { plain.push(since); return []; } }, at: iso(NOW) });
+  t('DS-1166 with no watch start given, the listing starts from merged_at', plain.join(), iso(NOW - 11 * H));
+  // Through the scan: a child whose own PR merged months ago, promoted lately, is watched from its
+  // promotion, and its deployments are listed from there too.
+  const late = [];
+  postMergeScan({ state: join(tmp, 'ship-late-child'), log, runs: () => [], now: NOW, targets: ['prod'],
+    queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: shaP }, tickets: { 'T-L': { merged_at: iso(NOW - 90 * 24 * H),
+      pr_status: { pr: 7, base: 'epic', merge_commit: 'e'.repeat(40), merged_at: iso(NOW - 90 * 24 * H) } } } },
+    deploys: { ...reader, list: (_, since) => { late.push(since); return []; } } });
+  t('DS-1166 a late-promoted child\'s deployments are listed from its promotion, not its own merge', late.join(), iso(NOW - 21 * H));
+}
 const s8 = shipScan('ship-off',gha, { targets: [], gh: () => { throw new Error('asked'); } });
 t('DS-1165 with no target configured, GitHub\'s deployments are not asked', `${s8.ships.length} ${s8.scan.deploys_unread}`, '0 undefined');
 const rows = (production, staging) => shipTargets((id) => ({ production, staging })[id]).join();

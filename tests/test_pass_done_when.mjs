@@ -102,6 +102,13 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: once the new PR merges, the deployment of that PR moves it', moves(remerged.actions), ['T-18 31']);
   const stale = drive(snap([ticket('T-19', { merge: { pr: 702, at: '2026-12-01T08:00:00Z' }, result: { pr: 702 } })], { records: [shipped('T-19')] }));
   t('DS-1166: the first PR\'s deployment does not move it once a later PR merged', moves(stale.actions), []);
+  // Round 7 P1: a merge record naming no PR does not date the held PR's merge (post-merge.mjs prMergedAt).
+  const unnamed = ticket('T-26', { merge: { at: '2026-11-10T10:00:00Z' }, result: { pr: 702 }, pr_status: { pr: 702, merged_at: '2026-11-30T10:00:00Z' } });
+  const fresh = drive(snap([unnamed]));
+  t('DS-1166: a merge record naming no PR does not expire the hold early; its PR status dates the merge', sets(fresh.actions), []);
+  const asked = [];
+  drive(snap([unnamed], { child: true, landed: (x, pr) => { asked.push(pr); return null; } }));
+  t('DS-1166: the promotion is looked up for the held PR', asked, [702]);
 }
 
 // The tracker Done step every merge owes (pass/tracker-done.mjs) leaves a held move to this step.

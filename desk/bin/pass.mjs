@@ -383,7 +383,6 @@ import {
   writeJsonAtomic,
   writeTextAtomic,
 } from './dir-lock.mjs';
-import { doneWhen } from './done-when.mjs';
 import {
   commentMarkers,
   disputesOf,
@@ -391,6 +390,7 @@ import {
   raisedBy,
   ruleOn,
 } from './dispute-judge.mjs';
+import { doneWhen } from './done-when.mjs';
 import {
   considered,
   devDirsIn,
@@ -896,6 +896,7 @@ import {
 } from './port-lease.mjs';
 import {
   postMergeWatch,
+  prMergedAt,
   readPostMerge,
 } from './post-merge.mjs';
 import { prReads } from './pr-reads.mjs';
@@ -9664,7 +9665,7 @@ runSteps({
       close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
       done: String(E.configValue('done-state') ?? '').trim(),
       // The promotion after the merge of its current PR, not its first: a reworked child waits for its own.
-      child: !!qq.base && qq.base !== REPO_DEFAULT, landed: (t) => promotionPr(qq, { merged_at: t.merge?.at ?? t.pr_status?.merged_at ?? t.merged_at }), ships,
+      child: !!qq.base && qq.base !== REPO_DEFAULT, landed: (t, pr) => promotionPr(qq, { merged_at: prMergedAt(t, pr) }), ships,
     };
   },
   decide: decideDoneWhen,

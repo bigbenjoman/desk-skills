@@ -59,7 +59,7 @@ export function revertedPr(subject) {
 // commit the pass read from the PR (pr_status.merge_commit) or null, `base` the branch it merged into,
 // and `promotion` the promotion PR that took a batch child on (batch-state promotionPr) or null.
 // `merged_at` is the ticket's first merge, so a reworked ticket's `promotion` may predate this PR:
-// `shipPromotion` is the first after this PR's own merge (pr_status.merged_at), null where unread, and
+// `shipPromotion` is the first after this PR's own merge (prMergeRead), null where unread, and
 // `pr_merged_at` that merge's time (the recorded merge of this PR, else its status's, else merged_at).
 // `repo` is the owner/name its PR status url names ('' for a url naming none), or null with no url: a
 // ticket done on another repo's PR (needs-you's elsewhereDone) keeps that PR's url, and this repo's
@@ -72,15 +72,18 @@ export function mergedTickets(queue) {
     const url = t.pr_status?.url;
     if (pr) {
       out.push({ ticket, pr, merged_at: t.merged_at, pr_merged_at: prMergedAt(t, pr), own, base: t.pr_status?.base ?? null, promotion: promotionPr(queue, t),
-        shipPromotion: promotionPr(queue, { merged_at: t.pr_status?.merged_at }), repo: url ? ownerRepoFromUrl(repoOfPr(url)) ?? '' : null });
+        shipPromotion: promotionPr(queue, { merged_at: prMergeRead(t, pr) }), repo: url ? ownerRepoFromUrl(repoOfPr(url)) ?? '' : null });
     }
   }
   return out;
 }
 const SHA40 = /^[0-9a-f]{40}$/;
-// When ticket t's PR pr merged: its recorded merge (queue.mjs merged), or its PR status, naming that PR,
-// else the ticket's first merge.
-const prMergedAt = (t, pr) => (Number(t.merge?.pr) === pr && t.merge?.at) || (Number(t.pr_status?.pr) === pr && t.pr_status?.merged_at) || t.merged_at;
+// When ticket t's PR pr merged, as read for that PR: its recorded merge (queue.mjs merged), else its PR
+// status, each only where it names that PR; null where neither does.
+const prMergeRead = (t, pr) => (Number(t.merge?.pr) === pr && t.merge?.at) || (Number(t.pr_status?.pr) === pr && t.pr_status?.merged_at) || null;
+// The same, else the ticket's first merge. The one rule for it: the watch here, the held Done move's
+// expiry (pass/done-when.mjs) and the promotion that lands it (pass.mjs) all date that merge by it.
+export const prMergedAt = (t, pr) => prMergeRead(t, pr) || t.merged_at;
 
 // The commit that put merge `m`'s code on the default branch, among `commits` (the default branch's,
 // since the watch began), and when it landed: its own merge commit, else its promotion PR's, else the
@@ -167,8 +170,15 @@ const lastScan = (have) => Math.max(-Infinity, ...have.filter((r) => r.kind === 
 // A merge a day older than the watch is still read, so a scan a day late misses nothing in it.
 // A batch child's code reaches the default branch with its promotion, so its watch runs from that merge:
 // the one that carried its current PR, once reworked. Any other runs from its current PR's own merge, as
-// a held Done move's expiry does (pass/done-when.mjs).
-const watched = (queue, now) => mergedTickets(queue).filter((m) => now - Date.parse(m.shipPromotion?.merged_at ?? m.promotion?.merged_at ?? m.pr_merged_at) <= (WATCH_DAYS + 1) * DAY_MS);
+// a held Done move's expiry does (pass/done-when.mjs), and so does a child whose only known promotion
+// predates that merge. No deployment before this holds the merge's code, so its ship times are read
+// from here too (ship-times.mjs): never from earlier than the watch, or one long-merged child could
+// send the deployment listing past its page cap and cost every merge its time.
+const watchFrom = (m) => {
+  const p = m.shipPromotion?.merged_at ?? m.promotion?.merged_at;
+  return p && Date.parse(p) > Date.parse(m.pr_merged_at) ? p : m.pr_merged_at;
+};
+const watched = (queue, now) => mergedTickets(queue).filter((m) => now - Date.parse(watchFrom(m)) <= (WATCH_DAYS + 1) * DAY_MS);
 
 // Whether a scan is due and has a merge to watch: the supervisor runs a pass for it on an idle batch,
 // which would otherwise run none, so the watch lasts its WATCH_DAYS after the batch's last merge. A
@@ -228,7 +238,7 @@ export function postMergeScan({ state, queue, log, runs, latest = () => null, br
   if (targets.length && deploys) {
     // A merge's own commit and the one that put it on the default branch: a deployment of either holds it.
     const shas = (m) => [...new Set([m.own, landing({ ...m, promotion: m.shipPromotion }, commits)?.sha].filter(Boolean))];
-    try { ships = shipRecords({ merges: merges.map((m) => ({ ...m, shas: shas(m) })), have, targets, deploys, at }); }
+    try { ships = shipRecords({ merges: merges.map((m) => ({ ...m, shas: shas(m), from: watchFrom(m) })), have, targets, deploys, at }); }
     catch (e) { ships.unread.push(firstLine(e)); }
   }
   const scan = { kind: 'scan', at, complete, ...(complete ? {} : { why: why.join('; ') }),

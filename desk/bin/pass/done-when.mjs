@@ -18,7 +18,8 @@
 //   close        §3 jira-close-own-merged's setting, and closeRow its key
 //   done         §4 Done state ('' unset, or none: nothing is moved)
 //   child        whether the batch merges into a base other than the default branch
-//   landed(t)    the promotion PR that took child t to the default branch ({ pr, merged_at }) or null
+//   landed(t, pr) the promotion PR that took child t's held PR pr to the default branch ({ pr, merged_at })
+//                or null: the first after pr merged (post-merge.mjs prMergedAt)
 //   ships(t, pr) t's recorded ship times for its merged PR pr ({ prod_at?, prod_url? })
 //   dry, now     a dry run; the time, as an ISO string
 //
@@ -31,7 +32,7 @@
 //   { type: 'close-issues', key }          → nothing: the GitHub issues its web links name are closed
 import { set, say, waitOn, sameState as same, transitionTo } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
-import { mergedPr, WATCH_DAYS } from '../post-merge.mjs';
+import { mergedPr, prMergedAt, WATCH_DAYS } from '../post-merge.mjs';
 
 const DAY_MS = 86_400_000;
 
@@ -53,12 +54,12 @@ export function* decideDoneWhen(s) {
     // names another PR, not yet merged: its next merge records that one and holds it again.
     const pr = heldPr(t);
     if (t.state !== 'done' || !pr) continue;
-    const landed = s.child ? s.landed(t) : null;
+    const landed = s.child ? s.landed(t, pr) : null;
     if (s.child && !landed) continue;
     const prod = s.mode === 'production' ? s.ships(t, pr) : null;
     if (prod && !prod.prod_at) {
       // A child's watch runs from its promotion, the merge that put it on the default branch.
-      if (Date.parse(s.now) - Date.parse(landed?.merged_at ?? t.merge?.at ?? t.merged_at) > (WATCH_DAYS + 1) * DAY_MS) {
+      if (Date.parse(s.now) - Date.parse(landed?.merged_at ?? prMergedAt(t, pr)) >(WATCH_DAYS + 1) * DAY_MS) {
         yield set(t.key, 'done_when=expired');
         yield waitOn(t.key, 'step', `${t.key}: ${landed ? `promotion PR #${landed.pr}` : `PR #${pr}`} merged over ${WATCH_DAYS} days ago and no deployment record shows it live on production, so it is not moved to ${s.done} (config §4 Done when is production): once it is live, move it with desk-jira transition ${t.key} "${s.done}"`);
       }
