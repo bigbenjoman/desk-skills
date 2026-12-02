@@ -55,6 +55,8 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs ticketless-label <id>   print the §4 Ticketless PR label a PR for <id> opens with, nothing for a
+//                                             ticketed id or row `none`; with §3 pr-edit short of yes, why on stderr, exit 3
 //   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
 //                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
@@ -125,7 +127,10 @@
 //                                             item with no service name (UNLISTED), an app directory other command rows
 //                                             name with no Dev server item (NODEV), a §4 Unit tests or Typecheck
 //                                             item starting Jest with no worker cap or turbo run with no
-//                                             --concurrency, with its bounded form (UNBOUND), a §4 Pre-merge steps item
+//                                             --concurrency, with its bounded form (UNBOUND), a §4 Unit tests item
+//                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
+//                                             config that does not read it keeps from Jest, with the file and
+//                                             what to add to it (NOCAP), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
@@ -242,14 +247,15 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
-import { unbounded as unboundedRun } from './run-bounds.mjs';
+import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
+import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf,
 } from './config-schema.mjs';
@@ -361,7 +367,7 @@ export { PERMISSION_KEYS, CONFIG_ROWS };
 export {
   DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
-  CODEX_DEFAULTS, parseCodexReview,
+  CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
 
 // No config file resolves (outside a repo, or setup never ran): nothing was read, so nothing may be
@@ -957,6 +963,55 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Ticketless PR label: the label the repo's PR-title gate takes in place of a ticket key (a waiver,
+// e.g. `no-jira`), as written. null when the row is unset or `none`.
+// This repo's, or repo `slug`'s.
+export function ticketlessLabel(slug = null) {
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    return v && !isNone(v) ? String(v).trim() : null;
+  } catch { return null; }
+}
+// What a PR desk opens for `key` carries at creation where its title holds no ticket key (ticketKind
+// reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
+// label, under §3 pr-edit. -> null (a ticketed key, or no label set) | { label } | { label: null, why }.
+export function ticketlessLabelFor(key) {
+  return ticketKind(key).kind === 'tracker' ? null : ticketlessWaiver();
+}
+// §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
+// -> null (row unset or none) | { label } | { label: null, why }.
+export function ticketlessWaiver(slug = null) {
+  const label = ticketlessLabel(slug);
+  if (!label) return null;
+  let perm = 'no';
+  try { perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit'); } catch { /* unreadable is no */ }
+  return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
+}
+// `gh pr create` (`create`, its arguments) with `waiver`'s label added (ticketlessWaiver). `run(args)`
+// runs gh -> { ok, out }; `opened()` reads the open PR from the same head -> { ok, out }. A create that
+// fails is read for a PR it opened before its label step failed; one refused over the label itself is
+// tried once without it, so a misnamed row never keeps a PR from opening. Any other failure stands.
+// -> { made: run's answer for the create that stands, note: a line to report, or null }.
+export function createLabelled(run, create, waiver, opened) {
+  if (!waiver?.label) return { made: run(create), note: waiver?.why ?? null };
+  const made = run([...create, '--label', waiver.label]);
+  if (made.ok) return { made, note: null };
+  const last = String(made.out ?? '').trim().split('\n').pop();
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { made: { ...was, ok: true }, note: `gh pr create with §4 Ticketless PR label ${waiver.label} failed (${last}), but the PR is open: check it carries the label` };
+  if (!/label/i.test(made.out ?? '')) return { made, note: null };
+  const plain = run(create);
+  return { made: plain, note: plain.ok ? `gh pr create refused §4 Ticketless PR label ${waiver.label} (${last}), so it opened without it: check the row names a label the repo has` : null };
+}
+// A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
+// (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.
+const CONVENTIONAL = /^[a-z]+(\([a-z0-9./_-]+\))?!?: \S/;
+export function ticketlessTitle(subject, { type = 'fix', slug = null } = {}) {
+  let row = null;
+  try { row = slug == null ? configValue('pr-title') : repoConfigValue(slug, 'pr-title'); } catch { /* unset */ }
+  const s = String(subject ?? '').trim();
+  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `${type}: ${s}` : s;
+}
 // §4 Priority proposal labels: patterns for a label proposing a new priority, which a person promotes or
 // rejects (priority-proposal.mjs), as written: a pattern is not lowercased, so its groups stay as given.
 export function proposalLabelPatterns(slug = null) {
@@ -1328,6 +1383,10 @@ export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(co
 // and only its timeout with it off (codex-exec.mjs review).
 export function codexReview() {
   try { return parseCodexReview(configValues('codex-models')); } catch (e) { if (e instanceof NoRepoConfigError) return parseCodexReview(null); throw e; }
+}
+// §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
+export function codexRiskyPaths() {
+  try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
 }
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
@@ -1755,10 +1814,18 @@ const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 // A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
 // create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
-export function jiraSized(body, size = 'S') {
-  let field = '';
-  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+// `field`: the Size field as another repo's config gives it (desk-findings.mjs files in desk's home repo).
+export function jiraSized(body, size = 'S', field = undefined) {
+  if (field === undefined) {
+    field = '';
+    try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  }
+  field = String(field ?? '').trim();
   return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
+}
+// §4 Size field's custom field id, or null where it is unset or unread.
+export function jiraSizeFieldId() {
+  try { return /customfield_\d+/.exec(String(configValue('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
 }
 // The key `desk-jira create` printed (`created <KEY>`), or null.
 export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
@@ -2467,7 +2534,25 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   const w = suiteWeightIn(parsed, root);
   const weight = w.committed && w.row != null && w.row !== w.committed.value ? { row: w.row, committed: w.committed.value, file: w.committed.file } : null;
   return { missing, stalls, unlisted, invalid: invalidRows(parsed), conflicts: forcedConflicts(parsed), noDev: root ? devServerGaps(parsed, root) : [], unbound: unboundRuns(parsed, root), weight,
-    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null };
+    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [] };
+}
+
+// §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
+// where the variable cannot reach Jest (jest-cap-reach.mjs capReach): -> [{ row, item, why, drop }],
+// one per file to change.
+export function noCapRuns(parsed, root) {
+  const values = driftValues(parsed, 'test-cmd');
+  if (!values || isNone(values)) return [];
+  const out = [];
+  for (const item of values) {
+    const { dir, cmd } = parseCommandItem(item);
+    const ws = cmd.trim().split(/\s+/).filter(Boolean);
+    const cwd = join(root, dir);
+    const r = boundRun(ws, { jest: 4, turbo: 1 }, { cwd });
+    if (!r.env) continue;
+    for (const drop of capReach(r.words, { cwd, root })) out.push({ row: CONFIG_ROWS['test-cmd'].row, item, why: r.why, drop });
+  }
+  return out;
 }
 
 // §4 Unit tests and Typecheck items that start Jest with no worker cap or `turbo run` with no
@@ -2694,7 +2779,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
@@ -2703,6 +2788,7 @@ export function driftLines({ missing, stalls, grants = [], unlisted = [], invali
     ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
+    ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
@@ -3083,7 +3169,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
@@ -3248,6 +3334,13 @@ if (isMain) {
         const r = ticketKind(args[0]);
         if (!r.ok) { console.error(`desk: ${r.error}`); process.exit(2); }
         console.log(r.kind);
+        break;
+      }
+      case 'ticketless-label': {
+        if (!args[0]) { console.error('usage: desk-env ticketless-label <TICKET>'); process.exit(2); }
+        const w = ticketlessLabelFor(args[0]);
+        if (w?.label) console.log(w.label);
+        else if (w?.why) { console.error(`desk: ${w.why}`); process.exit(3); }
         break;
       }
       case 'tracker-change': {

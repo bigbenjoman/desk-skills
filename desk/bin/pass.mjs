@@ -125,6 +125,8 @@ import {
   spinePark,
   stoppedHold,
   triagePark,
+  untilHeld,
+  untilWords,
   waitingOnMerge,
   waitingOnPark,
   waitingOnRead,
@@ -142,6 +144,7 @@ import {
   borrowSetting,
   borrowedLine,
   lastBeat,
+  liveRunning,
   loopCarried,
   loopTick,
   machineCap,
@@ -254,6 +257,7 @@ import {
   cloudSendEnded,
   cloudSetupRows,
   cloudStall,
+  cloudStartMode,
   cloudWall,
   deskCommitOf,
   deskReviewEnabled,
@@ -353,6 +357,7 @@ import {
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
@@ -428,8 +433,11 @@ import {
   heldSpell,
   hostFull,
   hostSpells,
+  landingRefusal,
+  landingRetries,
   parseOperatorChecks,
   prInConflict,
+  rebuildPush,
   redraftable,
   resumesAtSeven,
   stageSevenConflictPark,
@@ -484,7 +492,9 @@ import {
   renderLastRound,
   renderNoResume,
   replaceUnreadable,
+  requeueStage,
   resumeCheck,
+  resumedStage,
   roundStage,
   sessionThreshold,
   workerHeadRecord,
@@ -714,6 +724,7 @@ import {
   decideOutsideHolds,
   decidePersonInputs,
   decidePersonSteps,
+  decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
 import {
@@ -964,9 +975,12 @@ import {
 } from './scope-report.mjs';
 import {
   enroll as shadowEnroll,
+  heldLabel as shadowHeldLabel,
   readTrial as readShadowTrial,
   runShadows,
   shadowFile,
+  shadowItems,
+  shadowOn,
   shadowsRunning,
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
@@ -3509,6 +3523,14 @@ function finishPush(t) {
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
   return true;
 }
+// `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one,
+// through desk-env createLabelled; a label left off, and why, is a report line.
+// -> shOut's answer for the create that stands.
+function labelledCreate(create, waiver, key, opened) {
+  const { made, note } = E.createLabelled((a) => shOut('gh', a), create, waiver, opened);
+  if (note) report.recovered.push(`${key}: ${note}`);
+  return made;
+}
 // A worker's committed branch pushed and opened as a draft PR into the default branch, recorded done on it
 // (doneOnPr, plus `fields`): finishPush's and pushRepairFix's one path. `refuse()` is a reason of the
 // caller's own not to, read after the §3 rows; `title` falls back to the branch's last commit subject.
@@ -3533,12 +3555,17 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
     return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
   }
   if (!push.ok) return { why: `git push origin ${t.branch} was refused (${lastLine(push.out)})` };
-  const subject = title || sh('git', ['-C', wt, 'log', '-1', '--format=%s', t.branch], { tolerant: true }) || `fix: ${t.key}`;
+  // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
+  // carrying §4 Ticketless PR label, so a PR-title gate wanting a key or that waiver passes unattended.
+  const waiver = E.ticketlessLabelFor(t.key);
+  const given = title || sh('git', ['-C', wt, 'log', '-1', '--format=%s', t.branch], { tolerant: true }) || `fix: ${t.key}`;
+  const subject = E.ticketKind(t.key).kind === 'tracker' ? given : E.ticketlessTitle(given);
   const bodyFile = join(STATE, 'pr-bodies', `${t.key}.md`);
   mkdirSync(join(STATE, 'pr-bodies'), { recursive: true });
   // A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none).
   writeFileSync(bodyFile, `${E.ticketPrBody(body, t.key)}\n`);
-  const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile]);
+  const create = ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile];
+  const made = labelledCreate(create, waiver, t.key, () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
   if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})`, pushed: true };
   keepSlot(slot, n);
@@ -3821,6 +3848,13 @@ runPhase({ name: 'person-input holds', snapshot: () => holdsSnapshot(personLabel
 // ---- date holds ----------------------------------------------------------
 // The decision is pass/parks.mjs decideDateHolds, against this machine's local date.
 runPhase({ name: 'date holds', snapshot: () => holdsSnapshot({ today: localDay() }), decide: decideDateHolds, handlers: HOLD_HANDLERS, report });
+
+// ---- condition holds -----------------------------------------------------
+// The decision is pass/parks.mjs decideUntilHolds (queue.mjs hold --until). Every batch's queue is read
+// at most once, and only once a held ticket asks how many another repo has running.
+let untilQueues = null;
+const untilRunning = (slug) => liveRunning(slug, { queues: (untilQueues ??= otherQueues({})) });
+runPhase({ name: 'condition holds', snapshot: () => ({ tickets: queue().tickets, now: Date.now(), runningOf: untilRunning, dry: DRY }), decide: decideUntilHolds, handlers: HOLD_HANDLERS, report });
 
 // ---- blocker links -------------------------------------------------------
 // Reads `keys`' blockers into their triage records again, in one Jira search for them all
@@ -4584,10 +4618,6 @@ const LOCK_QUEUE = process.env.AUTOPILOT_LOCK_QUEUE === 'off' ? null : (() => {
 // The holds passes see finish give each holder its usual time (lock-holds.mjs). A dry run records none,
 // and nor does a pass that could not read the process table: its holders are unknown, not gone.
 if (LOCK_QUEUE && !DRY && !LOCK_QUEUE.queues.some((q) => q.unread)) report.recovered.push(...holdStep(E.repoStateOf(STATE), LOCK_QUEUE.queues.flatMap((q) => q.holders), { now: PASS_AT }));
-// The stage a requeue resumes its last round at, or null where it starts again: no round to resume,
-// or an unfinished fix try, whose next worker gets the try's own task (fixTask), which runs suites.
-// resumeRound and the test lock gate both read it, so they agree on where a requeue starts.
-const resumedStage = (t) => (t.fix && !t.fix.finished ? null : roundStage(t.last_round?.stage));
 // Bound for the suites: a local session that starts at Stage 0 ('fresh') or one that runs suites
 // ('suite'): an unfinished fix try, a killed worker last at Stage 4 or 4b, a handoff to 4b, or a requeue
 // resuming its last round there (resumeRound, which resumes only in a kept worktree). Null otherwise.
@@ -5094,7 +5124,11 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
-const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
+// An escalation try (fix-tries.mjs escalationStep) runs on a local worker: its model, effort and Codex
+// diagnosis are set at a local start.
+// The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
+const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
+const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
 function worktreeUnpushed(t) {
@@ -5599,7 +5633,7 @@ function openPromotion(path, carry, title) {
   const notOpened = (why) => {
     record({ pr: null, why });
     sayWait('step', `${label}: not opened — ${why}. ${asEpic ? `Every child has merged into ${BASE}, and nothing lands on ${SOURCE} until it is open` : 'The batch carries on without it'}: open it by hand ` +
-      `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${title}"), then record it: queue.mjs set-batch promotion.pr=<number>`);
+      `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' })}"${!epic && E.ticketlessLabelFor('')?.label ? ` --label ${E.ticketlessLabelFor('').label}` : ''}), then record it: queue.mjs set-batch promotion.pr=<number>`);
   };
   const prUrl = (n) => `https://github.com/${GH_REPO}/pull/${n}`;
   const existing = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number'], { tolerant: true });
@@ -5632,7 +5666,10 @@ function openPromotion(path, carry, title) {
     '',
     `It stays draft while the batch runs. Each time ${SLICE.size} children have merged into \`${BASE}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${SOURCE}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
   ].join('\n');
-  const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', title, '--body', body]);
+  // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft).
+  const made = labelledCreate(['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' }), '--body', body],
+    E.ticketlessLabelFor(epic ?? ''), label,
+    () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const url = /https?:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
   if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
   const n = Number(/\/pull\/(\d+)/.exec(url)[1]);
@@ -6313,7 +6350,8 @@ function spawnCloud(t, pick) {
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(), review: cloudReview(),
       env: cloudEnvRow, needs, setup, shots });
-  const s = startCloud(prompt, { name, env, cwd: MAIN });
+  const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+  const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
@@ -6578,10 +6616,19 @@ async function spawnHandoff(t, pick) {
   // as what the sessions before it did.
   const refreshed = refreshTicketFile(t);
   const restart = decisionsRestart(t);
-  const stage = restart?.stage ?? handedTo;
   const { data } = readHandoff(STATE, t.key);
+  // A session that parked past the stage it was handed off to resumes that round, with the
+  // handoff kept as what came before it; one its worktree's resume file rules out starts at the handoff's
+  // stage. A handback's Stage 4b reviews the person's work, so it is never skipped.
+  const next = !restart && !data.handedBack ? requeueStage(t) : null;
+  const pastAt = next?.from === 'round' ? next.stage : null;
+  const pastCheck = pastAt ? resumeCheck({ worktree: t.worktree, key: t.key, branch: t.branch, stateDir: STATE }) : null;
+  const past = pastCheck?.ok ? resumeRound(t, { wt: t.worktree, kept: true, branch: t.branch }) : null;
+  const pastLine = past?.stage ? `;${past.line}` : pastCheck ? `; not resumed at Stage ${pastAt}, where its last round parked: ${pastCheck.why}` : '';
+  const stage = restart?.stage ?? past?.stage ?? handedTo;
+  const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
-  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: handedTo, data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[handedTo] ? handoffPr(t) : ownPr(t) })}`);
+  const briefPath = writeBrief(t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: shown.data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
@@ -6618,7 +6665,7 @@ async function spawnHandoff(t, pick) {
   leaseToWorker(t.key, port, spawned.out);
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(t, refreshed);
-  report.spawned.push(`${t.key} fresh session from Stage ${stage} (handed off${restart ? ` at Stage ${handedTo};${restart.line}` : ''}) port=${port} model=${model || 'default'}${pick.line}${refreshed.line}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} fresh session from Stage ${stage} (handed off${restart ? ` at Stage ${handedTo};${restart.line}` : pastLine ? ` at Stage ${handedTo}${pastLine}` : ''}) port=${port} model=${model || 'default'}${pick.line}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
@@ -7380,7 +7427,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
   const base = models.off ? '' : models[tier];
-  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: startModel(t, base) };
+  // A Fable escalation try (fix-tries.mjs escalationStep) runs on its own model and effort, and its brief
+  // carries a diagnose-only Codex run's root cause, made once here in its worktree and kept on the try.
+  const fable = t.fix && !t.fix.finished && t.fix.escalate === 'fable' ? t.fix : null;
+  if (fable && !fable.diagnosis) {
+    t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnosed(fable, wt) };
+    if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`);
+  }
+  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: fable ? fable.model : startModel(t, base), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its
@@ -8155,12 +8209,14 @@ function recordVerdict(key, pr, head, location) {
       { by: 'pass', skip: verdictHeld });
   } catch (e) { report.failed.push(`${MISSED_PREFIX} for ${key}'s verdict at ${String(head).slice(0, 12)} (${location}): ${String(e?.message ?? e).split('\n')[0]}`); }
 }
-// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: one of the first
-// shadow-review.mjs SHADOW_LIMIT is enrolled for a local review at that head, its cloud findings read
-// from the latest desk-format review `handle` posted among `reviews` (GraphQL nodes or gh pr view's).
+// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: enrolled for a local
+// review at that head (shadow-review.mjs), its cloud findings read from the latest desk-format review
+// `handle` posted among `reviews` (GraphQL nodes or gh pr view's). Not where §3b "Shadow review of
+// cloud PRs" is `off`, nor where that verdict is cross-vendor already (enroll).
 function enrollShadow(key, pr, head, reviews, handle, base = null) {
   // With no §4 Local review command there is no local review to run, nor a verdict for the driver to hold on.
   if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
+  if (!shadowOn(E.configValue('shadow-review'))) return;
   try {
     const file = shadowFile(REPO_SLUG);
     // The PRs taken are counted from the ticket ledger's shadow_review events (with no ledger, from the file).
@@ -8181,6 +8237,40 @@ const foldedNow = () => {
     return Object.fromEntries(Object.values(st.tickets).filter((t) => t.batch === LEDGER_AT.batch).map((t) => [t.key, t.merge_log ?? -1]));
   } catch { return null; }
 };
+// A rebuild try's worker leaves the rebuild on its own local branch (fix-tries.mjs rebuildSteps): once it
+// has finished, the pass force-pushes that branch with lease to the PR's head branch, as pushParked
+// pushes, under config §3 git-push and git-force-with-lease, through shOut and holding the branch's
+// preview slot, unless landingRefusal says why not. It then moves the worktree's branch onto the rebuild
+// and deletes the rebuild branch. Anything refused leaves the PR as it was, said in the report, and the
+// next read of the PR judges the try as one that made no progress. A landing left to retry
+// (landingRetries: a busy slot, a 5xx or a push that reached nothing) returns true, and the fix-finished
+// step then leaves the try unfinished, so the next pass lands it.
+function landRebuild(t) {
+  const p = rebuildPush(t);
+  if (!p || DRY) return false;
+  const said = (cause, line) => { sayWait(cause, line); return landingRetries(cause); };
+  const f = t.fix, what = `${tryLabel(f)} on PR #${f.pr}`;
+  const git = (args) => shOut('git', ['-C', p.cwd, ...args]);
+  const tip = existsSync(p.cwd) ? shOut('git', ['-C', p.cwd, 'rev-parse', '--verify', '-q', p.ref], { fresh: true }) : { ok: false };
+  const behind = tip.ok && shOut('git', ['-C', p.cwd, 'merge-base', '--is-ancestor', tip.out.trim(), f.head], { fresh: true }).ok;
+  const why = landingRefusal(f, { perm: (k) => E.permission(k), tip: tip.ok ? tip.out.trim() : null, behind });
+  // A §3 row only the person can change is theirs; any other refusal is final, the try one that made no
+  // progress, which the budget's next read of the PR judges and parks with what each try changed.
+  if (why) return said(why.startsWith('config §3') ? 'grant' : 'step', `${t.key}: its ${what} was not pushed to the PR: ${why}`);
+  const slot = previewSlot(t, t.branch);
+  if (slot.wait) return said('slot', `${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}; the next pass tries again`);
+  const push = git(p.push);
+  if (!push.ok) {
+    freeSlot(slot);
+    const last = String(push.out).split('\n').pop();
+    const cause = pushCause(push);
+    return said(cause, `${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${last})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${last})` : `the force-push with lease was refused (${last})`}${landingRetries(cause) ? '; the next pass tries again' : ''}`);
+  }
+  keepSlot(slot, f.pr);
+  const reset = git(p.reset), drop = reset.ok ? git(p.drop) : null;
+  out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.ok ? (drop.ok ? '' : `, but its rebuild branch was not deleted (${String(drop.out).split('\n').pop()})`) : `, but its worktree was not moved onto it (${String(reset.out).split('\n').pop()})`}`);
+  return false;
+}
 let unknownMergers = 0;
 runSteps({
   name: 'PR status',
@@ -8191,6 +8281,8 @@ runSteps({
     ...OUT_HANDLERS,
     'fix-finished': (a) => {
       const t = qNow.tickets[a.key];
+      // A rebuild the pass could not land yet keeps its try open, so the next pass's step lands it.
+      if (landRebuild(t)) return;
       q('set', a.key, `fix.finished=${a.at}`); t.fix.finished = a.at;
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },
@@ -9196,6 +9288,26 @@ function refreshBranch(t, n, head, c) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
+// The backstop for a PR desk opened with no ticket key that is red on a PR-title gate wanting a key (the
+// stuck call's `waiver`, fix-tries.mjs missingKeyClears): its worker left §4 Ticketless PR label off, or
+// gh's label step failed after the PR opened. Under §3 pr-edit yes the pass adds the label itself, once per
+// head; adding it fires the PR's `labeled` event, which re-runs a gate that offers a waiver label. A
+// ticketed key, the row none, pr-edit short of yes, a failed edit, or a head the label was already
+// added at, is stuck as before. -> true when the label was added (or would be, in a dry run).
+function addWaiverLabel(t, n, head, checks) {
+  const w = E.ticketlessLabelFor(t.key);
+  if (!w?.label) return false;
+  if (t.waiver_label?.pr === n && t.waiver_label.head === head) return false;
+  const named = checks.map((x) => `"${x}"`).join(', ');
+  if (DRY) { out.push(`fix tries (dry run): would add §4 Ticketless PR label ${w.label} to PR #${n} (${t.key}), red on ${named} for want of a ticket key`); return true; }
+  const r = shOut('gh', ['pr', 'edit', String(n), '--repo', GH_REPO, '--add-label', w.label]);
+  if (!r.ok) { report.recovered.push(`${t.key}: PR #${n} is red on ${named} for want of a ticket key, and adding §4 Ticketless PR label ${w.label} failed (${lastLine(r.out)})`); return false; }
+  const rec = { pr: n, head, label: w.label, at: PASS_AT };
+  q('set', t.key, `waiver_label=${JSON.stringify(rec)}`);
+  t.waiver_label = rec;
+  report.recovered.push(`${t.key}: PR #${n} was red on ${named} for want of a ticket key: added §4 Ticketless PR label ${w.label} under §3 pr-edit, whose labeled event re-runs the gate`);
+  return true;
+}
 function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
   // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
   const c = adoptedCall(n, c0, E.adoptedTicketless(t));
@@ -9232,6 +9344,7 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     return;
   }
   if (c.call === 'stuck') {
+    if (c.waiver?.length && addWaiverLabel(t, n, head, c.waiver)) return;
     sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
@@ -9249,7 +9362,9 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     if (!DRY) recordWait(STATE, t.key, { class: fc.class, waiting: fc.waiting, blockers: [...new Set(blockersOf(t))], pr: n, head }, PASS_AT);
     return;
   }
-  const f = { ...c.fix, class: fc.class, class_rule: fc.class_rule };
+  // An escalation try's rebuild and diagnosis read the PR's base (fix-tries.mjs rebuildSteps, diagnose.mjs):
+  // a review or red-check try carries none of its own, so it gets the PR's, as its last read gave it.
+  const f = { ...c.fix, class: fc.class, class_rule: fc.class_rule, ...(c.fix.escalate && !c.fix.base ? { base: t.pr_status?.base ?? DEFAULT_BRANCH } : {}) };
   const insteadOf = instead ? `, instead of ${instead}` : '';
   // One in place of a Stage 7 resume runs before the report's lines are opened (`out`), so it is said
   // in the report's recovered group.
@@ -9499,7 +9614,7 @@ const epicQueue = (p) => {
 const isEpic = (p) => p === EPIC || epicQueue(p) != null;
 const epicsOf = (t) => predsOf(t).filter(isEpic);
 const onEpic = heldNow.filter((t) => epicsOf(t).length && predsOf(t).every((p) => isEpic(p) || mergedHere(p)));
-const onMerge = heldNow.filter((t) => !dateHeld(t) && waitingOnMerge(qNow, t, prState) && !releaseDue.includes(t) && !onApproval.includes(t) && !onEpic.includes(t));
+const onMerge = heldNow.filter((t) => !dateHeld(t) && !untilHeld(t) && waitingOnMerge(qNow, t, prState) && !releaseDue.includes(t) && !onApproval.includes(t) && !onEpic.includes(t));
 const onDate = heldNow.filter((t) => dateHeld(t)?.until);
 const onBadLabel = heldNow.filter((t) => dateHeld(t)?.bad);
 // Held behind a failed or parked ticket waits on the person's answer there, which is asked once.
@@ -9509,6 +9624,9 @@ const onPark = [...parksOf.keys()];
 const bareNow = heldNow.filter(bareHold);
 const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
 if (onDate.length) out.push(`HELD: ${onDate.map((t) => `${t.key} (until ${dateHeld(t).until})`).join(', ')}`);
+// Held on a condition (queue.mjs hold --until), released below by its own phase once that is met.
+const onUntil = heldNow.filter((t) => untilHeld(t));
+if (onUntil.length) out.push(`HELD: ${onUntil.map((t) => `${t.key} (${untilWords(untilHeld(t))})`).join(', ')}`);
 for (const t of onBadLabel) sayWait('step', `${t.key}: HELD — ${badLabelText(dateHeld(t).label)} (${E.releaseCommand(t.key)})`);
 if (onPark.length) out.push(`WAITING ON A PARK: ${onPark.map((t) => `${t.key} (${parksOf.get(t).join(', ')})`).join(', ')}: answered there, not asked again`);
 if (onApproval.length) out.push(`WAITING ON APPROVAL: ${onApproval.map((t) => `${t.key} (spine ${spinesOf(t).join(', ')})`).join(', ')}`);
@@ -9545,9 +9663,17 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
 if (!merger.driver && undrafted.length) {
   const gateCfg = gateLists();
   const feedbackFirst = E.permissionOrUnset('merge-feedback-first') !== 'no';
+  // The shadow reviews' holds (shadow-review.mjs), as the merge driver reads them: a held PR gets no merge line.
+  const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
     if (evaluateGate(s.checks, gateCfg).state !== 'pass') continue;
+    const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
+    if (shadowHeld) {
+      // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
+      continue;
+    }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
     const steps = keysOf(t.merge_after);
