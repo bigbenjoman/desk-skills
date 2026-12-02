@@ -30,6 +30,12 @@ t('a ticket its triage record keeps here stays local', pushedCloud(handoff('H', 
 t('the effort lever keeps it local', pushedCloud(fixTry('F'), { ...clean, effort: true }).ok, false);
 t('a handoff with a PR open stays local', pushedCloud(handoff('H', { draft_pr: 77 }), clean).why, 'it has a PR already (#77), which a new cloud session would not take over');
 t('a handoff whose PR is read from GitHub stays local', pushedCloud(handoff('H'), { ...clean, pr: () => 81 }).ok, false);
+// A handoff whose last round parked past its handoff stage resumes that round here (spawnHandoff), with
+// its park and the person's answer in the briefing: a cloud session would get neither.
+t('a handoff whose last round parked past its stage stays local, saying why', pushedCloud(handoff('H', { last_round: { stage: '5' } }), clean).why,
+  'its last round parked at Stage 5, past the Stage 3 it handed off to, so it resumes that round here with the answer it was given');
+t('a handoff whose last round is at or before its stage may still go', pushedCloud(handoff('H', { last_round: { stage: '3' } }), clean).ok, true);
+t('a round of an unfinished fix try is no resume point, so it may still go', pushedCloud(handoff('H', { last_round: { stage: '5' }, fix: { kind: 'review', pr: null } }), clean).ok, true);
 t('a resume of a killed worker is neither', pushedCloud(handoff('H', { resume: 'pending' }), clean), null);
 t('a fix try a cloud session cannot take (a sync) is neither', pushedCloud(fixTry('F', { fix: { kind: 'sync', pr: 1908 } }), clean), null);
 t('a fix try cloudFixRoute already routes is left to it', pushedCloud(fixTry('F'), { ...clean, route: 'new' }), null);
@@ -76,6 +82,10 @@ const { threw, calls } = withNoIo(() => {
     'H: its handoff waits for a local slot; not to the cloud (§3b "Cloud for pushed handoffs and fix tries"): its worktree holds 3 commit(s) or file(s) origin lacks. The next pass looks again');
   const uf = run(fixTry('F'), { on: true, unpushed: () => 1 });
   t('AC3 unpushed commits: the fix try waits for a local slot', j([last(uf).type, last(uf).full]), j(['skip', true]));
+  const parkedPast = run(handoff('H', { last_round: { stage: '5' } }), clean);
+  t('a handoff past which its last round parked waits for a local slot, never the cloud, and says why', j([last(parkedPast).type, last(parkedPast).full, /resumes that round here/.test(said(parkedPast)[0])]), j(['skip', true, true]));
+  const parkedHere = run(handoff('H', { last_round: { stage: '5' } }), clean, { full: false });
+  t('and with a local slot free it resumes here as a handoff, as before', last(parkedHere).how, 'handoff');
 
   // AC3: opted out: today's behaviour.
   const o = run(handoff('H'), { unpushed: () => 0 });

@@ -3,7 +3,7 @@
 // A helper that does any of those stays in pass.mjs as an action handler.
 import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
-import { HANDOFF_STAGES } from '../handoff.mjs';
+import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
 
 export { UPLOAD_STEP, uploadPr, staleUpload };
@@ -377,7 +377,10 @@ export const PUSHED_CLOUD_ROW = 'pushed-cloud';
 // so only where cloudFixRoute (`route`) gave it no cloud route of its own, its kind is one a cloud
 // session takes (cloudTakes), and its PR is one built here (one a cloud session opened is cloudFixRoute's).
 // A handoff goes so only with no PR yet (`pr()` -> its open PR's number, or null), since a new cloud
-// session opens its own and the pass adopts the PR opened after it started. Either needs a ticket the
+// session opens its own and the pass adopts the PR opened after it started (so no Decisions restart,
+// which needs a PR, reaches one). Nor one whose last round parked past the stage it handed off to
+// (requeueStage): spawnHandoff resumes that round, with its park and the person's answer in the
+// briefing, and a cloud session would be given neither. Either needs a ticket the
 // triage record lets run in the cloud (cloud_ok), not pinned here (location=auto), with no effort lever
 // (no cloud session can be given an effort), and a worktree holding nothing origin lacks (`unpushed()`,
 // unpushedIn's count, or null where git could not say).
@@ -397,6 +400,8 @@ export function pushedCloud(t, { on = false, route = null, effort = false, unpus
   if (kind === 'handoff') {
     const open = t.result?.pr ?? t.draft_pr ?? (t.cloud?.pr_at != null ? null : pr());
     if (open != null || t.cloud?.pr_at != null) return no(`it has a PR already${open != null ? ` (#${open})` : ''}, which a new cloud session would not take over`);
+    const next = requeueStage(t);
+    if (next?.from === 'round') return no(`its last round parked at Stage ${next.stage}, past the Stage ${t.handoff_stage} it handed off to, so it resumes that round here with the answer it was given`);
   }
   return { kind, ok: true, why: null };
 }
