@@ -431,7 +431,7 @@ admitted = admitted.filter((r) => !onCycle.has(r.ticket));
 // chain stays on one base. One that cannot go is held as at no, the plan saying why: parked for its
 // own reason (a park is settled where it was planned), asked a question by this plan (the move carries
 // none of the plan's questions), a child of a batch in feature mode (its spine and specs are here),
-// blocked from two such batches, on a cycle, or held behind a ticket that stays, since a hold across two
+// blocked from two such batches, on a cycle, or held behind (or merging only after) a ticket that stays, since a hold across two
 // epics' bases clears only through the default branch either way.
 const moves = {};      // ticket -> the batch it joins
 const moveWhy = {};    // ticket -> what takes it there, for the plan
@@ -468,14 +468,17 @@ for (let grew = true; grew;) {
   }
 }
 // Pruned until none is left held behind a ticket that does not join the same batch, or behind one by a
-// link it does not have of its own (transfer carries only its own Jira blockers).
+// link it does not have of its own (transfer carries only its own Jira blockers). Its merge order counts
+// as its start holds do: one that merges only after a ticket staying here would wait, on that epic's base,
+// for this batch's promotion, which a ticket here left merging after it may itself be waiting on.
+const movesOn = (t) => [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])];
 for (let shrank = true; shrank;) {
   shrank = false;
   for (const t of Object.keys(moves)) {
-    const bad = (preds[t] ?? []).find((p) => moves[p] !== moves[t] || !ownLinkTo(t, p));
+    const bad = movesOn(t).find((p) => moves[p] !== moves[t] || !ownLinkTo(t, p));
     if (!bad) continue;
     stayWhy[t] = moves[bad] === moves[t] ? `${t} inherits its link to ${bad}, which joins batch ${moves[t]}, from its container story`
-      : `it is held behind ${bad}, which stays in this batch`;
+      : `it ${preds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins batch ${moves[bad]}` : 'stays in this batch'}`;
     delete moves[t];
     delete moveWhy[t];
     shrank = true;
@@ -538,7 +541,7 @@ function stayAtSeed(t, why) {
     for (const { k, b, sib } of siblings[x] ?? []) outsideBlocker(x, byKey[x], b, k, siblingSays(sib, why));
     leaveBehind(x);
     for (const r of planned) {
-      if (moves[r.ticket]) { if (preds[r.ticket]?.includes(x) && !left.includes(r.ticket)) { left.push(r.ticket); changed.add(r.ticket); } }
+      if (moves[r.ticket]) { if (movesOn(r.ticket).includes(x) && !left.includes(r.ticket)) { left.push(r.ticket); changed.add(r.ticket); } }
       else if (leftBehind[r.ticket]?.some((h) => h.p === x)) { rejoin(r.ticket, x); changed.add(r.ticket); }
     }
   }
@@ -632,8 +635,10 @@ const heldUntil = (t) => {
 const depsArg = Object.entries(preds).filter(([t]) => liveKeys.has(t)).map(([t, ps]) => `${t}:${ps.join(',')}`).join(' ');
 
 // Blockers before what they block; otherwise the order given. A ticket that stays is seeded after each
-// one it was held behind that moves, so that one is moved before anything here is held behind it.
-const topo = (list) => blockersFirst(list, (r) => [...(preds[r.ticket] ?? []), ...(leftBehind[r.ticket] ?? []).map((h) => h.p)], (r) => r.ticket);
+// one it was held behind that moves, so that one is moved before anything here is held behind it. A
+// ticket that moves is seeded after each it merges only after, so a refused move takes it along first.
+const topo = (list) => blockersFirst(list, (r) => [...(preds[r.ticket] ?? []), ...(leftBehind[r.ticket] ?? []).map((h) => h.p),
+  ...(moves[r.ticket] ? mergeOrder[r.ticket] ?? [] : [])], (r) => r.ticket);
 // How many tickets in the batch each one holds, directly or through another (preds, transitively).
 const gates = (() => {
   const succ = {};

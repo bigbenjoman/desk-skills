@@ -909,6 +909,12 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     'SE-31': { blockers: [{ key: 'SE-33', category: 'new' }], blocker_needs: needsBuild('SE-33'), files_in_scope: ['src/se-shared.ts'] },
     'SE-32': { blockers: [], files_in_scope: ['src/se-shared.ts'] },
     'SE-33': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-32', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-32': { needs: 'merge', why: 'it only edits the same file' } } },
+    // A deadlock a move could make: SE-41 needs SE-21 to build and SE-42 only to merge; SE-43 needs SE-41
+    // only to merge. SE-41 moving alone would wait on SE-42 reaching SE-2's base through SE-1's promotion,
+    // which waits on SE-43, which waits on SE-41 reaching this base through SE-2's.
+    'SE-41': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-42', category: 'new' }], blocker_needs: { ...needsBuild('SE-21'), 'SE-42': { needs: 'merge', why: 'it only edits the same file' } } },
+    'SE-42': { blockers: [] },
+    'SE-43': { blockers: [{ key: 'SE-41', category: 'new' }], blocker_needs: { 'SE-41': { needs: 'merge', why: 'it only edits the same file' } } },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -980,6 +986,17 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1142 a refused move closes no merge-order cycle with a pair chained while it was to go',
     `${'SE-33' in p.there} ${p.here['SE-31']?.held_by} ${p.here['SE-33']?.merge_order} ${String(p.here['SE-31']?.merge_order).includes('SE-32')} ${String(p.here['SE-32']?.merge_order).includes('SE-31')}`,
     'false SE-33 SE-32 true false');
+
+  // A ticket that merges only after one staying here stays too, held as at no, so no promotion waits on the other.
+  p = sePlan('yes', ['SE-41', 'SE-42', 'SE-43']);
+  t('DS-1142 a ticket merging only after one that stays does not move',
+    `${p.code} ${'SE-41' in p.there} ${p.here['SE-41']?.held_outside} ${p.here['SE-41']?.merge_order} ${p.here['SE-43']?.merge_order} ${String(p.here['SE-41']?.park?.question).includes('it stays here: it merges only after SE-42, which stays in this batch')}`,
+    '0 false SE-21 SE-42 SE-41 true');
+
+  // A pin to this computer goes with a ticket that moves.
+  p = sePlan('yes', ['SE-11'], { 'SE-11': { key: 'SE-11', state: 'triaged', lane: 'A', location: 'local', pinned: 'needs the local GPU' } });
+  t('DS-1142 a ticket pinned to this computer keeps its pin when it moves',
+    `${'SE-11' in p.there} ${p.there['SE-11']?.location} ${p.there['SE-11']?.pinned}`, 'true local needs the local GPU');
 
   p = sePlan('yes', ['SE-13', 'SE-14']);
   t('DS-1142 at yes a dependant also held behind a ticket that stays is held here, saying why',
