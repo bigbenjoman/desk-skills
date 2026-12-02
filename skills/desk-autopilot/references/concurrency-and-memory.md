@@ -97,14 +97,22 @@ names), not to the §3b default. `set-batch concurrency_by=null` hands the count
 a pass may start workers above the batch's own number, up to the §3b cap, into machine slots that
 other live batches are not using. The machine total comes from the machine profile's
 `autopilot-concurrency` cap, less the running workers in every queue. The batch takes those free
-slots for its own number first, then borrows what is left after each other live batch below its own
-number has its first claim (as many as it has ready tickets for). It reads every queue and writes
-only its own. Counting and starting happen under one lock shared by every repo, so two passes cannot
-take the same slot. Running work is never stopped: when the lender has ready tickets again, the
-borrower starts nothing new, and a lender with borrowing on that comes back to a full machine starts
-its own as the borrowed workers finish. The memory gate still stops everything. A `borrowing:` line
-under `workers:` says how many were borrowed, or why none were: a first claim, a full machine, the
-cap, the gate. Where the slots cannot be counted (another repo's queue unreadable, no machine
+slots for its own number first. Each other live batch below its own number with ready tickets has
+first claim (as many as it has ready tickets for), and while any such claim is open the batch borrows
+nothing, a handoff's next session above its own number included. So a slot that frees as a borrowed
+worker finishes or hands off goes to that batch. It reads every queue and writes only its own.
+Counting and starting happen under one lock shared by every repo, so two passes cannot take the same
+slot. Running work is never stopped: when the lender has ready tickets again, the borrower starts
+nothing new, and a lender with borrowing on that comes back to a full machine starts its own as the
+borrowed workers finish. The memory gate still stops everything. A `borrowing:` line under `workers:`
+says how many were borrowed, or why none were: a first claim (naming the batch the free slots go to,
+and why), a full machine, the cap, the gate.
+
+**Config §3b "Batch priority"** (`normal` unless it is `high`) breaks ties between batches that each
+want the same free slots within their own numbers: a `high` repo's first claim comes before a
+`normal` batch's own number, borrowing on or off, and that batch's line (`batch priority:`, or
+`borrowing:` with borrowing on) names the batch the slots go to. Between equals each starts its own
+number as slots free, as before. Where the slots cannot be counted (another repo's queue unreadable, no machine
 profile, the lock held past two minutes), the batch starts up to its own number as with borrowing
 off, and the line says why. Borrowed workers are not a reason to lower the count: the ladder leaves
 the batch's own number as it is.
@@ -160,7 +168,10 @@ ready PR in conflict with its base, or a base sync that stops on one, it records
 conflicting file (the file, the ticket, the PR and the time) in `conflicts.jsonl` in the repo's
 state folder (`desk-env paths` prints `DESK_STATE`), which every batch shares. Three conflicts on a
 file within 7 days run it one place fewer than its configured budget, and each 7 days with none
-gives one back, never above the configured budget nor below 1. The report's `collisions:` lines
+gives one back, never above the configured budget nor below 1. Git conflicts only where two edits
+overlap, so tickets editing different hunks of one file record nothing. A file whose every conflict
+hunk holds only import lines is recorded as such and lowers nothing, since either side's names are
+kept with no call to make. The report's `collisions:` lines
 name each lowered file and its conflicts in the last 7 days. A record that does not read lowers
 nothing: every file runs at its configured budget, and the report says the record was not read.
 

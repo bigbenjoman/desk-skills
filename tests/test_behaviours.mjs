@@ -153,9 +153,9 @@ const check = (labels = '[]') => {
 };
 writeFileSync(regPath, registry.replace('// The behaviour registry', '// The registry of behaviours'));
 t('cli: a comment-only change passes without the label', check(), { code: 0, out: 'no behaviour setting is added, changed or removed in desk/bin/behaviours.mjs' });
-writeFileSync(regPath, registry.replace("default: 'on', isNew: false,", "default: 'off', isNew: false,"));
+writeFileSync(regPath, registry.replace("name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off',", "name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on',"));
 t('cli: a changed default without the label fails', check().code, 1);
-writeFileSync(logPath, '# Changelog\n\n- 2026-12-01 handoff-requeue now off\n- 2026-11-30 first\n');
+writeFileSync(logPath, '# Changelog\n\n- 2026-12-01 handoff-requeue now on\n- 2026-11-30 first\n');
 t('cli: with the label and an entry it passes', check(JSON.stringify([LABEL])), { code: 0, out: `behaviour settings in desk/bin/behaviours.mjs: handoff-requeue changed\nit carries the \`${LABEL}\` label and a CHANGELOG.md entry` });
 writeFileSync(regPath, registry.replace("{ name: 'borrow-idle', where: 'repo'", "{ name: 'baseline-checks', where: 'repo'"));
 t('cli: a registry naming a row twice fails, with the label', check(JSON.stringify([LABEL])).code, 1);

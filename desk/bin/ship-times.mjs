@@ -1,0 +1,167 @@
+// When a ticket's merge reached staging and production, read only from GitHub deployment records
+// (Vercel's GitHub integration publishes its deployments there too). A workflow run is never evidence.
+// A merge is live on an environment when its newest successful deployment is still active and that
+// deployment's commit holds the merge; it shipped at the first deployment of the unbroken run of
+// successful ones that hold it. A failed deployment is passed over, and a newer success without the
+// merge, or the newest one made inactive, is a rollback.
+// post-merge.mjs records the answers in <state>/post-merge.jsonl, a later one for a ticket and target
+// replacing an earlier:
+//   {kind: 'shipped', target: 'prod'|'staging', ticket, pr, merged_at, prod_at|staging_at, url,
+//       deployment: {id, environment, sha}, at}
+//   {kind: 'rolled_back', target, ticket, pr, merged_at, why, at}
+import { execFileSync } from 'node:child_process';
+import { gh as ghRead } from './gate.mjs';
+
+export const TARGETS = Object.freeze({ prod: 'production', staging: 'staging' });
+const NAMED = { prod: (n) => /^prod(uction)?(?![a-z0-9])/i.test(n) && !NAMED.staging(n), staging: (n) => /(^|[^a-z])staging(?![a-z])/i.test(n) };
+const PAGE = 100;
+const MAX_PAGES = 10;
+const HOUR_MS = 3_600_000;
+const WEB = /^https?:\/\/[^\s\x00-\x1f\x7f]+$/;
+
+// The targets this repo's config has: §4 Production and §4 Staging, each unless unset, `none` or a TODO.
+export function shipTargets(value) {
+  const set = (id) => { const v = String(value(id) ?? '').trim().replace(/^`/, ''); return !!v && !/^(none|todo)\b/i.test(v); };
+  return [...(set('production') ? ['prod'] : []), ...(set('staging') ? ['staging'] : [])];
+}
+
+// A deployment's statuses, newest first -> { at: when it first succeeded, or null where it never did or
+// failed after, active: whether success is still its latest state }.
+function outcome(statuses) {
+  const ended = statuses.find((s) => s.state !== 'inactive');
+  if (ended?.state !== 'success') return { at: null, active: false };
+  return { at: statuses.filter((s) => s.state === 'success').at(-1).created_at, active: statuses[0].state === 'success' };
+}
+
+// One environment's answer for a merge. `list` is its deployments, newest first.
+function onEnvironment({ merge, list, statuses, contains }) {
+  const done = (d) => outcome(statuses(d.id));
+  const holds = (d) => {
+    const h = contains(merge.shas, d.sha);
+    if (h === null) throw new Error(`commit ${String(d.sha).slice(0, 12)} of deployment ${d.id} could not be read`);
+    return h;
+  };
+  let i = 0;
+  while (i < list.length && !done(list[i]).at) i++;
+  const head = list[i];
+  if (!head) return { state: 'none' };
+  if (!done(head).active) return { state: 'off', why: 'newest successful deployment was made inactive' };
+  if (!holds(head)) return { state: 'off', why: 'newest successful deployment does not contain the merge' };
+  let first = head;
+  for (const d of list.slice(i + 1)) {
+    // A deployment made before the merge cannot contain it (an hour's slack for clocks).
+    if (Date.parse(d.created_at) < Date.parse(merge.merged_at) - HOUR_MS) break;
+    if (!done(d).at) continue;
+    if (!holds(d)) break;
+    first = d;
+  }
+  const st = statuses(first.id).find((s) => s.state === 'success');
+  const url = [st?.log_url, st?.target_url, first.url].find((u) => WEB.test(String(u ?? '')));
+  if (!url) return { state: 'off', why: 'the deployment has no link to show as evidence' };
+  return { state: 'live', at: done(first).at, url, deployment: { id: first.id, environment: first.environment, sha: first.sha } };
+}
+
+// A target's answer for a merge over its environments [{name, list}] (a monorepo has one per app):
+// live on any is live, from the earliest. -> {state: 'live', at, url, deployment} | {state: 'off'|'none', why?}
+function judge({ merge, environments, statuses, contains }) {
+  const each = environments.map((e) => onEnvironment({ merge, list: e.list, statuses, contains }));
+  const live = each.filter((x) => x.state === 'live').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return live[0] ?? each.find((x) => x.state === 'off') ?? { state: 'none' };
+}
+
+const stateKey = (r) => `${r.ticket}|${r.pr}|${r.target}`;
+
+// The records a scan adds for `merges` ([{ticket, pr, merged_at, shas}]), given those already kept.
+// `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
+// true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread }
+export function shipRecords({ merges, have, targets, deploys, at }) {
+  const out = { written: [], unshipped: [], unread: [] };
+  if (!merges.length || !targets.length) return out;
+  const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
+  const memo = new Map();
+  const statuses = (id) => { if (!memo.has(id)) memo.set(id, deploys.statuses(id)); return memo.get(id); };
+  const since = new Date(Math.min(...merges.map((m) => Date.parse(m.merged_at))) - HOUR_MS).toISOString();
+  const missed = new Map();
+  const not = (target, why, ticket) => {
+    const k = `${target}|${why}`;
+    if (!missed.has(k)) missed.set(k, { target, why, tickets: [] });
+    missed.get(k).tickets.push(ticket);
+  };
+  let names = null;
+  for (const target of targets) {
+    let environments;
+    try {
+      names ??= deploys.environments();
+      environments = names.filter(NAMED[target]).map((name) => ({ name, list: deploys.list(name, since) }));
+    } catch (e) { out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); continue; }
+    for (const m of merges) {
+      const rec = { target, ticket: m.ticket, pr: m.pr, merged_at: m.merged_at };
+      const last = kept.get(stateKey(rec));
+      const shipped = last?.kind === 'shipped';
+      if (!m.shas.length) { if (!shipped) not(target, 'no merge commit is known for it', m.ticket); continue; }
+      let v;
+      try { v = judge({ merge: m, environments, statuses, contains: deploys.contains }); }
+      catch (e) { out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
+      if (v.state === 'live') {
+        // Another deployment than the one kept: rolled back and redeployed between two scans.
+        if (!shipped || last.deployment?.id !== v.deployment.id) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
+      } else if (shipped) {
+        // No deployment record at all is not evidence of a rollback.
+        if (v.state === 'off') out.written.push({ kind: 'rolled_back', ...rec, why: v.why, at });
+      } else {
+        not(target, v.state === 'off' ? v.why : environments.some((e) => e.list.length) ? 'no successful deployment record'
+          : `no deployment record on a ${TARGETS[target]} environment (a workflow run is not one)`, m.ticket);
+      }
+    }
+  }
+  out.unshipped = [...missed.values()];
+  return out;
+}
+
+// A ticket's recorded times for PR `pr`, each with its evidence link:
+// { prod_at?, prod_url?, staging_at?, staging_url? }. A later rollback removes that target's.
+export function shipTimes(records, ticket, pr) {
+  const out = {};
+  for (const r of records) {
+    if (r.ticket !== ticket || Number(r.pr) !== Number(pr) || !Object.hasOwn(TARGETS, r.target)) continue;
+    if (r.kind === 'rolled_back') { delete out[`${r.target}_at`]; delete out[`${r.target}_url`]; }
+    if (r.kind === 'shipped' && r[`${r.target}_at`] && r.url) { out[`${r.target}_at`] = r[`${r.target}_at`]; out[`${r.target}_url`] = r.url; }
+  }
+  return out;
+}
+
+// Every page of a GitHub list, newest first, until a short page or `enough(rows)`.
+function pages(gh, path, rowsOf, enough = () => false) {
+  const all = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const rows = rowsOf(JSON.parse(gh(['api', `${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`])));
+    all.push(...rows);
+    if (rows.length < PAGE || enough(rows)) return all;
+  }
+  throw new Error(`more than ${MAX_PAGES} pages of ${path.split('?')[0]}`);
+}
+
+// Whether any of `shas` is an ancestor of `head` in the repo at `cwd`, fetching `head` where it is
+// not here. -> true, false, or null where `head` cannot be read.
+function gitContains(cwd, shas, head) {
+  const git = (...a) => { try { execFileSync('git', ['-C', cwd, ...a], { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? -1; } };
+  const here = () => git('cat-file', '-e', `${head}^{commit}`) === 0;
+  if (!/^[0-9a-f]{40}$/.test(String(head))) return null;
+  if (!here()) { git('fetch', '-q', 'origin', head); if (!here()) return null; }
+  return shas.some((s) => git('merge-base', '--is-ancestor', s, head) === 0);
+}
+
+// The reader shipRecords takes, over GitHub's API for `repo` and the checkout at `cwd`.
+export function ghDeploys(repo, cwd, gh = ghRead) {
+  return {
+    environments: () => pages(gh, `repos/${repo}/environments`, (r) => r.environments ?? []).map((e) => e.name),
+    list: (name, since) => pages(gh, `repos/${repo}/deployments?environment=${encodeURIComponent(name)}`, (r) => r,
+      (rows) => Date.parse(rows.at(-1).created_at) < Date.parse(since))
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
+    statuses: (id) => JSON.parse(gh(['api', `repos/${repo}/deployments/${id}/statuses?per_page=${PAGE}`]))
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id),
+    contains: (shas, head) => gitContains(cwd, shas, head),
+  };
+}
+
+export function firstLine(e) { return String(e?.stderr || e?.message || e).trim().split('\n')[0]; }
