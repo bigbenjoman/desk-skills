@@ -329,6 +329,7 @@ import {
 import * as E from './desk-env.mjs';
 import {
   addFindings,
+  createdNumber,
   findingEntry,
   runStep as findingsStep,
   unreadableNote,
@@ -969,6 +970,7 @@ import {
 } from './scope-report.mjs';
 import {
   enroll as shadowEnroll,
+  followUpVia,
   heldLabel as shadowHeldLabel,
   readTrial as readShadowTrial,
   runShadows,
@@ -9443,6 +9445,35 @@ if (!DRY) {
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
         room: reviewRoom,
+        // A P0/P1 found on a PR merged before its review was logged: one follow-up in the repo's tracker
+        // under §3 jira-create (Jira) or gh-issue-create (GitHub issues) at `yes`; at any other value no one
+        // is here to answer, so it goes on needs-you once.
+        followUp: (() => {
+          const id = onJira ? 'jira-create' : 'gh-issue-create';
+          let grant = 'no';
+          try { grant = E.permission(id); } catch { /* no config: no grant */ }
+          return followUpVia({
+            grant, row: E.permissionKey(id),
+            ask: (text) => addAsk(E.repoStateOf(STATE), text),
+            create: (title, body) => {
+              // desk-jira sends a body only from inside $DESK_STATE; gh reads it from the same file.
+              const d = join(STATE, 'reviews', 'follow-ups');
+              mkdirSync(d, { recursive: true });
+              const f = join(d, `${createHash('sha1').update(title).digest('hex').slice(0, 8)}.md`);
+              if (onJira) {
+                const sized = E.jiraSized(body, 'S');
+                writeFileSync(f, sized.body);
+                const r = shOut('desk-jira', ['create', 'Bug', title, f, ...sized.args, 'labels=serious'], { env: { ...process.env, DESK_STATE: STATE } });
+                const key = E.createdJiraKey(r.out);
+                return key ? { ok: true, ref: key } : { ok: false, why: `desk-jira create: ${r.out.split('\n').pop()}` };
+              }
+              writeFileSync(f, body);
+              const r = shOut('gh', ['issue', 'create', '--repo', GH_REPO, '--title', title, '--body-file', f]);
+              const made = r.ok ? createdNumber(r.out) : null;
+              return made ? { ok: true, ref: `#${made.number}` } : { ok: false, why: `gh issue create: ${r.out.split('\n').pop()}` };
+            },
+          });
+        })(),
       });
       if (sr.line) out.push(sr.line);
       if (sr.summary) out.push(...sr.summary);
