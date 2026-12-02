@@ -4657,7 +4657,7 @@ export const slotPlan = (r) => {
   const machine = machineCap();
   const busy = workersRunning(r);
   const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
-  const yielded = plan.yielded ?? 0;
+  const yielded = ('yielded' in plan ? plan.yielded : 0) ?? 0;
   const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
   return { n: Math.min(n, capNow(r)?.n ?? Infinity), yielded };
 };
@@ -5991,7 +5991,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /**
  * @typedef {RepoIdentity & { error: null, live: boolean, last_pass_at: string | null, last_pass: string,
- *   running: number, ready: number, merging: number, waiting: number, needs_you: number, put_off: number, after_merge: number, done: number,
+ *   running: number, ready: number, merging: number, waiting: number, needs_you: number, put_off: number, for_session: number, done: number,
  *   workers: { running: number, allowed: number | null, cap: number, cap_now: number, cap_why: string | null, ready_no_slot: number },
  *   all_done_by: string, wait_cause: string | null,
  *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
@@ -6004,7 +6004,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
  */
 /**
  * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
- *   needs_you: { count: number, put_off: number, after_merge: number, oldest_at: string | null },
+ *   needs_you: { count: number, put_off: number, for_session: number, oldest_at: string | null },
  *   machine: { running: number, cap: number | null, room: number, avail_gib: number },
  *   health: { failing: string[] },
  *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[] }} HomeView
