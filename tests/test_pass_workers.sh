@@ -1309,6 +1309,10 @@ parking R-3 "5/9 evidence" "which page shows it?"; resumefile R-3 fix/R-3-old
 parking R-4 "4/9 verify" "which size?"
 parking R-5 "6/9 hygiene" "which reviewer?"
 parking R-6 "4/9 verify" "which border?"; stateresume R-6 fix/R-6-old
+# issue-1955: R-7's and R-8's sessions started at their handoffs to Stage 4b, finished it, and parked at
+# Stage 5. R-8's resume file is for another branch, so its round cannot be resumed.
+parking R-7 "5/9 evidence" "which test sign-in does the portal app use?"; q set R-7 handoff_stage=4b handoff_cost=1.25
+parking R-8 "5/9 evidence" "which page shows the badge?"; q set R-8 handoff_stage=4b; resumefile R-8 fix/R-8-old
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-156 a worker's park records the stage its round reached and its question" '[ "$(field R-1 state)" = "\"parked\"" ] && [ "$(field R-1 last_round.stage)" = "\"4/9\"" ] && [ "$(field R-1 last_round.question)" = "\"which colour does the badge take?\"" ]'
 node "$B/answer.mjs" R-1 "green, as on the cards" >/dev/null 2>&1
@@ -1350,6 +1354,19 @@ check "DS-339 AC2 a worker's resume file in the state dir on another branch star
 check "DS-339 the not-resumed briefing names the state-dir file it rejected" 'brief R-6 | grep -qF "do not resume from its resume file $DESK_AUTOPILOT_STATE/resume/R-6.json"'
 check "DS-339 a round started at Stage 0 moves the stale state-dir resume file aside" '[ ! -e "$DESK_AUTOPILOT_STATE/resume/R-6.json" ] && [ -f "$DESK_AUTOPILOT_STATE/resume/R-6.json.old" ]'
 q set R-6 state=done
+check "issue-1955 AC1 a park at Stage 5 after a handoff to 4b records Stage 5 on the ticket" '[ "$(field R-7 state)" = "\"parked\"" ] && [ "$(field R-7 last_round.stage)" = "\"5/9\"" ]'
+handoff1955(){ printf '{"ticket":"%s","criteria":["AC1: the badge shows"],"lane":"A","verification":["tests: pass"]}' "$1" > "$T/state-h/handoffs/$1.json"; }
+handoff1955 R-7; rq=$(node "$B/queue.mjs" requeue R-7 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1955 AC3 a ticket handed off at 4b and parked at 5 resumes at 5 on a plain requeue, not at 4b" \
+  'echo "$rq" | grep -qF "it resumes at Stage 5, where its last round parked, not at Stage 4b, where its handoff began" && spawned_for R-7 | grep -q "^R-7 [0-9a-f-]* stage=5 branch=fix/R-7 " && echo "$out" | grep -qF "R-7 fresh session from Stage 5 (handed off at Stage 4b; resumed at Stage 5, where its last round parked)"'
+check "issue-1955 the resumed round's briefing keeps its handoff, then the round it resumes" \
+  'b=$(brief R-7); for s in "## Handoff: this session starts at Stage 5" "AC1: the badge shows" "## Last round: this session resumes at Stage 5" "which test sign-in does the portal app use?"; do grep -qF -- "$s" <<< "$b" || exit 1; done'
+check "issue-1955 the resumed round keeps the cost of the sessions before its handoff" '[ "$(field R-7 handoff_cost | tr -d "\"")" = 1.25 ]'
+q set R-7 state=done
+handoff1955 R-8; rq=$(node "$B/queue.mjs" requeue R-8 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1955 a round past its handoff that cannot be resumed starts at the handoff's stage, saying why" \
+  'spawned_for R-8 | grep -q "^R-8 [0-9a-f-]* stage=4b " && echo "$out" | grep -qF "R-8 fresh session from Stage 4b (handed off at Stage 4b; not resumed at Stage 5, where its last round parked: its resume file is for branch fix/R-8-old" && brief R-8 | grep -qF "## Handoff: this session starts at Stage 4b" && ! brief R-8 | grep -q "## Last round"'
+q set R-8 state=done
 
 # ---- #1465: a requeue after the ticket file's Decisions change restarts at Stage 3 ---------------
 # Each ticket has a PR, opened 2026-11-01 with no desk review, and a ticket file. Q-1 and Q-2 handed off

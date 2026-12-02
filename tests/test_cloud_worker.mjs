@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -293,6 +293,24 @@ t('the name is <repo>-ticket-<KEY>, from the repo part of owner/name', cloudName
 const refuses = fake('claude-no', `cat "${join(FIX, 'print-refused.txt')}" >&2\nexit 1`);
 t('AC4 a start the CLI refuses returns its error', startCloud(prompt, { claude: refuses, timeout: 30_000 }).error?.startsWith('Error: --cloud cannot be combined with --print.'), true);
 t('AC4 a claude that is not there is an error, not a session', !!startCloud(prompt, { claude: join(S, 'missing'), timeout: 30_000 }).error, true);
+// #1976: §3b "Cloud sessions start in Auto" on passes --permission-mode auto to claude --cloud; off, nothing.
+const argvOf = fake('claude-argv', `shift 2\nprintf '%s|' "$@" > "${join(S, 'argv.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: cloudStartMode(row), timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
+t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
+t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
+const refusedBoth = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
+t('#1976 a start refused without the mode too returns the first refusal, unmarked', `${refusedBoth.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedBoth.modeRefused}`, 'true undefined');
+const unparsed = fake('claude-unparsed', `printf x >> "${join(S, 'starts.txt')}"\necho 'Starting session...'`);
+rmSync(join(S, 'starts.txt'), { force: true });
+const once = startCloud(prompt, { claude: unparsed, mode: 'auto', timeout: 30_000 });
+t('#1976 a start that exits 0 with output it cannot read is not made again', `${!!once.error} ${readFileSync(join(S, 'starts.txt'), 'utf8')}`, 'true x');
+const modeThenTrust = fake('claude-mode-trust', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: unknown option --permission-mode' >&2; exit 1; }; done\ncat "${join(FIX, 'trust-dialog.txt')}"\nsleep 5`);
+const trustAfter = startCloud(prompt, { claude: modeThenTrust, mode: 'auto', timeout: 1_500 });
+t('#1976 a retry without the mode that times out at a first-run prompt says so', `${trustAfter.timedOut} ${trustAfter.waits} ${trustAfter.modeRefused}`, 'true trust true');
 // #1581: the session starts under the login whose env it is given, the repo's subscription's folder.
 const whose = fake('claude-whose', `printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${join(S, 'login.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const loginOf = (env) => { rmSync(join(S, 'login.txt'), { force: true }); startCloud(prompt, { claude: whose, timeout: 30_000, env }); try { return readFileSync(join(S, 'login.txt'), 'utf8'); } catch { return 'not run'; } };
