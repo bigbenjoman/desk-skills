@@ -49,7 +49,7 @@ const SW_ROOT = repo('acme__studia-web', 3700, {
 }, // Merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
 '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-merge` | x | `yes` | `ask` |\n| `pr-merge-green` | x | `yes` | `ask` |\n\n');
 repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'queued', open_questions: 1 } });
-// DS-737: the standing batch is held on a usage limit too, so needs-you lists its usage-limit item.
+// DS-737: the standing batch is held on a usage limit too, so needs-you lists its usage-limit note (DS-1300).
 const RESETS = Math.floor(Date.now() / 1000) + 2 * 86400;
 {
   const q = join(env.DESK_HOME, 'repos', 'acme__desk-skills', 'queue.json');
@@ -259,9 +259,12 @@ const r11d = await record('desk-skills', 'DS-7', { action: 'resume', text: 'go o
 t('a record for a ticket live in a named batch names that batch to needs-you', [r11d.status, last()?.argv.slice(0, 4)], [200, ['record', 'desk-skills:E-1', 'DS-7', 'resume']]);
 
 // ---- DS-737: the record route takes needs-you's item keys, not only ticket keys, while it lists them
-const rUsage = await record('desk-skills', 'usage-limit', { action: 'not-now' });
-t('DS-737 an item key needs-you lists is recorded', [rUsage.status, last()?.argv], [200, ['record', 'desk-skills', 'usage-limit', 'not-now']]);
+const rItemKey = await record('desk-skills', 'base-push', { action: 'not-now' });
+t('DS-737 an item key needs-you lists is recorded', [rItemKey.status, last()?.argv], [200, ['record', 'desk-skills:E-1', 'base-push', 'not-now']]);
 const before737 = calls().length;
+// DS-1300: a usage hold lifts by itself, so needs-you lists it as a note, never an item: nothing to record.
+const rUsage = await record('desk-skills', 'usage-limit', { action: 'not-now' });
+t('DS-1300 a usage hold is no item, so the record route refuses it: 400, nothing runs', [rUsage.status, /nothing there needs you/.test(rUsage.json?.error?.message ?? ''), calls().length - before737], [400, true, 0]);
 for (const [name, p, body] of [
   ['an item key the repo does not list', '/api/repos/acme__desk-skills/tickets/step%3Anope/record', { action: 'done' }],
   ['an item key that starts with a dash', '/api/repos/acme__desk-skills/tickets/-usage-limit/record', { action: 'not-now' }],
@@ -317,7 +320,9 @@ const RECORDS = join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl');
 writeFileSync(RECORDS, [{ at: ago(7 * 3600_000), batch: 'studia-web', key: 'SV-1', action: 'done', line: 'old' },
   { at: ago(60_000), batch: 'studia-web', key: 'SV-3952', action: 'done', line: 'recorded studia-web SV-3952 done' }].map((e) => JSON.stringify(e)).join('\n') + '\n');
 const inbox737 = await call('GET', '/api/inbox?settle=0', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } });
-t('DS-737 the usage item carries resets_at as an ISO time', inbox737.json?.items?.find((i) => i.key === 'usage-limit')?.resets_at, new Date(RESETS * 1000).toISOString());
+// DS-737, carried onto DS-1300's note: the hold is a `usage` note, not an item, and carries its reset.
+t('DS-1300 the usage hold is no Inbox item', inbox737.json?.items?.some((i) => i.key === 'usage-limit'), false);
+t('DS-737 the usage note carries resets_at as an ISO time', inbox737.json?.usage?.find((u) => u.key === 'usage-limit')?.resets_at, new Date(RESETS * 1000).toISOString());
 t('DS-737 recorded holds the last 6 hours of the records log', inbox737.json?.recorded?.map((e) => [e.key, e.line]), [['SV-3952', 'recorded studia-web SV-3952 done']]);
 
 // ---- A batch grant runs queue.mjs set-batch on that batch's queue, only with the repo's name typed
