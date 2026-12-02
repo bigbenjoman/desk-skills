@@ -19,7 +19,10 @@ PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 # finish <name>: the suite's last line, and its exit status.
 finish(){ echo "merge driver $1: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; }
-trap 'rm -rf "$T"' EXIT
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
+# A driver a suite started in the background (TERM's check, the lease wait) is stopped with the suite.
+trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 cat > "$T/config.md" <<EOF

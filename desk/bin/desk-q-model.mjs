@@ -16,6 +16,8 @@ import {
   bareHoldText,
   batchConcurrency,
   blockerThrough,
+  capacityHold,
+  capacityText,
   checksRerun,
   dateHeld,
   describeCrash,
@@ -302,6 +304,10 @@ import {
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
+import {
+  HUMAN_CAPABILITY,
+  PARK_CAUSES,
+} from './park-cause.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -426,12 +432,13 @@ export { LIVE_MS };
 // ready, and one held outside the batch or whose worker stopped needs the user.
 // `finishing`: a running ticket whose worker said it finished, holding no worker until a pass records it.
 // `checks`: a draft whose red checks name no file it changes, waiting on their one rerun (checksRerun).
-const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging' };
+// `held`: held back by the orchestrator to free capacity (queue.mjs hold --for), listed apart from Waiting.
+const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
 const groupOf = (k) => GROUP_OF[k] ?? k;
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
-const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks' });
+const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
 // The five shown states, in the order the Queue groups them.
 const SHOWN = ['running', 'ready', 'merging', 'waiting', 'needs'];
 const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
@@ -641,6 +648,7 @@ function holdContext(r) {
 // own step (`step`) or a blocker that finished with no PR (`finished`) only when no other needs them:
 // needs-you lists each of those apart, once for every ticket behind it, so it must not hide another ask.
 export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
+  if (capacityHold(t)) return { k: 'held', text: capacityText(t) };
   const day = dateHeld(t);
   if (day?.bad) return { k: 'needs', text: `held: ${badLabelText(day.label)}`, act: releaseCmd(t.key) };
   if (day) return { k: 'waiting', text: `held until ${day.until}, by its label ${day.label}` };
@@ -3568,7 +3576,7 @@ const bandsOf = (r) => [
   ...(sessionStalled(r) ? [band(`${r.name}: ${r.session ? `the loop in session ${r.session}` : "the session's loop"} has stopped, so no passes run. ${resumeLine(r, '')}`)] : []),
   ...(r.stall?.cannotStart ? [band(`${r.name}: the supervisor cannot start, so no passes run: ${String(r.stall.cannotStart.why ?? 'it logged nothing').replace(/\.$/, '')}. Check it: desk-q ${r.repo} supervisor`)] : []),
   ...(r.stall?.errors ? [band(`${r.name}: the last ${r.stall.errors.n} passes errored: ${r.stall.errors.error.replace(/\.$/, '')}. ${errorsFix(r)}`)] : []),
-  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
+  ...(idleStopped(r) ? [segLine([[` · ${r.name}: idle, loop stopped.${movable(r) ? ` Tickets admitted since wait for its next pass: ${resumeOf(r, '')}.` : handsOver(r) ? ` The supervisor takes it over at its next tick, or run: ${handOverCmd(r)}` : ' Nothing to do: the next /desk-autopilot run here starts it again.'}`, GREY]])] : []),
 ];
 
 // A pass's hold reason with the order of its listed batches and its "(this pass)" mark left out, so
@@ -3936,10 +3944,16 @@ export function withoutHidden(notes, hidden) {
   return out;
 }
 
-// The note for a session-run batch the repo sets to the supervisor: running, its next batch hands
-// over; stopped, how to resume it, which hands it over.
+// The note for a session-run batch the repo sets to the supervisor: running, the session that runs
+// it, that the supervisor takes it over once that session runs no pass for two intervals
+// (supervisor.mjs takeOver), and the command that hands it over now; stopped, how to resume it, which
+// hands it over.
+const handOverCmd = (r) => `node ~/.claude/desk/bin/queue.mjs${r.batch ? ` --batch ${r.batch}` : ''} set-batch supervised=true`;
 function handOverNote(r) {
-  if (r.live) return greyNote(r.repo, 'set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.');
+  const who = r.loop ?? r.session;
+  if (r.live) {
+    return { ...greyNote(r.repo, `set to the supervisor, but ${who ? `session ${who}` : 'a session'} runs this batch. The supervisor takes it over once that session runs no pass for two intervals. To hand it over now, run in ${r.name}:`), cmd: handOverCmd(r) };
+  }
   return warnNote(`▲ ${r.repo}`, `${r.last == null ? 'no pass yet' : 'passes stopped'}. To resume: run /desk-autopilot in ${r.repo}; it hands the batch to the supervisor.`);
 }
 
@@ -4365,8 +4379,12 @@ function countsLine(r, now = Date.now()) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
-  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${count(r, k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${count(r, k)} ${k}`);
-  for (const k of SHOWN.filter((g) => g !== 'needs')) if (count(r, k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  // A capacity hold is counted apart from Waiting, as the Queue lists it.
+  const held = [...r.rows, ...(r.prs ?? [])].filter((x) => x.k === 'held').length;
+  const n = (k) => count(r, k) - (k === 'waiting' ? held : 0);
+  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${n(k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${n(k)} ${k}`);
+  for (const k of SHOWN.filter((g) => g !== 'needs')) if (n(k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  if (held) segs.push(['  ', null], [`${LABEL.held[0]} ${held} held`, STATE_SGR.held]);
   const drivers = (r.batches ?? [r]).map((b) => driverUp(b, now)).filter(Boolean).flatMap(({ b, up, last }) => [BAR,
     [`▸ ${r.batches && b.batch ? `${b.batch} ` : ''}merge driver up`, STATE_SGR.merging], ...(up == null ? [] : [[` ${since(up)}`, BOLD]]),
     [' · last: ', GREY], [last == null ? 'nothing logged yet' : cut(last, DRIVER_LAST_W), null]]);
@@ -4818,7 +4836,9 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   ], width), null);
   return { ...row, item: t.key, word: b?.word ?? r.word };
 };
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+// A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -4843,6 +4863,33 @@ function stuckHead(r, now) {
   const [lead, top = ''] = line.split('; top: ');
   return [segLine([[`${lead}; top: `, GREY], ...top.split(' · ').flatMap((p, i) => [...(i ? [[' · ', GREY]] : []), [p, null]])])];
 }
+// `desk-q parks [<repo>]`: each repo's parks in the last `days` by cause (stuck-time.mjs parksByCause),
+// a table of cause, parks and hours stuck, and under human capability what its parks lacked. A repo
+// is its standing batch's row; `slug` keeps to that repo.
+export const PARKS_DAYS = 7;
+export function parksScreen(repos, slug, { now = Date.now(), days = PARKS_DAYS } = {}) {
+  const shown = repos.filter((r) => !r.batch && (slug == null || r.slug === slug));
+  const out = [`Parks by cause · last ${days} day${days === 1 ? '' : 's'}`];
+  const CW = Math.max(24, ...PARK_CAUSES.map((c) => c.length + 2));
+  for (const r of shown) {
+    out.push('');
+    if (!r.stateDir) { out.push(`${r.name} · no autopilot state yet`); continue; }
+    let live = null;
+    try { live = ST.liveOf(listBatches(r.slug)); } catch { /* every batch read as live */ }
+    const s = ST.parksByCause(repoStateOf(r.stateDir), { now, days, live });
+    if (!s.parks) { out.push(`${r.name} · no parks in the last ${days} day${days === 1 ? '' : 's'}`); continue; }
+    out.push(`${r.name} · ${s.parks} park${s.parks === 1 ? '' : 's'} · ${ST.fmtHours(s.hours)} stuck`);
+    out.push(`  ${pad('CAUSE', CW)}${rpad('PARKS', 6)}${rpad('STUCK', 8)}`);
+    for (const c of s.causes) {
+      out.push(`  ${pad(c.cause, CW)}${rpad(c.parks, 6)}${rpad(ST.fmtHours(c.hours), 8)}`);
+      if (c.cause === HUMAN_CAPABILITY && s.lacks.length) {
+        out.push(`    lacked: ${s.lacks.map((l) => `${l.lacks ?? 'not named'} ×${l.parks}`).join(' · ')}`);
+      }
+    }
+  }
+  return out.join('\n');
+}
+
 // The batch's last desk findings filing run and what it filed or commented on (desk-findings.mjs), once
 // it has findings or a run.
 const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
@@ -4937,7 +4984,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
   const extraOf = { needs: items, [AFTER]: after, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
-    const g = list.filter((x) => groupOf(gk(x)) === k);
+    const g = list.filter((x) => queueGroup(gk(x)) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
     return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
@@ -4955,6 +5002,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
+  held: 'held by the orchestrator to free capacity, never yours: its release starts it',
   needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
@@ -5052,6 +5100,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (h) {
     if (h.k === 'waiting') return { text: `Moves without you: ${h.text}.` };
+    if (h.k === 'held') return { text: `Not yours: ${capital(h.text)}.` };
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
@@ -5370,7 +5419,15 @@ const SHIPS = ['ships', 'when'];
 const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'ships', 'days'];
 const isWrite = (v) => v.kind === 'move' || v.kind === 'workers';
 // A command that prints a line rather than opening a view.
-const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'resolve'].includes(v.kind);
+const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'parks', 'resolve'].includes(v.kind);
+// `--days=<n>`'s whole number of days, PARKS_DAYS without it.
+function daysFlag(words) {
+  const f = words.find((a) => a.startsWith('--days='));
+  if (f == null) return PARKS_DAYS;
+  const n = /^--days=(\d+)$/.exec(f)?.[1];
+  if (!n || Number(n) < 1) throw new Usage(`${f} is not a number of days: give --days=<n>, n from 1.`);
+  return Number(n);
+}
 // The view a ships or days word names.
 const etaView = (word, slug) => ({ kind: word.toLowerCase() === 'days' ? 'days' : 'timeline', slug });
 
@@ -5386,6 +5443,10 @@ function target(repos, words) {
   if (repoWord.toLowerCase() === 'levers') {
     if (verb) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q levers [--plain].`);
     return { kind: 'levers' };
+  }
+  if (repoWord.toLowerCase() === 'parks') {
+    if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q parks [<repo>] [--days=<n>].`);
+    return { kind: 'parks', slug: verb ? resolveRepo(repos, verb).slug : null, days: daysFlag(words) };
   }
   // `resolve <repo> <id> <option> [<text>]`: a needs-you item answered as /desk-needs-you records it.
   if (repoWord.toLowerCase() === 'resolve') {
@@ -5646,8 +5707,8 @@ function supervisor(r, op) {
 }
 
 function checkFlags(argv) {
-  const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a));
-  if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json.`);
+  const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a) && !a.startsWith('--days='));
+  if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json, --days=<n> (parks).`);
 }
 
 function loadOrRefuse(now, word = null) {
@@ -5675,7 +5736,7 @@ function scopeWord(argv) {
   const [first, verb] = argv.filter((a) => !a.startsWith('--'));
   if (argv.includes('--json')) return ['repo', 'ticket'].includes(first?.toLowerCase()) && verb ? verb : null;
   if (first?.toLowerCase() === 'resolve') return verb ?? null;
-  return first && !['costs', ...SHIPS, 'days', 'levers'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
+  return first && !['costs', ...SHIPS, 'days', 'levers', 'parks'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
 }
 
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
@@ -5690,6 +5751,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q resolve <repo> <id> <option> ["<text>"]\n'
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
+    + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
     + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
   checkFlags(argv);
@@ -5699,6 +5761,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   const v = target(repos, argv);
   if (v.kind === 'levers') return leversCommand(argv, { now, opener, rebuild, say });
   if (v.kind === 'supervisor') return apply(repos, v);
+  if (v.kind === 'parks') return parksScreen(repos, v.slug, { now, days: v.days });
   if (v.kind === 'resolve') return resolveCommand(v, needsYou);
   if (v.kind === 'overview') return overview(repos, { all: v.all, now });
   // Piped, the Timeline is drawn as plain text; --plain asks for the one-line-per-ticket list instead.

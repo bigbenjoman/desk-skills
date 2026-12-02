@@ -10,9 +10,10 @@
 import { readFileSync } from 'node:fs';
 import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
+import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf } from './queue-states.mjs';
-import { parkKindOf, bareHold } from './batch-state.mjs';
+import { parkKindOf, bareHold, capacityHold, CAPACITY_PREFIX } from './batch-state.mjs';
 
 export { STATES, FINISHED };
 
@@ -50,19 +51,71 @@ export function coerce(v) {
   return v === 'null' ? null : v === 'true' ? true : v === 'false' ? false : /^-?\d+$/.test(v) ? Number(v) : v;
 }
 
-// A new park, with its kind (`kind` where the writer names one, else the one its question opens as) and
-// its failure class (failure-class.mjs parkClass) whether or not the lever is on.
-export const newPark = (question, since = new Date().toISOString(), kind = null) => ({ question, since,
-  kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question) });
+// A new park, with its kind (`kind` where the writer names one, else the one its question opens as), its
+// failure class (failure-class.mjs parkClass) whether or not the lever is on, and its cause
+// (park-cause.mjs), with `lacks` where it needed a human capability that is named: the worker's own
+// (`lacks`) where it gave one, else the one its question names.
+export const newPark = (question, since = new Date().toISOString(), kind = null, lacks = null) => {
+  const park = { question, since, kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question) };
+  const c = parkCauseOf({ ...park, lacks });
+  return { ...park, cause: c.cause, ...(c.lacks ? { lacks: c.lacks } : {}) };
+};
 
-// `park <KEY> [--kind <kind>] <question…>`'s arguments after the key: { question, kind }. A kind that is
-// not one of PARK_KINDS is refused.
+// `park <KEY> [--kind <kind>] [--lacks <capability>] <question…>`'s arguments after the key:
+// { question, kind, lacks }. A kind that is not one of PARK_KINDS is refused, and so is an empty lacks.
 export function parkArgs(args) {
-  const at = args.indexOf('--kind');
-  if (at < 0) return { question: args.join(' '), kind: null };
-  const kind = args[at + 1];
-  if (!PARK_KINDS.includes(kind)) throw new Error(`bad park kind "${kind ?? ''}" (want: ${PARK_KINDS.join('|')})`);
-  return { question: args.filter((_, i) => i !== at && i !== at + 1).join(' '), kind };
+  const rest = [...args];
+  const take = (flag) => {
+    const at = rest.indexOf(flag);
+    if (at < 0) return null;
+    const v = rest[at + 1];
+    rest.splice(at, 2);
+    return v ?? '';
+  };
+  const kind = take('--kind');
+  if (kind != null && !PARK_KINDS.includes(kind)) throw new Error(`bad park kind "${kind}" (want: ${PARK_KINDS.join('|')})`);
+  const lacks = take('--lacks');
+  if (lacks != null && !lacks.trim()) throw new Error('--lacks wants the command or permission the worker lacked');
+  return { question: rest.join(' '), kind, lacks };
+}
+
+// The states a capacity hold takes a ticket from, and its release returns it to.
+export const CAPACITY_FROM = ['queued', 'triaged'];
+export const CAPACITY_USAGE = 'usage: queue.mjs hold <TICKET> --for "<why, and until when>" [--by <who>]';
+
+// `hold <KEY> --for <reason> [--by <who>]` on ticket `t`: the orchestrator holds it back to free capacity
+// for other work. Parked as kind capacity, so no pass spawns it and nobody is asked about it, with the
+// state it was in (park.from) for its release; its branch, worktree and handoff stage stay as they were.
+// Held already, the reason and holder are brought up to date. -> the words saying so.
+export function holdForCapacity(t, reason, holder = null, now = new Date().toISOString()) {
+  const why = String(reason ?? '').trim();
+  if (!why) throw new Error(CAPACITY_USAGE);
+  const who = String(holder ?? '').trim();
+  if (capacityHold(t)) {
+    t.park = { ...t.park, question: `${CAPACITY_PREFIX}: ${why}`, held_for: why, ...(who ? { holder: who } : {}) };
+    t.updated_at = now;
+    return `${t.key} is still held for capacity, now for: ${why}`;
+  }
+  if (!CAPACITY_FROM.includes(t.state)) {
+    const how = t.state === 'running' ? ': stop its worker first (queue.mjs stop)' : t.state === 'parked' ? `, on its own park (${t.park?.question ?? '?'}), which no pass spawns already` : '';
+    throw new Error(`${t.key} is ${t.state}${how}. Only a queued or triaged ticket is held for capacity. Nothing written`);
+  }
+  const from = t.state;
+  t.state = 'parked';
+  t.park = { ...newPark(`${CAPACITY_PREFIX}: ${why}`, now, 'capacity'), held_for: why, ...(who ? { holder: who } : {}), from };
+  t.updated_at = now;
+  return `${t.key} held for capacity: ${why}. No pass starts it, and needs-you lists it as held, not as yours; queue.mjs release ${t.key} returns it to ${from}`;
+}
+
+// `release <KEY>` on ticket `t`: ends its capacity hold, back to the state it was held from, so the next
+// pass starts it as it would have (a handed-off ticket resumes at its handoff stage). -> the words saying so.
+export function releaseCapacity(t, now = new Date().toISOString()) {
+  if (!capacityHold(t)) throw new Error(`${t.key} is not held for capacity (state ${t.state}${t.park?.kind ? `, park kind ${t.park.kind}` : ''}), so there is nothing to release. Nothing written`);
+  const to = CAPACITY_FROM.includes(t.park.from) ? t.park.from : 'triaged';
+  t.state = to;
+  t.park = null;
+  t.updated_at = now;
+  return `${t.key} released from its capacity hold, back to ${to}${t.handoff === 'pending' && t.handoff_stage != null && to === 'triaged' ?`; it resumes at Stage ${t.handoff_stage}` : ''}`;
 }
 
 // pass.mjs spawns eligible tickets in `.tickets` key order. A ticket's place in that order is its
@@ -268,7 +321,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     let out;
     try {
       if (cmd === 'set') { const freed = applySet(t, more); out = `${key}: ${more.join(' ')}${freed}`; }
-      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind); out = `${key} parked`; }
+      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind, p.lacks); out = `${key} parked`; }
       else out = `${key} ${toFront(mine, key)}`;
     } catch (e) { return { ok: false, why: e.message }; }
     ops.push(args);

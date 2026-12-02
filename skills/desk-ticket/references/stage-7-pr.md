@@ -9,6 +9,11 @@ through Stage 4b: read its file again then.
 |---|---|---|
 | 7 | PR | **Invoke the `desk-pr` skill and follow it. Do not write the body from memory.** It owns the hygiene block, the permitted sections, the Testing-bullet standard, the before/after image table and the preview-build lease taken before opening and before every push. Ends with `gh pr create --repo <repo> --draft --base <default> --body-file` (that flag order; see `desk-pr`), then the image upload. **Then post the Stage 4b report to the new PR**, then, where config §3 permits, **undraft it, arm auto-merge and shepherd it until it merges**. See "Merging" below. |
 
+**A ticket that is not a tracker key** (`desk-env ticket-kind <TICKET>` is not `tracker`, such as a
+red-base repair `base-red-*`) adds `--label <label>` to that `gh pr create` where `desk-env
+ticketless-label <TICKET>` prints one: §4 Ticketless PR label (`desk-env get ticketless-label`), so a
+PR-title gate passes with no key. `desk-pr`'s *opening* has the rule; never park to ask about it.
+
 ## The DIFF REVIEW block (gate 3)
 
 ```
