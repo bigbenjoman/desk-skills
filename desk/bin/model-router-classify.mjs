@@ -19,12 +19,16 @@
 //   { status: 'assessed', model, model_requested, question_version, projection_version, cached,
 //     complexity: { value, confidence? }, ambiguity: { value }, verifiability: { value } }
 // A send is charged against request_limit_per_day from the moment it is reserved, whatever its outcome.
+// Run by hand, `node model-router-classify.mjs <TICKET>` assesses that ticket's triage record and prints
+// the result.
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { coverageOf, openUnknowns, readQueue, readTriage } from './batch-state.mjs';
 import { loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO } from './bench-quota.mjs';
-import { expandHome } from './desk-env.mjs';
+import { SAFE_ID, expandHome, queueFile, stateDir } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { usageDir } from './usage-pace.mjs';
 
@@ -46,7 +50,8 @@ export const auditPath = (dir = usageDir()) => join(dir, 'model-router-audit.jso
 export const SKIP = Object.freeze(['shadow_off', 'settings_invalid', 'approval_absent', 'approval_revoked', 'approval_mismatch',
   'deadline_unset', 'request_limit_unset', 'billing_unverified', 'overage_enabled', 'quota_shared', 'quota_unverified',
   'key_unreadable', 'projection_invalid', 'no_reservation']);
-export const UNAVAILABLE = Object.freeze(['timeout', 'transport_error', 'redirect', 'http_refused', 'response_too_large', 'malformed_response']);
+export const UNAVAILABLE = Object.freeze(['timeout', 'transport_error', 'redirect', 'http_refused', 'response_too_large', 'malformed_response',
+  'approval_withdrawn']);
 
 // The projection's schema: each field and the only values it may hold.
 export const SCHEMA = Object.freeze({
@@ -71,7 +76,8 @@ const band = (n, top) => (n >= top ? `${top}+` : String(n));
 const SAFE_PATH = /^(?!\/)(?!.*(^|\/)\.\.(\/|$))[^\0-\x1f]+$/;
 
 // The record's signals, each mapped to its schema's values, unknown where missing or incompatible.
-export function project(record) {
+// `ticket` is the record's queue entry, whose answered_questions are no longer open.
+export function project(record, ticket) {
   const r = record && typeof record === 'object' && !Array.isArray(record) ? record : {};
   const type = typeof r.type === 'string' ? r.type.trim().toLowerCase() : '';
   const sizeRaw = [r.size, r.sized].find((s) => typeof s === 'string' && s.trim());
@@ -86,11 +92,10 @@ export function project(record) {
   if (Array.isArray(r.existing_coverage)) {
     const valid = (c) => c && typeof c === 'object' && typeof c.path === 'string' && c.path.trim() && typeof c.target === 'string' && c.target.trim()
       && Number.isInteger(c.covered) && Number.isInteger(c.total) && c.covered >= 0 && c.covered <= c.total;
-    const entries = r.existing_coverage;
-    if (entries.some((c) => valid(c) && c.covered > 0)) coverage = 'some';
-    else if (entries.every(valid)) coverage = 'none recorded';
+    if (coverageOf(r).length) coverage = 'some';
+    else if (r.existing_coverage.every(valid)) coverage = 'none recorded';
   }
-  const open = Array.isArray(r.unknowns) && r.unknowns.every((u) => typeof u === 'string' && u.trim()) ? band(r.unknowns.length, 2) : 'unknown';
+  const open = Array.isArray(r.unknowns) ? band(openUnknowns(r.unknowns, ticket).length, 2) : 'unknown';
   return {
     issue_type: SCHEMA.issue_type.includes(type) ? type : 'unknown',
     size_band: SCHEMA.size_band.includes(size) ? size : 'unknown',
@@ -126,7 +131,7 @@ export function decode(text) {
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(QUESTIONS).length || !keys.every((k) => Object.hasOwn(QUESTIONS, k))) return null;
   const c = a.complexity;
-  if (!c || c.type !== 'choice' || !Object.hasOwn(QUESTIONS.complexity.criteria, c.choice)) return null;
+  if (!c || c.type !== 'choice' || typeof c.choice !== 'string' || !Object.hasOwn(QUESTIONS.complexity.criteria, c.choice)) return null;
   const noul = (x) => (x && x.type === 'noul' && unit(x.noul) ? { value: x.noul } : null);
   const ambiguity = noul(a.ambiguity);
   const verifiability = noul(a.verifiability);
@@ -170,7 +175,8 @@ export function authorise(dir = usageDir()) {
   if (b.shares_quota_with_workers !== false) return { skip: 'quota_shared' };
   if (typeof s.key_file !== 'string' || !s.key_file.trim()) return { skip: 'settings_invalid' };
   const keyFile = resolve(dirname(path), expandHome(s.key_file));
-  const k = readKey(keyFile);
+  let k;
+  try { k = readKey(keyFile); } catch { return { skip: 'key_unreadable' }; }
   if (k.why) return { skip: 'key_unreadable' };
   const shared = sharesWorkerKey(keyFile, k.key, dir);
   if (shared) return { skip: shared };
@@ -194,29 +200,41 @@ function sharesWorkerKey(keyFile, key, dir) {
   } catch { return 'quota_unverified'; }
 }
 
-const readLines = (path) => {
-  try { return readFileSync(path, 'utf8').split('\n').flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return []; } }); } catch { return []; }
-};
+// The ledger's text, '' when it does not exist yet, null when it exists and cannot be read.
+const ledgerText = (path) => { try { return readFileSync(path, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? '' : null; } };
+// Reservations in the last day not given back.
+function chargedIn(text, now) {
+  const rows = text.split('\n').flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return []; } });
+  const released = new Set(rows.filter((l) => l.released).map((l) => l.id));
+  return rows.filter((l) => l.reserved && !released.has(l.id) && now - Date.parse(l.at) < DAY_MS).length;
+}
+// One row, on a line of its own even after a torn append.
+const appendRow = (path, text, row) => appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}${JSON.stringify(row)}\n`);
 
-// A send's place against the limit, taken under the ledger's lock.  -> its id | null when none is left
+// A send's place against the limit, taken under the ledger's lock.
+//   -> its id | null when none is left or the ledger cannot be read
 export function reserve(limit, dir = usageDir(), now = Date.now()) {
   mkdirSync(dir, { recursive: true });
   const path = ledgerPath(dir);
   return withDirLock(`${path}.lock`, () => {
-    const lines = readLines(path);
-    const released = new Set(lines.filter((l) => l.released).map((l) => l.id));
-    const charged = lines.filter((l) => l.reserved && !released.has(l.id) && now - Date.parse(l.at) < DAY_MS).length;
-    if (charged >= limit) return null;
+    const text = ledgerText(path);
+    if (text === null || chargedIn(text, now) >= limit) return null;
     const id = randomUUID();
-    appendFileSync(path, `${JSON.stringify({ at: new Date(now).toISOString(), id, reserved: true })}\n`);
+    appendRow(path, text, { at: new Date(now).toISOString(), id, reserved: true });
     return id;
   });
+}
+
+// Whether the reservations held, this one included, still fit a limit read since it was taken.
+function withinLimit(limit, dir, now) {
+  const text = ledgerText(ledgerPath(dir));
+  return text !== null && chargedIn(text, now) <= limit;
 }
 
 // Gives back a reservation whose request was never sent.
 export function release(id, dir = usageDir()) {
   const path = ledgerPath(dir);
-  withDirLock(`${path}.lock`, () => appendFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), id, released: true })}\n`));
+  withDirLock(`${path}.lock`, () => appendRow(path, ledgerText(path) ?? '', { at: new Date().toISOString(), id, released: true }));
 }
 
 function readCache(dir) {
@@ -286,13 +304,13 @@ async function send(body, key, deadlineMs, fetchImpl) {
 }
 
 // One assessment of a triage record.  -> a typed result (above); every path writes one audit line.
-//   opts: dir (the usage dir), fetch (the transport), now
-export async function assess(record, { dir = usageDir(), fetch: fetchImpl = globalThis.fetch, now = Date.now } = {}) {
+//   opts: ticket (the record's queue entry), dir (the usage dir), fetch (the transport), now
+export async function assess(record, { ticket, dir = usageDir(), fetch: fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   const done = (result, extra) => { audit(result, dir, extra); return result; };
   const skip = (reason) => done({ status: 'skipped', reason });
   const first = authorise(dir);
   if (first.skip) return skip(first.skip);
-  const state = project(record);
+  const state = project(record, ticket);
   if (!validProjection(state)) return skip('projection_invalid');
   const body = requestBody(state);
   const cacheKey = createHash('sha256').update(body).digest('hex');
@@ -302,15 +320,26 @@ export async function assess(record, { dir = usageDir(), fetch: fetchImpl = glob
   if (!id) return skip('no_reservation');
   const before = authorise(dir);
   if (before.skip) { release(id, dir); return skip(before.skip); }
+  if (!withinLimit(before.settings.request_limit_per_day, dir, now())) { release(id, dir); return skip('no_reservation'); }
   let text;
   try { text = await send(body, before.key, before.settings.deadline_ms, fetchImpl); } catch (e) {
     if (!(e instanceof Unavailable)) throw e;
     return done({ status: 'unavailable', reason: e.reason }, { http: e.http });
   }
-  const after = authorise(dir);
-  if (after.skip) return skip(after.skip);
+  if (authorise(dir).skip) return done({ status: 'unavailable', reason: 'approval_withdrawn' });
   const answers = decode(text);
   if (!answers) return done({ status: 'unavailable', reason: 'malformed_response' });
   writeCache(dir, cacheKey, answers);
   return done({ status: 'assessed', ...answers, cached: false });
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  const key = process.argv[2];
+  if (!key || !SAFE_ID.test(key) || process.argv.length > 3) { console.error('usage: model-router-classify.mjs <TICKET>'); process.exit(2); }
+  const record = readTriage(stateDir(), key);
+  const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
+  console.log(JSON.stringify(await assess(record, { ticket: queue.tickets?.[key] })));
 }

@@ -5,7 +5,7 @@
 // against a local server standing in for Go's decision endpoint (the real fetch, its URL rewritten), so
 // redirects, refusals, the deadline and the response limit are exercised as the transport sees them. The
 // answers are the hand-written fixtures/opencode-go-decision.json. No test calls a live endpoint.
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import {
@@ -44,12 +44,16 @@ t('AC1 no ticket text, key or path reaches the body', SECRET_TEXT.filter((s) => 
 const old = project({ ticket: 'DS-1', lane: 'A' });
 t('AC1 an old record with none of the fields is unknown throughout', Object.values(old).join(','), 'unknown,unknown,unknown,unknown,unknown');
 t('AC1 a record that is not an object is unknown throughout', Object.values(project(null)).every((v) => v === 'unknown'), true);
-const odd = project({ type: 'Epic', size: 'XL', files_in_scope: 'a.ts', existing_coverage: [{ path: 'x' }], unknowns: ['ok', { question: 'q' }] });
+const odd = project({ type: 'Epic', size: 'XL', files_in_scope: 'a.ts', existing_coverage: [{ path: 'x' }], unknowns: 'q?' });
 t('AC1 an issue type outside the bands is unknown', odd.issue_type, 'unknown');
 t('AC1 a size above M is unknown', odd.size_band, 'unknown');
 t('AC1 a planned-file list that is not a list is unknown', odd.planned_files, 'unknown');
 t('AC1 coverage with only malformed entries is unknown', odd.coverage, 'unknown');
-t('AC1 asks holding a non-string are unknown', odd.open_questions, 'unknown');
+t('AC1 asks that are not a list are unknown', odd.open_questions, 'unknown');
+t('AC1 open questions: the legacy {question} form counts, each once', project({ unknowns: ['a?', { question: 'b?' }, 'a?', ''] }).open_questions, '2+');
+t('AC1 open questions: those the queue entry records answered are no longer open',
+  project(textual, { answered_questions: [SECRET_TEXT[2]] }).open_questions, '1');
+t('AC1 open questions: every one answered is 0', project(textual, { answered_questions: [SECRET_TEXT[2], SECRET_TEXT[4]] }).open_questions, '0');
 t('AC1 triage\'s sizing is used where Size is unset', project({ sized: 'xs' }).size_band, 'XS');
 t('AC1 an empty coverage list is none recorded', project({ existing_coverage: [] }).coverage, 'none recorded');
 t('AC1 a valid zero-count coverage list is none recorded', project({ existing_coverage: [{ path: 'a', target: 'b', covered: 0, total: 3 }] }).coverage, 'none recorded');
@@ -73,6 +77,8 @@ for (const [name, fn] of [
   ['a noul above 1', (j) => { j.answers.ambiguity.noul = 1.2; }],
   ['a noul that is a string', (j) => { j.answers.verifiability.noul = '0.5'; }],
   ['a complexity outside low/medium/high', (j) => { j.answers.complexity.choice = 'extreme'; }],
+  ['a complexity that is a list holding a valid choice', (j) => { j.answers.complexity.choice = ['medium']; }],
+  ['a complexity that is an object', (j) => { j.answers.complexity.choice = { toString: null }; }],
   ['an answer of the wrong type', (j) => { j.answers.ambiguity.type = 'score'; }],
   ['a missing answer', (j) => { delete j.answers.verifiability; }],
   ['an extra answer', (j) => { j.answers.pick_model = { type: 'noul', noul: 1 }; }],
@@ -179,7 +185,7 @@ for (const [name, make, want] of [
   const dir = fresh();
   reply = (req, res) => { setSettings(dir, (s) => { s.approval = null; }); res.writeHead(200); res.end(okText); };
   const { r, sent: n } = await run(dir);
-  t('AC3 approval withdrawn while the request was out: the response is not used', `${r.status} ${r.reason} sent=${n}`, 'skipped approval_absent sent=1');
+  t('AC3 approval withdrawn while the request was out: the response is not used', `${r.status} ${r.reason} sent=${n}`, 'unavailable approval_withdrawn sent=1');
   t('AC3 an unused response is not cached', existsSync(cachePath(dir)), false);
   t('AC3 the send stays charged', charged(dir), 1);
 }
@@ -233,6 +239,29 @@ reply = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' 
   writeFileSync(ledgerPath(dir), stale);
   t('AC5 reservations older than a day no longer count', (await run(dir)).r.status, 'assessed');
 }
+{
+  const dir = fresh();
+  await assess({ type: 'Story' }, { dir, fetch: viaLocal });
+  const lower = () => { setSettings(dir, (s) => { s.request_limit_per_day = 1; }); return Date.now(); };
+  const { r, sent: n } = await run(dir, { now: lower });
+  t('AC5 a limit lowered before the send applies to it: a skip, nothing sent', `${r.status} ${r.reason} sent=${n}`, 'skipped no_reservation sent=0');
+  t('AC5 the reservation that no longer fits is given back', charged(dir), 1);
+}
+{
+  const dir = fresh();
+  writeFileSync(ledgerPath(dir), `${JSON.stringify({ at: new Date().toISOString(), id: 'x', reserved: true })}\n`);
+  chmodSync(ledgerPath(dir), 0o000);
+  const { r, sent: n } = await run(dir);
+  chmodSync(ledgerPath(dir), 0o600);
+  t('AC5 a ledger that cannot be read is no reservation, never an empty one', `${r.status} ${r.reason} sent=${n}`, 'skipped no_reservation sent=0');
+}
+{
+  const dir = fresh({ request_limit_per_day: 1 });
+  writeFileSync(ledgerPath(dir), '{"at":"2026-12-02T0');
+  t('AC5 after a torn ledger row the next reservation still lands', (await assess({ type: 'Story' }, { dir, fetch: viaLocal })).status, 'assessed');
+  const { r, sent: n } = await run(dir);
+  t('AC5 ... and still counts against the limit', `${r.status} ${r.reason} sent=${n}`, 'skipped no_reservation sent=0');
+}
 for (const [name, billing, want] of [
   ['billing limits not verified', { limits_verified: false }, 'billing_unverified'],
   ['overage enabled', { overage: true }, 'overage_enabled'],
@@ -265,6 +294,11 @@ for (const [name, entry] of [
   const dir = fresh();
   chmodSync(join(dir, 'router.key'), 0o644);
   t('a key file open to others is a skip', (await run(dir)).r.reason, 'key_unreadable');
+}
+{
+  const dir = fresh({ key_file: 'keydir' });
+  mkdirSync(join(dir, 'keydir'), { mode: 0o700 });
+  t('a key file that is a directory is a skip, not a throw', (await run(dir)).r.reason, 'key_unreadable');
 }
 
 // --- AC6: audit lines hold codes only -------------------------------------------------------------
