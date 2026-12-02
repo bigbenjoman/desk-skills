@@ -2316,8 +2316,10 @@ function proposalAnswer(i, verb, text, reads, now, say) {
 // never for desk-q's count, and listed on the repo's standing batch. done records nothing: the alarm
 // closes the issue once every lane is green and fresh, and the item goes with it.
 const CI_RED = 'ci-red:';
-const ciRedItems = (repos, scope, read) => [...new Set(scope.filter((b) => !b.error).map((b) => b.slug))].flatMap((slug) => {
-  const r = repos.find((b) => b.slug === slug && b.batch == null && !b.error) ?? scope.find((b) => b.slug === slug && !b.error);
+// One record a slug in scope, its standing batch's where it has one: where its repo-level items live.
+const repoRecords = (repos, scope) => [...new Set(scope.filter((b) => !b.error).map((b) => b.slug))]
+  .map((slug) => repos.find((b) => b.slug === slug && b.batch == null && !b.error) ?? scope.find((b) => b.slug === slug && !b.error));
+const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r) => {
   return (read(r) ?? []).map((i) => ({ r, dir: r.stateDir, t: { key: `${CI_RED}${i.number}` }, item: { kind: 'ci-red', repoLevel: true,
     need: `main is red in ${ghRepoOf(r)}: issue #${i.number} (${one(i.title)}, ${i.url}) says which CI lane on main failed, was cancelled or went stale. Fix it on main, or rerun a lane that only flaked`,
     actions: [['done', 'the alarm closes the issue once every lane on main is green and fresh, and this item goes with it; done records nothing'], ['not-now']],
@@ -2380,15 +2382,15 @@ function othersListed(r, read, now) {
       const at = timeOf(p.createdAt);
       return { pr: p.number, state: readyOrStuck(p), text: `#${p.number} by ${p.author.login}, ${readyOrStuck(p)}, ${Number.isFinite(at) ? `open ${openFor(now - at)}` : 'age unread'}` };
     });
-  return listed.length ? [{ listed, cut: prs.length >= OTHERS_PRS_MAX }] : [];
+  const cut = prs.length >= OTHERS_PRS_MAX;
+  return listed.length || cut ? [{ listed, cut }] : [];
 }
 // With no `since`, it ranks after every item that waits on the person.
-const othersPrItems = (repos, scope, read, now) => [...new Set(scope.filter((b) => !b.error).map((b) => b.slug))].flatMap((slug) => {
-  const r = repos.find((b) => b.slug === slug && b.batch == null && !b.error) ?? scope.find((b) => b.slug === slug && !b.error);
+const othersPrItems = (repos, scope, read, now) => repoRecords(repos, scope).flatMap((r) => {
   return othersListed(r, read, now).map(({ listed, cut }) => ({ r, dir: r.stateDir, t: { key: OTHERS_PRS }, item: { kind: OTHERS_PRS, repoLevel: true,
-    need: `other people's PRs in ${ghRepoOf(r)} that are ready or stuck, for you to see (desk does not merge, push to or rebase them): ${listed.map((p) => p.text).join('; ')}${cut ? `; only ${OTHERS_PRS_MAX} open PRs were read, so there may be more` : ''}`,
+    need: `other people's PRs in ${ghRepoOf(r)} that are ready or stuck, for you to see (desk does not merge, push to or rebase them): ${listed.length ? listed.map((p) => p.text).join('; ') : 'none among those read'}${cut ? `; only ${OTHERS_PRS_MAX} open PRs were read, so there may be more` : ''}`,
     // Ages are left out, so a not-now holds until a PR joins, leaves or changes state.
-    putOffNeed: listed.map((p) => `#${p.pr} ${p.state}`).join('; '),
+    putOffNeed: listed.length ? listed.map((p) => `#${p.pr} ${p.state}`).join('; ') : 'none read',
     if_silent: 'desk leaves them as they are',
     actions: [['done', 'a PR leaves this list once it is merged, closed or neither approved and clean nor in conflict; done records nothing'], ['not-now']],
     since: null } }));

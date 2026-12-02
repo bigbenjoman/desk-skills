@@ -35,7 +35,7 @@ tries on its own branch for review findings, red checks and conflicts, within th
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
 PR itself, and the pass says so, naming what it found.
 
-**Another author's PR is never the batch's.** The merge driver lists only your own (§1 GitHub handle).
+**Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle).
 Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
 conflict as one `others-prs` item a repo, each with its age, to be seen only.
 

@@ -4543,6 +4543,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   world('ask');
   N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => { asked++; return open; } } });
   t('DS-1156 without §3 read-others yes, nothing is read', asked, 0);
+  world('yes');
+  const full = Array.from({ length: 200 }, (_, n) => pr(100 + n, 'zed', 'BLOCKED', 'REVIEW_REQUIRED', 60));
+  t('DS-1156 a read cut at 200 PRs says so even when none of them is listed', N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => full } }).items.filter((i) => i.kind === 'others-prs').map((i) => i.need.slice(-58)).join(''),
+    'none among those read; only 200 open PRs were read, so there may be more'.slice(-58));
 }
 
 // ---- #756: a base red under the batch's PRs is one item, naming the checks, the PRs held and the last merges
