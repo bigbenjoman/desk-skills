@@ -338,14 +338,10 @@ import {
 } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
-  addFindings,
-  findingEntry,
   ghIssueCreate,
   ghRun as ghFindingsRun,
   jiraFor,
   runStep as findingsStep,
-  unreadableNote,
-  workerFindings,
 } from './desk-findings.mjs';
 import {
   auditOutcome,
@@ -419,6 +415,12 @@ import {
   liveEmail,
   loginUnusable,
 } from './fallback-login.mjs';
+import {
+  addFindings,
+  findingEntry,
+  unreadableNote,
+  workerFindings,
+} from './findings-log.mjs';
 import {
   latestPrFindings,
   recordCarry,

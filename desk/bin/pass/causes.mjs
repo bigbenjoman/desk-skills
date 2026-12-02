@@ -4,7 +4,7 @@
 // next pass's own retry or a pending handoff. The list follows from the cause by rule, never from the
 // line's wording or the caller's choice, so a wait that moves by itself cannot reach the person by
 // mistake. A cause outside the list goes to the person, the safe side, and is logged as a desk finding.
-import { findingEntry } from '../desk-findings.mjs';
+import { findingEntry } from '../findings-log.mjs';
 
 // cause -> { whose, why }: `why` ends the person's line, so it says why that line is theirs.
 export const CAUSES = Object.freeze({
