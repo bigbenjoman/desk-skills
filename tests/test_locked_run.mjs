@@ -1,11 +1,12 @@
 // suite: locked-run (with-lock.sh bounds the Jest or turbo run it starts, holds installs to one slot, and logs a run's memory peak)
 // layer: L2
-// covers: desk/bin/run-bounds.mjs desk/bin/locked-run.mjs desk/bin/with-lock.sh desk/bin/leases.mjs desk/bin/desk-q.mjs desk/bin/machine.mjs
-import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+// covers: desk/bin/run-bounds.mjs desk/bin/jest-cap-reach.mjs desk/bin/locked-run.mjs desk/bin/with-lock.sh desk/bin/leases.mjs desk/bin/desk-q.mjs desk/bin/machine.mjs
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { analyse, bound, unbounded } from '../desk/bin/run-bounds.mjs';
+import { capReach, envListed } from '../desk/bin/jest-cap-reach.mjs';
 import { workspacePackages } from '../desk/bin/test-scope.mjs';
 import { jestWorkers, usedGiB } from '../desk/bin/locked-run.mjs';
 import { readLog } from '../desk/bin/leases.mjs';
@@ -174,6 +175,69 @@ r = wm(['test', '--', 'bun', 'run', 'unit'], { JEST_WORKER_CAP: '2' });
 t('#1753 AC2 a JEST_WORKER_CAP already set is kept', r.stdout.trim(), 'bun run unit cap=2');
 r = wm(['tsc', '--', 'bun', 'run', 'unit']);
 t('#1753 AC2 only a test run is given JEST_WORKER_CAP', r.stdout.trim(), 'bun run unit cap=unset');
+
+// #1946: JEST_WORKER_CAP reaches Jest only through turbo's strict env mode and a Jest config that reads it.
+const reach = join(S, 'reach');
+const turboJson = (task) => writeFileSync(join(reach, 'turbo.json'), JSON.stringify({ tasks: { test: task } }));
+const jestCfg = (text) => writeFileSync(join(reach, 'packages', 'web', 'jest.config.mjs'), text);
+mkdirSync(join(reach, 'packages', 'web'), { recursive: true });
+writeFileSync(join(reach, 'package.json'), JSON.stringify({ workspaces: ['packages/*'], scripts: { test: 'turbo run test' } }));
+writeFileSync(join(reach, 'packages', 'web', 'package.json'), JSON.stringify({ name: '@r/web', scripts: { test: 'jest --passWithNoTests' } }));
+mkdirSync(join(reach, 'packages', 'docs'), { recursive: true });
+writeFileSync(join(reach, 'packages', 'docs', 'package.json'), JSON.stringify({ name: '@r/docs', scripts: { test: 'node check.js' } }));
+const TURBO_DROP = { file: 'turbo.json', why: 'turbo runs the test task in strict env mode and turbo.json passes it no JEST_WORKER_CAP', add: '"JEST_WORKER_CAP" to tasks["test"].passThroughEnv' };
+const CFG_DROP = { file: 'packages/web/jest.config.mjs', why: 'packages/web/jest.config.mjs does not read JEST_WORKER_CAP', add: "maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'" };
+const READS = "export default { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n";
+turboJson({ env: ['CI', 'TZ'] });
+jestCfg(READS);
+const cr = (ws = ['turbo', 'run', 'test']) => capReach(ws, { cwd: reach });
+t('#1946 AC3 a turbo.json without passthrough, under strict env mode, is named', cr(), [TURBO_DROP]);
+turboJson({ env: ['CI'], passThroughEnv: ['JEST_WORKER_CAP'] });
+jestCfg("export default { maxWorkers: process.env.CI ? 2 : '50%' };\n");
+t('#1946 AC3 a Jest config without the read is named', cr(), [CFG_DROP]);
+writeFileSync(join(reach, 'turbo.json'), JSON.stringify({ globalEnv: ['JEST_*'], tasks: { test: {} } }));
+jestCfg("import base from './jest.base.mjs';\nexport default base;\n");
+writeFileSync(join(reach, 'packages', 'web', 'jest.base.mjs'), READS);
+t('#1946 AC3 with both in place, through a global wildcard and an imported base config, it stays quiet', [cr(), cr(['bun', 'run', 'test'])], [[], []]);
+// A config that reads it through a shared workspace package, a directory import or a preset is read.
+mkdirSync(join(reach, 'packages', 'jest-config', 'base'), { recursive: true });
+writeFileSync(join(reach, 'packages', 'jest-config', 'package.json'), JSON.stringify({ name: '@r/jest-config', main: 'main.js' }));
+writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+writeFileSync(join(reach, 'packages', 'jest-config', 'jest-preset.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+writeFileSync(join(reach, 'packages', 'jest-config', 'base', 'index.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+mkdirSync(join(reach, 'packages', 'web', 'config'), { recursive: true });
+writeFileSync(join(reach, 'packages', 'web', 'config', 'index.mjs'), READS);
+t('#1946 a config reading it through a shared package, a package subpath, a directory or a preset stays quiet', [
+  "import base from '@r/jest-config';\nexport default base;\n", "import base from '@r/jest-config/base';\nexport default base;\n",
+  "import base from './config';\nexport default base;\n", "export default { preset: '@r/jest-config' };\n"].map((x) => (jestCfg(x), cr())), [[], [], [], []]);
+t('#1946 a shared package that does not read it is still named', (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = {};\n'),
+  jestCfg("import base from '@r/jest-config';\nexport default base;\n"), cr()), [CFG_DROP]);
+rmSync(join(reach, 'packages', 'jest-config'), { recursive: true });
+rmSync(join(reach, 'packages', 'web', 'config'), { recursive: true });
+jestCfg("import base from './jest.base.mjs';\nexport default base;\n");
+turboJson({ env: ['CI'] });
+t('#1946 AC1 a package script whose turbo run drops it is named too', cr(['bun', 'run', 'test']), [TURBO_DROP]);
+t('#1946 a loose env mode, in turbo.json or on the run, passes everything', [
+  (writeFileSync(join(reach, 'turbo.json'), JSON.stringify({ envMode: 'loose', tasks: { test: {} } })), cr()), (turboJson({}), cr(['turbo', 'run', 'test', '--env-mode=loose']))], [[], []]);
+writeFileSync(join(reach, 'turbo.json'), JSON.stringify({ tasks: { test: { passThroughEnv: ['JEST_WORKER_CAP'] } } }));
+writeFileSync(join(reach, 'packages', 'web', 'turbo.json'), JSON.stringify({ extends: ['//'], tasks: { test: { passThroughEnv: ['CI'] } } }));
+t('#1946 a package turbo.json task replaces the root\'s list, unless it extends it', [cr(), (writeFileSync(join(reach, 'packages', 'web', 'turbo.json'), JSON.stringify({ extends: ['//'], tasks: { test: { passThroughEnv: ['$TURBO_EXTENDS$', 'CI'] } } })), cr())],
+  [[{ file: 'packages/web/turbo.json', why: 'turbo runs the test task in strict env mode and packages/web/turbo.json passes it no JEST_WORKER_CAP', add: '"JEST_WORKER_CAP" to tasks.test.passThroughEnv' }], []]);
+t('#1946 envListed reads wildcards and ! exclusions', [envListed(['JEST_*']), envListed(['*', '!JEST_WORKER_CAP']), envListed(['CI'])], [true, false, false]);
+rmSync(join(reach, 'packages', 'web', 'turbo.json'));
+turboJson({ env: ['CI'] });
+jestCfg("export default { maxWorkers: '50%' };\n");
+// with-lock.sh says so at run time: the docs task is not Jest, so the run takes the fallback.
+writeFileSync(join(bin2, 'turbo'), '#!/bin/sh\necho "turbo $* cap=${JEST_WORKER_CAP:-unset}"\n');
+chmodSync(join(bin2, 'turbo'), 0o755);
+r = spawnSync('bash', [script, 'test', '--', 'turbo', 'run', 'test'], { cwd: reach, env: env({ PATH: `${bin2}:${process.env.PATH}` }), encoding: 'utf8' });
+t('#1946 AC2 with-lock.sh sets the fallback and says why it will not reach Jest', [r.stdout.trim(), r.stderr.includes('with-lock.sh: set JEST_WORKER_CAP=4, the test cap, as not every task'),
+  r.stderr.includes('JEST_WORKER_CAP will not reach Jest: turbo runs the test task in strict env mode and turbo.json passes it no JEST_WORKER_CAP: add "JEST_WORKER_CAP" to tasks["test"].passThroughEnv to turbo.json; packages/web/jest.config.mjs does not read JEST_WORKER_CAP'),
+  r.stderr.includes('a Jest config reads it')], ['turbo run test --concurrency=1 cap=4', true, true, false]);
+turboJson({ passThroughEnv: ['JEST_WORKER_CAP'] });
+jestCfg(READS);
+r = spawnSync('bash', [script, 'test', '--', 'turbo', 'run', 'test'], { cwd: reach, env: env({ PATH: `${bin2}:${process.env.PATH}` }), encoding: 'utf8' });
+t('#1946 AC2 and with both in place keeps its note', [r.stderr.includes('will not reach Jest'), r.stderr.includes('a Jest config reads it')], [false, true]);
 
 // AC3: the install lock is one slot, whatever the test lock's slots.
 const go = join(S, 'go'), started = join(S, 'started');
