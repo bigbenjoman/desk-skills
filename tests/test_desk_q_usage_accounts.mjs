@@ -3,7 +3,7 @@
 // desk-q's view 6 against a subscriptions file whose Claude rows carry an Account, each Claude folder's
 // .claude.json and probe log, and each Codex login's auth.json, on a fixed clock, under a throwaway HOME,
 // DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and codex binaries the
-// account check calls. Drawn at 104 columns under NO_COLOR. One check or more per acceptance criterion of
+// account check calls. Drawn at 108 columns under NO_COLOR. One check or more per acceptance criterion of
 // DS-533 (one row per account, the wrong-account, not signed in and not set up rows, desk-q's own migrate
 // and pin) and DS-532 (the Codex row named by its id_token's email and plan).
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
@@ -98,12 +98,12 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
 
-// desk-q open at 104 columns under NO_COLOR, its account check and rule keys running desk-env for real.
+// desk-q open at 108 columns under NO_COLOR, its account check and rule keys running desk-env for real.
 function open(start = { kind: 'overview', all: false }) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 104, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const output = { buf: '', columns: 108, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const copied = [];
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s) });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
@@ -117,10 +117,12 @@ const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name}  `)) ?? 
 // The rows of the CLAUDE table, from its heading to the blank line after it.
 const claudeRows = (f) => { const i = f.findIndex((l) => l.startsWith('  SUBSCRIPTION ')); return i < 0 ? [] : f.slice(i + 1, f.indexOf('', i)); };
 const prose = (f) => f.join(' ').replace(/\s+/g, ' ');
-// A row as the canvas lays it out: a 2-column lead, then NAME 25, PLAN 9, USE 14, 5H 21, 7D 25 and
-// WORKERS 7 on the right. `windows` given alone is one cell across 5H and 7D.
+// A row as the canvas lays it out: a 2-column lead, then NAME 25, PLAN 9, USE 14, 5H 21, the long
+// window's label 4 ("7d" where its cell draws a bar, DS-1227), Limit 25 and WORKERS 7 on the right.
+// `windows` given alone is one cell across 5H, the label and Limit.
 const cellPad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-const row = (sel, name, plan, rule, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(rule, 14)}${d7 == null ? cellPad(h5, 46) : cellPad(h5, 21) + cellPad(d7, 25)}${w.padStart(7)}`;
+const limit = (d7) => cellPad(/^[█·]/.test(d7) ? '7d' : '', 4) + cellPad(d7, 25);
+const row = (sel, name, plan, rule, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(rule, 14)}${d7 == null ? cellPad(h5, 50) : cellPad(h5, 21) + limit(d7)}${w.padStart(7)}`;
 // The footer line, which can wrap onto the next.
 const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
