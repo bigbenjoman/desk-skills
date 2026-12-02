@@ -241,7 +241,9 @@ import {
   CLOUD_COST_UNKNOWN,
   CLOUD_IDLE_FOLLOWUPS,
   CLOUD_NO_EFFORT,
+  CLOUD_NUDGE_MSG,
   CLOUD_RETRY_MSG,
+  CLOUD_USAGE_WHY,
   attributionFound,
   authorMismatches,
   cloudEta,
@@ -251,8 +253,10 @@ import {
   cloudFixWait,
   cloudFollowUpMsg,
   cloudIdle,
+  cloudIdleNudge,
   cloudName,
   cloudNeeds,
+  cloudNudgeWindow,
   cloudPrompt,
   cloudSendEnded,
   cloudSetupRows,
@@ -263,6 +267,7 @@ import {
   deskReviewEnabled,
   findCloudPr,
   handOver,
+  idleSessions,
   noVerdictReason,
   ranInCloud,
   readArchived,
@@ -270,6 +275,7 @@ import {
   relayFor,
   rewriteCommits,
   sendCloud,
+  sessionIdle,
   shotsRef,
   staleDesk,
   startCloud,
@@ -972,6 +978,12 @@ import {
   readVerdict,
 } from './review-threads.mjs';
 import {
+  asksForRuling,
+  recordRuling,
+  rulingPlaced,
+  trackerRow,
+} from './ruling-decisions.mjs';
+import {
   appendOnlyFrom,
   changedFiles,
   collisionFiles,
@@ -1133,6 +1145,7 @@ import {
   batchCost,
   batchTickets,
   costTable,
+  noTokens,
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
@@ -1256,6 +1269,10 @@ const hostFullNow = () => {
 // due (supervisor.mjs). It counts none toward WEDGE_PASSES, so extra passes never stop a quiet worker
 // sooner than the interval would.
 const WOKEN = process.argv.includes('--woken');
+// --cloud-idle <session id or name>,...: the cloud sessions the orchestrator's session list (ListAgents)
+// shows idle this pass (cloud-worker.mjs cloudIdleNudge). A session it does not name is left alone.
+const IDLE_AT = process.argv.indexOf('--cloud-idle');
+const CLOUD_IDLE = idleSessions(IDLE_AT < 0 ? '' : process.argv[IDLE_AT + 1]);
 
 // Record mode (queue-ledger.mjs recordMode): a queue.json that is missing or behind the log is restored
 // from it before anything reads it, and the report says so (pass/report.mjs recordLine). One rebuilt
@@ -2216,6 +2233,7 @@ function advanceCloud(t) {
   const pr = c.fix ? cloudFixPr(t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...read(['--search', `${t.key} in:title`])], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
   if (!pr) {
+    if (cloudNudged(t, c, where)) return;
     const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started`;
     const stuck = cloudStuck(t, c);
     const stopped = c.env ? `, stopped on an error, or stopped as started outside cloud environment ${c.env} (it ends "wrong cloud environment")` : ', or stopped on an error';
@@ -2534,6 +2552,71 @@ function cloudEtaOf(t) {
   return cloudEta({ typicalH });
 }
 
+// When ticket `t`'s branch on origin was last committed to (ISO), or null with no branch there, or none
+// read: cloudNudged and cloudStuck read a push from it. `strict` tells a failed read from no branch: null
+// only where GitHub answered (a 404, or no commit date), undefined where the read itself failed.
+function branchPushedAt(t, { strict = false } = {}) {
+  const head = t.branch ? sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], strict ? {} : { tolerant: true }) : '';
+  if (/^\d{4}-\d\d-\d\dT/.test(head)) return head;
+  return strict && head.startsWith('ERROR: ') && !/\(HTTP 404\)/.test(head) ? undefined : null;
+}
+
+// issue-1974: a cloud session with no PR that the orchestrator names idle (--cloud-idle) and that has
+// pushed nothing to origin: one nudge once §3b "Nudge an idle cloud session after (minutes)" has passed
+// since its start, then, still idle with nothing pushed a window after it, parked for the person as a
+// stuck cloud start, its session recorded abandoned and listed for archiving as queue.mjs stop does
+// (abandonCloud), so a requeue starts it again in a new session (cloud-worker.mjs cloudIdleNudge). The
+// branch is read from GitHub only once the window has passed. -> true where it acted or waits on its
+// nudge, so the ETA retry (cloudStuck) sends nothing beside it; false leaves the session to that.
+const NUDGE_ROW = E.CONFIG_ROWS['cloud-idle-nudge'].row;
+let nudgeWindow = null;
+function cloudNudged(t, c, where) {
+  if (!CLOUD_IDLE.size) return false;
+  let others = [];
+  try { others = [...readPending(STATE), ...readEnded(STATE).values()]; } catch { /* none read: a name matches alone */ }
+  if (!sessionIdle(CLOUD_IDLE, c, others)) return false;
+  if (!nudgeWindow) {
+    let raw = null;
+    try { raw = E.configValue('cloud-idle-nudge'); } catch { /* no config: the default */ }
+    nudgeWindow = cloudNudgeWindow(raw, NUDGE_ROW);
+    if (nudgeWindow.bad) report.quiet.push(nudgeWindow.bad);
+  }
+  const args = { started: c.started, nudged: c.nudged_at ?? null, windowMs: nudgeWindow.ms };
+  if (!cloudIdleNudge(args)) return false;
+  const mins = `${Math.round(nudgeWindow.ms / 60_000)} min`;
+  const branch = t.branch ?? 'its branch';
+  // A failed read is never "nothing pushed": in a GitHub outage a session that pushed would be parked.
+  const pushedAt = branchPushedAt(t, { strict: true });
+  if (pushedAt === undefined) {
+    report.quiet.push(`${t.key}: cloud session ${where} idle, but GitHub's read of ${branch} failed, so it is neither nudged nor parked this pass`);
+    return true;
+  }
+  const act = cloudIdleNudge({ ...args, pushed: pushedAt != null });
+  if (!act) return false;
+  if (act === 'wait') {
+    report.quiet.push(`${t.key}: cloud session ${where} idle with nothing pushed to ${branch}, nudged at ${c.nudged_at}; parked as a stuck cloud start if still so ${mins} after that`);
+    return true;
+  }
+  if (act === 'park') {
+    const head = `stuck cloud start: cloud session ${where} is idle with nothing pushed to ${branch}, ${mins} after desk nudged it at ${c.nudged_at}`;
+    if (DRY) { report.stalled.push(`${t.key}: ${head} (dry run: not parked)`); return true; }
+    const done = abandonCloud(t, null);
+    const line = `${head}, so ${done}. Open the session to see what stopped it; queue.mjs requeue ${t.key} starts the ticket again in a new session`;
+    q('park', t.key, line);
+    report.parked.push(`${t.key}: ${line}`);
+    return true;
+  }
+  if (DRY) { report.quiet.push(`${t.key}: cloud session ${where} idle with nothing pushed to ${branch} for over ${mins} (dry run: no nudge sent)`); return true; }
+  const sent = sendCloud(c.session, CLOUD_NUDGE_MSG, { env: cloudEnv(c) });
+  if (sent.error) {
+    report.stalled.push(`${t.key}: cloud session ${where} idle with nothing pushed to ${branch} for over ${mins}, but its nudge could not be sent (${sent.error}); tried again next pass`);
+    return true;
+  }
+  q('set', t.key, `cloud=${JSON.stringify({ ...c, nudged_at: new Date().toISOString() })}`);
+  report.advanced.push(`${t.key}: cloud session ${where} idle with nothing pushed to ${branch} for over ${mins}: sent it one nudge to carry on, or push and open a draft PR naming what blocks it`);
+  return true;
+}
+
 // Whether a cloud session with no PR may be stuck (cloud-worker.mjs cloudStall): past its ETA with no
 // push for half that ETA, so it is sent one retry follow-up (`retry`), or, once one was sent, past its
 // start plus its ETA plus half that again with no push since. The branch is read from GitHub only once
@@ -2541,8 +2624,7 @@ function cloudEtaOf(t) {
 function cloudStuck(t, c) {
   const eta = cloudEtaOf(t);
   if (!cloudStall({ started: c.started, eta, retried: c.retried_at })) return null;
-  const head = t.branch ? sh('gh', ['api', `repos/${GH_REPO}/branches/${encodeURIComponent(t.branch)}`, '--jq', '.commit.commit.committer.date'], { tolerant: true }) : '';
-  const lastPush = /^\d{4}-\d\d-\d\dT/.test(head) ? head : null;
+  const lastPush = branchPushedAt(t);
   const s = cloudStall({ started: c.started, eta, lastPush, retried: c.retried_at });
   if (!s) return null;
   const was = eta.from === 'estimate' ? 'its saved estimate' : `the typical slot time for its size (${sizeOf(STATE, t.key)})`;
@@ -3620,6 +3702,45 @@ function replayEarlyAnswer(key) {
   else if (r.out) report.recovered.push(...r.out.split('\n').filter(Boolean));
 }
 
+// A worker parked only to ask for a Decisions entry for the person's scope ruling (answer.mjs keeps the
+// latest on the ticket as `ruling`): the pass writes it, into the ticket file and into the tracker where
+// config §3 lets desk edit it, read back, and requeues the ticket, so the ask never reaches the person.
+// Where it cannot (a §3 row not at yes, a write that failed), the park is the person's, tried once
+// (park.recovery says why). A kept ruling is used up by the first park recorded after it, whatever that
+// park asks: a later park, or the same one asked again, goes to the person rather than being settled
+// with an old ruling. The park the ruling answered (parked before it) leaves it kept. DS-1238.
+function settleDecisionsAsk(t) {
+  const kept = t.ruling;
+  if (!kept?.text || !t.park?.since || !(Date.parse(t.park.since) >= Date.parse(kept.at))) return false;
+  q('set', t.key, 'ruling=null');
+  if (!asksForRuling(t.park.question, kept)) return false;
+  let kind = null, who = null;
+  try { kind = E.ticketKind(t.key).kind ?? null; } catch { /* the ticket file alone */ }
+  try { who = E.configValue('name') ?? null; } catch { /* outside a repo */ }
+  let row = null;
+  try { row = trackerRow(kind, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  const keepRead = (file, before) => { if (kind === 'issue' && !t.issue_read) q('set', t.key, `issue_read=${before.mtime.toISOString()}`); };
+  const r = recordRuling({ ticket: t.key, state: STATE, text: kept.text, stamp: kept.at, who, row, perm: (id) => E.permission(id), repo: GH_REPO, keepRead });
+  const ruled = `the ruling of ${String(kept.at).slice(0, 10)}`;
+  if (!rulingPlaced(r)) {
+    const why = !r ? 'that answer settles no scope' : r.file === 'failed' ? `its ticket file could not be written (${r.fileWhy})`
+      : r.tracker ? `the tracker's could not be written (${r.tracker.why})` : 'desk keeps no ticket file for it';
+    q('set', t.key, `park.recovery=${JSON.stringify(why)}`);
+    report.recovered.push(`${t.key}: its park asks only for a Decisions entry for ${ruled}, but ${why}: left parked`);
+    return true;
+  }
+  const where = [r.file === 'written' || r.file === 'already' ? 'its ticket file' : null, r.tracker?.done ? r.tracker.target : null].filter(Boolean).join(' and ');
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    q('set', t.key, `park.recovery=${JSON.stringify(`the requeue was refused (${lastLine(rq.out)})`)}`);
+    report.recovered.push(`${t.key}: wrote the Decisions entry for ${ruled} into ${where}, but the requeue was refused (${lastLine(rq.out)}): left parked`);
+    return true;
+  }
+  q('set', t.key, `cleared=${JSON.stringify({ what: `the Decisions entry for ${ruled} is in ${where}, read back: ${r.entry}` })}`);
+  report.recovered.push(`${t.key}: its park asked only for a Decisions entry for ${ruled}: written into ${where}, read back, and requeued`);
+  return true;
+}
+
 // A take call parked with a recommended option: answer it with that option, requeue, log the call. One
 // the pass may not take applies by default at the first check-in pass after a digest listed it, where
 // the ticket's question-handling arm says so (question-arms.mjs defaultsAtCheckin): logged so the
@@ -3691,7 +3812,9 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   // never recorded done as a duplicate of its own PR.
   if (t.branch && t.merged_tail == null && dropDuplicate(t)) continue;
   // Waiting on a recorded condition, or tried once already: the clears-when check or the person settles it.
-  if (recorded(t.park?.clears_when) || t.park?.recovery) continue;
+  if (t.park?.recovery) continue;
+  if (settleDecisionsAsk(t)) continue;
+  if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
   takeRecommended(t);
 }
@@ -7762,7 +7885,8 @@ runSteps({
         // Its id (writerId) is kept: a claim it posts once ended is no writer's (abandonedPushed).
         const live = tickets[d.key]?.cloud;
         const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
-        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
+        // Its token use as the session ends, in a local worker's record shape: unread (CLOUD_USAGE_WHY).
+        records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, usage: noTokens(CLOUD_USAGE_WHY), ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
         const how = got.via === 'archive' ? 'ended, archived with claude archive' : 'is finished: sent no message, as a session with nothing left to do needs no stop';
         if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (claude archive: ${got.error}): needs-you asks you to archive it`);
         else report.advanced.push(`${d.key}: cloud session ${d.url} ${how}${d.branch ? `; a push to ${d.branch} after it goes on needs-you` : ''}`);
@@ -7864,6 +7988,9 @@ const intakeAdmit = (key, extra = []) => {
 }
 
 // ---- candidates for a free slot ---------------------------------------------
+// The time the supervisor started this pass (DESK_PASS_AT), else now. The candidate reads below are
+// stamped with it, so the supervisor's timer on an idle batch, from the same start, finds them due.
+const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // A standing batch the supervisor runs, with a slot free and nothing ready to take it, names the
 // person's own unstarted assigned tickets as ready to admit, and with config §3b "Propose candidates
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
@@ -7876,8 +8003,8 @@ const admitCandidate = (key) => {
 };
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
-  epicLines.push(...slotLines({ state: STATE, dry: DRY, ownOnly: !slotCandidatesOn() }));
-  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, dry: DRY, admit: admitCandidate,
+  epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
 }
@@ -7891,7 +8018,6 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 // read is kept beside that copy (promotion-read.json): a merged PR is not asked again, and an open or
 // closed one (the person may reopen it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed,
 // however many tickets, passes or admissions wait on the epic.
-const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 const archivedPrState = (dir, pr) => {
   const file = join(dir, 'promotion-read.json');
   let kept = null;
