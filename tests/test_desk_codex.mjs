@@ -7,7 +7,8 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync }
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseCodexReview } from '../desk/bin/desk-env.mjs';
+import { parseCodexReview, parseCodexRiskyPaths } from '../desk/bin/desk-env.mjs';
+import { finderRun } from '../desk/bin/codex-exec.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -17,9 +18,25 @@ const SCRIPT = join(root, 'desk', 'bin', 'desk-codex.mjs');
 
 // Config §3b "Codex review".
 const parse = (...items) => { try { return JSON.stringify(parseCodexReview(items)); } catch (e) { return e.message; } };
-t('row unset: gpt-6.1-sol, finder at medium, refuter at low, 600s', parse(), '{"finder":{"model":"gpt-6.1-sol","effort":"medium"},"refuter":{"model":"gpt-6.1-sol","effort":"low"},"timeout":600}');
+t('row unset: gpt-6.1-sol, finder at medium, refuter at low, 600s, risky at the finder\'s effort', parse(), '{"finder":{"model":"gpt-6.1-sol","effort":"medium"},"refuter":{"model":"gpt-6.1-sol","effort":"low"},"timeout":600,"risky":"medium"}');
 t('row none reads as unset', parse('none'), parse());
-t('each role and the timeout set', parse('finder=a:high refuter=b:minimal timeout=90'), '{"finder":{"model":"a","effort":"high"},"refuter":{"model":"b","effort":"minimal"},"timeout":90}');
+t('each role and the timeout set', parse('finder=a:high refuter=b:minimal timeout=90'), '{"finder":{"model":"a","effort":"high"},"refuter":{"model":"b","effort":"minimal"},"timeout":90,"risky":"high"}');
+t('DS-1218 risky=<effort> sets the risky effort apart from the finder\'s', [JSON.parse(parse('finder=a:low risky=medium')).risky, JSON.parse(parse('finder=a:low risky=medium')).finder.effort], ['medium', 'low']);
+t('DS-1218 AC5 an unknown risky effort is refused, naming it and the row', /Codex review.*unknown effort `deep`/.test(parse('risky=deep')), true);
+t('DS-1218 risky named twice is refused', /`risky` is named twice/.test(parse('risky=low risky=high')), true);
+
+// Config §3b "Codex risky paths", and the finder's effort it chooses.
+const paths = (...items) => { try { return parseCodexRiskyPaths(items.length ? items : null); } catch (e) { return e.message; } };
+t('DS-1218 AC3 risky paths unset or none name no glob', [paths(), paths('none')], [[], []]);
+t('DS-1218 risky paths are kept as written', paths('src/billing/**', 'prisma/migrations/'), ['src/billing/**', 'prisma/migrations/']);
+t('DS-1218 a risky path that is not a repo glob is refused, naming it and the row', /Codex risky paths.*`\/etc\/x`.*`a\/\.\.\/b`/.test(paths('/etc/x', 'a/../b', 'ok/**')), true);
+const lowRisky = parseCodexReview(['finder=m:low risky=medium']);
+const globs = ['src/billing/**', 'prisma/migrations/', 'calendar.ts'];
+t('DS-1218 AC1 a diff touching a risky path runs the finder at the risky effort, naming the file', finderRun(lowRisky, globs, ['docs/a.md', 'src/billing/stripe/webhook.ts']), { model: 'm', effort: 'medium', risky: 'src/billing/stripe/webhook.ts' });
+t('DS-1218 AC1 a trailing / covers the whole directory', finderRun(lowRisky, globs, ['prisma/migrations/2026_x/migration.sql']).risky, 'prisma/migrations/2026_x/migration.sql');
+t('DS-1218 AC1 a glob with no / matches at any depth', finderRun(lowRisky, globs, ['apps/web/lib/calendar.ts']).effort, 'medium');
+t('DS-1218 AC2 a diff touching none runs at the finder\'s own effort', finderRun(lowRisky, globs, ['docs/a.md', 'src/billingx/a.ts', 'README.md']), { model: 'm', effort: 'low', risky: null });
+t('DS-1218 AC3 no globs: the finder\'s own effort whatever the diff', finderRun(lowRisky, [], ['src/billing/a.ts']), { model: 'm', effort: 'low', risky: null });
 t('a role left out keeps its default', JSON.parse(parse('finder=a:high')).refuter, { model: 'gpt-6.1-sol', effort: 'low' });
 t('an unknown effort is refused, naming it and the row', /Codex review.*unknown effort `turbo`/.test(parse('finder=a:turbo')), true);
 t('an unknown role is refused', /unknown role `probe`/.test(parse('probe=a:low')), true);
@@ -101,6 +118,40 @@ t('AC4 the finder runs at its model and effort', [r.status, pair('-m'), pair('-c
 t('--cd is passed on to codex', pair('--cd'), T);
 r = codex(['settings']);
 t('AC4 settings prints what each role runs at, for the review record', r.out, 'finder=m-find:medium refuter=m-ref:low timeout=2\n');
+t('DS-1218 AC3 with no risky paths, --base changes nothing and no diff is read', codex(['settings', '--base', 'no-such-ref']).out, 'finder=m-find:medium refuter=m-ref:low timeout=2\n');
+
+// With risky paths named, the finder's effort follows the diff from --base in --cd.
+const repo = join(T, 'repo');
+mkdirSync(join(repo, 'src', 'billing'), { recursive: true });
+const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+git('init', '-q', '-b', 'main');
+writeFileSync(join(repo, 'README.md'), 'a\n');
+writeFileSync(join(repo, 'src', 'billing', 'charge.ts'), 'a\n');
+git('add', '-A'); git('commit', '-q', '-m', 'base');
+git('checkout', '-q', '-b', 'docs');
+writeFileSync(join(repo, 'README.md'), 'b\n');
+git('commit', '-q', '-am', 'docs');
+git('checkout', '-q', '-b', 'billing', 'main');
+writeFileSync(join(repo, 'src', 'billing', 'charge.ts'), 'b\n');
+git('commit', '-q', '-am', 'billing');
+const RISKY = config('risky', '`codex`', '| Codex review | `none` | `finder=m-find:low refuter=m-ref:low timeout=2 risky=medium` |\n| Codex risky paths | `none` | `src/billing/**` `prisma/migrations/` |');
+mode('answer');
+r = codex(['finder', '--cd', repo, '--base', 'main', 'Read the review brief in b.txt'], { cfg: RISKY });
+t('DS-1218 AC1 a billing diff runs the finder at the risky effort', [r.status, pair('-m'), pair('-c')], [0, 'm-find', 'model_reasoning_effort="medium"']);
+t('DS-1218 AC4 and it says which risky path chose it', /finder at medium: risky path src\/billing\/charge\.ts/.test(r.err), true);
+t('DS-1218 AC4 settings records the effort and the path', codex(['settings', '--cd', repo, '--base', 'main'], { cfg: RISKY }).out, 'finder=m-find:medium refuter=m-ref:low timeout=2 risky=src/billing/charge.ts\n');
+git('checkout', '-q', 'docs');
+r = codex(['finder', '--cd', repo, '--base', 'main', 'x'], { cfg: RISKY });
+t('DS-1218 AC2 a docs-only diff runs the finder at its own effort', [r.status, pair('-c'), /finder at low: no risky path in the diff/.test(r.err)], [0, 'model_reasoning_effort="low"', true]);
+t('DS-1218 AC4 settings records risky=no', codex(['settings', '--cd', repo, '--base', 'main'], { cfg: RISKY }).out, 'finder=m-find:low refuter=m-ref:low timeout=2 risky=no\n');
+r = codex(['finder', '--cd', repo, 'x'], { cfg: RISKY });
+t('DS-1218 without --base the finder runs at its own effort and says no diff was read', [r.status, pair('-c'), /no --base/.test(r.err)], [0, 'model_reasoning_effort="low"', true]);
+r = codex(['finder', '--cd', repo, '--base', 'no-such-ref', 'x'], { cfg: RISKY });
+t('DS-1218 a --base git cannot diff exits 2 and runs nothing', [r.status, r.calls, /git diff no-such-ref\.\.\.HEAD failed/.test(r.err)], [2, 0, true]);
+t('DS-1218 a refuter takes no --base', codex(['refuter', '--base', 'main', 'x'], { cfg: RISKY }).status, 2);
+const BAD = config('bad-risky', '`codex`', '| Codex review | `none` | `risky=deep` |');
+r = codex(['settings'], { cfg: BAD });
+t('DS-1218 AC5 an unknown risky effort refuses every call, naming it', [r.status, /unknown effort `deep`/.test(r.err)], [3, true]);
 
 // AC3: codex never reads input, even when the caller has some.
 mode('stdin');
