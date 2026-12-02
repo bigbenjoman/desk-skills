@@ -52,7 +52,10 @@
 //     no ticket owns recorded (ticketless_prs, which only a pass drops once the PR is merged or closed),
 //     DESK_IDLE_RECHECK_MS (30 minutes) has passed since the batch went idle, so a pass sees what
 //     cleared a park, or landed a blocker, outside the queue; DESK_RUN_RECHECK_MS (2 minutes) while a
-//     park a pass settles waits on an Actions run or a PR's checks. Each idle tick refreshes the
+//     park a pass settles waits on an Actions run or a PR's checks. The standing batch also ends its
+//     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
+//     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
+//     candidates and, with "Admit candidates" on too, admits one. Each idle tick refreshes the
 //     batch's heartbeat (so desk-q and needs-you read it as run, not stopped), and still runs the
 //     check-in (killed past 5 minutes, DESK_CHECKIN_TIMEOUT_MS) and moves the weekly maintenance
 //     window and the auto-release on (maintenance.mjs step), pushing what the step pushes, and runs the
@@ -105,6 +108,7 @@ import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
+import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -328,6 +332,12 @@ const ticketlessHeld = (q) => Array.isArray(q.ticketless_prs) && q.ticketless_pr
 function fingerprint(q) {
   const rows = Object.values(q.tickets ?? {}).map((t) => `${t.key}=${t.state}`).sort();
   return createHash('sha1').update(JSON.stringify([q.batch ?? null, rows])).digest('hex');
+}
+
+// Config §3b "Propose candidates for a free slot" and "Admit candidates for a free slot" as
+// `<propose>/<admit>`, for the standing batch only, where the pass lists and admits them; null otherwise.
+function slotRows() {
+  try { return E.batchName() ? null : `${slotCandidatesOn() ? 'on' : 'off'}/${admitCandidatesOn() ? 'on' : 'off'}`; } catch { return null; }
 }
 
 // The pid holding the merge-driver lock, or null. A lock with no pid yet is a driver starting up.
@@ -804,7 +814,11 @@ function batchInterval(intake) {
     || (since >= RUN_RECHECK_MS && revertFirstDue({ state }) && (() => { try { return revertFirstMode(E.configValue('revert-first')) !== 'off'; } catch { return false; } })());
   // And a blind audit spawned into this batch's state that has ended: only a pass records it.
   const auditDone = (() => { try { return auditEnded(E.repoSlug(), state); } catch { return false; } })();
-  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone) {
+  // And, for the standing batch, a change to either free-slot row, or with Propose on the candidates'
+  // interval passing: only a pass reads the tracker for them, and admits one with Admit on too.
+  const slots = slotRows();
+  const slotDue = (s.idle_slots ?? null) !== slots || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
+  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !slotDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);
     if (reaped.length) { writeState(state, s); log([`== ${stamp()} ${reaped.join('\n')}`]); }
@@ -1082,10 +1096,12 @@ function runPass(state, q, s, log, stamp, intake = []) {
   if (v.status === 'idle' && sent) {
     s.idle = fingerprint(qAfter);
     s.idle_at = startedAt;
+    s.idle_slots = slotRows();
+    const slotTimer = s.idle_slots?.startsWith('on/') ? `, or ${CANDIDATES_EVERY_MS / 60000} minutes pass with candidates for a free slot on (config §3b)` : '';
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
     const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run or a PR's checks"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}`);
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}`);
   }
   writeState(state, s);
   log(out);

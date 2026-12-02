@@ -24,8 +24,8 @@ PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: $out"; fi; }
 
 # config <autopilot-workers> <autopilot-merge> [<running on WSL?>, default no, so a WSL host reads as plain Linux]
-# $SECTION4, where set, is a §4 table's rows, written after §3.
-SECTION4=""
+# $SECTION3B and $SECTION4, where set, are a §3b and a §4 table's rows, written after §3.
+SECTION3B=""; SECTION4=""
 config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widgets/config.md" <<EOF
 ## 0. Repo
 | Field | Value |
@@ -45,6 +45,7 @@ config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widge
 | \`autopilot-merge\` | The merge driver merges | \`ask\` | \`$2\` |
 | \`pr-merge-green\` | Merge on green | \`ask\` | \`yes\` |
 EOF
+if [ -n "$SECTION3B" ]; then printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n%s\n' "$SECTION3B" >> "$T/cfg/repos/acme__widgets/config.md"; fi
 if [ -n "$SECTION4" ]; then printf '\n## 4. Tools\n| Field | Value |\n|---|---|\n%s\n' "$SECTION4" >> "$T/cfg/repos/acme__widgets/config.md"; fi
 }
 config yes yes
@@ -602,6 +603,34 @@ tl_queue b836c ''
 out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+
+# ---- DS-1237: the free-slot rows end the standing batch's idle, and with Propose on it rechecks ------
+# Every ticket done and nothing parked, so only the rows can make it pass. The candidates' interval is
+# 30 minutes, so each case backdates the idle 1900 seconds. The pass pushes one item each time.
+slot_rows(){ SECTION3B="| Propose candidates for a free slot | \`off\` | \`$1\` |
+| Admit candidates for a free slot | \`off\` | \`$2\` |"; config yes yes; }
+verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[{"key":"slot:J-1","text":"J-1 is ready to admit"}]}'
+slot_rows off off; tl_queue b1237 ''
+: > "$T/pass.calls"; n1237=$(count "$T/notify.calls")
+out=$(tick); backdate 1900; out=$(tick)
+check "DS-1237 AC3 with both rows off, an idle batch runs no pass once the candidates' interval has passed" \
+  '[ "$(count "$T/pass.calls")" = 1 ] && ! grep -q "candidates for a free slot on" "$LOG"'
+slot_rows on off; out=$(tick)
+check "DS-1237 AC4 turning Propose on ends the idle at the next tick, and the idle line names the timer" \
+  '[ "$(count "$T/pass.calls")" = 2 ] && grep -q "or 30 minutes pass with candidates for a free slot on (config §3b)" "$LOG"'
+out=$(tick)
+check "DS-1237 AC2 with Propose on, no pass runs before the interval" '[ "$(count "$T/pass.calls")" = 2 ]'
+backdate 1900; out=$(tick)
+check "DS-1237 AC2 with Propose on and Admit off, a pass runs once the interval passes, pushing nothing already pushed" \
+  '[ "$(count "$T/pass.calls")" = 3 ] && [ "$(count "$T/notify.calls")" = $((n1237 + 1)) ]'
+slot_rows on on; out=$(tick)
+check "DS-1237 AC4 turning Admit on ends the idle at the next tick" '[ "$(count "$T/pass.calls")" = 4 ]'
+out=$(tick); backdate 1900; out=$(tick)
+check "DS-1237 AC1 with both on, the idle batch runs a pass once the interval has passed" '[ "$(count "$T/pass.calls")" = 5 ]'
+slot_rows off off; out=$(tick); backdate 1900; out=$(tick)
+check "DS-1237 AC4 turning both off ends the idle once more, and then the batch stays idle" '[ "$(count "$T/pass.calls")" = 6 ]'
+SECTION3B=""; config yes yes
+verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
 
 # ---- DS-1121: a batch idle on its tickets still starts the merge driver for a fenced PR no ticket owns
 n=$(started); tl_queue b1121 '"ticketless_prs":[{"pr":11,"title":"t","branch":"fix/y","since":null}],'
