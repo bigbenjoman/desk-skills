@@ -82,6 +82,7 @@ import {
   batchConcurrency,
   batchSettled,
   blockerThrough,
+  capacityHold,
   childDone,
   coverageBrief,
   crashShowsPerson,
@@ -967,6 +968,12 @@ import {
   readThreads,
   readVerdict,
 } from './review-threads.mjs';
+import {
+  asksForRuling,
+  recordRuling,
+  rulingPlaced,
+  trackerRow,
+} from './ruling-decisions.mjs';
 import {
   appendOnlyFrom,
   changedFiles,
@@ -3683,6 +3690,45 @@ function replayEarlyAnswer(key) {
   else if (r.out) report.recovered.push(...r.out.split('\n').filter(Boolean));
 }
 
+// A worker parked only to ask for a Decisions entry for the person's scope ruling (answer.mjs keeps the
+// latest on the ticket as `ruling`): the pass writes it, into the ticket file and into the tracker where
+// config §3 lets desk edit it, read back, and requeues the ticket, so the ask never reaches the person.
+// Where it cannot (a §3 row not at yes, a write that failed), the park is the person's, tried once
+// (park.recovery says why). A kept ruling is used up by the first park recorded after it, whatever that
+// park asks: a later park, or the same one asked again, goes to the person rather than being settled
+// with an old ruling. The park the ruling answered (parked before it) leaves it kept. DS-1238.
+function settleDecisionsAsk(t) {
+  const kept = t.ruling;
+  if (!kept?.text || !t.park?.since || !(Date.parse(t.park.since) >= Date.parse(kept.at))) return false;
+  q('set', t.key, 'ruling=null');
+  if (!asksForRuling(t.park.question, kept)) return false;
+  let kind = null, who = null;
+  try { kind = E.ticketKind(t.key).kind ?? null; } catch { /* the ticket file alone */ }
+  try { who = E.configValue('name') ?? null; } catch { /* outside a repo */ }
+  let row = null;
+  try { row = trackerRow(kind, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  const keepRead = (file, before) => { if (kind === 'issue' && !t.issue_read) q('set', t.key, `issue_read=${before.mtime.toISOString()}`); };
+  const r = recordRuling({ ticket: t.key, state: STATE, text: kept.text, stamp: kept.at, who, row, perm: (id) => E.permission(id), repo: GH_REPO, keepRead });
+  const ruled = `the ruling of ${String(kept.at).slice(0, 10)}`;
+  if (!rulingPlaced(r)) {
+    const why = !r ? 'that answer settles no scope' : r.file === 'failed' ? `its ticket file could not be written (${r.fileWhy})`
+      : r.tracker ? `the tracker's could not be written (${r.tracker.why})` : 'desk keeps no ticket file for it';
+    q('set', t.key, `park.recovery=${JSON.stringify(why)}`);
+    report.recovered.push(`${t.key}: its park asks only for a Decisions entry for ${ruled}, but ${why}: left parked`);
+    return true;
+  }
+  const where = [r.file === 'written' || r.file === 'already' ? 'its ticket file' : null, r.tracker?.done ? r.tracker.target : null].filter(Boolean).join(' and ');
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    q('set', t.key, `park.recovery=${JSON.stringify(`the requeue was refused (${lastLine(rq.out)})`)}`);
+    report.recovered.push(`${t.key}: wrote the Decisions entry for ${ruled} into ${where}, but the requeue was refused (${lastLine(rq.out)}): left parked`);
+    return true;
+  }
+  q('set', t.key, `cleared=${JSON.stringify({ what: `the Decisions entry for ${ruled} is in ${where}, read back: ${r.entry}` })}`);
+  report.recovered.push(`${t.key}: its park asked only for a Decisions entry for ${ruled}: written into ${where}, read back, and requeued`);
+  return true;
+}
+
 // A take call parked with a recommended option: answer it with that option, requeue, log the call. One
 // the pass may not take applies by default at the first check-in pass after a digest listed it, where
 // the ticket's question-handling arm says so (question-arms.mjs defaultsAtCheckin): logged so the
@@ -3754,7 +3800,9 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   // never recorded done as a duplicate of its own PR.
   if (t.branch && t.merged_tail == null && dropDuplicate(t)) continue;
   // Waiting on a recorded condition, or tried once already: the clears-when check or the person settles it.
-  if (recorded(t.park?.clears_when) || t.park?.recovery) continue;
+  if (t.park?.recovery) continue;
+  if (settleDecisionsAsk(t)) continue;
+  if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
   takeRecommended(t);
 }
@@ -3950,7 +3998,8 @@ const linkLines = [];
   const notStarted = (t) => !t.worktree && (t.state === 'triaged' || isHeld(t) || parkedAtTriage(t));
   const started = (t) => !!t.worktree && !['done', 'failed'].includes(t.state);
   const due = Object.values(qL.tickets).filter((t) => {
-    if (!onJira || !(notStarted(t) || started(t))) return false;
+    // A capacity hold's links are read once queue.mjs release returns it, never re-parked under it.
+    if (!onJira || capacityHold(t) || !(notStarted(t) || started(t))) return false;
     if (t.outside_blockers_read && Date.now() - Date.parse(t.outside_blockers_read) < INTAKE_EVERY_MS) return false;
     const k = E.ticketKind(t.key);
     return k.ok && k.kind === 'tracker' && !!triageRec(t.key);
@@ -9584,8 +9633,11 @@ const parksOf = new Map(heldNow.map((t) => [t, waitingOnPark(qNow, t, prState)])
 const onPark = [...parksOf.keys()];
 // Held behind no blocker, for no other reason (bareHold): released below, never STUCK.
 const bareNow = heldNow.filter(bareHold);
-const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
+// Held back for capacity (queue.mjs hold --for): only its release starts it, and it is nobody's to act on.
+const onCapacity = heldNow.filter(capacityHold);
+const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !capacityHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
 if (onDate.length) out.push(`HELD: ${onDate.map((t) => `${t.key} (until ${dateHeld(t).until})`).join(', ')}`);
+if (onCapacity.length) out.push(`HELD FOR CAPACITY: ${onCapacity.map((t) => `${t.key} (${t.park?.held_for || '?'})`).join(', ')}: queue.mjs release <KEY> starts one`);
 // Held on a condition (queue.mjs hold --until), released below by its own phase once that is met.
 const onUntil = heldNow.filter((t) => untilHeld(t));
 if (onUntil.length) out.push(`HELD: ${onUntil.map((t) => `${t.key} (${untilWords(untilHeld(t))})`).join(', ')}`);
