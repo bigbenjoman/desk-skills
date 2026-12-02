@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -165,6 +165,31 @@ t('issue-1966 AC1 a re-run attempt of an older run does not outrank a newer run'
 t('issue-1966 AC1 the run created last is kept, not the attempt that ran last', latestPerCheck(normaliseRollup(rerunOld)).filter((c) => c.name === req[1]).map((c) => `${c.runId} ${c.conclusion}`).join(), '46498092772 success');
 t('issue-1966 within one run the later attempt wins', latestPerCheck(normaliseRollup([run('b', 'FAILURE', 5, '2026-11-30T09:00:00Z'), run('b', 'SUCCESS', 5, '2026-11-30T11:00:00Z')])).map((c) => c.conclusion).join(), 'success');
 t('same name, other workflow kept', latestPerCheck(normaliseRollup([run('build', 'SUCCESS', 1, '2026-10-09T05:00:00Z', 'A'), run('build', 'FAILURE', 2, '2026-10-09T05:01:00Z', 'B')])).length, 2);
+// DS-1323: desk's gate runs on pull_request and pull_request_review. The PR's own run (60) is still listed
+// as in progress at the head; a review's newer run (61) passed every required check there.
+const cross = [run(req[0], 'SUCCESS', 61, '2026-12-02T19:40:00Z'), run(req[1], 'SUCCESS', 61, '2026-12-02T19:40:00Z')];
+const crossRuns = (status = 'in_progress', newer = {}) => [{ databaseId: 60, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status },
+  { databaseId: 61, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'success', ...newer }];
+const jobs = (...st) => (id) => (String(id) === '60' ? st.map((status) => ({ status })) : null);
+t('DS-1323 AC1 the older run of another event with no job left to report gives way: green', G(cross, { runs: crossRuns(), jobsOf: jobs('completed', 'completed') }).state, 'pass');
+t('DS-1323 AC1 so for a queued one', G(cross, { runs: crossRuns('queued'), jobsOf: jobs('completed') }).state, 'pass');
+t('DS-1323 AC1 nothing pending or running for it', `${G(cross, { runs: crossRuns(), jobsOf: jobs('completed') }).pending.length} ${G(cross, { runs: crossRuns(), jobsOf: jobs('completed') }).running.length}`, '0 0');
+t('DS-1323 AC2 a job that can still report holds the PR, whatever its status',
+  ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => G(cross, { runs: crossRuns(), jobsOf: jobs('completed', s) }).state).join(), 'pending,pending,pending,pending,pending');
+t('DS-1323 AC2 jobs that cannot be read hold it', G(cross, { runs: crossRuns() }).state, 'pending');
+t('DS-1323 AC2 a reader that throws holds it', G(cross, { runs: crossRuns(), jobsOf: () => { throw new Error('gh'); } }).state, 'pending');
+t('DS-1323 AC2 a run listing no job yet holds it', G(cross, { runs: crossRuns(), jobsOf: jobs() }).state, 'pending');
+t('DS-1323 AC2 a run waiting, requested or pending (an approval, a concurrency group) holds it, jobs or not',
+  ['waiting', 'requested', 'pending', 'action_required'].map((s) => G(cross, { runs: crossRuns(s), jobsOf: jobs('completed') }).state).join(), 'pending,pending,pending,pending');
+t('DS-1323 AC2 a newer run that skipped (a review run whose jobs were all skipped) passes over nothing',
+  G(cross, { runs: crossRuns('in_progress', { conclusion: 'skipped' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 AC2 a newer run still in flight passes over nothing', G(cross, { runs: crossRuns('in_progress', { status: 'in_progress', conclusion: null }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 out of scope: a newer run of the same event is DS-1321\'s, held here', G(cross, { runs: crossRuns('in_progress', { event: 'pull_request' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 an older passing run of another event passes over nothing', staleCrossEvent({ databaseId: 62, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]), false);
+t('DS-1323 another workflow\'s passing run passes over nothing', G(cross, { runs: crossRuns('in_progress', { workflowName: 'Deploy', name: 'Deploy' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 a run with no event or id is never passed over',
+  [staleCrossEvent({ databaseId: 60, workflowName: 'Validate PRs', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]),
+    staleCrossEvent({ workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }])].join(), 'false,false');
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
 // production, and on pushes to main.
