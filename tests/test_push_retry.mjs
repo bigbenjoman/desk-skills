@@ -5,7 +5,7 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseClearsWhen } from '../desk/bin/clears-when.mjs';
-import { RULE_EXIT, TRANSIENT_EXIT, hookEnvFailure, parseArgs, pushWithRetry, refusalLine, ruleParkLine, ruleRefusal, slotLabel, transientPush, unreachedPush } from '../desk/bin/push-retry.mjs';
+import { RULE_EXIT, TRANSIENT_EXIT, hookEnvFailure, parseArgs, pushWithRetry, refusalLine, ruleParkLine, ruleParked, ruleRefusal, slotLabel, transientPush, unreachedPush } from '../desk/bin/push-retry.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -258,6 +258,7 @@ for (const [name, out, file] of [['size', SIZE_RULE, 'public/video/demo.mp4'], [
 r = await run(['origin', 'feat/A-1'], [{ status: 1, out: NO_FILE_RULE }]);
 t('DS-1297 AC4 the park quotes the remote\'s message, naming no file', r.said.at(-1),
   'AUTOPILOT_PARK: the repository\'s rules turned down the push of feat/A-1, so it was not retried: GH013: Repository rule violations found for refs/heads/feat/A-1. / - Commits must have verified signatures.');
+t('DS-1297 AC2 the printed park is one the pass knows not to push again, and a 5xx park is not', [ruleParked(r.said.at(-1)), ruleParked('GitHub answered the push of b with a 5xx for over ten minutes')], [true, false]);
 t('DS-1297 the park line reads as the parser reads a park', ruleParkLine({ reason: 'x', lines: ['a'], files: ['f'] }, 'b'), 'AUTOPILOT_PARK: the repository\'s rules turned down the push of b, so it was not retried: a; file: f');
 r = await run(['origin', 'b'], [E5, { status: 1, out: TYPE_RULE }]);
 t('DS-1297 AC3 a 5xx is still retried, and a rule refusal after it stops there', [r.code, r.calls.length, r.slept], [RULE_EXIT, 2, [30]]);

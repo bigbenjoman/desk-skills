@@ -94,12 +94,14 @@ Copy the condition `push-retry.mjs` printed: for a lease push it is
 overwrite. Keep "answered": a park saying "refused" beside a branch named with `aws` or `curl` reads
 as a step no worker may run, and no pass tries it. Each pass tries that push and requeues you once it
 goes through, so you carry on from the steps you did not reach. **Exit 77** is the repository's own
-rules turning the push down (a file over a size limit, a blocked file type, a protected path): no retry
-gets it through, so never run the push again. Park once, with the `AUTOPILOT_PARK:` line it printed,
-which quotes the remote's message and names each file, and the remaining tail; it records no
-`AUTOPILOT_PARK_CLEARS_WHEN`, since only a person changing the file or the rule clears it. **Any
-other exit is a refusal, not an outage** (a failed pre-push check, a non-fast-forward, a branch
-rule): it was not retried, so fix it or park on it as for any failed step.
+rules or hooks turning the push down (a file over a size limit, a blocked file type, a protected path,
+branch protection, any other pre-receive check): no retry gets it through, so never run the push
+again. Park once, with the `AUTOPILOT_PARK:` line it printed, which quotes the remote's message and
+names each file, and the remaining tail. Keep that line's wording as your park's question: the pass
+reads it as a push it must not make again. It records no `AUTOPILOT_PARK_CLEARS_WHEN`, since only a
+person changing the file or the rule clears it. **Any other exit is a refusal, not an outage** (a
+failed pre-push check, a non-fast-forward): it was not retried, so fix it or park on it as for any
+failed step.
 
 **Opening your PR takes the preview-build lease first too**, where §4 Vercel (`desk-env list
 vercel`) is set: `push-retry.mjs` takes it for each push, and before `gh pr create` you take it

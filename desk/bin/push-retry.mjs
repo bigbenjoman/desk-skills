@@ -3,7 +3,7 @@
 // minutes, so one run stays inside that and a second run, `--more`, carries on with the long waits:
 //   node push-retry.mjs [--more] [-u | --set-upstream | --force-with-lease[=<branch>:<sha>]] origin <branch>
 // Exit 0 pushed; 75 GitHub still answers 5xx; 76 the preview-build slot is taken; 77 the repository's
-// rules turned it down (it prints the park, naming the rule's message and each file); anything else is
+// rules or hooks turned it down (it prints the park, naming the rule's message and each file); anything else is
 // git's own refusal, never retried.
 // Each run takes the preview-build slot first (desk-env preview-slot: a push starts a preview build
 // where §4 Vercel names a team, and builds on a shared builder kill each other), waiting for none: a
@@ -99,8 +99,8 @@ export function refusalLine(out) {
   return (failed ?? s.split('\n').map((l) => l.trim()).find(Boolean) ?? '').trim();
 }
 
-// A push the repository's own rules refused: a ruleset (GH013), the size limit (GH001) or a
-// pre-receive check on a file's size, type or path. No retry gets one through, so the worker parks once
+// A push the repository's own rules refused: a ruleset (GH013), the size limit (GH001), branch
+// protection or another pre-receive check. No retry gets one through, so the worker parks once
 // with the remote's message and each file it names. → { reason, lines, files } or null. `reason` is
 // git's bracketed one; `lines` the remote's own, its `remote:` and `error:` prefixes and trace ids cut.
 const RULE_REJECTED = /^\s*! \[remote rejected\] \S+ -> \S+ \(([^)]*(?:hook declined|rule|declined)[^)]*)\)\s*$/i;
@@ -131,11 +131,14 @@ export function ruleRefusal(out) {
   return { reason, lines: lines.length ? lines : [reason], files };
 }
 
-// The park a rule refusal records: the remote's message, then each file it names.
+// The park a rule refusal records: the remote's message, then each file it names. Its lead is how the
+// pass knows the park (ruleParked): a push it must not make again, whatever the remote's lines say.
+const RULE_PARK_LEAD = "the repository's rules turned down the push of";
 export function ruleParkLine(refusal, branch) {
   const files = refusal.files.length ? `; file${refusal.files.length > 1 ? 's' : ''}: ${refusal.files.join(', ')}` : '';
-  return `AUTOPILOT_PARK: the repository's rules turned down the push of ${branch}, so it was not retried: ${refusal.lines.join(' / ')}${files}`;
+  return `AUTOPILOT_PARK: ${RULE_PARK_LEAD} ${branch}, so it was not retried: ${refusal.lines.join(' / ')}${files}`;
 }
+export const ruleParked = (question) => String(question ?? '').replace(/’/g, "'").toLowerCase().includes(RULE_PARK_LEAD);
 export const RULE_EXIT = 77;
 
 // A push that never got an answer: no network, or a remote that could not be reached. A 4xx is an

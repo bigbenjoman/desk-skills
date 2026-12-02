@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { parseDecision } from './decisions.mjs';
 import { refusedStep, keyPattern } from './batch-state.mjs';
 import { acceptCall } from './accept-gaps.mjs';
+import { ruleParked } from './push-retry.mjs';
 
 export const RECOMMENDS_MARK = 'AUTOPILOT_PARK_RECOMMENDS';
 
@@ -35,13 +36,14 @@ export const takeable = (decision, judgement) => !!decision && !acceptCall(decis
 export const recommendedAnswer = (d, by = 'the pass') => `${d.chose}. This was the option the last worker recommended when it parked on this ${d.category} call, `
   + `which is a worker's to take (worker contract, Ask or take): ${by} took it, not the person. Build it and carry on rather than park on it again.`;
 
-// A park saying its push or draft PR did not happen. A force-push, or a step no worker is ever
-// allowed, is not one: a plain push cannot finish it.
+// A park saying its push or draft PR did not happen. A force-push, a step no worker is ever
+// allowed, or a push the repository's rules turned down (push-retry.mjs exit 77) is not one: a plain
+// push cannot finish it.
 const PUSH_OR_PR = /\b(?:git push|push(?:ed|ing|es)?|gh pr create|(?:open|creat)\w* (?:the |a |its )?(?:draft )?PR|(?:draft )?PR (?:was |is )?not (?:open|creat)\w*)\b/i;
 const NOT_DONE = /\b(?:refus\w*|denied|den(?:y|ies)|not (?:allowed|granted|permitted|opened|created)|blocked|fail\w*|could(?:n't| not)|can(?:not|'t)|unable)\b/i;
 export function pushPark(question) {
   const s = String(question ?? '');
-  return PUSH_OR_PR.test(s) && NOT_DONE.test(s) && !refusedStep(s);
+  return PUSH_OR_PR.test(s) && NOT_DONE.test(s) && !refusedStep(s) && !ruleParked(s);
 }
 
 // The last `--title "<title>"` a worker wrote (the gh pr create it could not run), or null.
