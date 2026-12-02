@@ -163,16 +163,11 @@ const shell = (cmd, opts) => run('sh', ['-c', cmd], opts);
 const lastLine = (s) => String(s ?? '').split('\n').filter(Boolean).pop() ?? '';
 const said = (r) => lastLine(r.out) || r.error || `exit ${r.status}`;
 
-export function sourceCheckout() {
-  if (process.env.DESK_SOURCE_CHECKOUT) return E.expandHome(process.env.DESK_SOURCE_CHECKOUT);
-  try { return readFileSync(join(E.deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
-}
-
 // The clean clone install.sh installs from (<desk home>/src), which holds only committed work, so a
 // change left uncommitted in the source checkout never reaches an install. The release fetches,
 // fast-forwards and installs it; with no clone yet (desk installed before it), the source checkout.
 export const installClone = () => join(E.deskHome(), 'src');
-export const releaseSource = () => (existsSync(join(installClone(), '.git')) ? installClone() : sourceCheckout());
+export const releaseSource = () => (existsSync(join(installClone(), '.git')) ? installClone() : E.sourceCheckout());
 
 // Why the checkout cannot fast-forward to `to` as it stands, or null: commits `to` does not have (an
 // install would carry them unchecked), changes to tracked files, or untracked files at a path the incoming commits write (a file there, or one under a directory they
