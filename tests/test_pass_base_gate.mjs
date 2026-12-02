@@ -232,6 +232,15 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const repairWait = 'main: RED BASE REPAIR — repair ticket main-red is merged with main still red';
   t('a repair that needs the person is said on each pass after the notice', j(lines(decide({ recorded: rec, at: minsOn(20), repairWait }), 'report')), j([repairWait]));
   t('and not beside the notice, which names it', `${notices(decide({ repairWait })).length} ${lines(decide({ repairWait }), 'report').length}`, '1 0');
+  // A repair merged with the base still red moves the spell onto another repair, or a wait, mid-spell.
+  const onK = recordOf(decide({ repair: 'main-red' }));
+  t('the record keeps the repair the spell is on', onK?.repair, 'main-red');
+  t('the same repair on the next pass is no second notice', notices(decide({ recorded: onK, repair: 'main-red', at: minsOn(20) })).length, 0);
+  const waits = decide({ recorded: onK, repair: 'main-red waiting', at: minsOn(20), repairWait });
+  t('a change of it mid-spell says the line again, in place of the repair wait, and records it',
+    j([notices(waits).length, lines(waits, 'report').length, recordOf(waits)?.repair, recordOf(waits)?.since]), j([1, 0, 'main-red waiting', SINCE]));
+  t('a record from before it was kept says nothing more, and starts keeping it',
+    j([notices(decide({ recorded: rec, repair: 'main-red-2', at: minsOn(20) })).length, recordOf(decide({ recorded: rec, repair: 'main-red-2', at: minsOn(20) }))?.repair]), j([0, 'main-red-2']));
 
   t('AC4 once the driver reads it green, the record is cleared', j(batchWrites(decide({ recorded: esc, red: null, line: null }))), j(['base_red=null']));
   t('AC4 with nothing said', j(decide({ recorded: esc, red: null, line: null }).filter((a) => a.type !== 'set-batch')), '[]');
