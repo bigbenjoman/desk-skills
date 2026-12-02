@@ -61,7 +61,7 @@
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep, STEP_TYPES } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
-import { owesReopen } from '../queue-store.mjs';
+import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
@@ -115,13 +115,6 @@ function previewFinished(checks) {
   if (times.some(Number.isNaN)) return null;
   return { failed: p.filter((c) => FAILED.has(c.conclusion)).map((c) => c.name), at: new Date(Math.min(...times)).toISOString() };
 }
-
-// Whether ticket t's PR #n, merged as status st has it, is a later merge not yet recorded: a reworked ticket
-// keeps its first merged_at, so a later PR of its own merged is recorded too where its merge names another
-// PR and #n merged after that merge (an older PR never replaces a later merge's record). That record is
-// the one that owes the ticket its tracker Done step, so a write of it that failed is tried again.
-const laterMerge = (t, n, st) => st?.state === 'MERGED' && !!t.merged_at && t.merge?.pr != null && Number(t.merge.pr) !== Number(n)
-  && Date.parse(st.merged_at ?? '') > Date.parse(t.merge.at ?? t.merged_at);
 
 // A PR recorded merged or closed is not read again, unless it merged and the ticket has no merged_at yet.
 // A merged PR whose kept status names post-merge criteria not yet made follow-on steps is read on
