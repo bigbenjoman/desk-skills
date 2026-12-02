@@ -4,13 +4,13 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DRIFT_CENTS, digestLines, frozenToday, ledgerFile, readLedger, recordCheck, reserve } from '../desk/bin/desk-spend.mjs';
 import { tryLock, unlock } from '../desk/bin/dir-lock.mjs';
-import { GATEWAY_REPORT, bedrockUsage, dueRepos, gatewayUsage, parseGatewayReport, providerUsage, runChecks } from '../desk/bin/spend-check.mjs';
+import { CHECK_FROM_HOUR, GATEWAY_REPORT, bedrockUsage, dueRepos, gatewayUsage, parseGatewayReport, providerUsage, runChecks } from '../desk/bin/spend-check.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const j = JSON.stringify;
-const NOW = Date.parse('2026-12-10T09:00:00Z');
+const NOW = Date.parse('2026-12-10T13:00:00Z');
 const YESTERDAY = '2026-12-09';
 const clock = (ms) => () => ms;
 let n = 0;
@@ -93,6 +93,9 @@ const DOC_REPORT = { results: [{ day: '2026-01-01', model: 'anthropic/claude-son
   mkdirSync(dir, { recursive: true });
   t('a check already recorded is kept', recordCheck({ repo: 'voicepa', day: YESTERDAY, ledger: 0, provider: 0, dir, now: clock(NOW) }).recorded
     && !recordCheck({ repo: 'voicepa', day: YESTERDAY, ledger: 0, provider: 900, dir, now: clock(NOW) }).recorded && !frozenToday(readLedger(ledgerFile(dir)), 'voicepa', NOW), true);
+  const early = stub({ voicepa: 900 });
+  const before = await runChecks({ dir, now: clock(Date.parse(`2026-12-10T${String(CHECK_FROM_HOUR - 1).padStart(2, '0')}:59:00Z`)), readers: early.readers, sources: src('voicepa', 'forewatt') });
+  t('before the providers have reported yesterday, nothing is read or recorded', `${before.early} ${before.checks.length} ${early.calls.length}`, 'true 0 0');
   tryLock(join(dir, 'check.lock'));
   t('a run while another holds the check lock reads nothing', j(await runChecks({ dir, now: clock(NOW), sources: src('voicepa') })), j({ checks: [], busy: true }));
   unlock(join(dir, 'check.lock'));
@@ -117,6 +120,14 @@ const DOC_REPORT = { results: [{ day: '2026-01-01', model: 'anthropic/claude-son
   const failed = await providerUsage({ gateway: { keyFile } }, YESTERDAY, undefined, { fetch: async () => ({ ok: false, status: 402 }) });
   t('a refused report is unread, with its status', failed.why, 'the gateway report answered HTTP 402');
   t('a missing key file is unread', /could not be read from .*nokey: ENOENT/.test((await providerUsage({ gateway: { keyFile: join(dir, 'nokey') } }, YESTERDAY)).why), true);
+  // The key never reaches `why`, which the ledger, the digest and the supervisor log all print.
+  const twoLines = join(dir, 'two-lines');
+  writeFileSync(twoLines, 'secret-key-one\nsecret-key-two\n');
+  let sent = 0;
+  const multi = await providerUsage({ gateway: { keyFile: twoLines } }, YESTERDAY, undefined, { fetch: async () => { sent++; return { ok: true }; } });
+  t('a key file of two lines is refused without sending or quoting it', `${sent} ${multi.why.includes('secret')} ${/one key on one line/.test(multi.why)}`, '0 false true');
+  const thrown = await providerUsage({ gateway: { keyFile } }, YESTERDAY, undefined, { fetch: async (u, init) => { throw Object.assign(new TypeError(`"${init.headers.Authorization}" is an invalid header value`), { cause: { code: 'ERR_INVALID_CHAR' } }); } });
+  t('a fetch that fails is reported by its code, never its message', thrown.why, 'the gateway report could not be fetched: ERR_INVALID_CHAR');
 }
 
 // The Bedrock reader.

@@ -14,18 +14,20 @@
 // Cost Explorer for the profile, Bedrock's usage only (a day behind, which is why the check compares
 // yesterday). A repo with a source, or with ledger rows yesterday, is due once a UTC day; one with
 // rows and no source is checked as unverified. Every provider read is billed, so each repo is read at
-// most once a day, unread or not.
+// most once a day, unread or not. No check runs before CHECK_FROM_HOUR UTC: a read just after midnight
+// gets yesterday's usage before the provider has reported all of it, and that partial figure would stand
+// for the day.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLock, unlock } from './dir-lock.mjs';
+import { expandHome } from './desk-env.mjs';
 import { checkLine, checksToday, dayCents, ledgerFile, readLedger, recordCheck, repoName, spendDir, utcDay } from './desk-spend.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
+export const CHECK_FROM_HOUR = 12;
 export const GATEWAY_REPORT = 'https://ai-gateway.vercel.sh/v1/report';
 export const GATEWAY_TIMEOUT_MS = 30 * 1000;
-const AWS_MAX_PAGES = 2;
-const expandHome = (p) => String(p).replace(/^~(?=\/|$)/, process.env.HOME ?? '');
 
 export const sourcesFile = (dir = spendDir()) => join(dir, 'sources.json');
 export function readSources(file = sourcesFile()) {
@@ -54,8 +56,14 @@ export async function gatewayUsage({ keyFile }, day, { fetch = globalThis.fetch 
   let key;
   try { key = readFileSync(expandHome(keyFile), 'utf8').trim(); } catch (e) { throw new Error(`the gateway key could not be read from ${keyFile}: ${e.code ?? e.message}`); }
   if (!key) throw new Error(`the gateway key file ${keyFile} is empty`);
+  // The reason becomes the digest's `why`, so no message here may carry the key: a key with a space or a
+  // line break is refused by name, and a failed fetch, whose error can quote the header, by its code alone.
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error(`the gateway key file ${keyFile} does not hold one key on one line`);
   const url = `${GATEWAY_REPORT}?start_date=${day}&end_date=${day}&api_key_id=self`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS) });
+  let res;
+  try { res = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS) }); } catch (e) {
+    throw new Error(`the gateway report could not be fetched: ${e?.cause?.code ?? e?.name ?? 'error'}`);
+  }
   if (!res.ok) throw new Error(`the gateway report answered HTTP ${res.status}`);
   let body;
   try { body = await res.json(); } catch { throw new Error('unexpected gateway report: not JSON'); }
@@ -67,16 +75,9 @@ export async function gatewayUsage({ keyFile }, day, { fetch = globalThis.fetch 
 export async function bedrockUsage({ profile }, day, { aws } = {}) {
   if (!profile) throw new Error('the bedrock source has no profile');
   const cc = await import('./cost-cache.mjs');
-  const run = aws ?? cc.awsCli;
-  let total = 0;
-  let token = null;
-  for (let page = 0; page < AWS_MAX_PAGES; page++) {
-    const { groups, next } = cc.parseCostAndUsage(await run(cc.ceArgs(profile, { from: day, to: day }, token)));
-    for (const g of groups) if (/bedrock/i.test(g.service) && g.type === 'Usage') total += g.amount;
-    if (!next) return Math.round(total * 100 * 10_000) / 10_000;
-    token = next;
-  }
-  throw new Error(`Cost Explorer had more than ${AWS_MAX_PAGES} pages for ${day}`);
+  const groups = await cc.costAndUsage(aws ?? cc.awsCli, profile, { from: day, to: day });
+  const total = groups.filter((g) => /bedrock/i.test(g.service) && g.type === 'Usage').reduce((n, g) => n + g.amount, 0);
+  return Math.round(total * 100 * 10_000) / 10_000;
 }
 
 export const READERS = Object.freeze({ gateway: gatewayUsage, bedrock: bedrockUsage });
@@ -97,8 +98,10 @@ export function dueRepos(events, sources, day, now) {
 }
 
 // Checks every repo due, one provider read each. Only one run reads providers at a time on this
-// computer; another finds the lock held and checks nothing. -> { checks: [check], busy? }
+// computer; another finds the lock held and checks nothing. Before CHECK_FROM_HOUR UTC nothing is read.
+//   -> { checks: [check], busy?, early? }
 export async function runChecks({ dir = spendDir(), now = () => Date.now(), readers = READERS, deps = {}, sources } = {}) {
+  if (new Date(now()).getUTCHours() < CHECK_FROM_HOUR) return { checks: [], early: true };
   const lock = join(dir, 'check.lock');
   mkdirSync(dir, { recursive: true });
   if (tryLock(lock) !== true) return { checks: [], busy: true };

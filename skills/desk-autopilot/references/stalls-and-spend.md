@@ -67,8 +67,8 @@ command spends past a limit. A reservation is refused, naming the limit, past th
 its daily brake (a quarter of its budget), its monthly budget, or this computer's monthly ceiling (the
 machine profile's `spend-ceiling-usd`; unset refuses all). A repo with no budget gets $0. A reservation
 left unsettled for 30 minutes counts at its reserved size, and a call costing over 1.5 times its
-reservation freezes its repo for the rest of the UTC day. Once a UTC day the supervisor's drift check
-(`spend-check.mjs run`) compares each repo's ledger total for yesterday with what its provider says its
+reservation freezes its repo for the rest of the UTC day. Once a UTC day, from 12:00 UTC, the
+supervisor's drift check (`spend-check.mjs run`) compares each repo's ledger total for yesterday with what its provider says its
 test key spent (`<spend dir>/sources.json` names a `gateway` key file or a `bedrock` profile per repo):
 over $0.50 apart freezes the repo for the rest of the day, and a reservation is refused for spend drift;
 usage that cannot be read freezes nothing and the digest says the day is unverified. When a paid host
