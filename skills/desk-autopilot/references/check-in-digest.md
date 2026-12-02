@@ -230,7 +230,8 @@ node ~/.claude/desk/bin/digest.mjs promote <slug> <from>..<to> go
   range could not be read is read again on the next pass.
 - **Promotion as a standing item.** With config §4 "Promotion: standing item" `on`, the window above
   and the urgent production-broken question ask nothing for that repo. Instead each pass of its
-  standing batch checks whether §0 Default branch is ahead of the Promotion ref and green at its tip:
+  standing batch (an idle one still runs a pass each idle recheck interval for it) checks whether §0
+  Default branch is ahead of the Promotion ref and green at its tip:
   every latest check run on that SHA passed (a skipped one passing, as branch protection counts it),
   and its combined commit status (where it has one) is success, read with `gh`. While both hold,
   needs-you lists one `promote:<slug>:<sha>@<target>` item, "Promote: N PRs, oldest X h, main <sha>". A

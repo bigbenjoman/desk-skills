@@ -108,6 +108,11 @@ import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { postMergeDue } from './post-merge.mjs';
+import {
+  STANDING_ROW,
+  promotionRef,
+  standingOn,
+} from './promotion.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
 import { outAt, pushClaim } from './needs-you.mjs';
@@ -804,7 +809,13 @@ function batchInterval(intake) {
     || (since >= RUN_RECHECK_MS && revertFirstDue({ state }) && (() => { try { return revertFirstMode(E.configValue('revert-first')) !== 'off'; } catch { return false; } })());
   // And a blind audit spawned into this batch's state that has ended: only a pass records it.
   const auditDone = (() => { try { return auditEnded(E.repoSlug(), state); } catch { return false; } })();
-  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone) {
+  // And, in the standing batch with the standing promotion item on, the recheck interval passing: only a
+  // pass refreshes that item (pass.mjs standingPromotion), and a merge or a check finishing on the
+  // default branch changes nothing the fingerprint reads. With the item on the check-in asks nothing.
+  const promotionDue = !E.batchName() && since >= IDLE_RECHECK_MS && (() => {
+    try { return standingOn(E.configValue(STANDING_ROW)) && Boolean(promotionRef(E.configValue('promotion-ref')).ref); } catch { return false; }
+  })();
+  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);
     if (reaped.length) { writeState(state, s); log([`== ${stamp()} ${reaped.join('\n')}`]); }

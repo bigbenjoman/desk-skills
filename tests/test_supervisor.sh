@@ -603,6 +603,25 @@ out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
 
+# ---- DS-1164: with the standing promotion item on, the idle standing batch rechecks on the timer ----
+# Only a pass refreshes the item, and a merge or a check finishing on main changes nothing the
+# fingerprint reads, so the same settled batch runs a pass once the interval has passed.
+SECTION4=$'| Promotion ref | `origin/production` |\n| Promotion: standing item | `on` |'; config yes yes
+tl_queue b1164 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1164 the idle standing batch with the item on runs no pass before the recheck interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1164 once the interval has passed, it runs a pass, which refreshes the standing promotion item" '[ "$(count "$T/pass.calls")" = 2 ]'
+SECTION4=$'| Promotion ref | `origin/production` |\n| Promotion: standing item | `off` |'; config yes yes
+tl_queue b1164b ''
+: > "$T/pass.calls"
+out=$(tick); backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1164 with the item off, the same settled batch runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+SECTION4=""; config yes yes
+
 # ---- DS-1121: a batch idle on its tickets still starts the merge driver for a fenced PR no ticket owns
 n=$(started); tl_queue b1121 '"ticketless_prs":[{"pr":11,"title":"t","branch":"fix/y","since":null}],'
 out=$(tick); waitlines "$T/driver.calls" "$(started)"
