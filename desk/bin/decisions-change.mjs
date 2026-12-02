@@ -52,10 +52,14 @@ export function withDecisions(text, extra) {
 export const ANSWER_BY = '(answer.mjs):';
 // The criterion labels a text names (AC3, DoD2), upper-cased, once each.
 export const criteriaNamed = (text) => [...new Set((String(text ?? '').match(/\b(?:AC|DoD)\s?\d+\b/gi) ?? []).map((c) => c.replace(/\s+/g, '').toUpperCase()))];
-// The Decisions entry an answer naming a criterion is kept as, on one line, or null for one naming none.
+// Whether a text rules on a ticket's scope: it names a criterion, or says something is out of scope or
+// that it is a scope ruling (DS-1238).
+export const SCOPE_RULING = /\bout[- ]of[- ]scope\b|\bscope[- ]ruling\b/i;
+export const settlesScope = (text) => criteriaNamed(text).length > 0 || SCOPE_RULING.test(String(text ?? ''));
+// The Decisions entry an answer settling scope is kept as, on one line, or null for one that settles none.
 export function answerEntry({ text, who, today }) {
   const one = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (!one || !criteriaNamed(one).length) return null;
+  if (!one || !settlesScope(one)) return null;
   return `* ${today} ${String(who ?? '').replace(/[:\s]+/g, ' ').trim() || 'the person'} ${ANSWER_BY} ${one}`;
 }
 
