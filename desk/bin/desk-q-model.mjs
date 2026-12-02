@@ -399,6 +399,7 @@ import {
   readUsage,
   usageDir,
 } from './usage-probe.mjs';
+import { queueGraph } from './wait-graph.mjs';
 import {
   newRows,
   optIn,
@@ -739,22 +740,8 @@ function blockerHold(q, key, b, ctx, seen) {
 // The tickets a held ticket waits on at the end of its chain: each unmerged blocker that is not itself
 // held, followed through those that are, a triage park held behind its blockers among them (holdsKept).
 // A held one nothing further holds (a stop or date hold, or every blocker merged) is a root itself.
-// Each key is read once, so a dense held_by graph stays linear.
-export function waitRoots(q, t) {
-  const roots = new Set(), seen = new Set([t.key]);
-  for (let edge = unmergedBlockers(q, t); edge.length;) {
-    const next = [];
-    for (const b of edge) {
-      if (seen.has(b)) continue;
-      seen.add(b);
-      const bt = q.tickets?.[b];
-      const up = bt && holdsKept(bt) ? unmergedBlockers(q, bt) : [];
-      if (up.length) next.push(...up); else roots.add(b);
-    }
-    edge = next;
-  }
-  return roots;
-}
+// The walk is the wait graph's, over this queue alone (wait-graph.mjs queueGraph).
+export const waitRoots = (q, t) => queueGraph(q).rootsFrom(q, unmergedBlockers(q, t), t.key);
 // What a repo row's waiting tickets all wait on, where that is one ticket and nothing else of the row is
 // ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise.
 export function waitCause(r) {
@@ -1086,21 +1073,14 @@ function draftWhy(u) {
 
 // Whether following holds from `from` reaches `key`: a cycle, at any depth, that nothing releases.
 // A triage park keeps its holds in held_by (heldBehindOf), so a cycle can run through one. Each pair is
-// walked once per queue object, so once per listing.
+// walked once per queue object, so once per listing, over the wait graph of that queue (queueGraph).
 const reaches = new WeakMap();
 function holdsReach(q, from, key) {
   let m = reaches.get(q);
   if (!m) reaches.set(q, (m = new Map()));
   const pair = `${from}\n${key}`;
-  if (!m.has(pair)) m.set(pair, reachWalk(q, from, key, new Set()));
+  if (!m.has(pair)) m.set(pair, queueGraph(q).reaches(q, from, key));
   return m.get(pair);
-}
-function reachWalk(q, from, key, seen) {
-  if (from === key) return true;
-  const ft = q.tickets?.[from];
-  if (seen.has(from) || !ft || !holdsKept(ft)) return false;
-  seen.add(from);
-  return unmergedBlockers(q, ft).some((p) => reachWalk(q, p, key, seen));
 }
 
 export const landing = (t) => prStatusOf(t)?.state === 'OPEN';
