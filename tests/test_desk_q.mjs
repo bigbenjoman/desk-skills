@@ -1729,26 +1729,16 @@ t('DS-215 AC16 (DS-279 AC14) at 104 columns home drops DONE and MERGING, no line
 t('DS-215 AC16 (DS-279 AC14) at 120 columns the done column comes back, no line wider; at 160 the row says it has a ready ticket with no free slot',
   `${cols215(f120)} ${wider(f120, 120)} | ${f160.find((l) => l.startsWith('  mixed '))?.endsWith(' of 2 · cap 3 · 1 ready with no free slot')}`,
   'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS 0 | true');
-// DS-1192 AC6: a repo's row counts the lines its last pass listed under WAITING ON YOU (passes.jsonl
-// waiting_on_you), apart from NEEDS YOU, which counts tickets.
-put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'triaged', open_questions: 0 } } } });
+// DS-1242: a repo's row leaves out the lines its last pass listed under WAITING ON YOU (passes.jsonl
+// waiting_on_you), which count items put off; NEEDS YOU alone counts what waits on the person.
+put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'parked', park: { question: 'which copy?' } } } } });
 writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3 })}\n`);
 const ov1192 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30 }));
-t('DS-1192 AC6 the repo row gives its last pass\'s WAITING ON YOU count, and NEEDS YOU still counts tickets',
+t('DS-1242 the repo row leaves out its last pass\'s WAITING ON YOU lines, and NEEDS YOU counts its one ticket',
   (() => {
     const row = ov1192.find((l) => l.startsWith('  onyou ')) ?? '', at = (ov1192.find((l) => l.startsWith('  REPO ')) ?? '').indexOf('NEEDS YOU');
-    return `${row.includes(' · 3 waiting on you')} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
-  })(), 'true 0');
-{
-  const narrow = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30, width: 96 }));
-  const row = narrow.find((l) => l.startsWith('  onyou ')) ?? '';
-  t('DS-1192 AC6 too narrow for the count, the compact WORKERS cell leaves it out rather than be cut away whole',
-    `${wider(narrow, 96)} ${/cap 3$/.test(row)} ${row.includes('waiting on you')}`, '0 true false');
-}
-t('DS-1192 AC6 a repo\'s batches add up, and a pass line without the count adds nothing',
-  Q.waitingOnYou({ batches: [{ passLine: { waiting_on_you: 2 } }, { passLine: { waiting_on_you: 1 } }, { passLine: { running: 1 } }] }), 3);
-t('DS-1192 AC6 with no pass line recording it there is no count, and the row says nothing of it',
-  `${Q.waitingOnYou({ passLine: null })} ${Q.waitingOnYou({ passLine: { waiting_on_you: 0 } })}`, 'null 0');
+    return `${row.includes('waiting on you')} ${/cap 3$/.test(row)} ${row.slice(at, at + 'NEEDS YOU'.length).trim()}`;
+  })(), 'false true 1');
 put(I.T, I.env, 'capped', { port: 5300, conc: '12 / 12', beat: 1, queue: { batch: 'capped', concurrency: 12,
   tickets: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`CA-${i + 1}`, { state: 'running', stage: '4/9' }])) } });
 const repos990 = Q.loadRepos(NOW).filter((r) => r.name === 'capped');
@@ -2914,14 +2904,21 @@ put454('tld', 5880, 'B2', 'the batch base sync holds every spawn', 185, { cause:
 const tld1048 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tld'), { now: NOW, avail: 30, hidden: new Map([['· tld hold memory machine', NOW]]) });
 t('DS-1048 AC3 / DS-1049 AC2 a hidden hold note stays hidden when a sibling batch stalls for another reason; a base it cannot sync is amber with the command',
   `${notesIn(lines(tld1048), 'tld').join(' / ')} | ${greyIn(lines(tld1048), 'tld').length}`,
-  "batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
+  "batch B2: nothing started or merged for 3h 5m: batch B2's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
 // Two batches of one repo each held on its own base keep a note each, each naming its batch and lag.
 const baseHold1048 = { cause: 'base', scope: 'batch', numbers: null, holders: [], tickets: [], action: null };
 put454('tle', 5890, null, 'the batch base sync holds every spawn: main is 3 behind', 185, baseHold1048);
 put454('tle', 5890, 'B2', 'the batch base sync holds every spawn: feat-x is 5 behind', 185, baseHold1048);
 t('DS-1048 two batches held on different bases keep a note each',
   notesIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tle'), { now: NOW, avail: 30 })), 'tle').join(' / '),
-  "the default batch: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
+  "the default batch: nothing started or merged for 3h 5m: the default batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: batch B2's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
+// DS-1225 AC4: a base sync waiting for the preview-build slot says which batch stalled and why, in grey.
+put454('tlf', 5895, null, null, 5);
+put454('tlf', 5895, 'SV-4396', 'the batch base sync holds every spawn: waits for the preview-build slot (the push to feat/SV-4396 waits on the preview build for acme: held)', 185,
+  { ...baseHold1048, detail: 'waits for the preview-build slot (the push to feat/SV-4396 waits on the preview build for acme: held)' });
+t('DS-1225 AC4 a base waiting for the preview-build slot names its batch and why, and is nothing to do',
+  greyIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tlf'), { now: NOW, avail: 30 })), 'tlf').join(' / '),
+  "nothing started or merged for 3h 5m: batch SV-4396's base sync is waiting for the preview-build slot. Nothing to do: it syncs once the slot frees, and claims the next free one after 30 minutes.");
 t('DS-1048 AC3 a note from a pass that wrote no structured hold keeps the key its wording gives', Q.noteKey({ tag: '▲ x', text: [['nothing started for 2h.', null]] }), '▲ x nothing started for #.');
 
 // ---- DS-1049: every note says whether it is a problem and what to do.

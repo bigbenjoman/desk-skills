@@ -183,7 +183,6 @@ import {
   spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
-import { statusLines as findingsStatus } from './desk-findings.mjs';
 import {
   auditViews,
   baseFixLive,
@@ -217,6 +216,7 @@ import {
 } from './desk-q-eta.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
   PROGRESS_CEILING,
@@ -327,6 +327,8 @@ import {
 } from './pass/report.mjs';
 import {
   FRESH_LOG_MS,
+  SLOT_FRONT_MS,
+  archiveRunsHere,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
@@ -458,9 +460,11 @@ const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
 // A state column: the longest label, "◆ needs you", and two spaces before the next column.
 const STATE_W = 13;
 
-const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); };
+// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
+const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
+const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? sliceWhole(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -3386,7 +3390,7 @@ const repoUses = (repos, bySlug) => byRepo(repos).map((r) => ({ slug: r.slug, na
 function fitCell(segs, w, right = false) {
   const out = [];
   let room = w;
-  for (const [s, k] of segs) { if (room <= 0) break; const t = String(s).slice(0, room); out.push([t, k]); room -= t.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; const t = sliceWhole(String(s), room); out.push([t, k]); room -= t.length; }
   const gap = [' '.repeat(Math.max(0, room)), null];
   return right ? [gap, ...out] : [...out, gap];
 }
@@ -3771,10 +3775,14 @@ function holdCopy(h, g, now = Date.now()) {
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
-    case 'base':
+    // Named by batch, since the base is one batch's: which one stalled, and why.
+    case 'base': {
+      const whose = `${andList(g.map(batchName))}'s base`;
+      if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: `Nothing to do: it syncs once the slot frees, and claims the next free one after ${SLOT_FRONT_MS / 60000} minutes.` };
       return r.q?.base_fix?.running
-        ? { what: "the batch's base needs fixing before new work can start from it.", grey: true, then: 'Nothing to do: a worker is fixing it.' }
-        : { what: "the batch's base cannot take the latest changes, so no new work starts from it.", grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+        ? { what: `${whose} needs fixing before new work can start from it.`, grey: true, then: 'Nothing to do: a worker is fixing it.' }
+        : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    }
     case 'concurrency': return { what: g.length > 1 ? `the worker count of ${andList(g.map(batchName))} is 0.` : "the batch's worker count is 0.", grey: false, then: `Run: ${each((b) => `desk-q ${b.word} workers 1`)}` };
     case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
@@ -4157,21 +4165,12 @@ function runsOnOf(claude) {
 /** @type {[head: string, group: string, width: number][]} */
 const NUM_COLS = [['RUN', 'running', 4], ['READY', 'ready', 7], ['MERGING', 'merging', 9], ['WAIT', 'waiting', 6], ['NEEDS YOU', 'needs', 11], ['DONE', 'done', 6]];
 const needsCell = ({ shown, putOff }) => `${shown}${putOff ? ` (+${putOff} put off)` : ''}`;
-// The lines the repo's last pass listed under WAITING ON YOU (pass-metrics `waiting_on_you`, each of a
-// person cause), summed over its batches; null where no batch's last pass recorded the count. NEEDS YOU
-// counts tickets, and this counts the pass's lines, so the row says it apart, when there are any.
-export const waitingOnYou = (r) => {
-  const n = (r.batches ?? [r]).map((b) => b.passLine?.waiting_on_you).filter(Number.isInteger);
-  return n.length ? n.reduce((a, x) => a + x, 0) : null;
-};
-const onYouText = (r) => (waitingOnYou(r) > 0 ? ` · ${waitingOnYou(r)} waiting on you` : '');
 function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => /** @type {typeof c} */ (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  // The compact cell is the last step, so it leaves the WAITING ON YOU count out rather than lose the cell.
   const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${onYouText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   /** @type {{ lastW: number, qdW: number, drop: string[], runsW: any, slot: boolean, compact?: boolean }[]} */
@@ -4633,13 +4632,17 @@ export function startHold(r, t) {
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
   try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
 } });
-export function archiveSession(r, t) {
+export function archiveSession(r, t, now = Date.now()) {
   let effort = false;
   try { effort = leverOnFor('effort', t, repoLevers(r.slug)); } catch { /* an unreadable pin reads as off */ }
-  if (cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) }) === 'send') return null;
+  const route = cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) });
+  if (route === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
-  return cloudArchiveWait(t, archived);
+  const session = cloudArchiveWait(t, archived);
+  // Past the pass's bound it waits on a local slot instead (pass/shared.mjs archiveRunsHere, DS-1296),
+  // the person-use mode read as the pass reads it (personMode).
+  return session && archiveRunsHere(t, { now, cloudFix: route, personUse: !!personMode(r) }) ? null : session;
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
@@ -4896,15 +4899,18 @@ function afterPrs(r, x) {
   return open.length && open.every((b) => prOf(r, b)) ? `after ${open.map((b) => prOf(r, b)).join(', ')}` : null;
 }
 
-// Coloured runs cut to `max` columns as `cut` would, then padded to `w`.
-function fitSegs(segs, max, w) {
-  const len = segs.reduce((a, [s]) => a + s.length, 0);
-  let room = len > max ? max - 1 : len;
+// Coloured runs cut to `max` columns as `cut` would.
+function cutSegs(segs, max) {
+  if (segs.reduce((a, [s]) => a + s.length, 0) <= max) return segs;
   const out = [];
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([s.slice(0, room), k]); room -= s.length; }
-  if (len > max) out.push(['…', null]);
-  out.push([' '.repeat(Math.max(0, w - Math.min(len, max))), null]);
-  return out;
+  let room = max - 1;
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
+  return [...out, ['…', null]];
+}
+// Coloured runs cut to `max` columns, then padded to `w`.
+function fitSegs(segs, max, w) {
+  const out = cutSegs(segs, max);
+  return [...out, [' '.repeat(Math.max(0, w - out.reduce((a, [s]) => a + s.length, 0))), null]];
 }
 
 // WHAT IT NEEDS takes NEED_W while the title keeps TITLE_MIN; narrower than that, the title is cut
@@ -6584,7 +6590,7 @@ export const OPT_ON = SELECT_BG, OPT_BOLD = `1;${SELECT_BG}`, OPT_GREY = `${GREY
 export const forgetLogins = () => { lastLogins = null; };
 
 // What the screen draws with, beside what is exported where it is defined.
-export { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
+export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
