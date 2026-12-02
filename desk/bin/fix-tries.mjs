@@ -348,7 +348,7 @@ export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
-const trySnapshot = (x) => ({
+export const trySnapshot = (x) => ({
   findings: x.kind === 'review' ? (x.findings ?? []).filter((f) => P01.has(f.sev)) : null,
   failing: Array.isArray(x.failing) ? x.failing : null,
 });
@@ -714,7 +714,7 @@ function triesByKind(done) {
 const CONFLICT_REPAIRS_MAX = 5;
 const conflictTry = (base, files, draft, at) => ({ kind: 'conflict', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft ' : ''}conflicts with ${base}`, base, files: files ?? null, ...(at ?? {}) });
 const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
-const repairWorked = (x, next) => !!(x.base_sha && x.merge_base && next?.base_sha && next.merge_base
+export const repairWorked = (x, next) => !!(x.base_sha && x.merge_base && next?.base_sha && next.merge_base
   && next.head !== x.head && next.merge_base !== x.merge_base && next.base_sha !== x.base_sha);
 export const conflictTriesMade = (done, now) => {
   const all = conflictTries(done);
