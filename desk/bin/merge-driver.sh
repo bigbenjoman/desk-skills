@@ -1099,11 +1099,13 @@ EOF_EPIC
   # waits for it.
   if [ "$open" != - ]; then log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2; return 0; fi
   if [ "$carried" = held ]; then log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2; return 0; fi
-  st=$(gh pr view "$n" --repo "$REPO" --json state,isDraft 2>/dev/null | jq -r '"\(.state) \(.isDraft)"' 2>/dev/null)
+  # The pass records an epic PR that was already open, whoever wrote it: only the handle's own is merged.
+  st=$(gh pr view "$n" --repo "$REPO" --json state,isDraft,author 2>/dev/null | jq -r --arg me "$AUTHOR" '"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
   case "$st" in
-    "OPEN false") printf '%s\t%s\tepic\n' "$n" "$key" ;;
-    "OPEN true") log "epic PR #$n draft (still reviewing)" >&2 ;;
+    "OPEN false own") printf '%s\t%s\tepic\n' "$n" "$key" ;;
+    "OPEN true own") log "epic PR #$n draft (still reviewing)" >&2 ;;
+    "OPEN "*" other") log "epic PR #$n is not by $AUTHOR — left to its author, not merged" >&2 ;;
   esac
 }
 
