@@ -482,22 +482,30 @@ for (let grew = true; grew;) {
 const movesOn = (t) => [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])];
 const queuedHere = (t) => [...(outsideHolds[t] ?? []), ...(mergeAfter[t] ?? []).filter((p) => !stepAfter[t]?.has(p))]
   .filter((p) => Object.hasOwn(rowNow, p) && !byKey[p]);
+const prunedOn = {};  // ticket -> the ticket whose staying (or other batch) kept it here
 for (let shrank = true; shrank;) {
   shrank = false;
   for (const t of Object.keys(moves)) {
     const bad = movesOn(t).find((p) => moves[p] !== moves[t] || !ownLinkTo(t, p)) ?? queuedHere(t)[0];
     if (!bad) continue;
-    stayWhy[t] = moves[bad] === moves[t] ? `${t} inherits its link to ${bad}, which joins batch ${moves[t]}, from its container story`
-      : `it ${preds[t]?.includes(bad) || outsideHolds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins batch ${moves[bad]}` : 'stays in this batch'}`;
+    prunedOn[t] = { bad, inherits: moves[bad] === moves[t] };
     delete moves[t];
     delete moveWhy[t];
     shrank = true;
   }
 }
+// Worded once pruning is done, so a ticket named as joining a batch was not itself kept here later.
+for (const [t, { bad, inherits }] of Object.entries(prunedOn)) {
+  stayWhy[t] = inherits && moves[bad] ? `${t} inherits its link to ${bad}, which joins batch ${moves[bad]}, from its container story`
+    : `it ${preds[t]?.includes(bad) || outsideHolds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins batch ${moves[bad]}` : 'stays in this batch'}`;
+}
 // A ticket that stays keeps every hold on a blocker in a sibling batch as at no, the plan naming why.
+const saidStays = new Set();
+const sayStays = (t, why) => { if (!saidStays.has(t)) { saidStays.add(t); note(t, `stays in this batch (config §3b "Epic sibling sync" yes): ${why}`); } };
 for (const [t, list] of Object.entries(siblings)) {
   if (moves[t]) continue;
   for (const { k, b, sib } of list) outsideBlocker(t, byKey[t], b, k, siblingSays(sib, stayWhy[t]));
+  sayStays(t, stayWhy[t]);
 }
 // A ticket that stays, held behind one that moves, now waits on a blocker in a sibling batch: held until
 // it is Done and on this base (held_outside), or, where triage judged it needs only to merge, its merge
@@ -509,14 +517,19 @@ function stayReason(t) {
   if (stayWhy[t]) return stayWhy[t];
   const cant = byKey[t] ? cannotMove(byKey[t]) : null;
   if (cant) return cant;
-  const to = [...new Set((preds[t] ?? []).filter((p) => moves[p]).map((p) => moves[p]))];
-  if (to.length > 1) return `the tickets it is held behind join ${to.length} batches (${to.join(', ')})`;
-  return 'it is not held behind them to start, only merged after them, so it is built here';
+  const starts = preds[t] ?? [];
+  if (!starts.some((p) => moves[p])) return 'it is not held behind them to start, only merged after them, so it is built here';
+  const staying = starts.find((p) => !moves[p]);
+  if (staying) return `it is held behind ${staying}, which stays in this batch`;
+  const to = [...new Set(starts.map((p) => moves[p]))];
+  return `the tickets it is held behind join ${to.length} batches (${to.join(', ')})`;
 }
 function leaveBehind(t) {
   const lb = (leftBehind[t] ??= []);
   const hasMover = [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])].some((x) => moves[x]);
-  const stays = hasMover ? `, and ${t} stays in this batch: ${stayReason(t)}` : '';
+  const reason = hasMover ? stayReason(t) : null;
+  const stays = reason ? `, and ${t} stays in this batch: ${reason}` : '';
+  if (reason) sayStays(t, reason);
   for (const p of (preds[t] ?? []).filter((x) => moves[x])) {
     preds[t] = preds[t].filter((x) => x !== p);
     const why = holdWhy[t][p];

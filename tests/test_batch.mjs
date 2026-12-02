@@ -925,6 +925,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
       blocker_needs: { ...needsBuild('SE-21'), 'SE-56': { needs: 'merge', why: 'it only edits the same file' } } },
     'SE-57': { blockers: [{ key: 'SE-21', category: 'new' }, { key: 'SE-54', category: 'new' }], ben_steps: [{ step: 'SE-54' }],
       blocker_needs: { ...needsBuild('SE-21'), 'SE-54': { needs: 'merge', why: 'it only edits the same file' } } },
+    // SE-61 is held behind SE-62 (to move to SE-2) and SE-63 (to move to SE-9, but held behind SE-13,
+    // which stays): split across two batches, then left behind one that stays.
+    'SE-61': { blockers: [{ key: 'SE-62', category: 'new' }, { key: 'SE-63', category: 'new' }], blocker_needs: { ...needsBuild('SE-62'), ...needsBuild('SE-63') } },
+    'SE-62': { blockers: [{ key: 'SE-21', category: 'new' }], blocker_needs: needsBuild('SE-21') },
+    'SE-63': { blockers: [{ key: 'SE-91', category: 'new' }, { key: 'SE-13', category: 'new' }], blocker_needs: { ...needsBuild('SE-91'), ...needsBuild('SE-13') } },
   };
   const setUp = (here = {}) => {
     for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
@@ -969,7 +974,16 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   // One that cannot move (a PR here) says that too.
   p = sePlan('yes', ['SE-11', 'SE-12'], { 'SE-12': { key: 'SE-12', state: 'parked', lane: 'A', result: { pr: 79 } } });
   t('DS-1142 a dependant that cannot move behind a mover says why it stays',
-    `${'SE-11' in p.there} ${'SE-12' in p.there} ${p.here['SE-12']?.held_outside} ${String(p.here['SE-12']?.park?.question).includes('SE-12 stays in this batch: it has PR #79 against this batch\'s base')}`, 'true false SE-11 true');
+    `${'SE-11' in p.there} ${'SE-12' in p.there} ${p.here['SE-12']?.held_outside} ${String(p.here['SE-12']?.park?.question).includes('SE-12 stays in this batch: it has PR #79 against this batch\'s base')} ${p.msg.includes('~ stays in this batch (config §3b "Epic sibling sync" yes): it has PR #79 against this batch\'s base')}`, 'true false SE-11 true true');
+  // Held behind tickets bound for two batches, one of which is then kept here: the reason names that one.
+  setUp();
+  writeQ('SE-9', { epic: 'SE-9', base: 'feat/se-9', tickets: { 'SE-91': { key: 'SE-91', state: 'running', lane: 'A' } } });
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'SE-1', 'SE-13', 'SE-61', 'SE-62', 'SE-63'], { DESK_CONFIG: seCfg('yes'), AUTOPILOT_WRITE_QUEUE: '1' });
+  p = { code: r.code, msg: (() => { try { return String(JSON.parse(r.out).message); } catch { return r.out; } })(), here: readQ('SE-1').tickets ?? {}, there: readQ('SE-2').tickets ?? {} };
+  for (const n of ['SE-9']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
+  t('DS-1142 a dependant split across two batches, then left behind one kept here, names that one',
+    `${p.code} ${'SE-62' in p.there} ${'SE-63' in p.here} ${'SE-61' in p.here} ${String(p.here['SE-61']?.park?.question).includes('SE-61 stays in this batch: it is held behind SE-63, which stays in this batch')} ${p.msg.includes('~ stays in this batch (config §3b "Epic sibling sync" yes): it is held behind SE-63, which stays in this batch')}`,
+    '0 true true true true true');
 
   // A ticket the plan asks a question about stays, held as at no, so the question is not lost in the move.
   p = sePlan('yes', ['SE-16']);
