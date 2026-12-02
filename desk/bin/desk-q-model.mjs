@@ -4013,21 +4013,14 @@ function runsOnOf(claude) {
 // put off after it, and widens to fit.
 const NUM_COLS = [['RUN', 'running', 4], ['READY', 'ready', 7], ['MERGING', 'merging', 9], ['WAIT', 'waiting', 6], ['NEEDS YOU', 'needs', 11], ['DONE', 'done', 6]];
 const needsCell = ({ shown, putOff }) => `${shown}${putOff ? ` (+${putOff} put off)` : ''}`;
-// The lines the repo's last pass listed under WAITING ON YOU (pass-metrics `waiting_on_you`, each of a
-// person cause), summed over its batches; null where no batch's last pass recorded the count. NEEDS YOU
-// counts tickets, and this counts the pass's lines, so the row says it apart, when there are any.
-export const waitingOnYou = (r) => {
-  const n = (r.batches ?? [r]).map((b) => b.passLine?.waiting_on_you).filter(Number.isInteger);
-  return n.length ? n.reduce((a, x) => a + x, 0) : null;
-};
-const onYouText = (r) => (waitingOnYou(r) > 0 ? ` · ${waitingOnYou(r)} waiting on you` : '');
 function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  // The compact cell is the last step, so it leaves the WAITING ON YOU count out rather than lose the cell.
+  // WORKERS says nothing of what waits on the person: NEEDS YOU counts it, as the repo screen's Needs
+  // you does, and an item put off with not-now counts on neither (DS-1242).
   const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${onYouText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   const steps = [{ ...wide, slot: true }, { ...wide, slot: false }, { ...fit, drop: [] }, { ...fit, drop: ['DONE'] }, { ...fit, drop: ['DONE', 'MERGING'] },
