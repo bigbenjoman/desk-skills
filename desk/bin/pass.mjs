@@ -476,7 +476,6 @@ import {
   startFollow,
 } from './follow-steps.mjs';
 import * as GR from './gate-reviewer.mjs';
-import { ghCallPath } from './gh-calls.mjs';
 import {
   FAILED,
   PR_FILES_JQ,
@@ -500,6 +499,7 @@ import {
   stateFailing,
   untriggeredChecks,
 } from './gate.mjs';
+import { ghCallPath } from './gh-calls.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
