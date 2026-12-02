@@ -2232,6 +2232,14 @@ t('DS-1170 AC3 a statement stands only before the first read request, never afte
   'No worker has a browser: read the Zendesk ticket in Chrome.',
   'Read the Zendesk ticket in Chrome. No worker has a browser.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
+t('DS-1170 AC3 a read after "to" counts as the first read, and a statement naming a key or URL is a destination wherever it sits', [
+  'Use Chrome to read the Zendesk ticket SV-2295 to summarise what the customer asked, on DS-1170 in Chrome.',
+  'Use Chrome to read the Zendesk ticket and use Chrome to summarise what the customer asked, on DS-1170 in Chrome.',
+  'No worker has a browser to read the Zendesk ticket SV-2295 to summarise what the customer asked, on DS-1170 for the workers.',
+  'On DS-1170 in Chrome: read the Zendesk ticket SV-2295 and summarise what the customer asked.',
+  'Via https://hooks.slack.com/x in Chrome: read the Zendesk ticket and tell us what it shows.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read');
 t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
   'Navigate to the Stripe dashboard in Chrome and read the last charge.',
   'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',

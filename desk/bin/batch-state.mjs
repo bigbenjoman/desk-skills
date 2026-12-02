@@ -476,12 +476,12 @@ const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', '
   'session', 'sessions', 'interactive', 'headless', 'autopilot', 'use', 'using']);
 // A URL is one only in plain ASCII URL characters, so nothing glued on ("…/ch_1↪refund") rides in it.
 const URL_TOKEN = /^https?:\/\/[A-Za-z0-9._~:/?#@=%-]+$/i;
-// A statement says something about the browser or the workers, so it names one of them: a piece that
-// is only a place and a key or URL (", on DS-1170", ", via https://…") is where a request before it
-// sends its object, and no read.
+// A statement says something about the browser or the workers, so it names one of them, and never a
+// ticket key or URL: a piece naming one ("On DS-1170 in Chrome: …", ", via https://… in Chrome") is
+// where a request sends its object, wherever it sits, and no read.
 const STATEMENT_SUBJECT = new Set(['worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile',
   'signed-in', 'session', 'sessions', 'interactive', 'headless', 'autopilot']);
-const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || /^[A-Z][A-Z0-9]+-\d+$/.test(w) || URL_TOKEN.test(w) || !/\p{L}/u.test(w);
+const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || !/[\p{L}\p{N}]/u.test(w);
 // The words of a read's object, by kind: a determiner, an object pronoun, a word opening a question
 // clause ("say what it shows"), and the function words that are neither content nor a second verb.
 const DETERMINER = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'their', 'his', 'her', 'my', 'your', 'our',
@@ -587,17 +587,18 @@ const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)
 // …"): anything else is where the request before it sends its object ("to DS-1170"), so no read.
 const toRead = (s) => READ_VERB.test(s.trim().replace(FILLER, '')) && readRequest(s.trim().replace(FILLER, ''));
 // A statement only ever stands before the question's first read request ("No worker has a browser: read
-// …"). Once a read verb has opened a request, every later piece opens with one too, so a piece after it
-// that names the browser and a place (", on DS-1170 in Chrome") is where that read sends its object, and
-// no read.
+// …"). Once a read verb has opened a request, at a piece's head or after "to" ("Use Chrome to read …"),
+// every later piece opens with one too, so a piece after it that names the browser and a place
+// (", on DS-1170 in Chrome") is where that read sends its object, and no read.
 function allReads(asked) {
   let readSeen = false;
   return asked.split(REQUESTS).map((s) => s.split(TO_VERB)).every(([head, ...tos]) => {
     const first = head.trim().replace(FILLER, '');
     if (first && readSeen && !READ_VERB.test(first)) return false;
     if (first && !readRequest(first)) return false;
-    if (first && READ_VERB.test(first)) readSeen = true;
-    return tos.every(toRead);
+    if (!tos.every(toRead)) return false;
+    if ((first && READ_VERB.test(first)) || tos.length) readSeen = true;
+    return true;
   });
 }
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
