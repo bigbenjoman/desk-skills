@@ -368,12 +368,12 @@ import {
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
-import { diagnose } from './diagnose.mjs';
 import {
   claimLock,
   heldFolders,
   registryPath,
 } from './desk-ui-sessions.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
