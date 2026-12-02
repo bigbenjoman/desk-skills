@@ -1219,15 +1219,17 @@ rm -f "$DESK_HOME/current"
   BF=$(node -e 'import(process.argv[1]).then((m) => console.log(m.beatFile(process.argv[2], process.argv[3])))' "$B/borrow.mjs" "$T/s1231" "$DESK_QUEUE")
   mkdir -p "$T/s1231/orchestrators"
   # beat <minutes ago>: the session's last pass then.
-  beat(){ node -e 'const t = new Date(Date.now() - Number(process.argv[3]) * 60000).toISOString(); require("fs").writeFileSync(process.argv[1], JSON.stringify({ queue: process.argv[2], batch: "d1", pid: 1, at: t, pass: t, session: "sess-1231" }))' "$BF" "$DESK_QUEUE" "$1"; }
+  # beat <minutes ago> [<loop interval in minutes>]: the session's last pass then, and the next pass its loop recorded.
+  beat(){ node -e 'const p = Date.now() - Number(process.argv[3]) * 60000, t = new Date(p).toISOString(), n = process.argv[4]; require("fs").writeFileSync(process.argv[1], JSON.stringify({ queue: process.argv[2], batch: "d1", pid: 1, at: t, pass: t, session: "sess-1231", ...(n ? { next: new Date(p + Number(n) * 60000).toISOString() } : {}) }))' "$BF" "$DESK_QUEUE" "$1" "${2:-}"; }
   n=$(count "$T/pass.calls")
   # No pass yet: still being triaged or planned, so it is left as any batch not handed over is.
   tick >/dev/null
   check "DS-1231: a batch with no pass yet is not taken over" '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = "$n" ] && grep -q "batch d1 is not handed over: no pass until Stage 4" "$L"'
-  rm -f "$T/s1231/supervisor.json"
   beat 2; tick >/dev/null; tick >/dev/null
-  check "DS-1231 AC2: a batch whose session ran a pass within two intervals is left alone, and the log says once which session and the command" \
+  check "DS-1231 AC2: a batch whose session ran a pass within two intervals is left alone, and the log says once which session and the command, after its no-pass line" \
     '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = "$n" ] && [ "$(grep -c "batch d1 is not handed over: Batches run by is supervisor, but session sess-1231 runs it" "$L")" = 1 ] && grep -q "once that session runs no pass for two intervals (360s); to hand it over now, run queue.mjs set-batch supervised=true" "$L"'
+  beat 7 10; tick >/dev/null
+  check "DS-1231: a session whose loop recorded a 10-minute interval is left while its last pass is within two of those" '[ "$(supq)" = null ] && [ "$(count "$T/pass.calls")" = "$n" ]'
   beat 7; tick >/dev/null
   check "DS-1231 AC1: once its session has run no pass for over two intervals, the supervisor takes it over, logs it and runs its pass" \
     '[ "$(supq)" = true ] && [ "$(count "$T/pass.calls")" = $((n + 1)) ] && grep -q "batch d1 taken over from its session: Batches run by is supervisor, and the session has run no pass since .*, over two intervals (360s)" "$L"'
