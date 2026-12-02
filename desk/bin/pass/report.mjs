@@ -502,7 +502,7 @@ export function holdOf(s) {
     const [, cause, scope] = s.held === s.harmWhy ? [null, 'harm', 'machine'] : ELIGIBILITY_CAUSES.find(([re]) => re.test(s.held)) ?? [null, 'config', 'repo'];
     return h(cause, scope, { action: eligibilityAction(s.held, s.bins ?? {}), detail: s.held });
   }
-  if (s.baseHold) return h('base', 'batch', { detail: s.baseLag ?? null });
+  if (s.baseHold) return h('base', 'batch', { detail: s.baseLag ?? s.baseWhy ?? null });
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;

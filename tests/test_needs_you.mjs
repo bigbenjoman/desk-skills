@@ -69,7 +69,7 @@ const ANSWERS = join(T, 'answers.log');
 writeFileSync(join(BIN, 'answer.mjs'), `import { appendFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 const require = createRequire(import.meta.url);
-appendFileSync(${JSON.stringify(ANSWERS)}, JSON.stringify({ args: process.argv.slice(2), queue: process.env.DESK_QUEUE }) + '\\n');
+appendFileSync(${JSON.stringify(ANSWERS)}, JSON.stringify({ args: process.argv.slice(2), queue: process.env.DESK_QUEUE, by: process.env.DESK_ASK_BY }) + '\\n');
 const launchctlPrint = ${launchctlPrint};
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
@@ -568,6 +568,27 @@ const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
 t('DS-323 AC2 desk-q no longer counts it as needing you', N.collect({ word: 'iota' }).items.some((i) => i.t.key === 'I-1'), false);
 
+// ---- DS-1241 AC3: the decider's take on a PR's gaps (record answer --by decider) is marked as desk's, not the person's.
+put('dkr', { port: 3910, beat: 1, supervised: true, tickets: {
+  'D-1': draftPr(81, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the findings or gaps on #81' }),
+} });
+const dkState = join(env.HOME, '.desk-autopilot', 'acme__dkr');
+mkdirSync(join(dkState, 'tickets'), { recursive: true });
+const dkTicket = '# D-1\n\n## Decisions\n\n* 2026-12-01 Avi: AC1 stays as written\n';
+writeFileSync(join(dkState, 'tickets', 'D-1.md'), dkTicket);
+const call1241 = 'AC3: drop the two extra routes from this ticket, as the narrowing comment reads';
+t('DS-1241 AC3 --by takes decider only', `${here('record', 'dkr', 'D-1', 'answer', call1241, '--by', 'person').code} ${queueOf('dkr').tickets['D-1'].state}`, '11 done');
+const dkr = here('record', 'dkr', 'D-1', 'answer', call1241, '--by', 'decider');
+const dkLog = readFileSync(GH_LOG, 'utf8');
+const dkComment = dkLog.slice(dkLog.lastIndexOf('pr comment 81 --repo acme/dkr --body'));
+t('DS-1241 AC3 the PR comment says it is desk\'s take under autopilot-judgement, not the person\'s call', `${dkr.code} ${dkComment.includes("Desk's take on this PR's review gaps, not the person's call: the review's own recommendation, taken by the decider under config §3 autopilot-judgement")} ${dkComment.includes(`> ${call1241}`)} ${dkComment.includes("The person's call on this PR")}`, '0 true true false');
+t('DS-1241 AC3 answer.mjs is told the decider answered', `${answers().at(-1).by} ${answers().at(-1).args.join(' ')}`, `decider D-1 --all --decision ${call1241}`);
+t('DS-1241 AC3 the ticket\'s Decisions keep only the person\'s rulings: the decider\'s take is not written there', readFileSync(join(dkState, 'tickets', 'D-1.md'), 'utf8'), dkTicket);
+const d1q = queueOf('dkr').tickets['D-1'];
+t('DS-1241 AC3 its fix is marked as the decider\'s, and requeued for a worker on the PR', `${d1q.state} ${d1q.fix?.kind} ${d1q.fix?.by} ${d1q.fix?.answer === call1241}`, 'triaged gaps decider true');
+t('DS-1241 AC3 the fix worker\'s briefing and task name it as desk\'s take, not the person\'s ruling', `${fixBrief(d1q).includes("Desk took the review's own recommendation on them for the person, under config §3 autopilot-judgement")} ${fixBrief(d1q).includes('The person has ruled')} ${/carry out the call desk took for the person on the review gaps of PR #81/.test(fixTask(d1q))}`, 'true false true');
+t('DS-1241 AC3 the person\'s own answer still reads as theirs', `${fixBrief(i1q).includes('The person has ruled on them')} ${NY.prComment('x').startsWith("The person's call on this PR's review gaps")}`, 'true true');
+
 // ---- DS-327: a draft whose §4 Check builds build is running, or whose check was re-run after it, is not the person's.
 const flowsRed = [{ name: 'Flows image', status: 'completed', conclusion: 'failure' }, ...passed];
 put('flows', { port: 4777, beat: 1, supervised: true, tickets: {
@@ -669,6 +690,33 @@ t('DS-586 AC2 a gap\'s recommendation is shown beside it', gq['GQ-1']?.need,
 t('DS-586 AC3 a review that cannot be read gives the count and says so', gq['GQ-2']?.need,
   'PR #302 is a draft, and its code review left 2 requirement gaps. Desk could not read the review to quote the gaps, so read them on the PR. Say how to settle them; a worker on the PR carries out your call.');
 t('DS-586 the item still offers answer first', gq['GQ-1']?.actions.map((a) => a[0]).join(), 'answer,done,resume,not-now');
+
+// ---- DS-1233: a draft whose verdict lists its P0s at a path:line is never said to lack one. The body is
+// PR #1944's round-9 verdict at 70f4ed5, as posted.
+const R9 = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'ds-1233-round9-verdict.md'), 'utf8');
+const R9_HEAD = /sha=([0-9a-f]{40})/.exec(R9)[1];
+const r9Draft = (pr, extra = {}) => ({ ...draftPr(pr, passed, { call: 'findings', why: `its review verdict at ${R9_HEAD.slice(0, 9)} is not clean (p0=2)`, action: `settle the findings on #${pr}` }), ...extra });
+const spent1233 = [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }];
+put('r1233', { handle: 'me', port: 4233, beat: 1, supervised: true, tickets: {
+  'R-1': r9Draft(1944),
+  'R-2': r9Draft(1945, { fix_tries: spent1233 }),
+  'R-3': r9Draft(1946),
+  'R-4': r9Draft(1947),
+} });
+onGitHub(1944, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
+onGitHub(1945, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9 }] });
+// The same verdict with its findings' lines cut to prose: no finding line carries a file:line.
+onGitHub(1946, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: R9_HEAD, reviews: [{ author: { login: 'me' }, body: R9.split('\n').slice(0, 3).join('\n') }] });
+const r1233 = Object.fromEntries(N.collect({ word: 'r1233' }).items.map((i) => [i.t.key, i]));
+const NO_LINE = /does not list with a file:line/;
+t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
+  'PR #1944 is a draft, and its code review found 2 P0 findings, which it lists with a file:line: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Desk still has 2 of its 2 repairs left for them, so nothing is needed from you yet; the next pass sends them to a worker on its branch, and the review of its new head says whether they are gone.');
+t('DS-1233 AC2 with no tries left, it says the tries ran out and names both findings, as stuckPlain does', r1233['R-2']?.need,
+  'PR #1945\'s code review still has findings after desk\'s 2 repairs (2 review fixes): P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; then merge it on GitHub once its checks are green.');
+t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
+t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
+t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
+  'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 
 // ---- An open PR takes the person's instruction for a worker on it; a merged or closed one says why not.
 const readyPr = (pr, extra = {}) => { const d = draftPr(pr, passed); return { ...d, ...extra, pr_status: { ...d.pr_status, isDraft: false } }; };
@@ -856,10 +904,19 @@ const paused = { state: 'running', lane: 'A', stage: '4/9', usage_paused: { type
 put('lambda', { port: 4100, beat: 1, supervised: true, batch: { usage_hold: { since: minsAgo(20), type: 'seven_day', resets_at: wreset, preflight: 'L-3', paused: ['L-1', 'L-2'] } }, tickets: {
   'L-1': paused, 'L-2': paused, 'L-3': { state: 'triaged', lane: 'A' },
 } });
-const lambda = N.collect({ word: 'lambda' }).items;
-t('DS-344 AC5 a batch held on the usage limit is one item, and no ticket is one', lambda.map((i) => `${i.t.key} ${i.kind}`).join(), 'usage-limit usage');
-t('DS-344 AC5 its need names the limit and how many workers wait', /^held on the weekly usage limit until .+: nothing new starts, and 2 paused workers wait\. It carries on by itself once the limit lifts$/.test(lambda[0]?.need ?? ''), true);
-t('DS-344 AC5 it offers done and not-now, and done is recorded', `${lambda[0]?.actions.map((a) => a[0]).join()} ${N.record({ word: 'lambda', ticket: 'usage-limit', action: 'done' }).ok}`, 'done,not-now true');
+const lambdaC = N.collect({ word: 'lambda' });
+const lambda = lambdaC.items;
+t('DS-1300 AC1 a batch held on the usage limit is no item, and no ticket is one', lambda.length, 0);
+t('DS-344 AC5 its note names the limit and how many workers wait', /^held on the weekly usage limit until .+: nothing new starts, and 2 paused workers wait\. It carries on by itself once the limit lifts$/.test(lambdaC.usage[0]?.text ?? ''), true);
+const lambdaText = N.listText(lambdaC);
+t(`DS-1300 AC1 the list says nothing needs you, and when the hold lifts (${lambdaText})`, /^Nothing needs you in lambda\. Lifts by itself: held on the weekly usage limit until .+\.$/.test(lambdaText), true);
+t('DS-1300 AC3 desk-q\'s count agrees with needs-you\'s over the same state', `${N.needsCount(loadRepos().find((r) => r.name === 'lambda')).shown} ${lambda.filter((i) => !N.forSession(i)).length}`, '0 0');
+t('DS-1300 AC2 done on the hold is recorded', N.record({ word: 'lambda', ticket: 'usage-limit', action: 'done' }).ok, true);
+t('DS-1300 AC2 once done, the same hold is not shown again', N.collect({ word: 'lambda' }).usage.length, 0);
+put('lambda', { port: 4100, beat: 1, supervised: true, batch: { usage_hold: { since: minsAgo(1), type: 'seven_day', resets_at: wreset + 7 * 86400, paused: [] } }, tickets: {
+  'L-1': paused, 'L-2': paused, 'L-3': { state: 'triaged', lane: 'A' },
+} });
+t('DS-1300 AC2 a new hold, with a new reset time, is shown once more', N.collect({ word: 'lambda' }).usage.length, 1);
 // A repo pinned to a subscription since set off: its queued work starts nowhere, and that is one item.
 put('studia', { port: 4110, beat: 1, supervised: true, batch: { subscription_off: { since: minsAgo(5), email: 'ops@studia.example', login: 'work-2' } }, tickets: { 'S-1': { state: 'triaged', lane: 'A' } } });
 const studia = N.collect({ word: 'studia' }).items;
@@ -1379,8 +1436,8 @@ t('DS-583 AC7 a gate listed as approval stuck on its verdict step names that ste
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); const need = psi()['Q-4']?.need; q.tickets['Q-4'].stuck.why = was;
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); return need; })(),
   'PR #144 has no code review desk can read for its latest commit: desk\'s review ran on it twice and posted none it can read. Its "🔐 Review gate" check failed its verdict step: "No PullBot review at f93b2f8a0 yet". Post one (run /desk-review on it); the next pass then takes it on.');
-t('DS-378 AC4 a draft with findings counts them in words', p0['Q-5']?.need,
-  'PR #145 is a draft, and its code review found 2 P1 findings, which it does not list with a file:line a worker can fix, so desk sends no worker to them. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
+t('DS-378 AC4 a draft with findings counts them in words (DS-1233 AC3: its review unread, it is not said to lack a file:line)', p0['Q-5']?.need,
+  'PR #145 is a draft, and its code review found 2 P1 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 t('DS-378 AC4 a conflict names the base', p0['Q-6']?.need,
   'PR #146 is in conflict with main, and desk\'s own repairs did not fix it. Resolve the conflict on its branch; desk then merges it once its checks are green.');
 // ---- DS-435: a conflict says repairs failed only once a conflict try ran, and then what it said.
@@ -2426,6 +2483,37 @@ put('kappa687', { port: 5687, beat: 1, supervised: true, tickets: { 'K-7': { ...
     'K-8': gate687('K-8', { key: 'OPS-8', category: 'new', type: 'Task', summary: 'Apply the billing migration' }),
     'K-9': gate687('K-9', { key: 'OPS-9', category: 'new', type: 'Task', summary: 'Apply the search migration' }, 'build') } });
 t('DS-687 a merge-only gate triage called is no step item; a step called merge or build still is', N.collect({ word: 'kappa687' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key).sort().join(), 'step:OPS-8,step:OPS-9');
+// DS-1221: a merge_after key that is a ticket in any of the repo's batches is merge order, built by a
+// worker, so it is no step item; one parked there on a Person-step label no worker builds still is.
+{
+  const { labelPark } = BSs;
+  const stepPark = { question: labelPark({ labels: ['ben-step'] }, ['ben-step']) };
+  put('sigma1221', { port: 5221, beat: 1, supervised: true, stepLabels: 'ben-step', tickets: {
+    'SV-4163': { state: 'triaged', lane: 'A' },
+    'SV-4172': { state: 'triaged', lane: 'A', merge_after: 'SV-4163' },
+    'SV-4180': { state: 'triaged', lane: 'A', merge_after: 'SV-4190' },
+    'SV-4185': { state: 'triaged', lane: 'A', merge_after: 'SV-4170' },
+    'SV-4170': { state: 'parked', lane: 'A', park: stepPark },
+    'SV-4195': { state: 'triaged', lane: 'A', merge_after: 'SV-4199' } },
+    triage: { 'SV-4195': { blockers: [{ key: 'SV-4199', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } } });
+  const sq = join(env.DESK_HOME, 'repos', 'acme__sigma1221', 'batches', 'SB', 'queue.json');
+  const ss = join(env.HOME, '.desk-autopilot', 'acme__sigma1221', 'batches', 'SB');
+  mkdirSync(dirname(sq), { recursive: true });
+  mkdirSync(join(ss, 'orchestrators'), { recursive: true });
+  writeFileSync(sq, JSON.stringify({ version: 1, batch: 'sb-batch', base: 'feat/s', concurrency: 1, supervised: true, tickets: { 'SV-4190': { key: 'SV-4190', added_at: minsAgo(600), state: 'triaged', lane: 'A' } } }));
+  writeFileSync(join(ss, 'orchestrators', 'q.json'), JSON.stringify({ queue: sq, batch: 'sb-batch', pid: 1, at: minsAgo(1) }));
+  const steps = N.collect({ word: 'sigma1221' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key);
+  t('DS-1221 AC1+AC3 a ticket merging after a queued ticket of its batch lists no step item for it', steps.includes('step:SV-4163'), false);
+  t('DS-1221 AC1 nor after a ticket queued in another of the repo\'s batches', steps.includes('step:SV-4190'), false);
+  t('DS-1221 AC2 a ticket parked in the batch on a Person-step label is still a step item', steps.filter((k) => k !== 'step:SV-4199').join(), 'step:SV-4170');
+  // AC2: a merge_after key in no batch that is no step of the person's (a dropped code ticket) is offered as admit.
+  const adm = N.collect({ word: 'sigma1221' }).items.find((i) => i.t.key === 'step:SV-4199');
+  t('DS-1221 AC2 a code ticket in no batch is offered as admit, not as a step only you can take',
+    `${adm?.admit} ${adm?.actions.map((a) => a[0]).join()} ${/is in no batch, so nothing builds it, and one ticket waits to merge on it: SV-4195 \(not built yet\)\. Admit it with \/desk-admit SV-4199 in /.test(adm?.need)} ${/step only you can take/.test(adm?.need)}`,
+    'true admit,not-now true false');
+  const admAns = N.record({ word: 'sigma1221', ticket: 'step:SV-4199', action: 'admit' });
+  t('DS-1221 AC2 admit records nothing and names /desk-admit', `${admAns.ok} ${/Run \/desk-admit SV-4199 in /.test(admAns.line)}`, 'true true');
+}
 // A step two of the repo's batches wait on is still one item, naming the PRs in both.
 const kfq = join(env.DESK_HOME, 'repos', 'acme__kappa407', 'batches', 'KF', 'queue.json');
 const kfs = join(env.HOME, '.desk-autopilot', 'acme__kappa407', 'batches', 'KF');
@@ -4702,6 +4790,33 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-836 not-now puts it off', `${off.ok} ${strays().length}`, 'true 0');
   put('gone836', { port: 4837, beat: 1, batch: { ticketless_prs: null }, tickets: { 'G-1': { state: 'triaged', lane: 'A' } } });
   t('DS-836 AC2 once the pass drops the record, no item', N.collect({ word: 'gone836' }).items.filter((i) => i.kind === 'ticketless').length, 0);
+}
+
+// ---- DS-1235: a PR no ticket owns waiting on its requested reviewer is theirs, not the person's
+{
+  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  // #3907 as recorded on studia-web: the person's own PR, no desk fence, a review requested from mousedown.
+  const rec = { pr: 3907, title: 'feat(home): the new hero', branch: 'feat/home-hero', since: minsAgo(3 * 24 * 60), fence: false, waiting_on: ['mousedown'] };
+  put('review1235', { port: 4935, beat: 1, batch: { ticketless_prs: [rec] }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
+  const c = N.collect({ word: 'review1235' });
+  const standing = () => loadRepos(Date.now(), 'review1235').find((r) => r.slug === 'acme__review1235' && r.batch == null);
+  t('DS-1235 AC1 a ticketless PR waiting on its requested reviewer is not the person\'s item', c.items.filter((i) => i.kind === 'ticketless').length, 0);
+  t('DS-1235 AC1 it is listed as waiting on that reviewer', c.waiting.map((i) => `${i.t.key} ${i.waitingOn.join()} | ${i.need}`).join(),
+    'ticketless:3907 mousedown | PR #3907 ("feat(home): the new hero") from feat/home-hero into main waits on mousedown, its requested reviewer: it is yours again once the review is answered');
+  t('DS-1235 AC1 the list says it waits on the reviewer, not that it needs the person', N.listText(c),
+    'Nothing needs you in review1235. Waiting on mousedown: PR #3907, a review requested from them; yours again once it is answered.');
+  t('DS-1235 AC1 desk-q\'s count leaves it out', `${N.needsCount(standing()).items.filter((i) => i.item.kind === 'ticketless').length} ${N.needsCount(standing()).shown}`, '0 0');
+  const j1235 = N.listItems({ word: 'review1235', reads: null });
+  t('DS-1235 AC1 list --json counts it out and lists it under waiting', `${j1235.items.filter((i) => i.kind === 'ticketless').length} ${JSON.stringify(j1235.waiting.map(({ key, pr, waiting_on }) => ({ key, pr, waiting_on })))}`,
+    '0 [{"key":"ticketless:3907","pr":3907,"waiting_on":["mousedown"]}]');
+  t('DS-1235 AC2 the idle unblock push does not choose it, waiting three days', pickUnblock(c.items, 'acme__review1235', Date.now()), null);
+  // The review answered (approved or changes requested): GitHub drops the request, so the next pass records none.
+  const { waiting_on: _, ...answered } = rec;
+  put('answered1235', { port: 4936, beat: 1, batch: { ticketless_prs: [answered] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+  const a = N.collect({ word: 'answered1235' });
+  t('DS-1235 AC3 once the review is answered it is the person\'s item again', `${a.items.filter((i) => i.kind === 'ticketless').map((i) => i.t.key).join()} ${a.waiting.length}`, 'ticketless:3907 0');
+  t('DS-1235 AC3 and desk-q counts it again', N.needsCount(loadRepos(Date.now(), 'answered1235').find((r) => r.slug === 'acme__answered1235' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);
+  t('DS-1235 AC3 and the idle unblock push may choose it again', pickUnblock(a.items, 'acme__answered1235', Date.now())?.t.key, 'ticketless:3907');
 }
 
 // ---- #1311: a batch's finished cloud sessions are one item, naming each with its URL, until done

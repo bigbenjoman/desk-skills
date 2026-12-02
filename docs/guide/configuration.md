@@ -103,6 +103,7 @@ The point of per-repo config, with examples of what setup found in real repos:
 | §4 Required checks | `Verify script sign-off` `Lint, Type Check & Build` | `web-test` | `none` |
 | §4 Advisory checks | `none` | `none` | `Lint code` `Run e2e tests` (red on every PR) |
 | §4 Merge holds | `backend/**: build and push the Lambda images first` | `none` | `none` |
+| §4 Dependabot merge | `patch` (Main deploys production `yes`: each one waits on your tap) | `none` | `minor` |
 | §4 Unit tests | `pnpm turbo run test` | `apps/api: uv run pytest` `pnpm turbo run test` | `apps/api: uv run pytest` |
 | §4 Local database | `none` (hosted Neon: workers get no database) | `none` (`apps/api/.env` points at production: blanked for workers) | `postgres container supastarter-postgres` |
 | §5 AI attribution | `allowed` (commits carry Co-Authored-By) | `allowed` | `allowed` |

@@ -166,8 +166,10 @@ export function intakeReasons(r) {
   if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
-  // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a file.
-  if (r.fill) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with gh issue edit ${r.fill.issue} --repo ${r.fill.repo} --body-file ${r.fill.path}, then admit it again`);
+  // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a
+  // file. On Jira, the desk-jira edit that writes it, the description in a file it names.
+  if (r.fill?.jira) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with ${r.fill.jira}, then admit it again`);
+  else if (r.fill) out.push(`desk drafted ${r.fill.names} for it but wrote nothing, as ${r.fill.why}: once the person agrees, write it with gh issue edit ${r.fill.issue} --repo ${r.fill.repo} --body-file ${r.fill.path}, then admit it again`);
   if (r.facts_error) out.push(`its Jira facts could not be read (${r.facts_error})`);
   const { ask } = triageCalls(r);
   if (ask.length) out.push(`open question(s): ${ask.join(' · ')}`);
@@ -396,10 +398,13 @@ function handedOver(name) {
   try { return !!b && readQueueAt(b.queue).supervised === true; } catch { return false; }
 }
 
-// Whether a register entry keeps its ticket out while it stands: one routed to another live batch.
-// One routed to a session-run batch by its files waits only until that batch is handed over: then the
-// next intake triages it again and joins it there, as the standing batch's own gate does.
-const skipped = (e) => e?.outcome === 'elsewhere' && liveBatch(e.batch) && !(e.handover && handedOver(e.batch));
+// Whether register entry `e` keeps its ticket `key` out while it stands: one routed to another live
+// batch. One routed to a batch a session runs waits only until that batch is handed over: then the next
+// intake triages it again and joins it there, as the standing batch's own gate does. So does one an
+// earlier intake recorded for its epic's handed-over feature batch without joining it. An epic's own
+// entry, for its running feature batch, always stands; one another batch holds is kept out by
+// belongsElsewhere.
+const skipped = (e, key) => e?.outcome === 'elsewhere' && liveBatch(e.batch) && !(e.batch !== key && handedOver(e.batch));
 
 // ---- one run -----------------------------------------------------------------------------------
 export function runIntake({ state = E.stateDir(), force = false, now = new Date() } = {}) {
@@ -690,12 +695,12 @@ async function intake({ state, query, reg, now }) {
   if (found.length >= SEARCH_MAX) lines.push(`intake: the search returned its limit of ${SEARCH_MAX} tickets: matches past them are not seen while these still match, so narrow the query`);
   const hand = handTo({ state, reg, now, handed, lines });
   // A ticket another batch holds is that batch's: never triaged, admitted or handed on here. One skipped
-  // for its epic's feature batch is skipped while that batch is live. One that cannot be checked, because
+  // for its epic's feature batch is skipped while that batch is live and not handed over. One that cannot be checked, because
   // another batch's queue cannot be read, waits for the next intake and is said to.
   const unchecked = new Map();
   const away = (k) => { const a = belongsElsewhere(k, null, E.queueFile()); if (a?.unreadable) unchecked.set(k, a.why); return a; };
   const isNew = (k) => E.SAFE_ID.test(k) && !q?.tickets?.[k] && !['admitted', 'handed'].includes(reg.tickets[k]?.outcome)
-    && !skipped(reg.tickets[k]) && !away(k);
+    && !skipped(reg.tickets[k], k) && !away(k);
   // A feature batch whose start was cut off is discarded, and its epic handed on rather than started
   // again into the same timeout.
   for (const a of clearAbandoned()) hand(a.batch, `an epic, and ${a.text}`);
@@ -807,26 +812,34 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
   if (r.unreadable) { lines.push(`intake: admits nothing more: ${r.unreadable}`); return out('retry', { stop: true }); }
   if (r.closed) { lines.push(waitFor(r.cur)); return out('closed', { stop: true }); }
   if (r.elsewhere?.unreadable) { lines.push(`intake: not admitted: ${r.elsewhere.why}; the next intake tries again`); return out('retry'); }
-  // A ticket whose files are on another running batch's base joins that batch, where the supervisor runs it.
-  if (r.elsewhere?.route && r.elsewhere.supervised) {
-    const j = await joinFeature(key, r.elsewhere.route, { by });
-    if (j.why) { hand(key, `${r.elsewhere.why}, but it was not admitted there: ${j.why}`); return out('handed'); }
-    reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', by, batch: r.elsewhere.route, text: `${laneSize(j.rec)}${heldText(j)}${j.took}, into batch ${r.elsewhere.route}` };
+  // A ticket whose files are on another running batch's base, or a child of an epic whose feature batch
+  // is running, joins that batch, where the supervisor runs it.
+  const to = r.elsewhere?.route ?? r.elsewhere?.epic;
+  if (to && (r.elsewhere.route ? r.elsewhere.supervised : handedOver(to))) {
+    const j = await joinFeature(key, to, { by });
+    if (j.why) {
+      hand(key, `${r.elsewhere.why}, but it was not admitted there: ${j.why}`);
+      // On needs-you too, with the refusal, until the ticket is admitted: intake never tries it again.
+      const { added } = addAsk(state, `settle why ${key} could not join batch ${to}, then /desk-admit ${key}: ${j.why}`, now.getTime(), { until: [key], settles: 'admit' });
+      if (added) lines.push(`needs-you: recorded ${key}'s refusal from batch ${to}`);
+      return out('handed');
+    }
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', by, batch: to, text: `${laneSize(j.rec)}${heldText(j)}${j.took}, into batch ${to}` };
     writeIntake(state, reg);
     admitted.push(key);
-    lines.push(`intake: admitted ${key} by ${by} into batch ${r.elsewhere.route} (${laneSize(j.rec)})${heldText(j)}${j.took}: ${r.elsewhere.why}`);
-    return out('admitted', { batch: r.elsewhere.route });
+    lines.push(`intake: admitted ${key} by ${by} into batch ${to} (${laneSize(j.rec)})${heldText(j)}${j.took}: ${r.elsewhere.why}`);
+    return out('admitted', { batch: to });
   }
   // One a session runs is the session's until it is handed over (closed's 'session'): it waits for that.
-  if (r.elsewhere?.route) {
-    const why = `${r.elsewhere.why}, once a session hands batch ${r.elsewhere.route} to the supervisor (queue.mjs set-batch supervised=true): /desk-admit ${key} adds it now`;
-    reg.tickets[key] = { at: now.toISOString(), outcome: 'elsewhere', batch: r.elsewhere.route, handover: true, text: why };
+  if (to) {
+    const why = `${r.elsewhere.why}, once a session hands batch ${to} to the supervisor (queue.mjs set-batch supervised=true): /desk-admit ${key} adds it now`;
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'elsewhere', batch: to, text: why };
     writeIntake(state, reg);
     lines.push(`intake: ${key} not admitted yet: ${why}`);
     return out('elsewhere');
   }
   if (r.elsewhere) {
-    const why = r.elsewhere.epic ? `${r.elsewhere.why}: /desk-admit ${key} adds it to that batch` : r.elsewhere.why;
+    const why = r.elsewhere.why;
     reg.tickets[key] = { at: now.toISOString(), outcome: 'elsewhere', batch: r.elsewhere.batch, text: why };
     writeIntake(state, reg);
     lines.push(`intake: ${key} not admitted: ${why}`);
@@ -1245,7 +1258,7 @@ async function pushOne(key, { state, now }) {
   if (q?.tickets?.[key]) return already(`is already in batch ${q.batch ?? '?'} (${q.tickets[key].state})`);
   const entry = reg.tickets[key];
   if (['admitted', 'handed'].includes(entry?.outcome)) return already(`is already in the intake register (${entry.outcome}: ${entry.text})`);
-  if (skipped(entry)) return already(`is already in the intake register (elsewhere: ${entry.text})`);
+  if (skipped(entry, key)) return already(`is already in the intake register (elsewhere: ${entry.text})`);
   const away = belongsElsewhere(key, null, E.queueFile());
   if (away?.unreadable) { lines.push(`intake: ${key} not admitted yet: ${away.why}`); return result(EXIT.NOTHING_YET); }
   if (away) return already(`belongs to another batch: ${away.why}`);

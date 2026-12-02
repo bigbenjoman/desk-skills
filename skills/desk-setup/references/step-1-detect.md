@@ -177,6 +177,12 @@ How to turn what you find into rows:
   exactly as GitHub shows it; desk-gate.yml's `desk-review verdict: verdict` and `protected-path
   approval: approval` are the default when the user writes nothing. Say that the merge driver never
   reruns one: a red verdict check goes to a review worker, a red approval check to the user.
+- **Ticketless PR label.** Look for the label a PR-title check takes in place of a ticket key: in
+  the repo's `CLAUDE.md` (or §5 Repo instructions) and in the workflow that checks the title (a skip
+  on `contains(github.event.pull_request.labels.*.name, 'no-jira')`, or an error such as "No Jira key
+  found. Add one, or apply the 'no-jira' label"). Propose it with where it was found; with nothing
+  found, or with Tracker `none`, write `none`. Say that a PR desk opens with no ticket key, such as a
+  red-base repair, carries it from creation under §3 `pr-edit`.
 - **Gate reviewers.** Where a verdict check counts only some accounts' reviews, read the logins from
   its workflow: an env list on the verdict job, such as `PULLBOT_REVIEWERS: "agent-pullbot"`, or a
   list the job's script compares the reviewer's login with. Propose them for §4 Gate reviewers, one
@@ -256,6 +262,12 @@ How to turn what you find into rows:
   §4 Main deploys production. Say that the merge driver merges a green, clean-reviewed desk PR no
   ticket owns into the default branch only at `no`; at `yes`, or unset, it raises one needs-you item
   for each such PR and leaves the merge to the user.
+- **Dependabot merge.** Where `.github/dependabot.yml` exists, ask which Dependabot PRs the merge
+  driver may merge once green and clean-reviewed at their head, outside §4 Merge holds: `patch`,
+  `minor` (patch and minor), or `none`, the default; write the answer to §4 Dependabot merge. With no
+  Dependabot config, write `none` without asking. Say that the bump is read from the PR's title, so a
+  major bump or a grouped update is never merged, and that where §4 Main deploys production is not
+  `no` each such PR still waits on the user's one merge-or-leave tap in needs-you.
 - **Evidence workflow.** Look in the workflows for one that takes a PR's screenshots and writes them
   into its body (a `workflow_dispatch` with a `pr` input that replaces `_drag <file>_` cells, e.g.
   `pr-evidence.yml`). Where there is one, propose it for §4 Evidence workflow as `` `<file>.yml` ``;
@@ -455,7 +467,8 @@ How to turn what you find into rows:
   already holds the grant its signed-in pages need, so a worker can sign in as them for screenshots.
   The email is a fact only the user has: never guess one, and never take a password. A user the
   repo's seed files create is read, not guessed: offer it as the Recommended option. `none` is a
-  fine answer where no app has a page behind sign-in. `desk-env drift --app <dir>` names an app with
+  fine answer where no app has a page behind sign-in, and `` `<dir>: none` `` for an app other than the
+  root that has none while another does. `desk-env drift --app <dir>` names an app with
   a Dev server item and no item here `NOSIGNIN`; propose its item on every run, a re-run's
   included.
 - **Test sign-in permissions.** For each app with a Test sign-in item, ask which permissions its
