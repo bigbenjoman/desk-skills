@@ -159,7 +159,9 @@ function* landedHold(t, s, truths) {
 function* typedClears(t, s, ledger) {
   const c = t.park?.clears_when;
   if (!ownPark(t) || isHeld(t) || c?.kind !== UNREADABLE) return;
-  const keys = keysNamed(c.text, s.ticketPattern);
+  // Other tickets only: its own key names nothing it waits on. A token of another project's shape counts, so a doubtful wait is left.
+  const keyRe = s.ticketPattern ? new RegExp(`^(?:${s.ticketPattern})$`, 'i') : null;
+  const keys = keysNamed(c.text, s.ticketPattern).filter((k) => k !== t.key.toUpperCase());
   if (keys.length >= 2) {
     const id = `untyped|${waitSubject(t.key, c.text)}`;
     if (ledger.said[id]) return;
@@ -168,7 +170,7 @@ function* typedClears(t, s, ledger) {
     return;
   }
   const [key] = keys;
-  if (!key || key === t.key.toUpperCase() || !s.ticketPattern || !new RegExp(`^(?:${s.ticketPattern})$`, 'i').test(key)) return;
+  if (!key || !keyRe) return;
   yield* settle(s, 'reconcile-typed-clears', {
     id: `${t.key}|${key}|${h(c.text)}`, key: t.key, verb: 'set', category: 'engineering',
     fields: [`park.clears_when=${JSON.stringify({ kind: 'ticket-done', ticket: key })}`],

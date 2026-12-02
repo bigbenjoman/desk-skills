@@ -83,6 +83,7 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   t('AC3 prose naming no key is left', run(snap(byKey(prose('AB-1', 'when the vendor replies')))).actions.length, 1);
   t('AC3 prose naming only its own key is left', run(snap(byKey(prose('AB-1', 'AB-1 is reviewed')))).settles.length, 0);
   t('AC3 with no ticket key pattern a park is never typed', run(snap(byKey(prose('AB-1', 'once AB-7 or none has shipped')), { ticketPattern: null })).settles.length, 0);
+  t('AC3 its own key beside one other still types the other', j(run(snap(byKey(prose('AB-1', 'AB-1 can start once AB-7 merges')))).settles[0]?.fields), j([`park.clears_when=${j({ kind: 'ticket-done', ticket: 'AB-7' })}`]));
   t('keys are read once each', j(keysNamed('AB-7, ab-7 and AB-7.', 'AB-[0-9]+')), j(['AB-7']));
 }
 
