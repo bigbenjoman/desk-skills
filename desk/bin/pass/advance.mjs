@@ -367,7 +367,8 @@ export function* decideAdvance(s) {
     // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
     // label it had beside it (park.relabel), which an undo in the digest puts back. A merge question is theirs.
     const label = wedged || merging?.call === 'ask' ? null : yield { type: 'step-label', key: t.key, question };
-    yield { type: 'park', key: t.key, question: asked, ...(label ? { kind: label.kind } : {}) };
+    // `from`: the worker's own question, which its park file is on (the `lacks` it may give).
+    yield { type: 'park', key: t.key, question: asked, from: question, ...(label ? { kind: label.kind } : {}) };
     if (label) yield set(t.key, `park.relabel=${JSON.stringify({ id: label.id, was: label.was })}`);
     // The park and the round a requeue's fresh spawn may resume (resumeRound) are both dated by the
     // log's last write, when the worker parked, not by this pass: an answer given after the worker
@@ -598,8 +599,8 @@ function* linksOnDone(t, pr) {
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   moves      false in a repo with a fallback login: there nothing moves, each worker waiting on its
-//              own login as before, since the login new sessions start on may change mid-pass (a limit,
+//   moves      false unless the machine profile's paused-login-move is on, and false in a repo with a
+//              fallback login: there nothing moves, each worker waiting on its own login as before, since the login new sessions start on may change mid-pass (a limit,
 //              a pacing reading or a refused preflight on the default, pass.mjs fallBackMidPass) and a
 //              moved worker's fresh session could start back on the login it was moved off
 //   stored     the queue's usage_hold, or null

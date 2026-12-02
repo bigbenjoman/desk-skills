@@ -29,8 +29,14 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a pass lists what could be admitted while the standing batch has a slot free and nothing ready, so the slot is not left idle unnoticed' },
   { name: 'admit-candidates', where: 'repo', shipped: '2026-11-28', default: 'off', isNew: false,
     what: 'with slot-candidates on, a pass admits one checked candidate itself, so a free slot fills without a person' },
-  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on', isNew: false,
+  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: false,
     what: 'a handoff whose next session has not started 15 minutes after it is requeued once, so a lost session does not strand its ticket' },
+  { name: 'pushed-cloud', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'with no local slot free and a cloud session free, a handoff or fix try of a ticket whose branch is pushed with nothing unpushed runs in a new cloud session from that branch' },
+  { name: 'shadow-review', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
+    what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
+  { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
+    what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
   { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: false,
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,
@@ -41,6 +47,10 @@ export const BEHAVIOURS = Object.freeze([
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
   { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
     what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
+  { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'off', isNew: false,
+    what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
+  { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: false,
+    what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;

@@ -78,6 +78,8 @@ t('each row carries its setting, for o and enter', parts.rows.slice(1).map((r) =
 t('nothing new says so', text(whatsNewParts([], { since: '2026-12-01' }).head[0]), 'Nothing new since you last looked, on 2026-12-01.');
 const narrow = whatsNewParts(W.withValues([{ ...rows[0], what: 'x'.repeat(200) }], () => ({ value: 'off', source: 'default' })), { width: 80 });
 t('in the terminal a long line is cut to the width', narrow.rows.slice(1).every((r) => r.line.length <= 80 && r.line.includes('…')), true);
+const longName = whatsNewParts(W.withValues([{ ...rows[0], name: 'a-setting-named-past-the-column' }], () => ({ value: 'off', source: 'default' })), { width: 80 });
+t('a setting name is never cut, as whats-new on takes it whole', longName.rows[1].line.startsWith('  a-setting-named-past-the-column  '), true);
 t('the detail names where it is set and where its value comes from', W.detailText({ ...rows[1], value: 'on', source: 'machine config' }).split('\n')[1].startsWith('A repo setting. o sets it in this computer\'s machine profile'), true);
 
 // ---- the plain section, through the CLI

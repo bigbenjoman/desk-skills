@@ -30,13 +30,14 @@
 //   triage {keys}                 -> each key's triage record, read again
 //   epic-merged {key}             -> whether epic key's batch recorded its epic PR merged
 //   other-repo {key}              -> whether key's Jira Repository is another configured repo
-//   landed {key}                  -> intake.mjs landedOn(key) on the default branch
+//   landed {key}                  -> intake.mjs blockerTruth(key) on the default branch: {landed, onBase, open}
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
-import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent } from '../batch-state.mjs';
+import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX } from '../batch-state.mjs';
+import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded } from '../desk-q-eta.mjs';
+import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
@@ -235,7 +236,8 @@ const openOutside = (s, rec, p) => (s.tickets[p] ? null : (Array.isArray(rec?.bl
 export const outsideStepOf = (s, rec, p) => { const b = openOutside(s, rec, p); return b ? personStep(b, rec, s.stepLabels, s.inputLabels) : null; };
 export function decidePersonSteps(s) {
   const out = [];
-  for (const t of Object.values(s.tickets).filter((x) => isHeld(x) && x.held_outside)) {
+  // A capacity hold ends only on queue.mjs release: nothing here re-parks or releases it.
+  for (const t of Object.values(s.tickets).filter((x) => isHeld(x) && x.held_outside && !capacityHold(x))) {
     const rec = s.triage[t.key] ?? null;
     // Only keys still in held_by: a person's release (held_by=null) leaves held_outside behind, and a
     // stale key there is no hold to lift (a date hold set since would be released on it).
@@ -257,7 +259,7 @@ export function decidePersonSteps(s) {
 // so a ticket both change keeps the step just moved to its merge gate.
 export function decidePersonInputs(s) {
   const out = [];
-  for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_after).length && !x.worktree && (x.state === 'triaged' || isHeld(x)))) {
+  for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_after).length && !x.worktree && (x.state === 'triaged' || isHeld(x)) && !capacityHold(x))) {
     const rec = s.triage[t.key] ?? null;
     const inputs = keysOf(t.merge_after).filter((p) => outsideStepOf(s, rec, p) === 'build');
     if (!inputs.length) continue;
@@ -309,6 +311,37 @@ export function decideDateHolds(s) {
     out.push({ type: 'park', key: t.key, kind: 'date', question: why });
     out.push(set(t.key, `held_label=${want.label}`));
     if (held) out.push(dateLine(`date hold: ${t.key}: now held on its label ${want.label}`));
+  }
+  return out;
+}
+
+// ---- condition holds -----------------------------------------------------
+// A ticket queue.mjs hold --until holds is released, back to triaged in its place in the queue, once
+// its condition is met: another repo has N running, or a time has passed (hold-until.mjs). Nobody is
+// asked. One whose condition cannot be read stays held, for the person (desk-q holdOf).
+// A blocker hold that took one over (a blocker link, a person input) keeps held_until, and the release
+// once its blockers go leaves the ticket triaged with it: held on its condition again, as a date hold is
+// read again from its label, unless that is met or cannot be read.
+//
+// The snapshot: tickets, now (ms), runningOf(slug) (borrow.mjs liveRunning), dry.
+export function decideUntilHolds(s) {
+  const out = [];
+  for (const t of Object.values(s.tickets)) {
+    if (t.state === 'triaged' && t.held_until && !t.worktree && !blockersOf(t).length) {
+      const p = parseUntil(t.held_until);
+      if (p.ok && !untilMet(p.cond, s)) {
+        const question = `${UNTIL_PREFIX}${t.held_reason ?? 'held'} — starts by itself once ${describeUntil(p.cond)}`;
+        if (s.dry) { out.push(dateLine(`until hold (dry run): ${t.key}: would hold it again: ${question}`)); continue; }
+        out.push({ type: 'park', key: t.key, kind: 'until', question });
+        out.push(dateLine(`until hold: ${t.key}: released from its blockers, held again until ${describeUntil(p.cond)}`));
+      } else if (!s.dry) out.push(set(t.key, 'held_until=null', 'held_reason=null'));
+      continue;
+    }
+    const h = untilHeld(t);
+    if (!h || h.bad || !untilMet(h.cond, s)) continue;
+    if (s.dry) { out.push(dateLine(`until hold (dry run): ${t.key}: would release it`)); continue; }
+    out.push(set(t.key, 'state=triaged', 'park=null', 'held_until=null', 'held_reason=null'));
+    out.push(dateLine(`until hold: ${t.key}: ${describeUntil(h.cond)}; RELEASED`));
   }
   return out;
 }
@@ -387,7 +420,7 @@ export function* decideOutsideBlockers(s) {
 // ---- outside holds -------------------------------------------------------
 // A ticket admitted behind blockers in no batch (held_outside, also in held_by) waits until each is
 // Done in Jira, as its triage record's `blockers` last read it, and its code is on this batch's base
-// (landed, asked only of Done ones), or, where its Jira Repository is another configured repo, Done
+// (landed), or, where its Jira Repository is another configured repo, Done
 // alone (plan-batch handed it there). Each such blocker is lifted from the hold, as is one the record
 // no longer lists (its link was removed, so it blocks nothing), and one that is the ticket's own epic
 // (ownEpicOf) at once; one admitted to this batch since is left in held_by as an ordinary hold,
@@ -395,9 +428,14 @@ export function* decideOutsideBlockers(s) {
 // with no PR left to land: it stays, raised once (wont_do_link), until its link is removed. The merge driver never releases a
 // ticket held outside its batch, so lifting the last blocker releases it here. A ticket parked at
 // triage for its own reason (triagePark) loses only the hold: its park stays, and nothing spawns it.
+// One not Done in Jira is lifted too once a PR naming it is on this batch's base by git (blockerTruth's
+// `onBase`) and none is still open: git is the test, Jira only a hint. A PR whose head the base holds
+// counts as on it, and not as still open, so a ticket moved into a feature batch whose base merged its
+// blockers' branches is released here, though their PRs into main have not merged.
 // One Done for UNPROMOTED_AFTER_MS or more, by its record's `resolved`, whose code merged only into
 // another branch is recorded on the ticket with that branch and its promotion PR (raiseUnpromoted), for
-// the person to promote it or start without it; the hold stays.
+// the person to promote it or start without it; the hold stays. One Done whose PR is still open is
+// recorded with that PR (raiseOpenPrs), for the person to merge it or reopen the blocker; the hold stays.
 //
 // Whether a blocker landed reads GitHub, so a pass asks it once per blocker however many tickets wait
 // on it, and for a ticket's blockers at most once every IDLE_RECHECK_MS (outside_read): a busy batch
@@ -413,7 +451,7 @@ export function* decideOutsideHolds(s) {
   const { ownEpicOf } = blockerViews(tickets, s.epic);
   const answers = { landed: new Map(), 'epic-merged': new Map() };
   const unpromoted = new Map();
-  for (const t of Object.values(tickets).filter((x) => holdsKept(x) && x.held_outside && !stoppedHold(x))) {
+  for (const t of Object.values(tickets).filter((x) => holdsKept(x) && x.held_outside && !stoppedHold(x) && !capacityHold(x))) {
     const outside = keysOf(t.held_outside);
     const rec = s.triage[t.key] ?? null;
     const ownEpic = outside.filter((p) => !tickets[p] && ownEpicOf(rec).includes(p));
@@ -443,17 +481,30 @@ export function* decideOutsideHolds(s) {
     const awayDone = [];
     for (const p of outside) if (!tickets[p] && !ownEpic.includes(p) && !epicLanded.includes(p) && done.has(p) && (yield { type: 'other-repo', key: p })) awayDone.push(p);
     const landedNow = [];
+    const mergedNow = [];
     const away = {};
+    const openPrs = {};
+    const linked = (p) => (blockers ?? []).find((b) => b?.key === p);
     for (const p of outside) {
-      if (tickets[p] || ownEpic.includes(p) || epicLanded.includes(p) || awayDone.includes(p) || !done.has(p)) continue;
-      const isLanded = yield* ask('landed', p);
+      if (tickets[p] || ownEpic.includes(p) || epicLanded.includes(p) || awayDone.includes(p) || !linked(p) || closedUnlanded(linked(p))) continue;
+      // An epic not Done lands only through its epic PR (epic-merged, above): each slice's promotion PR
+      // names it and merges into the base long before its last child does, so git's answer would lift it early.
+      if (!done.has(p) && isEpic({ name: linked(p).type })) continue;
+      const truth = yield* ask('landed', p);
+      // Not Done in Jira: git alone lifts it, once a PR naming it is on the base and none is still open.
+      if (!done.has(p)) { if (truth?.onBase === true && !truth.open?.length) mergedNow.push(p); continue; }
+      const isLanded = truth === undefined ? undefined : truth?.landed ?? null;
       if (isLanded === true) { landedNow.push(p); continue; }
       // A read that failed, or one not asked because this ticket's were read within the interval,
       // keeps what was recorded.
       const kept = t.unpromoted?.[p];
-      if (isLanded !== false) { if (kept) away[p] = kept; continue; }
+      if (isLanded !== false) { if (kept) away[p] = kept; if (t.open_blocker_pr?.[p]) openPrs[p] = t.open_blocker_pr[p]; continue; }
+      // Done in Jira with its PR still open: raised once, in needs-you, naming the PR. That ask stands
+      // alone: an older PR merged into another branch is not read for promotion beside it, and a
+      // promotion already recorded is kept as it was (needs-you does not list it meanwhile).
+      if (truth.open?.length) { openPrs[p] = truth.open; if (kept) away[p] = kept; continue; }
       // Done a day or more with its code merged into another branch, never promoted: raised once, in needs-you.
-      const since = Date.parse((blockers ?? []).find((b) => b?.key === p)?.resolved);
+      const since = Date.parse(linked(p)?.resolved);
       if (!(s.now - since >= UNPROMOTED_AFTER_MS)) continue;
       // Read against the repo's default branch, which needs-you promotes into, never a named batch's base.
       if (!unpromoted.has(p)) unpromoted.set(p, yield { type: 'unpromoted', key: p, into: s.repoDefault });
@@ -465,7 +516,8 @@ export function* decideOutsideHolds(s) {
       else if (kept) away[p] = kept;
     }
     yield* raiseUnpromoted(t, away, s);
-    const lifted = [...ownEpic, ...epicLanded, ...awayDone, ...landedNow, ...unlinked];
+    yield* raiseOpenPrs(t, openPrs, s);
+    const lifted = [...ownEpic, ...epicLanded, ...awayDone, ...landedNow, ...mergedNow, ...unlinked];
     const left = outside.filter((p) => !tickets[p] && !lifted.includes(p));
     const stamp = read && !s.dry ? [`outside_read=${new Date(s.now).toISOString()}`] : [];
     if (left.length === outside.length) { if (stamp.length) yield set(t.key, ...stamp); continue; }
@@ -473,7 +525,8 @@ export function* decideOutsideHolds(s) {
     const joined = outside.filter((p) => tickets[p]);
     const what = [ownEpic.length && `${ownEpic.join(', ')} its own epic, so its link is ignored`, epicLanded.length && `${epicLanded.join(', ')} landed on ${s.repoDefault} through its epic PR`,
       awayDone.length && `${awayDone.join(', ')} Done in Jira, in another repo`,
-      landedNow.length && `${landedNow.join(', ')} Done and on ${s.defaultBranch}`, unlinked.length && `${unlinked.join(', ')} no longer linked as a blocker`,
+      landedNow.length && `${landedNow.join(', ')} Done and on ${s.defaultBranch}`,
+      mergedNow.length && `${mergedNow.join(', ')} merged and on ${s.defaultBranch}, though not Done in Jira`, unlinked.length && `${unlinked.join(', ')} no longer linked as a blocker`,
       joined.length && `${joined.join(', ')} now in this batch`].filter(Boolean).join('; ');
     if (s.dry) { yield epicLine(`outside hold (dry run): ${t.key}: ${what}`); continue; }
     if (by.length) {
@@ -490,20 +543,20 @@ export function* decideOutsideHolds(s) {
   }
 }
 
-// What ticket `t` waits on that is merged only into another branch, as `unpromoted` {BLOCKER: {branch, pr,
-// state, since}}, read by needs-you and desk-q: written when it changes, and said once per blocker when
-// first recorded, so a pass that finds it again raises nothing.
-function* raiseUnpromoted(t, away, s) {
-  const was = t.unpromoted ?? {};
-  const keys = Object.keys(away);
-  const fresh = keys.filter((p) => !was[p]);
-  for (const p of fresh) {
-    const u = away[p];
-    yield epicLine(`outside hold${s.dry ? ' (dry run)' : ''}: ${t.key}: ${p} Done since ${u.since.slice(0, 10)}, its code on ${u.branch} with ${promotionWords(u)}: raised once, in needs-you`);
-  }
-  if (s.dry || JSON.stringify(was) === JSON.stringify(away)) return;
-  yield set(t.key, `unpromoted=${keys.length ? JSON.stringify(away) : 'null'}`);
+// A per-blocker record on ticket `t`, field {BLOCKER: value}, read by needs-you: written when it changes,
+// and said once per blocker when first recorded (`say` words it), so a pass that finds it again raises
+// nothing. `unpromoted` {BLOCKER: {branch, pr, state, since}} is what waits merged only into another
+// branch (desk-q reads it too); `open_blocker_pr` {BLOCKER: [PR numbers]} is a Done blocker's open PRs.
+function* raiseRecord(t, field, next, s, say) {
+  const was = t[field] ?? {};
+  const keys = Object.keys(next);
+  for (const p of keys.filter((k) => !was[k])) yield epicLine(`outside hold${s.dry ? ' (dry run)' : ''}: ${t.key}: ${p} ${say(next[p])}: raised once, in needs-you`);
+  if (s.dry || JSON.stringify(was) === JSON.stringify(next)) return;
+  yield set(t.key, `${field}=${keys.length ? JSON.stringify(next) : 'null'}`);
 }
+const raiseUnpromoted = (t, away, s) => raiseRecord(t, 'unpromoted', away, s, (u) => `Done since ${u.since.slice(0, 10)}, its code on ${u.branch} with ${promotionWords(u)}`);
+const raiseOpenPrs = (t, open, s) => raiseRecord(t, 'open_blocker_pr', open, s,
+  (prs) => `is Done in Jira, but ${prs.map((n) => `PR #${n}`).join(', ')} naming it ${prs.length === 1 ? 'is' : 'are'} still open, so its code is not on ${s.defaultBranch}`);
 
 // ---- merge holds on the person's steps -----------------------------------
 // A ticket admitted with blockers in no batch that are the person's steps (merge_after) is built as any

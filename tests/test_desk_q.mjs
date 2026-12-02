@@ -802,7 +802,7 @@ const shows = (s) => {
   return f.some((l) => /^ +# {2}TICKET/.test(l) || /^ {2}REPO {2,}LAST PASS/.test(l)) ? 'queue' : f.some((l) => l.startsWith('Scale: ')) ? 'timeline'
     : f.some((l) => /^ {4}( {12})?TICKET +STATE +STARTS +SHIPS +TITLE$/.test(l)) ? 'days' : f.some((l) => /^ {2}(REPO {8})?EPIC +TITLE +CHILDREN +SHIPS$/.test(l) || l === 'No queued ticket here belongs to an epic.') ? 'epics'
       : f.some((l) => l.startsWith('No cost sources for ') || /^ {2}SUPPLIER +FOR +CHARGED$/.test(l)) ? 'costs'
-        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +7D +WORKERS$/.test(l)) ? 'usage'
+        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +Limit +WORKERS$/.test(l)) ? 'usage'
           : f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l) || l.startsWith('Nothing new since')) ? 'whatsnew' : 'none';
 };
 // Wide enough that every keys line is one line.
@@ -1301,24 +1301,39 @@ const nyFirst = NYs.frame().slice(3).find((l) => !l.startsWith(' ✕ ')) ?? '';
 t('DS-187 AC1 on the screen it is the first line under the tabs and bands', `${NYs.frame()[1].startsWith('1 Queue')} ${nyFirst.startsWith('◆ ')} ${nyFirst === unbanded(Q.overview(Q.loadRepos(), { avail: 30 }))[0]}`, 'true true true');
 NYs.ui.finish(0);
 
-// issue-1687 AC1: follow steps (checks after merge) are counted apart from what needs the person: the
-// headline adds "· N checks after merge", and NEEDS YOU counts only the parked ticket.
+// issue-1687 AC1 (issue-1936): follow steps a session can do are counted apart from what needs the
+// person: the headline adds "· N checks for a session", and NEEDS YOU counts only the parked ticket.
 {
   const merged1687 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
   const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, followq: { port: 3700, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'fq', concurrency: 2, tickets: {
     'FQ-1': { state: 'parked', park: { question: 'which copy?' } },
-    'FQ-2': merged1687(71, 'check the invoice totals'), 'FQ-3': merged1687(72, 'check the export opens'),
+    'FQ-2': merged1687(71, 'check `node desk/bin/totals.mjs` prints the invoice totals'), 'FQ-3': merged1687(72, 'check `node desk/bin/export.mjs` writes the export'),
   } } } });
   const ov1687 = unbanded(F.run('--plain').out);
-  t('issue-1687 AC1 the overview headline counts the checks after merge apart from what needs you', ov1687[0], '◆ 1 ticket needs you · 2 checks after merge │ followq 1');
+  t('issue-1687 AC1 the overview headline counts the checks for a session apart from what needs you', ov1687[0], '◆ 1 ticket needs you · 2 checks for a session │ followq 1');
   // The cell under the NEEDS YOU heading, cut at the heading's place in the line.
   const head1687 = ov1687.find((l) => l.startsWith('  REPO ')) ?? '', at1687 = head1687.indexOf('NEEDS YOU');
   t('issue-1687 AC1 NEEDS YOU counts only the parked ticket',
     `${at1687 > 0} ${(rowOf(ov1687.join('\n'), 'followq') ?? '').slice(at1687, at1687 + 'NEEDS YOU'.length).trim()}`, 'true 1');
   const q1687 = lines(F.run('--plain', 'followq').out);
-  t('issue-1687 AC1 the repo\'s counts line too', q1687[1], '◆ 1 ticket needs you · 2 checks after merge │ ✓ 2 done today, not shown');
-  t('issue-1687 AC1 the follow steps are listed under Checks after merge, after Needs you',
-    `${q1687.findIndex((l) => /^ {2}Needs you · 1$/.test(l)) < q1687.findIndex((l) => /^ {2}Checks after merge · 2$/.test(l))} ${q1687.filter((l) => /▹ check/.test(l)).length}`, 'true 3');
+  t('issue-1687 AC1 the repo\'s counts line too', q1687[1], '◆ 1 ticket needs you · 2 checks for a session │ ✓ 2 done today, not shown');
+  t('issue-1687 AC1 the follow steps are listed under For a session, after Needs you',
+    `${q1687.findIndex((l) => /^ {2}Needs you · 1$/.test(l)) < q1687.findIndex((l) => /^ {2}For a session · 2$/.test(l))} ${q1687.filter((l) => /▹ check/.test(l)).length}`, 'true 3');
+}
+
+// issue-1936 AC1, AC2: a follow item that needs a person (a judgement here) is a Needs you row the
+// headline counts; one a session can do is under For a session, counted as "1 check for a session".
+{
+  const merged1936 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, splitq: { port: 3710, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'sq', concurrency: 2, tickets: {
+    'SQ-1': merged1936(81, 'check the invoice totals look right'), 'SQ-2': merged1936(82, 'check `node desk/bin/export.mjs` writes the export'),
+  } } } });
+  const ov1936 = unbanded(F.run('--plain').out);
+  t('issue-1936 AC2 the headline counts the person\'s follow item and names the session\'s apart', ov1936[0], '◆ 1 ticket needs you · 1 check for a session │ splitq 1');
+  const q1936 = lines(F.run('--plain', 'splitq').out);
+  const needsAt = q1936.findIndex((l) => /^ {2}Needs you · 1$/.test(l)), sessionAt = q1936.findIndex((l) => /^ {2}For a session · 1$/.test(l));
+  t('issue-1936 AC1 the person\'s follow item is under Needs you, the session\'s under For a session below it',
+    `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*export\.mjs/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
 }
 
 // mixed's queue order is not its group order: needs you, ready, blocked, running, ready, waiting.
@@ -1355,6 +1370,19 @@ t('DS-187 AC6 (DS-218) the lane rationale, the files in scope and never-runs-wit
   `${at2('Why lane A') < at2('Files in scope · 1')} ${at2('Files in scope · 1') < at2('Never runs with M-5')} ${at2('Never runs with M-5') < at2('Open')}`, 'true true true');
 t('DS-187 AC7 a ticket nothing waits on has no Holding up line', fieldsOf(lines(Q.ticketScreen(mixed(), 'M-5', { width: 120, now: FIXED }))).includes('Holding up'), false);
 
+// DS-1165: a merged ticket's page shows when it shipped, each time with its deployment link whole.
+const shippedRepo = mixed();
+shippedRepo.q.tickets['M-5'] = { ...shippedRepo.q.tickets['M-5'], state: 'done', merged_at: new Date(FIXED - 7_200_000).toISOString(), result: { pr: 9 } };
+const shipLink = (where) => `https://github.com/acme/mixed/actions/runs/1234567890/job/9876543210?deployment=${where}`;
+writeFileSync(join(shippedRepo.stateDir, 'post-merge.jsonl'), ['staging', 'prod'].map((target) => JSON.stringify({ kind: 'shipped', target, ticket: 'M-5', pr: 9,
+  [`${target}_at`]: new Date(FIXED - 3_600_000).toISOString(), url: shipLink(target) })).join('\n'));
+const shipPage = lines(Q.ticketScreen(shippedRepo, 'M-5', { width: 60, now: FIXED }));
+const shipAt = shipPage.findIndex((l) => l.startsWith('Shipped'));
+t('DS-1165 AC5 the ticket page shows staging and production, each with its time', `${/^Shipped +staging {5}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt])} ${/^ +production {2}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt + 2])}`, 'true true');
+t('DS-1165 AC5 and each one\'s evidence link, whole on a narrow screen', [shipPage[shipAt + 1], shipPage[shipAt + 3]].map((l) => l?.trim()).join(' '), `${shipLink('staging')} ${shipLink('prod')}`);
+t('DS-1165 a ticket with no recorded time has no Shipped line', lines(Q.ticketScreen(mixed(), 'M-2', { width: 120, now: FIXED })).some((l) => l.startsWith('Shipped')), false);
+rmSync(join(shippedRepo.stateDir, 'post-merge.jsonl'));
+
 const Gm = screen({ kind: 'repo', slug: 'acme__mixed' }, 140, () => FIXED);
 await sleep(20);
 const selKey = () => /^›\s+\d+\s+(\S+)/.exec(Gm.selected())?.[1] ?? Gm.selected();
@@ -1387,13 +1415,13 @@ const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/a
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 // LD-1 landing; LD-2 held by it alone; LD-3 by it and the running LD-4; LD-0 merged, LD-9 done unread.
 // Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself.
-function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {} } = {}) {
+function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {}, tri1 = {} } = {}) {
   put(I.T, I.env, 'land', { port: 4900, conc: '2 / 3', beat, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'land', concurrency: 2, supervised: true, tickets: {
     'LD-1': { state: 'done', result: { pr: 164 }, pr_status: ps, ...ld1 },
     'LD-2': heldBy('LD-1'), 'LD-3': heldBy('LD-1|LD-4'), 'LD-4': { state: 'running', stage: '3/9' },
     'LD-0': { state: 'done', result: { pr: 160 }, pr_status: { pr: 160, state: 'MERGED', url: null, checks: [], at: ago194(30) } },
     'LD-9': { state: 'done', result: { pr: 161 } },
-  } }, triage: { 'LD-1': { summary: 'resume from the last round' }, 'LD-2': { summary: 'separate models' } } });
+  } }, triage: { 'LD-1': { summary: 'resume from the last round', ...tri1 }, 'LD-2': { summary: 'separate models' } } });
   return Q.loadRepos(NOW).find((r) => r.name === 'land');
 }
 const landQueue = (r) => lines(Q.repoScreen(r, { now: NOW }));
@@ -1424,6 +1452,18 @@ const ordered1031 = landRow(landQueue(landRepo([build], { ld1: { merge_order: 'L
 landRepo([ubuntu, macos]);
 t('DS-1031 a green PR merge-ordered behind another ticket\'s PR reads held by the merge order, not merges at the next pass',
   `${ordered1031.includes('#164 · merges after the PR of LD-4')} ${ordered1031.includes('merges at the next pass')}`, 'true false');
+// DS-1221 AC1: a merge_after key that is a ticket of the batch is merge order, not the person's step; one
+// in no batch still reads as their step.
+const after1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'LD-4' } })), 'LD-1');
+const step1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' } })), 'LD-1');
+// AC2: a blocker in no batch the triage record lists, no step by its label or wording, is to admit.
+const admit1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' },
+  tri1: { blockers: [{ key: 'OPS-9', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } })), 'LD-1');
+landRepo([ubuntu, macos]);
+t('DS-1221 AC1 a PR merging after a ticket of its batch reads merge order, not your step',
+  `${after1221.includes('#164 · merges after LD-4')} ${after1221.includes('your step')} ${step1221.includes('#164 · waits on your step OPS-9')}`, 'true false true');
+t('DS-1221 AC2 a PR merging after a code ticket in no batch reads admit it, not your step',
+  `${admit1221.includes('#164 · merges after OPS-9, in no batch')} ${admit1221.includes('your step')}`, 'true false');
 // AC5: the header counts the merging PR, in cyan.
 t('DS-194 AC5 (DS-215, DS-279) the counts line counts the PRs merging and the merged tickets', lq[1], '◆ nothing needs you  ● 1 running  ▸ 1 merging  · 2 waiting │ ✓ 2 done today, not shown');
 t('DS-194 AC5 the merging count is cyan', coloured(raw194.head).includes('38;5;73:▸ 1 merging'), true);
@@ -1662,8 +1702,15 @@ const cell215 = (name) => coloured(ovRow(S215, name))[0] ?? '';
 t('DS-215 AC1 a handed-over batch with its agent loaded, on time: ● supervisor in green', `${cell215('sup')} ${/^ {2}sup +● supervisor · 2m ago {2}/.test(rowOf(ov215, 'sup') ?? '')}`, '38;5;108:● supervisor · 2m ago true');
 t('DS-215 AC2 a session-run batch set to session or unset: ● session in green, and no note names it',
   `${cell215('sess')} ${notes215.some((l) => /▲ sess\b/.test(l))}`, '38;5;108:● session · 1m ago false');
-t('DS-215 AC3 / DS-1049 AC1 a session-run batch set to the supervisor: ▲ session in amber, and one grey note saying nothing needs doing', `${cell215('over')} ${notes215.filter((l) => l.includes(' over ')).join('|')}`,
-  `38;5;180:▲ session · 3m ago ${notes215.find((l) => l.includes(' over '))?.startsWith('note') ? 'note' : '    '}  · over          set to the supervisor, but a session runs this batch. Nothing to do: its next batch hands over.`);
+const overAt = lines(ov215).findIndex((l) => l.includes(' · over '));
+t('DS-215 AC3 / DS-1231 AC2 AC3 a session-run batch set to the supervisor: ▲ session in amber, and one grey note saying the supervisor takes it over, with the command that hands it over now, never "Nothing to do"',
+  `${cell215('over')} ${lines(ov215).slice(overAt, overAt + 2).map((l) => l.replace(/^note/, '    ')).join('|')}`,
+  '38;5;180:▲ session · 3m ago       · over          set to the supervisor, but a session runs this batch. The supervisor takes it over once that session runs no pass for two intervals. To hand it over now, run in over:|                      node ~/.claude/desk/bin/queue.mjs set-batch supervised=true');
+{
+  const at = Q.loadRepos(NOW).find((r) => r.name === 'over');
+  const named = Q.overview([{ ...at, session: 'sess-1231' }], { now: NOW, avail: 30 });
+  t('DS-1231 AC2 the note names the session that runs the batch', lines(named).some((l) => l.includes('but session sess-1231 runs this batch.')), true);
+}
 const bandAt = lines(ov215).indexOf(' ✕ off: the supervisor is off, so no passes run. Run: desk-q off supervisor on');
 const needsAt = lines(ov215).findIndex((l) => l.startsWith('◆ '));
 t('DS-215 AC4 a handed-over batch whose agent is not loaded: ✕ supervisor off in red at once, and the red band above the header names the fix',
@@ -2400,6 +2447,11 @@ t('DS-279 AC9 no row with a failed check leads with a pass count, on PRs red on 
   `${/#801 · e2e failed/.test(fxRow(qGo, 'F-1'))} ${[fxRow(qNo, 'F-1'), fxRow(qRr, 'F-1')].every((l) => /#801 · 1 check failed/.test(l))} ${[...qGo, ...qNo, ...qRr].filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | ')}`, 'true true ');
 t('DS-279 a conflict names the batch\'s base, as its fix try will', rail279('F-4', rGo), 'Moves without you: PR #804, merge conflict with develop · the next pass sends it to a worker, try 1 of 2.');
 t('DS-279 a fix worker that parked needs your answer on its page, as its row says', `${/F-5 +◆ needs you/.test(fxRow(qGo, 'F-5'))} ${rail279('F-5', rGo).startsWith('Needs your answer: which copy?')}`, 'true true');
+// issue-1955: handed off to Stage 4b and parked at Stage 5, its page names Stage 5 as where a requeue resumes.
+put(I.T, I.env, 'i1955', { port: 5955, conc: '3 / 5', beat: 1, queue: { batch: 'i1955', concurrency: 3, supervised: true, tickets: {
+  'V-1': { state: 'parked', lane: 'A', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which sign-in?', at: '2026-11-30T10:00:00Z' }, park: { question: 'which sign-in?' } } } } });
+t('issue-1955 AC2 a park past its handoff\'s stage names the stage a requeue resumes at', rail279('V-1', Q.loadRepos(NOW).find((r) => r.name === 'i1955')),
+  'Needs your answer: which sign-in? Answer, in i1955, and the orchestrator decides whether to requeue it (a requeue resumes it at Stage 5):');
 // DS-1211: an unpinned ticket's progress-budget lever is its own repo's row, not desk-q's process repo's.
 put(I.T, I.env, 'fixpb', { port: 5650, conc: '3 / 5', beat: 1, levers: 'progress-budget', queue: { batch: 'fixpb', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 const reposPb = Q.loadRepos(NOW), rPb = reposPb.find((r) => r.name === 'fixpb'), rNoPb = reposPb.find((r) => r.name === 'fixno');
@@ -3939,6 +3991,33 @@ try {
   t('VPL-489 a base fix the borrow lock held is not said to wait on the repo cap', greyIn(ov1034, 'bfixk').join(' / '),
     `feat/x's conflict fix has waited to start since ${at}: every worker it may use is busy. Nothing to do: it starts once one is free.`);
   t('DS-1049 AC5 no base-fix note shows the pass\'s own reason', noteBlock(ov1034).filter((l) => banned1049.test(l) || /preflight|ceiling|§3b/.test(l)).join(' // '), '');
+}
+
+// #1940 AC2: a ticket held on purpose (queue.mjs hold --until) shows under WAIT with `held: <reason>`,
+// never in NEEDS YOU, and is not counted in "n tickets need you". U-1 waits on another repo's running
+// tickets, U-2 on a time; U-3 asks its own question, so it alone needs the person.
+{
+  const until1940 = (cond, reason) => ({ state: 'parked', held_until: cond, held_reason: reason,
+    park: { kind: 'until', since: minsAgo(30), question: `held by orchestrator: held: ${reason} — starts by itself once ${cond}` } });
+  put(I.T, I.env, 'until1940', { port: 6040, conc: '2 / 3', beat: 1, queue: { batch: 'until1940', concurrency: 2, tickets: {
+    'U-1': until1940('acme/web has 2 running', "held for web: Avi's priority"),
+    'U-2': until1940('after 2026-12-02T09:00:00Z', 'after the release freeze'),
+    'U-3': { state: 'parked', park: { question: 'which colour?', since: minsAgo(30) } },
+  } } });
+  const r1940 = Q.loadRepos(NOW).find((r) => r.repo === 'until1940');
+  const screen1940 = lines(Q.repoScreen(r1940, { now: NOW }));
+  const ov1940 = lines(Q.overview([r1940], { now: NOW, avail: 30 }));
+  for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__until1940'), { recursive: true, force: true });
+  // The group heading each ticket's row sits under on the repo screen.
+  const group1940 = (key) => { let g = null; for (const l of screen1940) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
+  t('#1940 AC2 a ticket held until a condition is waiting, not needing the person', ['U-1', 'U-2', 'U-3'].map((k) => Q.shownState(r1940.q, r1940.q.tickets[k], r1940.ctx)).join(' '), 'waiting waiting needs');
+  t('#1940 AC2 on the repo screen it sits under Waiting, and the park under Needs you', ['U-1', 'U-2', 'U-3'].map(group1940).join(' '), 'Waiting Waiting Needs you');
+  t('#1940 AC2 its line says held: <reason>, and what releases it', Q.holdOf(r1940.q, r1940.q.tickets['U-1'], r1940.ctx).text,
+    "held: held for web: Avi's priority · starts once acme/web has 2 running");
+  t('#1940 AC2 its row on the screen carries held: <reason>', screen1940.some((l) => /U-2 .*held: after the release freeze/.test(l)), true);
+  t('#1940 AC2 only the park counts toward n tickets need you', `${Q.needsRows(r1940).map((x) => x.t.key).join()} ${ov1940.find((l) => l.startsWith('◆ '))?.startsWith('◆ 1 ticket')}`, 'U-3 true');
+  t('#1940 a condition desk cannot read needs the person, with the release command',
+    Q.shownState({ tickets: {} }, { key: 'U-9', ...until1940('whenever', 'x') }, r1940.ctx), 'needs');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q checks passed');

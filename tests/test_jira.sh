@@ -252,7 +252,7 @@ check "create without assign-self sends no assignee" '[ $rc -eq 0 ] && [ "$(sent
 # Field rules from config §4: required fields per type, no XL outside an Epic, and the top
 # priorities only the user sets (never a headless autopilot worker), recorded on the ticket.
 SLUG_C=$(mkrepo c "https://github.com/acme/gamma" jira "http://127.0.0.1:$PORT"); C="$T/repos/c"
-printf '| Priority | `customfield_10207` |\n| Required fields | `Epic, Story, Task, Bug: customfield_10208, customfield_10207` |\n| Size field | `customfield_10208` |\n| Priorities only you set | `P0` `P1` |\n' \
+printf '| Priority | `customfield_10207` `P0=1` `P1=2` `P2=3` `P3=4` |\n| Required fields | `Epic, Story, Task, Bug: customfield_10208, customfield_10207` |\n| Size field | `customfield_10208` |\n| Priorities only you set | `P0` `P1` |\n' \
   >> "$DESK_CONFIG_ROOT/repos/$SLUG_C/config.md"
 printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_C/atlassian-token"; chmod 600 "$DESK_CONFIG_ROOT/repos/$SLUG_C/atlassian-token"
 printf 'a body' > "$C/body.md"
@@ -307,6 +307,7 @@ check "create with a required field empty is refused" '[ $rc -ne 0 ] && printf "
 out=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create with every required field goes, options wrapped by name" '[ $rc -eq 0 ] && [ "$(sent_fields)" = "{\"s\":{\"value\":\"M\"},\"p\":{\"value\":\"P2\"}}" ]'
 check "create reads back every field it sent" 'printf "%s" "$out" | grep -q "^  customfield_10208: M$" && printf "%s" "$out" | grep -q "^  customfield_10207: P2$"'
+check "DS-1232 create prints the new ticket's URL with the site's own scheme, once" 'printf "%s" "$out" | grep -qE "^created KAN-[0-9]+  http://127\.0\.0\.1:$PORT/browse/KAN-[0-9]+$"'
 out=$(cd "$C" && "$J" create Story dropped body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create names a field that came back empty" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^  customfield_10207: (empty - the write did not stick)$" && printf "%s" "$out" | grep -q "^  customfield_10208: M$"'
 
@@ -378,6 +379,12 @@ out=$(cd "$C" && "$J" edit KAN-20 customfield_10208=L 2>&1); rc=$?
 check "edit to another size goes" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] && printf "%s" "$out" | grep -q "customfield_10208: L"'
 out=$(cd "$C" && "$J" edit KAN-6 'labels=["x"]' 2>&1); rc=$?
 check "edit leaving the required fields alone goes" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ]'
+sent_put() { jq -sc '[.[] | select(.method == "PUT")] | last | .body | fromjson | .fields' "$LOG"; }
+out=$(cd "$C" && "$J" edit KAN-20 size=S 2>&1); rc=$?
+check "DS-1232 AC2 edit size=S writes the §4 Size field as an option and reads it back" '[ $rc -eq 0 ] && [ "$(sent_put)" = "{\"customfield_10208\":{\"value\":\"S\"}}" ] && printf "%s" "$out" | grep -q "^  customfield_10208: S$"'
+p1=$(puts)
+err=$(cd "$C" && "$J" edit KAN-20 size=XL 2>&1); rc=$?
+check "DS-1232 AC2 size= is held to the Size field rules" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "XL on a Story" && [ "$(puts)" -eq "$p1" ]'
 
 n0=$(creates); p0=$(puts); c0=$(comments_sent)
 err=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_10207=P1 2>&1); rc=$?
@@ -402,6 +409,36 @@ check "the decision is recorded on the new ticket" '[ "$(comments_sent)" -eq $((
 out=$(cd "$C" && "$J" edit KAN-20 customfield_10207=P0 --approved="the user: live harm" 2>&1); rc=$?
 check "edit to a top priority with --approved= goes and is recorded" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] && [ "$(comments_sent)" -eq $((c0 + 2)) ] &&
   last_comment | grep -qxF "customfield_10207 set to P0 by Me: the user: live harm"'
+
+# The hold count a raise prints (raise-holds.mjs has its own suite), from a stubbed helper: its line is
+# printed before the write, a failing one is said and the write goes on, and edit --check sends nothing.
+cat > "$T/raise-ok.mjs" <<'EOF'
+process.stdout.write(`hold count: ${process.argv[2]} at ${process.argv[3]} would hold 2 ready tickets\n`);
+EOF
+cat > "$T/raise-bad.mjs" <<'EOF'
+process.stderr.write('no queue to read\n'); process.exit(1);
+EOF
+p0=$(puts); c0=$(comments_sent)
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P1 --approved "the user: launch" 2>&1); rc=$?
+check "a raise prints the helper's hold count before the write" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
+  [ "$(printf "%s\n" "$out" | head -n1)" = "hold count: KAN-20 at P1 would hold 2 ready tickets" ]'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --approved "the user: launch" --check 2>&1); rc=$?
+check "edit --check prints the hold count and sends nothing" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] && [ "$(comments_sent)" -eq $((c0 + 1)) ] &&
+  printf "%s" "$out" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$out" | grep -qxF "ok: the edit of KAN-20 passes every check (nothing sent)"'
+err=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10207=P0 --check 2>&1); rc=$?
+check "a raise the rules refuse still shows what it would hold" '[ $rc -ne 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] &&
+  printf "%s" "$err" | grep -qxF "hold count: KAN-20 at P0 would hold 2 ready tickets" && printf "%s" "$err" | grep -q -- "--approved"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-bad.mjs" "$J" edit KAN-20 customfield_10207=P1 --approved "the user: launch" 2>&1); rc=$?
+check "a count that cannot be read is said, and the write goes on" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ] &&
+  printf "%s" "$out" | grep -qxF "hold count: could not be read (no queue to read), so which ready tickets KAN-20 at P1 would hold is not known; the raise goes on"'
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/no-such.mjs" "$J" edit KAN-20 customfield_10207=P0 --approved "the user: launch" --check 2>&1); rc=$?
+check "and so is a helper that is not installed" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^hold count: could not be read (it needs node and $T/no-such.mjs: re-run install.sh)"'
+for h in raise-bad.mjs no-such.mjs; do
+  out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/$h" "$J" edit KAN-20 customfield_10207=P2 --check 2>&1); rc=$?
+  check "a value below the two highest is no raise, so $h says nothing" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
+done
+out=$(cd "$C" && DESK_RAISE_HOLDS_MJS="$T/raise-ok.mjs" "$J" edit KAN-20 customfield_10208=M 2>&1); rc=$?
+check "an edit that sets no priority prints no hold count" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q "hold count"'
 
 # With the built-in priority, Jira reads an option's name, so a decoy value beside it must not pass.
 SLUG_D=$(mkrepo d "https://github.com/acme/delta" jira "http://127.0.0.1:$PORT"); D="$T/repos/d"

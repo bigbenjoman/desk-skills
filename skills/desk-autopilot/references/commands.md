@@ -23,6 +23,7 @@ AUTOPILOT_WRITE_QUEUE=1 node ~/.claude/desk/bin/plan-batch.mjs --json ABC-GATE A
 node ~/.claude/desk/bin/answer.mjs ABC-123 "<answer>"                # settles one open question (the first, or triage question n with --question <n>); --all before the answer settles every one
 node ~/.claude/desk/bin/answer.mjs ABC-123 --decision "<ruling>"     # a note naming a criterion (AC3) goes into the ticket file's Decisions only when it answers a parked or triage question, or carries --decision; a fix or conflict try's hint goes without it, so it stays in the briefing
 node ~/.claude/desk/bin/pass.mjs --json                               # one pass; drive with /loop unless the supervisor runs passes; exit 0 go on, 10 nothing yet, 11 show the person
+node ~/.claude/desk/bin/pass.mjs --json --cloud-idle session_01AbC   # at Worker location cloud: name the cloud sessions ListAgents shows idle (id, else name), so one with nothing pushed is nudged, then parked as a stuck cloud start (stalls-and-spend.md)
 node ~/.claude/desk/bin/queue.mjs next-pass +1500                     # after scheduling the next pass: when it runs (here 25 minutes), so desk-q counts the batch live until then
 node ~/.claude/desk/bin/loop-tick.mjs could-not "<why>"             # told to re-arm a lost loop and cannot: needs-you's stalled item says why
 node ~/.claude/desk/bin/supervisor.mjs install                        # passes and the merge driver from launchd or systemd, at login and every 3 minutes
@@ -38,6 +39,9 @@ node ~/.claude/desk/bin/ask-ledger.mjs                                # ledger l
 node ~/.claude/desk/bin/queue.mjs front ABC-123                       # move a released ticket to the front of the spawn order (one the user placed stays put); with --placed, marks it placed, as /desk-admit --front does
 node ~/.claude/desk/bin/queue.mjs move ABC-123 2                      # the user's order: position among unfinished tickets, or `last`; marks it placed
 node ~/.claude/desk/bin/queue.mjs hold ABC-124 ABC-123               # hold a ticket behind a blocker (recorded; released on its merge)
+node ~/.claude/desk/bin/queue.mjs hold ABC-126 --until "acme/web has 2 running" --reason "held for web"   # hold it on purpose until another repo has N running, or `after <ISO time>`: the pass releases it, nobody is asked
+node ~/.claude/desk/bin/queue.mjs hold ABC-125 --for "<why, and until when>"   # hold a queued or triaged ticket back to free capacity for other work, released only by hand: listed as held, never as the person's; run again to update the reason
+node ~/.claude/desk/bin/queue.mjs release ABC-125                     # end that capacity hold: back to the state it was held from, so the next pass starts it
 node ~/.claude/desk/bin/queue.mjs backfill-holds --dry-run           # once, by hand: lane, size and design parks with no held_by gain their blockers' holds (drop --dry-run to write)
 node ~/.claude/desk/bin/queue.mjs admit ABC-125                      # add one triaged ticket mid-batch (never re-run plan-batch to do it)
 node ~/.claude/desk/bin/queue.mjs adopt flaky-spec-fix 512           # a PR you opened in the batch with no ticket (a flaky-test fix), keyed by a §4 work id or slug: taken in as done on that PR, so the merge driver merges it and the pass and desk-q list it (--filed for the tracker ticket filed for it)
