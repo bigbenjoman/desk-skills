@@ -296,15 +296,17 @@ q add T-83 Task A; q set T-83 branch=chore/T-83 state=done result.pr=183
 dloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$1" 2>&1); rc=$?; }
 dloop "T-81 T-82"; dloop "T-81 T-82"
 check "DS-1293 AC3: a PR adding and changing design files on a feature base is not merged, and the log names each file" \
-  '[ -z "$(merged)" ] && echo "$out" | grep -q "#181 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html — not merging"'
+  '! grep -q "^18[12] " "$T/merges.log" && echo "$out" | grep -q "#181 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html — not merging"'
 check "DS-1293 AC3: the files are recorded as why it is blocked, and its armed auto-merge is disarmed" \
   '[ "$(qf T-81 .merge_blocked)" = "design files: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html" ] && grep -q "^pr merge 181 --repo acme/widgets --disable-auto" "$T/gh.log"'
 check "DS-1293 AC3: a file renamed into the design directory is refused too" \
   'echo "$out" | grep -q "#182 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-82/board.html"'
 dloop T-83; dloop T-83
-check "DS-1293 AC4: a PR that only deletes design files (or renames one out) merges" '[ "$(merged)" = 183 ] && [ "$(qf T-83 .merge_blocked)" = null ]'
+check "DS-1293 AC4: a PR that only deletes design files (or renames one out) merges" '[ "$(merged)" = 183 ] && [ "$(qf T-83 .merge_blocked)" = null ] && ! grep -q "^18[12] " "$T/merges.log"'
 # §2 Design canvases directory `none`: the repo saves no canvases, so nothing is refused.
-sed -e 's/^| Primary repo root | .*$/&\n| Design canvases directory | `none` |/' "$T/config.md" > "$T/config-nodesign.md"
+sed -e '/^| Primary repo root |/a\
+| Design canvases directory | `none` |' "$T/config.md" > "$T/config-nodesign.md"
+q init merge-design-none; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
 q add T-84 Story A; q set T-84 branch=feat/T-84 state=done result.pr=184
 out=$(DESK_CONFIG="$T/config-nodesign.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
 out=$(DESK_CONFIG="$T/config-nodesign.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
