@@ -924,8 +924,8 @@ function ruleSettle(key, rule, { state, reg, now, by, lines, hand }) {
 
 // One triaged ticket placed by intake, standing or pushed: admitted, handed to the digest, or left for
 // later, its register entry written and its lines said. `started` is the standing batch this run
-// started, if any. -> {result, started, stop}: `result` is admitted, handed, elsewhere, closed, retry or
-// start_failed, and `stop` says nothing more may be placed this run.
+// started, if any. -> {result, started, stop}: `result` is admitted, handed, held, elsewhere, closed, retry
+// or start_failed, and `stop` says nothing more may be placed this run.
 async function settle(key, rec, { state, reg, now, by, started, lines, admitted, hand }) {
   const out = (result, extra = {}) => ({ result, started, stop: false, ...extra });
   const r = placeOne(key, rec, { started, by, now });
@@ -937,6 +937,15 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
   const to = r.elsewhere?.route ?? r.elsewhere?.epic;
   if (to && (r.elsewhere.route ? r.elsewhere.supervised : handedOver(to))) {
     const j = await joinFeature(key, to, { by });
+    // Held there by rule (a blocker Done but not yet on that batch's base): held, as ruleSettle holds one,
+    // its condition read on that base, so each intake checks it in code and joins it once it has landed.
+    if (j.hold) {
+      const { hold, base, text } = j.hold;
+      reg.tickets[key] = { at: now.toISOString(), outcome: 'held', until: hold, ...(base ? { base } : {}), text: `${r.elsewhere.why}, held before it joins batch ${to}: ${text}` };
+      writeIntake(state, reg);
+      lines.push(`intake: ${key} held until ${hold.join(', ') || 'its blockers'} ${hold.length === 1 ? 'lands' : 'land'} on batch ${to}'s base, then joins it: ${r.elsewhere.why}`);
+      return out('held');
+    }
     if (j.why) {
       hand(key, `${r.elsewhere.why}, but it was not admitted there: ${j.why}`);
       // On needs-you too, with the refusal, until the ticket is admitted: intake never tries it again.
@@ -1018,7 +1027,8 @@ async function joinFeature(key, epic, { by, say = () => {} }) {
   if (t.rule) {
     const s = ruleSettles(key, t.rule, by);
     if (s.busy) return { why: `${s.busy}: run /desk-admit ${key} again` };
-    return { why: s.routed ?? s.refuse ?? `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed` };
+    // A hold also carries its typed condition (`hold`), so intake records the ticket held, not handed.
+    return { why: s.routed ?? s.refuse ?? `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed`, ...(s.hold ? { hold: s } : {}) };
   }
   if (!t.rec) return { why: `${t.why} in feature batch ${epic}: ${triageAgain(t, key)}`, limit: t.limit ?? null };
   let fq;
@@ -1434,7 +1444,7 @@ async function pushOne(key, { state, now }) {
     return result(t === 'handed' ? EXIT.SHOW_PERSON : EXIT.NOTHING_YET);
   }
   const s = await settle(key, rec, { state, reg, now, by: 'push', started: null, lines, admitted, hand });
-  const code = { admitted: EXIT.GO_ON, retry: EXIT.NOTHING_YET, start_failed: EXIT.NOTHING_YET }[s.result] ?? EXIT.SHOW_PERSON;
+  const code = { admitted: EXIT.GO_ON, retry: EXIT.NOTHING_YET, start_failed: EXIT.NOTHING_YET, held: EXIT.NOTHING_YET }[s.result] ?? EXIT.SHOW_PERSON;
   return result(code, { admitted: s.result === 'admitted', batch: s.batch ?? null });
 }
 

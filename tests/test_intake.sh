@@ -130,6 +130,7 @@ rm -f "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"
 [ -f "$T/recs/\$1.limit" ] && { echo "[triage] reading \$1" >&2; echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.limit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
 [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchlimit" ] && { echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.batchlimit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
 echo "\$1 \${DESK_TRIAGE_ADMISSION:-unset} \${DESK_TRIAGE_PEERS:-}" >> "$T/triage.admission"
+[ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchrules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.batchrules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 [ -f "$T/recs/\$1.rules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.rules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.json"
 EOF
@@ -903,6 +904,13 @@ rec V-4 C '"epic":{"key":"V-1","summary":"a feature"}'; rm -f "$T/state/asks.jso
 search V-4; out=$(intake)
 check "DS-1222 AC4: a child whose join is refused is handed on with the reason" '[ "$(vget tickets.V-4)" = undefined ] && [ "$(handed V-4)" = "handed: V-4 is a child of epic V-1, whose feature batch V-1 is running: it joins that batch, never another, but it was not admitted there: lane C: needs a plan" ]'
 check "DS-1222 AC4: needs-you lists it with that reason until it is admitted" '[ "$(jq -c ".asks[] | select(.text == \"settle why V-4 could not join batch V-1, then /desk-admit V-4: lane C: needs a plan\") | [.until, .settles]" "$T/state/asks.json")" = "[[\"V-4\"],\"admit\"]" ] && grep -q "^needs-you: recorded V-4.s refusal from batch V-1$" <<< "$out"'
+# DS-1136: V-5's blocker landed on main but not on the feature batch's base, so a rule holds it there.
+rec V-5 A '"epic":{"key":"V-1","summary":"a feature"}'; rm -f "$T/state/asks.json"
+printf '{"ticket":"V-5","mode":"on","verdict":"hold","why":"blocked by X-8, outside any batch, not yet landed: held until it lands","until":["X-8"],"base":"feat/V-1","settles":true,"hard_lane":null,"model_calls":0}\n' > "$T/recs/V-5.batchrules.json"
+search V-5; out=$(intake)
+check "DS-1136: a child a rule holds in its feature batch is held on that batch's base, not handed on" '[ "$(vget tickets.V-5)" = undefined ] && [ "$(jget "$T/state/intake.json" tickets.V-5.outcome)" = held ] && [ "$(jget "$T/state/intake.json" tickets.V-5.until)" = "[\"X-8\"]" ] && [ "$(jget "$T/state/intake.json" tickets.V-5.base)" = feat/V-1 ] && grep -q "^intake: V-5 held until X-8 lands on batch V-1.s base, then joins it: " <<< "$out"'
+check "DS-1136: that held child is not put on needs-you, as intake checks its hold itself" '[ ! -f "$T/state/asks.json" ] || ! grep -q "V-5" "$T/state/asks.json"'
+rm -f "$T/recs/V-5.batchrules.json"
 rm -rf "$VB" "$T/state/asks.json"
 
 # ---- DS-351: an epic admitted with no session ------------------------------------------------------
