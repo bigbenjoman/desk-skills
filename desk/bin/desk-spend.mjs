@@ -88,10 +88,12 @@ export function reservations(events, now = Date.now()) {
 export const frozenToday = (events, repo, now = Date.now()) =>
   events.some((e) => e.kind === 'freeze' && e.repo === repoName(repo) && e.day === utcDay(now));
 
-// A settled cost may be a fraction of a cent, so totals are summed as whole UNITS_PER_CENT units, never
-// as floating cents: a float sum drifts past a limit the true sum meets exactly.
+// A settled cost may be a fraction of a cent, down to one UNITS_PER_CENT unit (settle refuses finer), so
+// totals are summed as whole units, never as floating cents: a float sum drifts past a limit the true
+// sum meets exactly.
 const UNITS_PER_CENT = 10_000;
 const units = (cents) => Math.round(cents * UNITS_PER_CENT);
+const wholeUnits = (cents) => Math.abs(cents * UNITS_PER_CENT - units(cents)) < 1e-6;
 
 // What each repo has spent, in cents, this UTC month and today: { [repo]: { month, today, rows } }, and
 // the machine's month total.
@@ -166,6 +168,7 @@ export function reserve({ repo, ticket, cents, dir = spendDir(), now = () => Dat
 // reservation freezes the repo for the rest of the day. -> { id, cents, counts, frozen } or { error }.
 export function settle({ id, cents, dir = spendDir(), now = () => Date.now() }) {
   if (typeof cents !== 'number' || !Number.isFinite(cents) || cents < 0) return { error: `the actual cost ${JSON.stringify(cents)} is not a number of cents, 0 or more` };
+  if (!wholeUnits(cents)) return { error: `the actual cost ${cents} is finer than a ten-thousandth of a cent` };
   mkdirSync(dir, { recursive: true });
   return withDirLock(lockDir(dir), () => {
     const file = ledgerFile(dir);

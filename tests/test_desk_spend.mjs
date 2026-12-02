@@ -137,6 +137,9 @@ t('spend-ceiling-usd refuses a $ sign', /`spend-ceiling-usd` is "\$10"/.test(ben
   t('fractional settlements total exactly', totals(readLedger(ledgerFile(dir)), NOW).repos.forewatt.today, 16);
   t('a reservation over the exact remainder is refused', /would pass forewatt's daily brake/.test(reserve({ repo: 'forewatt', ticket: 'F-2', cents: 10, dir, now: clock(NOW), ceiling: '10' }).refused), true);
   t('a reservation meeting the brake exactly is granted', !!reserve({ repo: 'forewatt', ticket: 'F-2', cents: 9, dir, now: clock(NOW), ceiling: '10' }).id, true);
+  const fine = reserve({ repo: 'voicepa', ticket: 'V-9', cents: 5, dir, now: clock(NOW), ceiling: '10' });
+  t('a cost finer than a ten-thousandth of a cent is refused', settle({ id: fine.id, cents: 4.00001, dir, now: clock(NOW) }).error, 'the actual cost 4.00001 is finer than a ten-thousandth of a cent');
+  t('a cost to a ten-thousandth of a cent is taken', settle({ id: fine.id, cents: 4.0001, dir, now: clock(NOW) }).counts, 4.0001);
 }
 
 // The CLI, and AC4: parallel reservers under one lock.
