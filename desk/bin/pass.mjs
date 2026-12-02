@@ -124,6 +124,8 @@ import {
   spinePark,
   stoppedHold,
   triagePark,
+  untilHeld,
+  untilWords,
   waitingOnMerge,
   waitingOnPark,
   waitingOnRead,
@@ -141,6 +143,7 @@ import {
   borrowSetting,
   borrowedLine,
   lastBeat,
+  liveRunning,
   loopCarried,
   loopTick,
   machineCap,
@@ -716,6 +719,7 @@ import {
   decideOutsideHolds,
   decidePersonInputs,
   decidePersonSteps,
+  decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
 import {
@@ -965,9 +969,12 @@ import {
 } from './scope-report.mjs';
 import {
   enroll as shadowEnroll,
+  heldLabel as shadowHeldLabel,
   readTrial as readShadowTrial,
   runShadows,
   shadowFile,
+  shadowItems,
+  shadowOn,
   shadowsRunning,
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
@@ -3798,6 +3805,13 @@ runPhase({ name: 'person-input holds', snapshot: () => holdsSnapshot(personLabel
 // ---- date holds ----------------------------------------------------------
 // The decision is pass/parks.mjs decideDateHolds, against this machine's local date.
 runPhase({ name: 'date holds', snapshot: () => holdsSnapshot({ today: localDay() }), decide: decideDateHolds, handlers: HOLD_HANDLERS, report });
+
+// ---- condition holds -----------------------------------------------------
+// The decision is pass/parks.mjs decideUntilHolds (queue.mjs hold --until). Every batch's queue is read
+// at most once, and only once a held ticket asks how many another repo has running.
+let untilQueues = null;
+const untilRunning = (slug) => liveRunning(slug, { queues: (untilQueues ??= otherQueues({})) });
+runPhase({ name: 'condition holds', snapshot: () => ({ tickets: queue().tickets, now: Date.now(), runningOf: untilRunning, dry: DRY }), decide: decideUntilHolds, handlers: HOLD_HANDLERS, report });
 
 // ---- blocker links -------------------------------------------------------
 // Reads `keys`' blockers into their triage records again, in one Jira search for them all
@@ -8047,12 +8061,14 @@ function recordVerdict(key, pr, head, location) {
       { by: 'pass', skip: verdictHeld });
   } catch (e) { report.failed.push(`${MISSED_PREFIX} for ${key}'s verdict at ${String(head).slice(0, 12)} (${location}): ${String(e?.message ?? e).split('\n')[0]}`); }
 }
-// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: one of the first
-// shadow-review.mjs SHADOW_LIMIT is enrolled for a local review at that head, its cloud findings read
-// from the latest desk-format review `handle` posted among `reviews` (GraphQL nodes or gh pr view's).
+// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: enrolled for a local
+// review at that head (shadow-review.mjs), its cloud findings read from the latest desk-format review
+// `handle` posted among `reviews` (GraphQL nodes or gh pr view's). Not where §3b "Shadow review of
+// cloud PRs" is `off`, nor where that verdict is cross-vendor already (enroll).
 function enrollShadow(key, pr, head, reviews, handle, base = null) {
   // With no §4 Local review command there is no local review to run, nor a verdict for the driver to hold on.
   if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
+  if (!shadowOn(E.configValue('shadow-review'))) return;
   try {
     const file = shadowFile(REPO_SLUG);
     // The PRs taken are counted from the ticket ledger's shadow_review events (with no ledger, from the file).
@@ -9391,7 +9407,7 @@ const epicQueue = (p) => {
 const isEpic = (p) => p === EPIC || epicQueue(p) != null;
 const epicsOf = (t) => predsOf(t).filter(isEpic);
 const onEpic = heldNow.filter((t) => epicsOf(t).length && predsOf(t).every((p) => isEpic(p) || mergedHere(p)));
-const onMerge = heldNow.filter((t) => !dateHeld(t) && waitingOnMerge(qNow, t, prState) && !releaseDue.includes(t) && !onApproval.includes(t) && !onEpic.includes(t));
+const onMerge = heldNow.filter((t) => !dateHeld(t) && !untilHeld(t) && waitingOnMerge(qNow, t, prState) && !releaseDue.includes(t) && !onApproval.includes(t) && !onEpic.includes(t));
 const onDate = heldNow.filter((t) => dateHeld(t)?.until);
 const onBadLabel = heldNow.filter((t) => dateHeld(t)?.bad);
 // Held behind a failed or parked ticket waits on the person's answer there, which is asked once.
@@ -9401,6 +9417,9 @@ const onPark = [...parksOf.keys()];
 const bareNow = heldNow.filter(bareHold);
 const stuck = heldNow.filter((t) => !dateHeld(t) && !bareHold(t) && !waitingOnMerge(qNow, t, prState) && !parksOf.has(t));
 if (onDate.length) out.push(`HELD: ${onDate.map((t) => `${t.key} (until ${dateHeld(t).until})`).join(', ')}`);
+// Held on a condition (queue.mjs hold --until), released below by its own phase once that is met.
+const onUntil = heldNow.filter((t) => untilHeld(t));
+if (onUntil.length) out.push(`HELD: ${onUntil.map((t) => `${t.key} (${untilWords(untilHeld(t))})`).join(', ')}`);
 for (const t of onBadLabel) sayWait('step', `${t.key}: HELD — ${badLabelText(dateHeld(t).label)} (${E.releaseCommand(t.key)})`);
 if (onPark.length) out.push(`WAITING ON A PARK: ${onPark.map((t) => `${t.key} (${parksOf.get(t).join(', ')})`).join(', ')}: answered there, not asked again`);
 if (onApproval.length) out.push(`WAITING ON APPROVAL: ${onApproval.map((t) => `${t.key} (spine ${spinesOf(t).join(', ')})`).join(', ')}`);
@@ -9437,9 +9456,17 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
 if (!merger.driver && undrafted.length) {
   const gateCfg = gateLists();
   const feedbackFirst = E.permissionOrUnset('merge-feedback-first') !== 'no';
+  // The shadow reviews' holds (shadow-review.mjs), as the merge driver reads them: a held PR gets no merge line.
+  const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
     if (evaluateGate(s.checks, gateCfg).state !== 'pass') continue;
+    const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
+    if (shadowHeld) {
+      // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
+      continue;
+    }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
     const steps = keysOf(t.merge_after);
