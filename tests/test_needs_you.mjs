@@ -2208,15 +2208,24 @@ t('DS-1170 AC3 "say" or "tell us" naming a place is a post there, never a read; 
   'Read the Zendesk ticket in Chrome and describe on the ticket what it shows.',
   'Read the Zendesk ticket in Chrome and tell us what the customer asked.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,read');
-t('DS-1170 AC3 any read verb sending its object to a place writes it there, never a read; moving to a page still reads', [
+t('DS-1170 AC3 a screenshot, snapshot or render makes a file that goes somewhere, and a read sending its object to a place writes it there: never a read', [
   'Read the Zendesk ticket in Chrome and screenshot it to the Slack thread.',
   'Snapshot the Figma board in Chrome to the Notion page.',
   'Render the Storybook story in Chrome to the Figma board.',
   'Find the Stripe invoice in Chrome to the customer.',
   'Screenshot the Zendesk ticket in Chrome onto the Jira ticket.',
-  'Navigate to the Stripe dashboard in Chrome and read the last charge.',
+  'Read the Zendesk ticket in Chrome and screenshot it in the Slack thread.',
+  'Read the Zendesk ticket in Chrome and screenshot it on the Jira ticket.',
+  'Screenshot the Zendesk ticket in Chrome via Slack.',
   'Screenshot the Zendesk ticket in Chrome.',
-].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read,read');
+  'Screenshot the Zendesk ticket in Chrome to DS-1170.',
+  'Find the Zendesk ticket in Chrome to DS-1170.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
+  'Navigate to the Stripe dashboard in Chrome and read the last charge.',
+  'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read');
 t('DS-1170 AC3 a request in another script is a word, never trimmed away into a statement', [
   'Read the Stripe dashboard in Chrome and 返金して。',
   'No worker has a browser: 返金して in Chrome.',

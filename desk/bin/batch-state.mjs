@@ -460,10 +460,12 @@ const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|
 // that object is one OBJECT_WORD lists (what a page shows, never a secret), a ticket key, a URL or a
 // number, and a word after "what" or "how" may also be one CLAUSE_WORD lists ("what it shows"), so an
 // unlisted verb anywhere in it ("in Chrome refund $25", "Chrome↪refund") makes it no read. "copy" is
-// none: a copy names a destination too many ways ("to", "as", "in Vercel"). Or it is a statement
+// none: a copy names a destination too many ways ("to", "as", "in Vercel"), and so is a screenshot,
+// snapshot or render, which makes a file that goes somewhere ("in the Slack thread", "on the Jira
+// ticket", "via Slack"), so asking for one is never a read. Or it is a statement
 // every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a non-word.
 // Anything else (a modal or pronoun head, a verb after a preposition) is no read.
-const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
 const OPEN_DEFINITE = /^open\w*\s+(?:(?:the|this|that|these|those|its|their|his|her|my|our|it|them)\b|[\w-]+['’]s\b|https?:\/\/|[A-Z][A-Z0-9]+-\d+\b)/i;
 const OPEN_NEW = (s) => /^open\w*\b/i.test(s) && !OPEN_DEFINITE.test(s);
 const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
@@ -550,20 +552,24 @@ function objectOnly(rest) {
 // there, and no read.
 const REPORT_VERB = /^(?:say|tell (?:me|us|desk)|show (?:me|us)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing))\b/i;
 const PLACE = /\b(?:in|on|at|of|from|with|via|inside|about|to|across|through|within|into|onto|over|under)\b/i;
-// Any read verb sending its object somewhere ("screenshot it to the Slack thread", "render the board
-// to the Figma file") writes it there, so a destination after the verb is no read. Only a moving verb
-// ("navigate to", "scroll to") may open its object with "to", which names where the read happens.
+// Any read verb sending its object somewhere ("find the invoice to the customer") writes it there, so a
+// destination after the verb is no read. Only a moving verb ("navigate to", "scroll to") may open its
+// object with "to", which names where the read happens. A URL is one token, so a "to" in its path
+// ("/how-to-read") names no destination.
 const DESTINATION = /\b(?:to|into|onto|towards?)\b/i;
-const MOVING_TO = /^(?:navigat\w*|scroll\w*)\s*$/i;
+const MOVING_TO = /^(?:navigat\w*|scroll\w*)$/i;
+function sentTo(verb, rest) {
+  const words = rest.split(/\s+/).filter((w) => w && !URL_TOKEN.test(w.replace(/[.,;:!?)]+$/, '')));
+  if (MOVING_TO.test(verb) && /^to$/i.test(words[0] ?? '')) words.shift();
+  return words.some((w) => DESTINATION.test(w));
+}
 const readRequest = (s) => {
   if (!READ_VERB.test(s)) {
     const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
     return !(/\p{L}/u.test(s) && !words.length) && words.every(statementWord);
   }
-  const verb = s.match(READ_VERB)[0];
   const rest = s.replace(READ_VERB, '');
-  const sent = DESTINATION.test(MOVING_TO.test(verb) ? rest.replace(/^\s*to\b/i, '') : rest);
-  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !sent && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
+  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !sentTo(s.match(READ_VERB)[0], rest) && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
 };
 // A request ends at a stop or a conjunction in any case ("AND refund it"), and at "to" before anything
 // but a determiner or pronoun ("in Chrome to look at", "to Void it"; not "go to the dashboard"). So
@@ -571,7 +577,13 @@ const readRequest = (s) => {
 const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+/i;
 const TO_VERB = /\s+to\s+(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b)/i;
 const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
-const allReads = (asked) => asked.split(REQUESTS).flatMap((s) => s.split(TO_VERB)).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
+// What follows a split "to" is a request of its own only when it opens with a read verb ("to look at
+// …"): anything else is where the request before it sends its object ("to DS-1170"), so no read.
+const toRead = (s) => READ_VERB.test(s.trim().replace(FILLER, '')) && readRequest(s.trim().replace(FILLER, ''));
+const allReads = (asked) => asked.split(REQUESTS).map((s) => s.split(TO_VERB)).every(([head, ...tos]) => {
+  const first = head.trim().replace(FILLER, '');
+  return (!first || readRequest(first)) && tos.every(toRead);
+});
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
