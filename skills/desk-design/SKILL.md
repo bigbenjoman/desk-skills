@@ -104,9 +104,11 @@ node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<TICKET> --s
 ```
 
 `saved: <path> … no PR needed` means the base already holds it: run step 5's `attach` on that
-folder in the main checkout. `committed: <path> on <branch> in <worktree>`: render it there (step
-5, `attach` included), commit the screens in that worktree, and open the PR with `desk-pr`, titled
-`docs(design): <FOLDER> design canvas`. It goes through the normal review. An `unshared:` or
+folder in the main checkout. `committed: <path> on <branch> in <worktree>`, or `unchanged: <branch>
+in <worktree>` (an earlier run committed it, and may have stopped before rendering): render it there
+(step 5, `attach` included), commit the screens in that worktree, and open the PR with `desk-pr`
+if it is not open yet, titled `docs(design): <FOLDER> design canvas`. It goes through the normal
+review. An `unshared:` or
 `check:` line is told to the user as above.
 
 `save` refuses, saving nothing, on `missing: <file>` (read that file too; `missing: asset <id>` is a
@@ -151,8 +153,9 @@ Then put the ticket's screens on its Jira ticket, where a developer picking it u
 node ~/.claude/desk/bin/desk-design.mjs attach <saved folder> --key <TICKET>
 ```
 
-It attaches each screen of the ticket's boards as `design-<folder>+<board>@<width>.png` and deletes
-the ones an earlier `attach` of the same folder left, so a re-save replaces them rather than adding
+It attaches one screen per board of the ticket's, at the width the board was drawn for (its widest
+where none is recorded), as `design-<folder>@<board>@<width>.png`, and deletes the ones an earlier
+`attach` of the same folder left, so a re-save replaces them rather than adding
 to them, and another saved design's screens on the ticket stay. `not attached:` names why nothing
 went: config §3 `jira-edit` is not `yes` or there is no config (tell the user, and where the
 screens are), or nothing is rendered yet.

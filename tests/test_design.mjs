@@ -6,7 +6,7 @@
 // Claude Design link with no saved copy. Scratch git repos only.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine } from '../desk/bin/desk-design.mjs';
@@ -823,7 +823,7 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   const ISSUE = read(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'jira-attachments.json'));
   const ad = join(T, 'attach-saved');
   const images = [['Admin 390', 'admin-390', 390], ['Admin 390', 'admin-390', 1280], ['Admin 1280', 'admin-1280', 390], ['Admin 1280', 'admin-1280', 1280]]
-    .map(([board, screen, width]) => ({ board, screen, width, file: `screens/${screen}@${width}.png`, drawn: false }));
+    .map(([board, screen, width]) => ({ board, screen, width, file: `screens/${screen}@${width}.png`, drawn: screen === `admin-${width}` }));
   for (const s of images) put(join(ad, s.file), `PNG ${s.screen} ${s.width}`);
   put(join(ad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1', boards: ['Admin 390'] }, { key: 'ABC-2' }], boards: [], screens: { version: '7', images } }));
   const fake = () => {
@@ -835,19 +835,33 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   };
   const f1 = fake();
   const r1 = attachScreens(ad, { key: 'ABC-1', perm: 'yes', jira: f1.jira });
-  t('AC1 attach: each of the ticket\'s board screens goes on the ticket, named by its folder, board and breakpoint', f1.calls.find((c) => c[0] === 'attach')?.join(' '),
-    'attach ABC-1 design-attach-saved+admin-390@390.png=PNG admin-390 390 design-attach-saved+admin-390@1280.png=PNG admin-390 1280');
+  t('AC1 attach: each of the ticket\'s boards goes on the ticket as one screen at the width it was drawn for, named by its folder and board', f1.calls.find((c) => c[0] === 'attach')?.join(' '),
+    'attach ABC-1 design-attach-saved@admin-390@390.png=PNG admin-390 390');
   t('AC2 attach: an earlier attach\'s screens are deleted once the new ones are on; another folder\'s screens and a file someone else attached are kept', f1.calls.slice(1).map((c) => c.join(' ')).join(' | '),
-    'attach ABC-1 design-attach-saved+admin-390@390.png=PNG admin-390 390 design-attach-saved+admin-390@1280.png=PNG admin-390 1280 | rest DELETE api/3/attachment/10037 | rest DELETE api/3/attachment/10038');
-  t('AC2 attach: says what it replaced', `${r1.state} ${r1.replaced.join(',')}`, 'attached design-attach-saved+admin-390@390.png,design-attach-saved+old-board@768.png');
+    'attach ABC-1 design-attach-saved@admin-390@390.png=PNG admin-390 390 | rest DELETE api/3/attachment/10037 | rest DELETE api/3/attachment/10038');
+  t('AC2 attach: says what it replaced', `${r1.state} ${r1.replaced.join(',')}`, 'attached design-attach-saved@admin-390@390.png,design-attach-saved@old-board@768.png');
   {
     const bad = join(T, 'attach-escape');
     put(join(bad, 'secret.png'), 'not a screen');
     put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/../secret.png' }] } }));
     const f = fake();
     t('attach: a recorded screen outside screens/ is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
+    mkdirSync(join(bad, 'screens'), { recursive: true });
+    symlinkSync(join(bad, 'secret.png'), join(bad, 'screens', 'b@390.png'));
+    put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/b@390.png' }] } }));
+    t('attach: a screen that is a symlink is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
   }
-  t('AC1 attach: a ticket naming no boards attaches every board\'s screens', (() => { const f = fake(); attachScreens(ad, { key: 'ABC-2', perm: 'yes', jira: f.jira }); return f.calls.find((c) => c[0] === 'attach').length - 2; })(), 4);
+  t('AC1 attach: a ticket naming no boards attaches one screen of every board', (() => { const f = fake(); attachScreens(ad, { key: 'ABC-2', perm: 'yes', jira: f.jira }); return f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '); })(),
+    'design-attach-saved@admin-390@390.png design-attach-saved@admin-1280@1280.png');
+  {
+    const wide = join(T, 'attach-undrawn');
+    const imgs = [390, 1280].map((width) => ({ board: 'Home', screen: 'home', width, file: `screens/home@${width}.png`, drawn: false }));
+    for (const s of imgs) put(join(wide, s.file), `PNG ${s.width}`);
+    put(join(wide, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: imgs } }));
+    const f = fake();
+    attachScreens(wide, { key: 'ABC-1', perm: 'yes', jira: f.jira });
+    t('AC1 attach: a board with no drawn width recorded goes on as its widest screen', f.calls.find((c) => c[0] === 'attach').slice(2).join(' '), 'design-attach-undrawn@home@1280.png=PNG 1280');
+  }
   for (const perm of ['ask', 'no']) {
     const f = fake();
     t(`AC4 attach: config §3 jira-edit ${perm} attaches nothing and reads nothing from Jira`, `${attachScreens(ad, { key: 'ABC-1', perm, jira: f.jira }).state} ${f.calls.length}`, 'refused 0');
@@ -864,7 +878,7 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   const attachCli = (v) => spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: permCfg(v) }, encoding: 'utf8' });
   const yes = attachCli('yes');
   t('AC1 cli attach: exit 0, naming each screen attached and each one replaced', `${yes.status} ${yes.stdout.trim().split('\n').join(' | ')}`,
-    '0 attached: design-attach-saved+admin-390@390.png to ABC-1 | attached: design-attach-saved+admin-390@1280.png to ABC-1 | replaced: design-attach-saved+admin-390@390.png | replaced: design-attach-saved+old-board@768.png');
+    '0 attached: design-attach-saved@admin-390@390.png to ABC-1 | replaced: design-attach-saved@admin-390@390.png | replaced: design-attach-saved@old-board@768.png');
   t('AC1 cli attach: the staged files existed when desk-jira sent them', read(log).trim().split('\n').length, 4);
   const no = attachCli('ask');
   t('AC4 cli attach: jira-edit ask attaches nothing and says why', `${no.status} ${no.stdout.startsWith('not attached: config §3 jira-edit is "ask", so no screens go on ABC-1')}`, '0 true');

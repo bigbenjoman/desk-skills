@@ -45,9 +45,9 @@
 //       written) when a board fails to load a file, asks claude.ai for one, or renders blank, 6 when
 //       Playwright is missing
 //   node desk-design.mjs attach <saved dir> --key <K>
-//       attaches the screens of <K>'s boards to the Jira ticket <K> as
-//       design-<folder>+<board>@<width>.png, then deletes the ones an earlier attach of the same folder
-//       left there; attaches nothing, saying why, when config §3 jira-edit is not yes (or there is no
+//       attaches one screen per board of <K>'s, at the width it was drawn for, to the Jira ticket <K>
+//       as design-<folder>@<board>@<width>.png, then deletes the ones an earlier attach of the same
+//       folder left there; attaches nothing, saying why, when config §3 jira-edit is not yes (or there is no
 //       config) or no screens are rendered
 //   node desk-design.mjs compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>]
 //       shoots each board beside the story whose id or title matches its name, at config §5
@@ -63,7 +63,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1236,28 +1236,35 @@ export function estimateLines(e, { key = null } = {}) {
 
 // A screen's name on the ticket: the saved folder, then its board and width. A later attach of the
 // same folder replaces only names under its own prefix, so another folder's screens on the ticket
-// stay. `+` cannot occur in a folder name (SAFE_ID), so one folder's prefix never matches another's.
-const attachPrefix = (folder) => `design-${folder}+`;
+// stay. `@` cannot occur in a folder name (SAFE_ID), so one folder's prefix never matches another's.
+const attachPrefix = (folder) => `design-${folder}@`;
 export const attachName = (folder, s) => `${attachPrefix(folder)}${s.screen}@${s.width}.png`;
 const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@\d+\.png$/.test(name);
 
-// A screen render recorded, checked before it is sent: a PNG under the folder's screens/, with a
-// safe board name and a whole width, so a hand-edited source.json cannot send another file.
+// A screen render recorded, checked before it is sent: a regular PNG file inside the folder's own
+// screens/ (no symlink out of it), with a plain board name and a whole width, so a hand-edited
+// source.json cannot send another file.
 function screenFile(dir, s) {
   const p = normalize(join(dir, s.file ?? ''));
-  if (!p.startsWith(join(dir, 'screens') + sep) || extname(p) !== '.png' || !safeId(s.screen) || !Number.isInteger(s.width)) {
-    fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
-  }
+  const bad = () => fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
+  if (!p.startsWith(join(dir, 'screens') + sep) || extname(p) !== '.png' || !/^[a-z0-9][a-z0-9-]*$/.test(String(s.screen)) || !Number.isInteger(s.width)) bad();
   if (!existsSync(p)) fail(`missing: ${s.file}: render the canvas again (desk-design render)`);
+  if (lstatSync(p).isSymbolicLink() || !realpathSync(p).startsWith(join(realpathSync(dir), 'screens') + sep)) bad();
   return p;
 }
 
-// The images render drew of one ticket's boards, or of every board when it names none.
+// One image per board of the ticket (every board when it names none): the one at the width the
+// board was drawn for, or its widest where render recorded no drawn width.
 export function ticketScreens(source, key) {
   const t = (source.tickets ?? []).find((x) => x.key === key);
   if (!t) fail(`${key} is not a ticket of this saved design (it holds ${(source.tickets ?? []).map((x) => x.key).join(', ') || 'none'})`);
-  const images = source.screens?.images ?? [];
-  return t.boards?.length ? images.filter((s) => t.boards.includes(s.board)) : images;
+  const images = (source.screens?.images ?? []).filter((s) => !t.boards?.length || t.boards.includes(s.board));
+  const byBoard = new Map();
+  for (const s of images) {
+    const had = byBoard.get(s.board);
+    if (!had || (s.drawn && !had.drawn) || (s.drawn === had.drawn && s.width > had.width)) byBoard.set(s.board, s);
+  }
+  return [...byBoard.values()];
 }
 
 // Attaches the ticket's screens to its Jira ticket, then removes those an earlier attach put there.
