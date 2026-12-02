@@ -54,7 +54,7 @@ check "DS-1247 AC1: a green PR's feedback and verdict reads send its review-thre
 # it afresh, marks the PR green on its clean verdict, and loop 3 merges it. A read kept from loop 1 would hold it.
 vp 201 "$SHA201" "$CLEAN"
 jq --arg n 201 '.[$n].extra = [{ id: "X", isResolved: false, path: "src/a.txt", line: 1, comments: { nodes: [{ author: { login: "someone" }, body: "a comment", pullRequestReview: null }] } }]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
-printf '#!/bin/sh\njq %s "%s/prs.json" > "%s/prs.tmp" && mv "%s/prs.tmp" "%s/prs.json"\n' "'del(.[\"201\"].extra)'" "$T" "$T" "$T" "$T" "$T" > "$T/between.1"; chmod +x "$T/between.1"
+printf '#!/bin/sh\njq %s "%s/prs.json" > "%s/prs.tmp" && mv "%s/prs.tmp" "%s/prs.json"\n' "'del(.[\"201\"].extra)'" "$T" "$T" "$T" "$T" >"$T/between.1"; chmod +x "$T/between.1"
 : > "$T/gh.log"; rm -f "$T/sleeps"
 out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=3 FAKE_BETWEEN="$T/between" DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
 rm -f "$T/between.1" "$T/sleeps"
