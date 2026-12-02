@@ -9471,17 +9471,18 @@ if (!merger.driver && undrafted.length) {
       sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
       continue;
     }
+    // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
     if (sentNow.has(t.key)) {
-      report.waiting.push(sentNow.get(t.key) === 'stuck'
-        ? `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`
-        : `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key)} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
+      if (sentNow.get(t.key) === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sentNow.get(t.key)} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
       continue;
     }
     // A head a fix try pushed CI-first still owes its desk review whatever route the fix tries step took:
     // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
-    // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that.
+    // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
+    // next pass reads the head again and sends its review try, so the wait is not the person's.
     if (reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks })) {
-      report.waiting.push(`${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
       continue;
     }
     if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED') {
