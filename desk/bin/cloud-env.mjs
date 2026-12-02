@@ -459,7 +459,7 @@ export function smokeModeLine(mode) {
 }
 
 // ---- the commands ---------------------------------------------------------------------------------
-async function repoContext() {
+export async function repoContext() {
   const E = await import('./desk-env.mjs');
   const r = E.currentRepo();
   if (!r.ownerRepo) throw new Error('cloud-env: run this inside the repo (no GitHub origin here)');
@@ -476,7 +476,7 @@ async function repoSubscription(E) {
 }
 
 // The environment `claude` runs under for this repo: its Subscription login's.
-async function loginEnv(E) {
+export async function loginEnv(E) {
   const { L, r } = await repoSubscription(E);
   return { env: L.loginEnv(r.login), who: r.email ?? 'the default login', configDir: r.login.configDir ?? null };
 }
