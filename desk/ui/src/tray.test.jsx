@@ -10,7 +10,7 @@ const DAY = 24 * 60;
 // The fixtures the canvas boards draw (section 09 System: Tray · items, nothing needs you, server down, offline).
 const SNAPSHOT = {
   at: at(10, 6),
-  needs_you: { count: 25, put_off: 0, after_merge: 0, oldest_at: ago(12 * DAY + 14 * 60 + 5) },
+  needs_you: { count: 25, put_off: 0, for_session: 0, oldest_at: ago(12 * DAY + 14 * 60 + 5) },
   machine: { running: 7, cap: 30, room: 7, avail_gib: 27.5 },
   usage: { pct: { five_hour: 32, seven_day: 88 }, reading: { at: Date.now(), none: [], five_hour: { utilization: 0.32, resetsAt: Date.now() / 1000 + 3600 }, seven_day: { utilization: 0.88, resetsAt: Date.parse(at(8, 0)) / 1000 + 4 * 86400 } } },
   health: { failing: [] },
@@ -56,7 +56,7 @@ describe('the menu-bar popover', () => {
   });
 
   it('AC3 with nothing needing Ben, reads Nothing needs you and the next pass', async () => {
-    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);
     expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs youHealthy');
     expect(document.querySelector('[data-quiet]').textContent).toBe('Next pass 10:11. 7 workers are running.');
@@ -65,7 +65,7 @@ describe('the menu-bar popover', () => {
   });
 
   it('an Inbox item desk-q\'s count leaves out (a red main) is counted and listed, never Nothing needs you', async () => {
-    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     const red = item('studia-web main', 'main', 'main is red: tests', 45);
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { count: 1, items: [red], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);
     expect((await screen.findByText(/needs you/)).closest('[data-head]').textContent).toBe('◆1 needs youHealthy');
@@ -74,7 +74,7 @@ describe('the menu-bar popover', () => {
   });
 
   it('with the Inbox unread and the snapshot\'s 0, it says Desk can\'t read its state, never Nothing needs you', async () => {
-    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     const get = vi.fn((url) => (url === '/api/snapshot' ? json(zero) : json({ error: 'boom' }, 500)));
     render(<Tray desk={bridge()} get={get} store={null} online={() => true} />);
     expect((await screen.findByText(/can't read its state/)).closest('[data-head]').textContent).toBe("Desk can't read its state");
@@ -113,7 +113,7 @@ describe('the menu-bar popover', () => {
 
   it('AC6 with nothing needing Ben and the Mac offline since 10:02, still reads As of 10:02', async () => {
     localStorage.setItem(OFFLINE_SINCE, String(Date.parse(at(10, 2))));
-    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, after_merge: 0, oldest_at: null } };
+    const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => false} />);
     expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs you◌ As of 10:02');
   });

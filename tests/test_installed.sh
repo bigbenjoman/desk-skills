@@ -10,13 +10,10 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
 T="$(cd "$(mktemp -d)" && pwd -P)"
-cleanup(){
-  for f in "$T"/home/.desk-autopilot/*/merge-driver.lock.d/pid "$T"/home/.desk-autopilot/*/batches/*/merge-driver.lock.d/pid; do
-    [ -f "$f" ] || continue
-    p="$(cat "$f")"; kill "$p" 2>/dev/null; pkill -P "$p" 2>/dev/null
-  done
-  rm -rf "$T"
-}
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
+# Every fake driver this started, or installed.mjs restart started, holding a lock or not.
+cleanup(){ stop_drivers "$T"; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir -p "$T/home" "$T/bin" "$T/fakes" "$T/repo" "$T/desk"
 export HOME="$T/home"

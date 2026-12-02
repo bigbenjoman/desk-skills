@@ -208,6 +208,14 @@ export function otherQueues({ self, home = E.deskHome() } = {}) {
   return out;
 }
 
+// The tickets running in repo `slug` across its live batches (an orchestrator's beat is live), in a cloud
+// session or here: what a hold on "<repo> has <N> running" reads (queue.mjs hold --until, hold-until.mjs).
+// A batch that cannot be read counts none, so the hold waits rather than lifting early.
+export function liveRunning(slug, { queues = otherQueues({}), now = Date.now(), stateRoot } = {}) {
+  return queues.filter((o) => o.slug === slug && !o.error && queueLive(o, { now, stateRoot }))
+    .reduce((n, o) => n + Object.values(o.q.tickets ?? {}).filter((t) => t?.state === 'running').length, 0);
+}
+
 // The workers a queue has running here: its running tickets but those in a cloud session, which hold
 // nothing on this computer, and its base conflict fix while one runs.
 export const runningIn = (q) => Object.values(q.tickets ?? {}).filter(runningHere).length + (q.base_fix?.running ? 1 : 0);
