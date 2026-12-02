@@ -245,6 +245,27 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   const held = sync(snap(), { sync: { ok: false, reason: 'slot', merged: 3, why } });
   t('a sync waiting for the preview-build slot hands why to the base gate', state(held).baseSlotWait, why);
   t('and one that synced hands it nothing', state(sync(snap(), { sync: { ok: true, merged: 3, pushed: true } })).baseSlotWait, null);
+  // DS-1225 AC1: the merge came in clean, so the wait holds no spawn, in feature mode or past the lag.
+  for (const [name, s] of [['feature mode', snap({ feature: true })], ['past the lag', snap({}, { behindMax: 2 })]]) {
+    const as = sync(s, { sync: { ok: false, reason: 'slot', merged: 3, why } });
+    t(`DS-1225 AC1 a clean sync waiting for the slot holds no spawn (${name})`, j([state(as).baseHold, state(as).baseLag]), '[false,null]');
+    t(`DS-1225 AC1 and says workers start on the base as it stands (${name})`, lines(as)[0], `base sync: waits for the preview-build slot (${why}); nothing pushed, and a later pass syncs it — spawning carries on from feat/x as it stands (feat/x is 3 commit(s) behind main)`);
+  }
+  const gone = sync(snap(), { sync: { ok: false, reason: 'slot', merged: 0, why, recreate: { last: HEAD, at: SRC } } });
+  t('DS-1225 AC1 negative: a base missing on origin still holds every spawn', state(gone).baseHold, true);
+  // DS-1225 AC2: the first wait is recorded; past SLOT_FRONT_MS the sync claims the next free unit.
+  t('DS-1225 AC2 the first wait for the slot records when it began', j(written(held, 'base_slot_wait')), j({ since: '2026-11-18T12:00:00.000Z' }));
+  const syncFront = (as) => as.find((a) => a.type === 'sync')?.front;
+  t('DS-1225 AC2 a fresh wait does not claim', syncFront(held), false);
+  const early = sync(snap({ base_slot_wait: { since: '2026-11-18T11:31:00.000Z' } }), { sync: { ok: false, reason: 'slot', merged: 3, why } });
+  t('DS-1225 AC2 29 minutes in, it still does not claim, and writes nothing again', j([syncFront(early), written(early, 'base_slot_wait')]), '[false,null]');
+  const late = sync(snap({ base_slot_wait: { since: '2026-11-18T11:30:00.000Z' } }), { sync: { ok: false, reason: 'slot', merged: 3, why } });
+  t('DS-1225 AC2 30 minutes in, the sync claims the next free unit', syncFront(late), true);
+  t('DS-1225 AC2 and says so', lines(late)[0].includes('it has waited since 2026-11-18T11:30:00.000Z, so it claims the next free unit'), true);
+  const done = sync(snap({ base_slot_wait: { since: '2026-11-18T11:30:00.000Z' } }), { sync: { ok: true, merged: 3, pushed: true } });
+  t('DS-1225 AC2 a sync that goes through clears the record', batchWrites(done).includes('base_slot_wait=null'), true);
+  t('DS-1225 AC2 so does a pass with no sync to run, so a later wait starts a fresh clock', batchWrites(sync(snap({ base_slot_wait: { since: 'x' } }, { willSpawn: false }), { behind: 0 })).includes('base_slot_wait=null'), true);
+  t('DS-1225 AC2 a dry run records nothing', batchWrites(sync(snap({}, { dry: true }), { sync: { ok: false, reason: 'slot', merged: 3, why } })).length, 0);
 }
 
 // The base push grant.
