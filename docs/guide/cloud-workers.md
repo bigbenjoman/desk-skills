@@ -33,4 +33,7 @@ each step; this is the order:
    ignore it. Until it merges, each cloud PR needs a local review try.
 5. **Smoke it.** `node ~/.claude/desk/bin/cloud-smoke.mjs` starts a real cloud session and checks
    the environment, toolchain, services, migrations and seed, the dev server, one unit test and one
-   signed-in browser test. Set Worker location to `cloud` once it passes.
+   signed-in browser test. Set Worker location to `cloud` once it passes. Cloud sessions start in
+   Auto (`--permission-mode auto`) unless §3b "Cloud sessions start in Auto" is `off`; the smoke's
+   `permission-mode` line says whether its session ran in Auto. Where it did not, the CLI ignores the
+   flag, and the mode dropdown on the session's claude.ai/code page is the only way to Auto.
