@@ -135,7 +135,7 @@ flowchart LR
 
 Specialist finders run read-only, routed by the paths the diff touches, while Codex reads the diff
 cold and Bea checks it against the ticket. A finding has to survive a refutation from the other
-vendor before it is reported. Where the repo allows it, the verdict is posted as one `COMMENTED`
+vendor before it is reported as confirmed; one no refuter could answer is reported as unrefuted. Where the repo allows it, the verdict is posted as one `COMMENTED`
 review with a machine-readable line that a required check (`desk-gate.yml`) can read. desk-review
 never approves or blocks a PR itself. To use it where desk is not installed, see
 [desk-review as a plugin](docs/guide/review-plugin.md).
@@ -165,8 +165,10 @@ WSL, keep a terminal open).
 
 **§3 permissions it reads.** `git-push` and `pr-open` for each worker, `pr-merge-green` and
 `autopilot-merge` to merge, `worker-screenshots`, `worker-local-services` and
-`worker-dependency-install` for what a worker may run. A permission that is not `yes` parks the
-ticket with the exact payload instead of acting.
+`worker-dependency-install` for what a worker may run, plus `pr-images`, `pr-ready`,
+`jira-close-own-merged`, `merge-hold-routine` and `machine-reboot` for the steps around them. A
+permission that is not `yes` parks the ticket with the exact payload instead of acting; a merge you
+approved once for the whole batch at the ask-once stage also counts.
 
 | Stage | What happens |
 |---|---|
@@ -174,7 +176,7 @@ ticket with the exact payload instead of acting.
 | 2. **Plan** | Orders the batch so tickets that touch the same files don't collide. |
 | 3. **Ask once** | Every open question for the whole batch, in one go. Then you can walk away. |
 | 4. **Run** | One headless worker per ticket, with only the permissions you granted in this repo. Each gets its own database where the repo has a local one; otherwise its database variables are blanked. |
-| 5. **Merge** | Where you allowed it, each PR merges one at a time, once it is green at its head. PRs that touch a merge-hold path are left for you. |
+| 5. **Merge** | Where you allowed it, each PR merges one at a time, once it is green at its head. PRs that touch a merge-hold path are left for you, unless the hold names a routine and `merge-hold-routine` is `yes`. |
 | 6. **Park** | Anything that needs a person waits, and you get one desktop notification. |
 
 ```mermaid
@@ -316,7 +318,7 @@ desk-jira transitions ABC-123   # the moves it can make
 | **Sandboxed workers** | Autopilot workers start without your own Claude Code settings. A worker can push only its own branch, and cannot merge, undraft, run `git config` or aliases, use `gh api`, or write outside its worktree. |
 | **No shared databases** | A worker gets its own local database, or has its database variables blanked. |
 | **Merge holds** | Paths you name, such as infra or migrations, are left for a person to merge. |
-| **Config outside your repo** | The only settings file desk writes in a repo is `.claude/settings.local.json`, and only when git ignores it. |
+| **Config outside your repo** | Allow rules go only in `.claude/settings.local.json`, and only when git ignores it. The one committed settings change is the cloud self-review PR you open yourself (`cloud-env.mjs review --pr`). |
 | **Secrets stay out of chat** | You write the Jira token to a file yourself. Setup never asks you to paste it. |
 | **Rollbacks** | Each install is its own release. `./install.sh --rollback` goes back to the previous one. |
 
@@ -336,7 +338,7 @@ repos, sharded across Linux CI and checked under macOS's bash 3.2.
 | `desk-jira` says authentication failed | The token in the repo's folder is wrong or expired; see [Jira login](docs/guide/configuration.md#jira-login-per-repo) |
 | The autopilot preflight fails `ESCAPE` | The worker was not isolated from your own settings: reinstall (`./install.sh`) and re-run the preflight |
 | Claude Code keeps asking before commands | Expected for anything you did not grant as `yes`; grant it per repo with `/desk-setup permissions` |
-| A green PR is never merged by autopilot | A merge hold, outstanding review, missing clean review verdict, or `pr-merge-green`/`autopilot-merge` not `yes`. Full list: [autopilot](docs/guide/autopilot.md) |
+| A green PR is never merged by autopilot | A merge hold, outstanding review, missing clean review verdict, `pr-merge-green`/`autopilot-merge` not `yes`, or no batch-level merge approval at the ask-once stage. See [autopilot](docs/guide/autopilot.md) |
 
 ## Documentation
 

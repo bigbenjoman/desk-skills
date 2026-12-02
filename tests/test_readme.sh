@@ -79,7 +79,7 @@ check(readme, bad, queue)
 for page in list(queue): check(page, bad, [page] + queue)
 print('; '.join(sorted(set(bad))))
 PY
-)
+) || out="the link checker crashed: $out"
 check "every relative link and #anchor in the README and the docs pages it links to resolves" '[ -z "$out" ]'
 [ -z "$out" ] || echo "     broken: $out"
 
