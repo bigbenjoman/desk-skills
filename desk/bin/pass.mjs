@@ -117,8 +117,8 @@ import {
   planFirst,
   planPark,
   prParkWaits,
-  promotionPr,
   prStatusOf,
+  promotionPr,
   readQueue,
   readTriage,
   shippedSet,
@@ -368,6 +368,7 @@ import {
   writeJsonAtomic,
   writeTextAtomic,
 } from './dir-lock.mjs';
+import { doneWhen } from './done-when.mjs';
 import {
   considered,
   devDirsIn,
@@ -681,6 +682,7 @@ import {
   handoffRequeueOn,
   mergeRecheck,
 } from './pass/deadlines.mjs';
+import { decideDoneWhen } from './pass/done-when.mjs';
 import {
   PACE_HELD,
   decideEligibility,
@@ -831,9 +833,6 @@ import {
 } from './pass/start-login.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
-import { decideDoneWhen } from './pass/done-when.mjs';
-import { doneWhen } from './done-when.mjs';
-import { shipTimes } from './ship-times.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -859,7 +858,11 @@ import {
   spawnedPid,
   workerLabel,
 } from './port-lease.mjs';
-import { mergedPr, postMergeWatch, readPostMerge } from './post-merge.mjs';
+import {
+  mergedPr,
+  postMergeWatch,
+  readPostMerge,
+} from './post-merge.mjs';
 import { prReads } from './pr-reads.mjs';
 import {
   DELETE_STEP_MS,
@@ -972,6 +975,7 @@ import {
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
 } from './shadow-review.mjs';
+import { shipTimes } from './ship-times.mjs';
 import {
   FALLBACK_SLOT_HOURS,
   deferringOrder,
