@@ -5,8 +5,6 @@ import {
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
-import { HANDOFF_STAGES } from '../desk/bin/handoff.mjs';
-import { FROM_ZERO } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -127,11 +125,7 @@ const spawnCtx = (state, extra = {}) => {
     reviewKeys: new Set(),
     actedOn: () => {},
     handoffMemHeld: new Map(),
-    // pass.mjs handoffStart, with the worktree and its handoff file taken as there.
-    handoffStart: (tk) => {
-      const stage = tk.handoff_stage == null ? '' : String(tk.handoff_stage);
-      return { stage, refused: HANDOFF_STAGES[stage] ? null : `handed off to "${stage}", which no session starts at, so no session was spawned. ${FROM_ZERO(tk)}` };
-    },
+    handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
     handoffPr: () => 31,
     tierFor: () => 'deep',
     startModel: (tk, base) => base,
@@ -199,13 +193,13 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 it counts as running', ctx.runningKeys.has('DS-7'), true);
 }
 
-// AC4: a handoff to a stage no session starts at parks, starting nothing.
+// AC4: a handoff start pass.mjs refuses (handoffStart) parks with its reason, starting nothing.
 {
   const { state, wt } = dirs();
-  const { ctx, rec } = spawnCtx(state);
+  const why = 'handed off to "2", which no session starts at, so no session was spawned';
+  const { ctx, rec } = spawnCtx(state, { handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: why }) });
   await spawnHandoff(ctx, { key: 'DS-8', worktree: wt, handoff_stage: '2' }, { vars: {}, row: 'login=null', line: '' });
-  const why = 'handed off to "2", which no session starts at, so no session was spawned. To start it again from Stage 0 instead: queue.mjs set DS-8 handoff_stage=null, then queue.mjs requeue DS-8';
-  t('AC4 an unknown stage parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
+  t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
 }
