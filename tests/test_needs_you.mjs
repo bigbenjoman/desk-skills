@@ -2240,6 +2240,13 @@ t('DS-1170 AC3 a read after "to" counts as the first read, and a statement namin
   'Via https://hooks.slack.com/x in Chrome: read the Zendesk ticket and tell us what it shows.',
   'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read');
+t('DS-1170 AC3 a statement says something with a verb, so a piece that is only a place, or names a channel, is where a later request writes', [
+  'In #desk: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'In desk: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'In @desk via Chrome: read the Zendesk ticket and tell us what it shows.',
+  'No #desk worker has a browser: read the Zendesk ticket in Chrome.',
+  'No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,read');
 t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
   'Navigate to the Stripe dashboard in Chrome and read the last charge.',
   'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',

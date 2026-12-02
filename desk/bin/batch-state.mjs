@@ -482,6 +482,10 @@ const URL_TOKEN = /^https?:\/\/[A-Za-z0-9._~:/?#@=%-]+$/i;
 const STATEMENT_SUBJECT = new Set(['worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile',
   'signed-in', 'session', 'sessions', 'interactive', 'headless', 'autopilot']);
 const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || !/[\p{L}\p{N}]/u.test(w);
+// And it says it with a verb ("No worker has a browser", "Use the signed-in profile"): a piece that is
+// only a place ("In #desk", "In desk", "On the board in Chrome") is where a later request writes, so no
+// read. A channel or mention ("#desk", "@desk") keeps its mark, so it is never a word STATEMENT holds.
+const STATEMENT_VERB = new Set(['is', 'are', 'was', 'were', 'be', 'been', 'has', 'have', 'had', 'cannot', "can't", 'use', 'using']);
 // The words of a read's object, by kind: a determiner, an object pronoun, a word opening a question
 // clause ("say what it shows"), and the function words that are neither content nor a second verb.
 const DETERMINER = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'their', 'his', 'her', 'my', 'your', 'our',
@@ -570,9 +574,10 @@ function sentTo(verb, rest) {
 }
 const readRequest = (s) => {
   if (!READ_VERB.test(s)) {
-    const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+    const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/#@]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
     return !(/\p{L}/u.test(s) && !words.length) && words.every(statementWord)
-      && (!words.length || words.some((w) => STATEMENT_SUBJECT.has(w.toLowerCase())));
+      && (!words.length || (words.some((w) => STATEMENT_SUBJECT.has(w.toLowerCase()))
+        && words.some((w) => STATEMENT_VERB.has(w.toLowerCase()))));
   }
   const rest = s.replace(READ_VERB, '');
   return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !sentTo(s.match(READ_VERB)[0], rest) && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
