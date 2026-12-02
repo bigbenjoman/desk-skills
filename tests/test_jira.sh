@@ -307,6 +307,7 @@ check "create with a required field empty is refused" '[ $rc -ne 0 ] && printf "
 out=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create with every required field goes, options wrapped by name" '[ $rc -eq 0 ] && [ "$(sent_fields)" = "{\"s\":{\"value\":\"M\"},\"p\":{\"value\":\"P2\"}}" ]'
 check "create reads back every field it sent" 'printf "%s" "$out" | grep -q "^  customfield_10208: M$" && printf "%s" "$out" | grep -q "^  customfield_10207: P2$"'
+check "DS-1232 create prints the new ticket's URL with the site's own scheme, once" 'printf "%s" "$out" | grep -qE "^created KAN-[0-9]+  http://127\.0\.0\.1:$PORT/browse/KAN-[0-9]+$"'
 out=$(cd "$C" && "$J" create Story dropped body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create names a field that came back empty" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^  customfield_10207: (empty - the write did not stick)$" && printf "%s" "$out" | grep -q "^  customfield_10208: M$"'
 
@@ -378,6 +379,12 @@ out=$(cd "$C" && "$J" edit KAN-20 customfield_10208=L 2>&1); rc=$?
 check "edit to another size goes" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 1)) ] && printf "%s" "$out" | grep -q "customfield_10208: L"'
 out=$(cd "$C" && "$J" edit KAN-6 'labels=["x"]' 2>&1); rc=$?
 check "edit leaving the required fields alone goes" '[ $rc -eq 0 ] && [ "$(puts)" -eq $((p0 + 2)) ]'
+sent_put() { jq -sc '[.[] | select(.method == "PUT")] | last | .body | fromjson | .fields' "$LOG"; }
+out=$(cd "$C" && "$J" edit KAN-20 size=S 2>&1); rc=$?
+check "DS-1232 AC2 edit size=S writes the §4 Size field as an option and reads it back" '[ $rc -eq 0 ] && [ "$(sent_put)" = "{\"customfield_10208\":{\"value\":\"S\"}}" ] && printf "%s" "$out" | grep -q "^  customfield_10208: S$"'
+p1=$(puts)
+err=$(cd "$C" && "$J" edit KAN-20 size=XL 2>&1); rc=$?
+check "DS-1232 AC2 size= is held to the Size field rules" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "XL on a Story" && [ "$(puts)" -eq "$p1" ]'
 
 n0=$(creates); p0=$(puts); c0=$(comments_sent)
 err=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_10207=P1 2>&1); rc=$?
