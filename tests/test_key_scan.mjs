@@ -1,5 +1,5 @@
 // suite: key-scan (a key in a finished worker's transcript is one security ask naming the session and the key's prefix)
-// layer: L2
+// layer: L1
 // covers: desk/bin/pass/key-scan.mjs desk/bin/env-secrets.mjs
 // DS-1144 AC6: the pass reads a finished worker's stream-json log once, and a key in it is one security
 // ask naming the session, the ticket and each key's prefix only. Scratch state directory only.
