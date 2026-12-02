@@ -43,7 +43,10 @@ import {
   untilWords,
   waitingOnRead,
 } from './batch-state.mjs';
-import { listBatches } from './batches.mjs';
+import {
+  builtKeys,
+  listBatches,
+} from './batches.mjs';
 import {
   CAP_HOLDS,
   LIVE_MS,
@@ -522,7 +525,7 @@ function stalledHandoff(t, ctx) {
   return null;
 }
 
-const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
+const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, built: () => false, base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
 
 // The one note a screen gives the machine's upload pause on GitHub's PR page (upload-queue.mjs
 // uploadPause), however many of its PRs wait on it.
@@ -631,8 +634,12 @@ function holdContext(r) {
     const o = typeof h === 'string' ? r.q?.tickets?.[h] : null;
     return o && unstarted(o) ? h : null;
   };
+  // Whether a merge_after key is a ticket a worker builds in one of the repo's batches (batches.mjs
+  // builtKeys): merge order, not the person's step. Read once, on the first such key.
+  let builtSet;
+  const built = (k) => (builtSet ??= builtKeys(r.slug, [r.q])).has(k);
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
+  return { levers: repoLevers(r.slug), built, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -918,9 +925,12 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   if (checks.length && (gate.state === 'absent' || gate.state === 'fail')) return needs({ code: 'gate', text: gate.reasons[0] ?? null }, [gate.reasons[0] ?? 'checks not green', FAIL], [' · fix the check or §4 Required checks', null]);
   // Held by the merge driver for the person's steps (merge_after): needs-you lists each step once, with
-  // every PR waiting on it, so the PR itself is not a second item.
-  const steps = keysOf(t.merge_after);
+  // every PR waiting on it, so the PR itself is not a second item. A key a worker builds in one of the
+  // repo's batches is merge order (DS-1221), lifted once that ticket is done.
+  const after = keysOf(t.merge_after), built = after.filter((k) => (ctx.built ?? NOBODY.built)(k));
+  const steps = after.filter((k) => !built.includes(k));
   if (steps.length) return merging([`waits on your step ${steps.join(', ')}`, WARN], [' · merges once it is Done in Jira', null]);
+  if (built.length) return merging([`merges after ${built.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
   // Held by the merge driver for the batch's merge order (merge_order) until each named ticket's PR merges.
   const firsts = keysOf(t.merge_order);
   if (firsts.length) return merging([`merges after the PR of ${firsts.join(', ')}`, WARN], [' · the merge order holds it until then', null]);

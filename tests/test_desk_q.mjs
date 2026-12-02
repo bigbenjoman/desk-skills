@@ -1452,6 +1452,13 @@ const ordered1031 = landRow(landQueue(landRepo([build], { ld1: { merge_order: 'L
 landRepo([ubuntu, macos]);
 t('DS-1031 a green PR merge-ordered behind another ticket\'s PR reads held by the merge order, not merges at the next pass',
   `${ordered1031.includes('#164 · merges after the PR of LD-4')} ${ordered1031.includes('merges at the next pass')}`, 'true false');
+// DS-1221 AC1: a merge_after key that is a ticket of the batch is merge order, not the person's step; one
+// in no batch still reads as their step.
+const after1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'LD-4' } })), 'LD-1');
+const step1221 = landRow(landQueue(landRepo([build], { ld1: { merge_after: 'OPS-9' } })), 'LD-1');
+landRepo([ubuntu, macos]);
+t('DS-1221 AC1 a PR merging after a ticket of its batch reads merge order, not your step',
+  `${after1221.includes('#164 · merges after LD-4')} ${after1221.includes('your step')} ${step1221.includes('#164 · waits on your step OPS-9')}`, 'true false true');
 // AC5: the header counts the merging PR, in cyan.
 t('DS-194 AC5 (DS-215, DS-279) the counts line counts the PRs merging and the merged tickets', lq[1], '◆ nothing needs you  ● 1 running  ▸ 1 merging  · 2 waiting │ ✓ 2 done today, not shown');
 t('DS-194 AC5 the merging count is cyan', coloured(raw194.head).includes('38;5;73:▸ 1 merging'), true);

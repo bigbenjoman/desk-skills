@@ -192,6 +192,7 @@ import {
   openQuestion,
   ownPr,
   personOnlyStep,
+  personStep,
   personStepPark,
   planFirst,
   planFirstPutOff,
@@ -214,6 +215,7 @@ import {
 } from './batch-state.mjs';
 import {
   batchHolding,
+  builtKeys,
   copiesElsewhere,
   copyWhere,
   finishedOnRecord,
@@ -1379,31 +1381,29 @@ const mergeGate = (b, t, k) => {
   const bl = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === k);
   return triageGate(bl, rec, personStepLabels(b.slug), personInputLabels(b.slug));
 };
-// The keys of the tickets in any of the repo's batches, read from the queues on disk and from `batches`,
-// that a worker builds: a merge_after key among them is another ticket's code (a batch ticket the plan
-// or a move ordered it behind), which the pass lifts as that ticket is done (pass/parks.mjs
-// decideMergeHolds), so it is no step of the person's. One parked there as the person's step
-// (labelPark: a Person-step or Person-input label) no worker builds, so it stays one.
-function builtInBatches(slug, batches) {
-  const qs = batches.map((b) => b.q);
-  try {
-    for (const b of slug ? listBatches(slug) : []) { try { qs.push(readQueue(b.queue)); } catch { /* no queue there */ } }
-  } catch { /* no batches listed: the ones passed */ }
-  const out = new Set();
-  for (const q of qs) for (const [k, t] of Object.entries(q?.tickets ?? {})) if (!personStepPark(t)) out.add(k);
-  return out;
-}
+// Whether `t`'s triage record reads its merge_after key `k`, in no batch, as the person's step
+// (personStep: a Person-step or Person-input label, a step named at triage, a Task worded as one), as
+// plan-batch and intake read a blocker before holding a merge on it. One that does not is a ticket
+// nobody builds, which the person admits rather than takes (queue.mjs drop leaves it named, DS-1221).
+const ownStep = (b, t, k) => {
+  const rec = triageOf(b, t.key);
+  const bl = (Array.isArray(rec?.blockers) ? rec.blockers : []).find((x) => x?.key === k);
+  return !!bl && personStep(bl, rec, personStepLabels(b.slug), personInputLabels(b.slug)) != null;
+};
 function stepItems(batches) {
   const waits = new Map();
   const add = (k, w) => waits.set(k, [...(waits.get(k) ?? []), w]);
+  // A merge_after key a worker builds in one of the repo's batches orders the merge, and is no step.
   let built;
-  const inBatch = (k) => (built ??= builtInBatches(batches[0]?.slug, batches)).has(k);
+  const inBatch = (k) => (built ??= builtKeys(batches[0]?.slug, batches.map((b) => b.q))).has(k);
+  // One parked in a batch on a Person-step label is the person's step whatever triage read.
+  const parkedStep = (k) => batches.some((b) => personStepPark(b.q?.tickets?.[k]));
   for (const b of batches) {
     for (const t of Object.values(b.q?.tickets ?? {})) {
       if (t.merged_at || t.state === 'failed') continue;
       const starts = startSteps(b.q, t, b.ctx?.stepOf);
       for (const k of starts) add(k, { b, t, start: true });
-      for (const k of keysOf(t.merge_after)) if (!starts.includes(k) && !mergeGate(b, t, k) && !inBatch(k)) add(k, { b, t });
+      for (const k of keysOf(t.merge_after)) if (!starts.includes(k) && !mergeGate(b, t, k) && !inBatch(k)) add(k, { b, t, step: parkedStep(k) || ownStep(b, t, k) });
     }
   }
   const standing = batches.find((b) => b.batch == null);
@@ -1431,6 +1431,14 @@ function stepItem(key, ws) {
   const said = [starts.length && `${waits(starts.length, 'start', true)}: ${andList(starts)}`,
     n && `${waits(n, 'merge', !starts.length)}: ${andList(mw.map(what))}`].filter(Boolean).join(', and ');
   const after = [starts.length && `${andList(starts)} can start`, n && merger].filter(Boolean).join(', and ');
+  // A key no wait reads as the person's step is a ticket in no batch, which nothing builds: admit it.
+  if (!ws.some((w) => w.start || w.step)) {
+    const root = rootOf(ws[0].b);
+    return { kind: 'step', step: key, admit: true,
+      need: `${key}${summary ? ` ("${one(summary)}")` : ''} is in no batch, so nothing builds it, and ${said}. Admit it with /desk-admit ${key} in ${root}; once it is built and Done, the next pass lifts the hold, and ${merger}`,
+      actions: [['admit', `nothing is recorded: run /desk-admit ${key} in ${root}, which queues it for a worker`], ['not-now']],
+      since: finite(Math.min(...ws.map(({ t }) => timeOf(t.added_at) ?? Infinity))) };
+  }
   return { kind: 'step', step: key,
     need: `${key}${summary ? ` ("${one(summary)}")` : ''} is a step only you can take, and ${said}. Do it and move ${key} to Done in Jira; the next pass that reads it lifts the hold, and ${after}`,
     actions: [['done', `once ${key} is Done in Jira, the next pass that reads it lifts the hold`], ['not-now']],
@@ -3713,6 +3721,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
+  if (i.kind === 'step' && verb === 'admit') return say(true, `nothing recorded. Run /desk-admit ${i.step} in ${rootOf(i.r)}; what waits on it stays held until it is Done.`);
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
   if (i.kind === ARTIFACTS) return artifactsDone(i, say);
   if (i.gap) return gapAnswer(i, verb, now, say);

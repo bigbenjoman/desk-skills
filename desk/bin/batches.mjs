@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
-import { readQueue, prStatusOf } from './batch-state.mjs';
+import { personStepPark, prStatusOf, readQueue } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -57,6 +57,18 @@ export function repoTickets(slug, batches = allBatches(slug)) {
   return batches.flatMap((b) => {
     try { return Object.entries(everyTicket(readQueue(b.queue))).map(([key, t]) => ({ ...t, key: t?.key ?? key })); } catch { return []; }
   });
+}
+
+// The keys of the tickets in repo `slug`'s live batches (read from disk, each unreadable queue skipped)
+// and in `queues` (ones the caller holds in memory) that a worker builds: every ticket but one parked as
+// the person's step (personStepPark: a Person-step or Person-input label), which no worker builds. A
+// merge_after key among them is another ticket's code that the plan or a move ordered a merge behind,
+// lifted as that ticket is done (pass/parks.mjs decideMergeHolds), so never the person's step (DS-1221).
+export function builtKeys(slug, queues = []) {
+  let disk = [];
+  try { disk = slug ? repoTickets(slug, listBatches(slug)) : []; } catch { /* no batches listed: the queues passed */ }
+  const tickets = [...queues.flatMap((q) => Object.entries(q?.tickets ?? {}).map(([key, t]) => ({ ...t, key: t?.key ?? key }))), ...disk];
+  return new Set(tickets.filter((t) => !personStepPark(t)).map((t) => t.key));
 }
 
 // The batch whose queue holds `key`: its entry from listBatches, or null when none does. A key in two
