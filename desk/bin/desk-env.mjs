@@ -228,8 +228,8 @@
 //                                             in the file's order, with its kind, account, plan, model and
 //                                             coding and reviews role, then each repo's coding and reviews
 //                                             subscription (same_reviewer when one), ignoring DESK_SUBSCRIPTION.
-//                                             The first read moves each repo's §3b Subscription pin into the
-//                                             Repos table, which alone decides from then on
+//                                             Each read moves a repo's §3b Subscription pin into the Repos
+//                                             table while it lists no row for that repo; its row then decides
 //   node desk-env.mjs subscription set <repo> <coding|reviews> <n|default>
 //                                             pin a repo's coding or reviews to subscription n, or back to the
 //                                             default; refused for a kind desk cannot do that work on yet, or
@@ -2937,9 +2937,13 @@ function setRowValue(config, section, row, value) {
 // and its row is not read; `source` stays `row`, the repo's own pin, wherever it is kept.
 // Callers may pass only part of logins.mjs as `L` (needs-you passes repoSubscription), so the pin is
 // read here.
-const codingPin = (subs, slug) => (subs.repos ?? []).find((r) => r.slug === slug)?.coding ?? null;
-const codingPinOf = (L, subs, slug, root) => (subs.pinsMigrated
-  ? { pin: codingPin(subs, slug), source: 'row' } : { value: repoConfigValue(slug, 'subscription', root), source: 'row' });
+// A repo the Repos table does not list yet (one set up since the table was made) is still read from its
+// row, until the next subscription list or set moves that row's pin into the table.
+const tableRow = (subs, slug) => (subs.pinsMigrated ? (subs.repos ?? []).find((r) => r.slug === slug) ?? null : null);
+const codingPinOf = (L, subs, slug, root) => {
+  const r = tableRow(subs, slug);
+  return r ? { pin: r.coding, source: 'row' } : { value: repoConfigValue(slug, 'subscription', root), source: 'row' };
+};
 export function repoSubscriptions(L, subs, root = deskConfigRoot()) {
   return configuredRepos(root).map(({ slug }) => ({ slug, ...L.repoSubscription(subs, codingPinOf(L, subs, slug, root)) }));
 }
@@ -2948,9 +2952,10 @@ export function repoSubscriptions(L, subs, root = deskConfigRoot()) {
 //   -> { email, login, source, from, fix }
 export function thisRepoSubscription(L, subs, env = process.env) {
   const value = env.DESK_SUBSCRIPTION?.trim();
-  const own = subs.pinsMigrated ? { pin: codingPin(subs, pinSlug()), source: 'row' } : { value: configValue('subscription'), source: 'row' };
+  const row = tableRow(subs, pinSlug());
+  const own = row ? { pin: row.coding, source: 'row' } : { value: configValue('subscription'), source: 'row' };
   const r = L.repoSubscription(subs, value ? { value, source: 'DESK_SUBSCRIPTION' } : own);
-  const from = value ? 'DESK_SUBSCRIPTION' : subs.pinsMigrated ? `this repo's coding pin in ${subscriptionsPath()}` : `this repo's config §3b "${CONFIG_ROWS.subscription.row}" row`;
+  const from = value ? 'DESK_SUBSCRIPTION' : row ? `this repo's coding pin in ${subscriptionsPath()}` : `this repo's config §3b "${CONFIG_ROWS.subscription.row}" row`;
   return { ...r, from, fix: value ? 'DESK_SUBSCRIPTION' : 'the row' };
 }
 
@@ -2962,7 +2967,8 @@ function pinSlug() {
   return currentRepo().slug ?? null;
 }
 // The bench's OpenCode Go key file (bench-providers.json's opencode-go key_file, relative to that file),
-// or null. Read here, not through bench-endpoint.mjs, which imports this module.
+// or null. Read here, not through bench-endpoint.mjs: it imports this module, so importing it from the
+// subscription command never settles.
 function benchGoKeyFile() {
   const p = join(usageDirPath(), 'bench-providers.json');
   try {
@@ -2973,14 +2979,16 @@ function benchGoKeyFile() {
 const usageDirPath = () => expandHome(process.env.DESK_USAGE_DIR ?? join(HOME, '.desk-autopilot', 'usage'));
 // subscriptions.md as the subscription commands read it: with the bench's Go key as a subscription.
 const readSubs = (L, path = subscriptionsPath()) => L.withBenchGo(L.readSubscriptions(path), benchGoKeyFile());
-// The file once each configured repo's §3b Subscription pin has moved into its Repos table, which then
-// alone decides: written on the first read that finds no Repos table, never by a worker, and not where
-// there is no file and no row pins anything. -> subs, re-read when written
+// The file once each configured repo's §3b Subscription pin naming an account has moved into its Repos
+// table, which then alone decides that repo: the first read makes the table, and a later one adds a repo
+// set up since. Never by a worker, and not where there is no file and no row pins anything.
+//   -> subs, re-read when written
 function migratedSubs(L, subs, path = subscriptionsPath(), root = deskConfigRoot()) {
-  if (subs.pinsMigrated || subs.errors.length || process.env.DESK_AUTOPILOT_WORKER === '1') return subs;
+  if (subs.errors.length || process.env.DESK_AUTOPILOT_WORKER === '1') return subs;
   const r = L.migrateRepoPins(subs, configuredRepos(root).map(({ slug }) => ({ slug, value: repoConfigValue(slug, 'subscription', root) })));
-  if (!subs.exists && !r.pins.length) return subs;
-  console.error(`${path}: each repo's coding and reviews pins now live in its Repos table, which alone decides them; ${writeWithBackup(path, r.text, { dated: true })}`);
+  if (!r.pins.length && (subs.pinsMigrated || !subs.exists)) return subs;
+  const saved = writeWithBackup(path, r.text, { dated: !subs.pinsMigrated });
+  console.error(subs.pinsMigrated ? `${path}: ${saved}` : `${path}: each repo's coding and reviews pins now live in its Repos table, which alone decides them; ${saved}`);
   for (const p of r.pins) console.error(`${p.slug}: coding pinned to ${L.pinWord(p.coding)}, from its config's Subscription row`);
   return readSubs(L, path);
 }
@@ -3020,8 +3028,7 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
   const subs = migratedSubs(L, read, path, root);
   const prev = L.repoPin(subs, slug, 'coding');
   const was = prev ? L.repoSubscription(subs, { pin: prev, source: 'row' }).email ?? L.pinWord(prev) : 'default';
-  const listed = login && subs.logins.find((l) => l.source === 'file' && l.tool === 'claude' && l.dir === login.dir);
-  const pin = !login ? null : listed ? { kind: 'claude', name: listed.name } : { email: now };
+  const pin = login ? L.emailPin(subs, now, login) : null;
   writeWithBackup(path, L.setRepoPin(subs, { slug, role: 'coding', pin }).text);
   return { slug, was, now };
 }
@@ -4187,7 +4194,8 @@ if (isMain) {
         }
         if (sub === 'add' && rest.length === 2) {
           if (rest[0] !== L.GO) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${L.GO} <name>`);
-          const r = said(() => L.addGo(readSubs(L, path), rest[1]));
+          const read = readSubs(L, path);
+          const r = said(() => L.addGo(read, rest[1]));
           console.log(writeWithBackup(path, r.text));
           const s = L.numbered(L.readSubscriptions(path)).find((x) => x.tool === L.GO && x.name === rest[1]);
           console.log(`${L.subLabel(s)}: added. Put its API key in ${L.tilde(s.dir)}, open to you only (chmod 600); desk never shows it.`);

@@ -3,9 +3,9 @@
 // desk-q's view 6 changing a repo's Subscription row from its dropdown, under a throwaway HOME, DESK_HOME,
 // DESK_CONFIG_ROOT, DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and codex
 // binaries the account check calls. A pick runs desk-env's subscription set for real, writing the fixture
-// repo's config. Drawn at 104 columns under NO_COLOR. One check or more per DS-625 acceptance criterion
+// repo's pin to the subscriptions file's Repos table. Drawn at 104 columns under NO_COLOR. One check or more per DS-625 acceptance criterion
 // that a key, a click or a save drives.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -43,8 +43,9 @@ writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Account | Rule |
 const CONFIG = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__forewatt', 'config.md');
 mkdirSync(dirname(CONFIG), { recursive: true });
 writeFileSync(CONFIG, '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3100` |\n');
-const configText = () => readFileSync(CONFIG, 'utf8');
-const subRow = () => (/^\| Subscription \| [^|]+ \| `([^`]+)` \|$/m.exec(configText()) ?? [])[1] ?? null;
+// The pin is kept in the subscriptions file's Repos table: forewatt's coding cell, `-` read as default.
+const configText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
+const subRow = () => { const c = (/^\| `acme__forewatt` \| `([^`]+)` \|/m.exec(configText()) ?? [])[1] ?? null; return c === '-' ? 'default' : c; };
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
 const { PassThrough } = await import('node:stream');
@@ -96,11 +97,11 @@ await S.press('\r');
 t('enter opens its dropdown', isOpen(S.frame()), true);
 await S.press('4');
 f = await S.until(saved);
-t('AC4 4: forewatt\'s config holds | Subscription | spare@example.test |', subRow(), 'spare@example.test');
+t('AC4 4: forewatt\'s coding is pinned to the spare login', subRow(), 'claude spare');
 t('AC4 the dropdown closes', isOpen(f), false);
 t('AC4 its SET reads ● pinned, and spare\'s USE goes up by one', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '● pinned | ● 1 repo');
 t('AC5 the message lines', message(f)?.join('\n'),
-  '✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.\n  Saved to its config as | Subscription | spare@example.test |. Pick Default to unpin.');
+  '✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.\n  Saved in subscriptions.md. Pick Default to unpin.');
 t('AC14 a repo row selected after a save: the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · u undo · : command · q quit');
 
 // ---- AC10: u puts it back on the default
@@ -115,7 +116,7 @@ await S.press('\r', DOWN, DOWN, DOWN);
 t('AC6 ↓ moves the choice down the options', S.frame().some((l) => /│ › spare@example\.test/.test(l)), true);
 await S.press('\r');
 f = await S.until(saved);
-t('AC6 enter: forewatt\'s config holds | Subscription | spare@example.test |', subRow(), 'spare@example.test');
+t('AC6 enter: forewatt\'s coding is pinned to the spare login', subRow(), 'claude spare');
 t('AC6 the dropdown closes and its SET reads ● pinned', `${isOpen(f)} | ${setOf(f)}`, 'false | ● pinned');
 
 // ---- AC9: 1 puts a pinned repo back on the default
@@ -123,9 +124,9 @@ await S.press('\r');
 t('AC3 the ✓ is on spare, not on Default', `${S.frame().some((l) => /│ 1 +Default +→/.test(l))} | ${S.frame().some((l) => /│ 4 +spare@example\.test ✓/.test(l))}`, 'true | true');
 await S.press('1');
 f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.startsWith('✓ forewatt follows')));
-t('AC9 1: forewatt\'s row is | Subscription | default |', subRow(), 'default');
+t('AC9 1: forewatt\'s coding follows the default', subRow(), 'default');
 t('AC9 its SET reads ○ default', setOf(f), '○ default');
-t('AC9 the message lines', message(f)?.join('\n'), '✓ forewatt follows the default, me@example.test. u undoes.\n  Saved to its config as | Subscription | default |.');
+t('AC9 the message lines', message(f)?.join('\n'), '✓ forewatt follows the default, me@example.test. u undoes.\n  Saved in subscriptions.md.');
 
 // ---- AC7: esc closes, the config unchanged
 let before = configText(), wrote = writes;
@@ -151,12 +152,14 @@ t('AC8 a click on its RUNS ON cell opens the dropdown under it', `${isOpen(f)} |
 
 // ---- AC12: a config that cannot be written: Not saved, the row unchanged
 // The file and its folder read-only, so neither a write in place nor a rename over it can land.
-chmodSync(CONFIG, 0o444);
-chmodSync(dirname(CONFIG), 0o555);
+chmodSync(env.DESK_SUBSCRIPTIONS, 0o444);
+chmodSync(dirname(env.DESK_SUBSCRIPTIONS), 0o555);
 await S.press('4');
 f = await S.until(saved);
-chmodSync(dirname(CONFIG), 0o755);
-chmodSync(CONFIG, 0o644);
+chmodSync(dirname(env.DESK_SUBSCRIPTIONS), 0o755);
+chmodSync(env.DESK_SUBSCRIPTIONS, 0o644);
+// The backup copied from the read-only file took its mode; the next save copies over it.
+if (existsSync(`${env.DESK_SUBSCRIPTIONS}.bak`)) chmodSync(`${env.DESK_SUBSCRIPTIONS}.bak`, 0o644);
 t('AC12 the message begins Not saved: with the reason', /^Not saved: \S/.test(f.find((l) => l.startsWith('Not saved:')) ?? ''), true);
 t('AC12 forewatt\'s row is unchanged', `${subRow()} | ${setOf(f)}`, 'default | ○ default');
 
@@ -171,7 +174,7 @@ t('a click left of the box closes the dropdown and writes nothing', `${isOpen(S.
 S.done();
 
 // ---- a pin to an email no login here has: the pick says there is no undo, and u has nothing to undo
-writeFileSync(CONFIG, `${readFileSync(CONFIG, 'utf8').replace(/^\| Subscription \|.*$/m, '| Subscription | x | `gone@example.test` |')}`);
+writeFileSync(env.DESK_SUBSCRIPTIONS, configText().replace(/^\| `acme__forewatt` \|.*$/m, '| `acme__forewatt` | `gone@example.test` | `-` |'));
 t('forewatt is pinned to an email with no login here', subRow(), 'gone@example.test');
 S = await usage();
 await S.press('\r', '1');

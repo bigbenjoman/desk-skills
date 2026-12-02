@@ -155,8 +155,8 @@ desk-env subscription remove 8                  # its folder or key file is kept
 
 Until desk can code on Codex or OpenCode Go and review on Claude or OpenCode Go, those choices are
 refused, as is a subscription that is off or signed out. A repo's pins live in the file's Repos table:
-the first `subscription list` (or `set`) moves each repo's config §3b Subscription pin there, and from
-then on that table alone decides it.
+`subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
+row for it, a repo set up later included, and from then on that row alone decides it.
 
 ## Changing things
 

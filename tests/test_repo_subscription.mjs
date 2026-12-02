@@ -92,14 +92,14 @@ const forewatt = config('bigbenjoman__forewatt', null);
 const pinRow = (slug) => readFileSync(SUBS, 'utf8').split('\n').find((l) => l.startsWith(`| \`${slug}\` |`)) ?? null;
 const set1 = run(['subscription', 'set', 'bigbenjoman__forewatt', 'ben@studia.io']);
 t('AC9 set exits 0', set1.code, 0);
-t('AC9 the pin is the listed login, by name, in the Repos table', pinRow('bigbenjoman__forewatt'), '| `bigbenjoman__forewatt` | `claude login-4` | `-` |');
+t('AC9 the pin is the account, in the Repos table: login-4 is bound to no account', pinRow('bigbenjoman__forewatt'), '| `bigbenjoman__forewatt` | `ben@studia.io` | `-` |');
 t('AC9 the config is not written', row('bigbenjoman__forewatt'), null);
 t('AC9 it reads back', resolved(forewatt), 'ben@studia.io ~/.claude-logins/login-4 row');
 t('AC9 the output names the previous value', set1.out, 'bigbenjoman__forewatt: Subscription ben@studia.io (was default)');
 t('DS-1275 AC4 the first set moved each row naming an account into the Repos table', ['bigbenjoman__pinned', 'bigbenjoman__case', 'bigbenjoman__unknown', 'bigbenjoman__todo'].map(pinRow).join(' / '),
-  '| `bigbenjoman__pinned` | `claude login-4` | `-` | / | `bigbenjoman__case` | `claude login-4` | `-` | / | `bigbenjoman__unknown` | `someone@example.com` | `-` | / ');
+  '| `bigbenjoman__pinned` | `ben@studia.io` | `-` | / | `bigbenjoman__case` | `ben@studia.io` | `-` | / | `bigbenjoman__unknown` | `someone@example.com` | `-` | / ');
 const set2 = run(['subscription', 'set', 'bigbenjoman__forewatt', 'default']);
-t('AC10 back to default: its row goes', pinRow('bigbenjoman__forewatt'), null);
+t('AC10 back to default: its row follows the default', pinRow('bigbenjoman__forewatt'), '| `bigbenjoman__forewatt` | `-` | `-` |');
 t('AC10 names the email it was', set2.out, 'bigbenjoman__forewatt: Subscription default (was ben@studia.io)');
 t('set leaves the config row as it was', (run(['subscription', 'set', 'bigbenjoman__pinned', 'BEN@voicepa.ai']), row('bigbenjoman__pinned')), '| Subscription | `default` | `ben@studia.io` (a note) |');
 t('DS-1275 AC4 from then on the Repos table alone decides', resolved(pinned), 'ben@voicepa.ai ~/.claude-logins/login-3 row');
@@ -199,7 +199,7 @@ const CK_L = join(T, 'code', 'local-only');
 mkdirSync(CK_L, { recursive: true });
 withRoot('bigbenjoman__local-only', CK_L, 'default', 'local');
 t('issue-1780 a repo whose workers run on this computer has nothing to trust for the cloud', run(['subscription', 'set', 'bigbenjoman__local-only', 'ben@voicepa.ai']).out, 'bigbenjoman__local-only: Subscription ben@voicepa.ai (was default)');
-t('issue-1780 AC2 a switch to one that does not still applies', `${sw2.code} ${pinRow('bigbenjoman__untrusted')}`, '0 | `bigbenjoman__untrusted` | `claude login-3` | `-` |');
+t('issue-1780 AC2 a switch to one that does not still applies', `${sw2.code} ${pinRow('bigbenjoman__untrusted')}`, '0 | `bigbenjoman__untrusted` | `ben@voicepa.ai` | `-` |');
 t('issue-1780 AC2 and prints the one-time command from the checkout', sw2.out.split('\n')[1],
   `bigbenjoman__untrusted: claude login-3 has not answered the folder-trust dialog ("Is this a project you created or one you trust?") for ${CK_U}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: cd ${CK_U} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then choose "Yes, I trust this folder", and exit`);
 // The needs-you items, one a login, read in a child with this scratch HOME and config.
@@ -287,6 +287,13 @@ const p1 = sub(['set', 'studia-web', 'coding', '1']);
 t('DS-1275 AC9 studia-web codes on 1', `${p1.code} ${p1.out.split('\n').at(-1)} ${repoOf(listed(), 'acme__studia-web').coding}`, '0 acme__studia-web: coding pinned to #1 claude c1 (was claude c2) 1');
 const p2 = sub(['set', 'studia-web', 'coding', 'default']);
 t('DS-1275 AC10 back to the default removes the pin', `${p2.code} ${repoOf(listed(), 'acme__studia-web').coding_pinned} ${repoOf(listed(), 'acme__studia-web').coding}`, '0 false 3');
+t('DS-1275 AC10 its row stays, following the default, so its config row is not read again', readFileSync(S2, 'utf8').includes('| `acme__studia-web` | `-` | `-` |'), true);
+// A repo set up once the Repos table is made: its config row decides until the next list moves it there.
+const lateCfg = config('acme__late', 'a@x.io');
+t('DS-1275 AC4 a repo set up later runs on its config row\'s account', resolved(lateCfg, ENV), 'a@x.io ~/.claude-logins/c1 row');
+t('DS-1275 AC4 the next list moves it into the Repos table, by name as c1 is bound to a@x.io', `${repoOf(listed(), 'acme__late').coding} ${readFileSync(S2, 'utf8').includes('| `acme__late` | `claude c1` | `-` |')}`, '1 true');
+writeFileSync(lateCfg, readFileSync(lateCfg, 'utf8').replace('`a@x.io`', '`b@x.io`'));
+t('DS-1275 AC4 and from then on its row there decides', resolved(lateCfg, ENV), 'a@x.io ~/.claude-logins/c1 row');
 const p4 = sub(['set', 'ai-agents', 'reviews', '4']);
 t('DS-1275 AC11 ai-agents is reviewed by 4', `${p4.code} ${repoOf(listed(), 'acme__ai-agents').reviews} ${repoOf(listed(), 'acme__ai-agents').reviews_pinned}`, '0 4 true');
 t('DS-1275 a repo coded and reviewed on two subscriptions is not the same reviewer', repoOf(listed(), 'acme__ai-agents').same_reviewer, false);
@@ -300,6 +307,13 @@ t('DS-1275 AC19 a signed-out subscription is refused as a pin, naming why', unch
 const add = sub(['add', 'opencode-go', 'work-kimi']);
 t('DS-1275 AC13 a Go subscription is added, printing its key file', `${add.code} ${add.out.split('\n').at(-1)}`, '0 #8 opencode-go work-kimi: added. Put its API key in ~/.config/desk/opencode-logins/work-kimi.key, open to you only (chmod 600); desk never shows it.');
 t('DS-1275 AC2 it is numbered after the last, and every number stays the same', listed().subscriptions.map((r) => `${r.n}:${r.name}`).join(' '), '1:c1 2:c2 3:c3 4:cx1 5:cx2 6:gmail 7:opencode-go 8:work-kimi');
+// A file listing no Codex login: the Codex default desk adds keeps its number when a row is added.
+const S3 = join(T, 'subscriptions-no-codex.md');
+writeFileSync(S3, `${TABLE.split('\n').slice(0, 3).join('\n')}\n`);
+const numbersIn = () => JSON.parse(sub(['list', '--json'], { DESK_SUBSCRIPTIONS: S3 }).out).subscriptions.map((r) => `${r.n}:${r.kind}:${r.name}`).join(' ');
+t('DS-1275 AC2 a file with no Codex row: the Codex default desk adds is numbered after it', numbersIn(), '1:claude:c1 2:codex:default 3:opencode-go:opencode-go');
+sub(['add', 'opencode-go', 'w3'], { DESK_SUBSCRIPTIONS: S3 });
+t('DS-1275 AC2 and an added row is numbered after the last, moving none', numbersIn(), '1:claude:c1 2:codex:default 3:opencode-go:opencode-go 4:opencode-go:w3');
 mkdirSync(join(CFG, 'opencode-logins'), { recursive: true });
 writeFileSync(join(CFG, 'opencode-logins', 'work-kimi.key'), 'not-a-key');
 const rm8 = sub(['remove', '8']);

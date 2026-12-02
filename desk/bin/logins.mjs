@@ -428,7 +428,7 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
       '',
       'A repo pinned to a subscription for coding or reviews (`desk-env subscription set <repo> <coding|reviews>',
       '<n|default>`); `-` follows the default: the Claude default codes, the Codex default reviews. This',
-      'table alone decides a repo\'s pins, whatever its config\'s Subscription row says.',
+      'table alone decides the pins of a repo it lists, whatever its config\'s Subscription row says.',
       '',
       '| Repo | Coding | Reviews |',
       '|---|---|---|',
@@ -784,7 +784,7 @@ export function repoSubscription(subs, { value, source, pin = undefined }) {
     const s = pinTarget(subs, pin);
     const named = { pin: pinWord(pin), fallback: null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
-    const email = s.account ?? claudeAccount(s).email?.toLowerCase() ?? null;
+    const email = accountOf(s);
     return s.rule === 'off' ? { ...named, email, login: null, source: 'unknown email', off: s } : { ...named, email, login: s, source, off: null };
   }
   if (pin === null) value = 'default';
@@ -793,7 +793,7 @@ export function repoSubscription(subs, { value, source, pin = undefined }) {
     // With accounts pinned and no pinned row readable there is no default: no login, never ~/.claude.
     const l = toolDefault(subs, 'claude');
     const login = l?.rule === 'off' ? null : l;
-    return { email: l ? (l.account ?? claudeAccount(l).email?.toLowerCase() ?? null) : null, login, source: 'default', off: null,
+    return { email: l ? accountOf(l) : null, login, source: 'default', off: null,
       fallback: login ? fallbackOf(migrateLogins(subs.logins)) : null };
   }
   const l = subscriptionLogin(subs, v);
@@ -1042,12 +1042,21 @@ export function takeRefusal(s, role, { check = checkLogin } = {}) {
 }
 
 const noErrors = (subs) => { if (subs.errors.length) throw new Error(`the subscriptions file has rows desk cannot read; fix them first:\n  ${subs.errors.join('\n  ')}`); };
-// The rows a subscription write keeps: the file's own, never a login desk only added for its reading.
-const fileLogins = (subs) => subs.logins.filter((l) => l.source === 'file');
-const write = (subs, over = {}) => renderSubscriptions(fileLogins(subs), over.removed ?? subs.removed, { ...restOf(subs), ...over });
+// A subscription write keeps every login the reading numbered, the ones desk adds for a tool the file
+// lists none of included, so a row added after them never takes their numbers.
+const write = (subs, over = {}) => renderSubscriptions(subs.logins, over.removed ?? subs.removed, { ...restOf(subs), ...over });
+
+// The pin a repo takes for Claude account `email`: the listed login `l` signed in to it, by name, where
+// that folder is bound to the account; else the email, so a folder signed in to another account later
+// never takes the repo's work.
+export function emailPin(subs, email, l = subscriptionLogin(subs, email) ?? offSubscriptionLogin(subs, email)) {
+  const listed = l && subs.logins.find((x) => x.source === 'file' && x.tool === 'claude' && x.dir === l.dir && x.account === email);
+  return listed ? { kind: 'claude', name: listed.name } : { email };
+}
 
 // The file's text with `slug`'s `role` pinned to `pin` ({ kind, name } or a Claude account's { email }),
-// or following the default with null. A row left with no pin goes.   -> { text, was: its pin, or null }
+// or following the default with null. A row left with no pin stays, as `-`, so the repo's config row
+// is never read again.   -> { text, was: its pin, or null }
 export const pinOf = (s) => ({ kind: s.tool, name: s.name });
 export function setRepoPin(subs, { slug, role, pin }) {
   noErrors(subs);
@@ -1056,21 +1065,19 @@ export function setRepoPin(subs, { slug, role, pin }) {
   if (!r) { r = { slug, coding: null, reviews: null }; repos.push(r); }
   const was = r[role];
   r[role] = pin ?? null;
-  return { text: write(subs, { repos: repos.filter((x) => x.coding || x.reviews), pinsMigrated: true }), was };
+  return { text: write(subs, { repos, pinsMigrated: true }), was };
 }
-// The file's text with a Repos table holding each of `rows` ({ slug, value }: a config Subscription row)
-// that names an account, as its coding pin: the listed Claude login signed in to it, else the email.
-// `pins` are the pins written.   -> { text, pins }
+// The file's text with a Repos table that adds, for each of `rows` ({ slug, value }: a config
+// Subscription row) naming an account whose repo the table does not list yet, that account as its
+// coding pin (emailPin). `pins` are the pins added.   -> { text, pins }
 export function migrateRepoPins(subs, rows) {
   noErrors(subs);
+  const listed = new Set((subs.repos ?? []).map((r) => r.slug));
   const pins = rows.flatMap(({ slug, value }) => {
     const v = String(value ?? '').trim().toLowerCase();
-    if (!EMAIL.test(v)) return [];
-    const l = subscriptionLogin(subs, v) ?? offSubscriptionLogin(subs, v);
-    const listed = l && fileLogins(subs).find((x) => x.tool === 'claude' && x.dir === l.dir);
-    return [{ slug, coding: listed ? { kind: 'claude', name: listed.name } : { email: v }, reviews: null }];
+    return listed.has(slug) || !EMAIL.test(v) ? [] : [{ slug, coding: emailPin(subs, v), reviews: null }];
   });
-  return { text: write(subs, { repos: pins, pinsMigrated: true }), pins };
+  return { text: write(subs, { repos: [...(subs.repos ?? []), ...pins], pinsMigrated: true }), pins };
 }
 // The file's text with OpenCode Go subscription `name` added last, its key file goKeyPath(name).
 //   -> { text, row }
@@ -1108,7 +1115,8 @@ export function goModelIds(body) {
   return data.filter((m) => m.type === undefined || m.type === 'chat').map((m) => `${GO}/${m.id}`);
 }
 // The models any bench report ran (bench-results.jsonl's text, one report a line), lowercased: a model
-// with a bench result, whether or not it passed.
+// with a bench result, whether or not it passed. Not bench-gate.mjs's readResults: it imports
+// desk-env.mjs, so importing it from the subscription command never settles.
 export function benchedModels(text) {
   const out = new Set();
   for (const line of String(text ?? '').split('\n')) {
@@ -1123,17 +1131,18 @@ export function benchedModels(text) {
 // ---- what the person is shown ----------------------------------------------------------------
 const STATE = { 'signed in': 'signed in', 'signed out': 'signed out', error: 'not checked', 'wrong account': 'wrong account', 'not set up': 'not set up' };
 
-// The file's status line, its unreadable rows, then the rows as aligned columns.
-function tableLines(subs, path, head, body) {
+// The head and rows as aligned columns.
+function columns(head, body) {
   const w = head.map((h, i) => Math.max(h.length, ...body.map((row) => row[i].length)));
-  const fmt = (row) => row.map((c, i) => (i < row.length - 1 ? c.padEnd(w[i]) : c)).join('  ').trimEnd();
-  return [
-    subs.exists ? `subscriptions file: ${tilde(path)}` : `no subscriptions file at ${tilde(path)}: desk uses ~/.claude and ~/.codex`,
-    ...subs.errors.map((e) => `left out, ${e}`),
-    '',
-    fmt(head), ...body.map(fmt),
-  ];
+  return [head, ...body].map((row) => row.map((c, i) => (i < row.length - 1 ? c.padEnd(w[i]) : c)).join('  ').trimEnd());
 }
+// The file's status line, its unreadable rows, then a blank line.
+const fileHead = (subs, path) => [
+  subs.exists ? `subscriptions file: ${tilde(path)}` : `no subscriptions file at ${tilde(path)}: desk uses ~/.claude and ~/.codex`,
+  ...subs.errors.map((e) => `left out, ${e}`),
+  '',
+];
+const tableLines = (subs, path, head, body) => [...fileHead(subs, path), ...columns(head, body)];
 
 // `fallbackAt`, config §3b "Switch to the fallback login at %", goes beside the fallback's rule.
 export function checkLines(r, path, { fallbackAt = null } = {}) {
@@ -1166,21 +1175,15 @@ export function subscriptionLines(subs, roles, path) {
   const short = (s) => (s ? `#${s.n} ${KIND_LABEL[s.tool]} ${s.name}` : 'none');
   const who = (s) => (s ? `${short(s)}${accountOf(s) ? ` (${accountOf(s)})` : ''}` : 'no subscription');
   const def = (role) => roles.rows.find((s) => s[role] === 'default') ?? null;
-  const fmt = (head, body) => {
-    const w = head.map((h, i) => Math.max(h.length, ...body.map((row) => row[i].length)));
-    return [head, ...body].map((row) => row.map((c, i) => (i < row.length - 1 ? c.padEnd(w[i]) : c)).join('  ').trimEnd());
-  };
   const role = (s, k) => (s[k] === 'default' ? 'default' : s[k] === 'pinned' ? `pinned: ${s[`${k}Repos`].join(', ')}` : '-');
   const repoCell = (r) => `${r.pinned ? 'pinned' : 'default'} · ${short(r.sub)}`;
   return [
-    subs.exists ? `subscriptions file: ${tilde(path)}` : `no subscriptions file at ${tilde(path)}: desk uses ~/.claude and ~/.codex`,
-    ...subs.errors.map((e) => `left out, ${e}`),
-    '',
+    ...fileHead(subs, path),
     `Coding uses ${who(def('coding'))}. Reviews use ${who(def('reviews'))}.`,
     '',
-    ...fmt(['#', 'KIND', 'NAME', 'ACCOUNT', 'PLAN', 'MODEL', 'CODING', 'REVIEWS'], roles.rows.map((s) => [String(s.n), KIND_LABEL[s.tool], s.name, accountOf(s) ?? '-', planOf(s) ?? '-',
+    ...columns(['#', 'KIND', 'NAME', 'ACCOUNT', 'PLAN', 'MODEL', 'CODING', 'REVIEWS'], roles.rows.map((s) => [String(s.n), KIND_LABEL[s.tool], s.name, accountOf(s) ?? '-', planOf(s) ?? '-',
       s.tool === GO ? s.model ?? 'not set' : 'n/a', role(s, 'coding'), role(s, 'reviews')])),
-    ...(roles.repos.length ? ['', ...fmt(['REPO', 'CODES ON', 'REVIEWED BY', ''], roles.repos.map((r) => [r.slug, repoCell(r.coding), repoCell(r.reviews), r.same ? 'same reviewer' : '']))] : []),
+    ...(roles.repos.length ? ['', ...columns(['REPO', 'CODES ON', 'REVIEWED BY', ''], roles.repos.map((r) => [r.slug, repoCell(r.coding), repoCell(r.reviews), r.same ? 'same reviewer' : '']))] : []),
     ...(roles.rows.some((s) => s.tool === GO) ? ['', 'Each OpenCode Go subscription reads its key from its Folder; desk never shows it.',
       ...roles.rows.filter((s) => s.tool === GO).map((s) => `  #${s.n} ${s.name}: ${s.folder}`)] : []),
   ];
