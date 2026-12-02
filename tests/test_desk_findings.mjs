@@ -1,6 +1,6 @@
 // suite: desk findings (the findings log, DESK_FINDING lines, and the daily filing step)
 // layer: L1
-// covers: desk/bin/desk-findings.mjs
+// covers: desk/bin/desk-findings.mjs desk/bin/findings-log.mjs
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
