@@ -502,12 +502,14 @@ t('DS-804 AC3 and exits 1', d.code, 1);
 t('DS-804 AC3 an item for another app only still names this one', drift(appRows(...both, '`apps/web: web-dev@example.test`'), '--app', 'apps/portal').out, NOSIGNIN('apps/portal', 'apps/portal: '));
 t('DS-804 AC3 a Test sign-in row of none is a decision, not a gap', drift(appRows(...both, '`none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC2 an app whose items sit second in each row is not named missing from them', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: portal-dev@example.test`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
+t('DS-1232 AC3 an app whose Test sign-in item is none is no sign-in gap', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC3 the root app\'s item is a bare email', drift(appRows('`pnpm dev`', '`.env.local`', '`apps/web: web-dev@example.test`'), '--app', '.').out, NOSIGNIN('.', ''));
 t('DS-804 AC3 an app with no Dev server item is no sign-in gap', drift(appRows('`apps/web: pnpm dev`', '`apps/portal/.env.local`', null), '--app', 'apps/api').out, 'no setup gaps for apps/api');
 rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 t('no env files in the checkout proposes none', drift(appRows('`none`', '`apps/web/.env.local`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 a Test sign-in item that is not an email is INVALID', drift(`${conf()}| Test sign-in | \`apps/portal: hunter2\` |\n`).out,
-  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>`');
+  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>` or `<app dir>: none`');
+t('DS-1232 AC3 drift does not call an app\'s Test sign-in item of none INVALID', drift(`${conf()}| Test sign-in | \`dev@example.test\` \`apps/portal/apps/web: none\` |\n`).out.includes('Test sign-in'), false);
 
 // DS-1026: the app's Test sign-in user is read from Clerk for the permissions §4 Test sign-in
 // permissions names, with a stubbed Clerk users response.
@@ -910,6 +912,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
     'cloud-env|3b|Cloud environment',
+    'pushed-cloud|3b|Cloud for pushed handoffs and fix tries', // #1964
     'cloud-auto-mode|3b|Cloud sessions start in Auto', // #1976
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
@@ -923,8 +926,10 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
     'codex-risky-paths|3b|Codex risky paths',
+    'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
   const sorted = (a) => [...a].sort().join('\n');

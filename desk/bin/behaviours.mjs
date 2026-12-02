@@ -31,6 +31,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'with slot-candidates on, a pass admits one checked candidate itself, so a free slot fills without a person' },
   { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: false,
     what: 'a handoff whose next session has not started 15 minutes after it is requeued once, so a lost session does not strand its ticket' },
+  { name: 'pushed-cloud', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'with no local slot free and a cloud session free, a handoff or fix try of a ticket whose branch is pushed with nothing unpushed runs in a new cloud session from that branch' },
   { name: 'shadow-review', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
