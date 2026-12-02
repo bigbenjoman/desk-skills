@@ -670,6 +670,9 @@ out=$(DESK_CONFIG="$T/config-c.md" node "$B/pass.mjs" 2>&1)
 check "DS-140 AC3 a malformed Check-in times row holds spawns under STALLED, naming the row" 'echo "$out" | awk "/^STALLED/,0" | grep -qF "config §3b \"Check-in times\" is \"8am and 5pm\"" && ! echo "$out" | grep -q "spawned: C-4"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-140 AC3 and the same ticket spawns once the row reads" 'echo "$out" | grep -q "spawned: C-4"'
+# The digest sent again, as pick_up leaves it: a later pass past the next real check-in slot would
+# build a page, so a run either side of that slot would print otherwise.
+echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$T/digest/last.json"
 
 # DS-145: a worker killed mid-run (its log ends without a result event, no marker, no open PR) is
 # resumed in its own session. The stub spawn-worker records each call and whether it was a resume.
