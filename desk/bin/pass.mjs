@@ -826,7 +826,7 @@ import {
   repoLogin,
   signedOut,
 } from './pass/start-login.mjs';
-import { decideTicketless } from './pass/ticketless-prs.mjs';
+import { decideTicketless, repoOwners } from './pass/ticketless-prs.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import {
   decideRelease,
@@ -9714,18 +9714,8 @@ runPhase({
     const qx = queue();
     let handle = null;
     try { handle = E.githubHandle() || null; } catch { /* unread: nothing is listed or dropped */ }
-    const tickets = [...Object.values(qx.tickets)];
-    const heads = qx.base ? [qx.base] : [];
-    if (REPO_SLUG != null) {
-      for (const b of listBatches(REPO_SLUG)) {
-        if (resolve(b.queue) === resolve(QUEUE_FILE) || !existsSync(b.queue)) continue;
-        try {
-          const o = readQueue(b.queue);
-          tickets.push(...Object.values(o.tickets ?? {}));
-          if (o.base) heads.push(o.base);
-        } catch { /* an unreadable batch owns nothing it can show */ }
-      }
-    }
+    const others = REPO_SLUG == null ? [] : listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
+    const { tickets, heads } = repoOwners(others, readQueue, { tickets: Object.values(qx.tickets), heads: qx.base ? [qx.base] : [] });
     let prs = null;
     if (handle) {
       const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',

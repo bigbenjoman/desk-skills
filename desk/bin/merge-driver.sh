@@ -1172,13 +1172,10 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [bin, file, handle, base, home] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
-const { ticketlessPrs } = await at('pass/ticketless-prs.mjs');
+const { ticketlessPrs, repoOwners } = await at('pass/ticketless-prs.mjs');
 const { listBatches } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
-const tickets = []; const heads = [home];
-for (const b of listBatches()) {
-  try { const q = readQueue(b.queue); tickets.push(...Object.values(q.tickets ?? {})); if (q.base) heads.push(q.base); } catch { /* owns nothing it can show */ }
-}
+const { tickets, heads } = repoOwners(listBatches(), readQueue, { tickets: [], heads: [home] });
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
 for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
 NODE

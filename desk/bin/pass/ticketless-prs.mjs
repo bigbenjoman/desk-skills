@@ -29,6 +29,20 @@ export function ownerOf(pr, tickets) {
     || prNames(t.key)(pr))?.key ?? null;
 }
 
+// The snapshot's `tickets` and `heads`: `start`'s, then those of each batch in `batches` ({ queue }),
+// read with `read`. A batch whose queue cannot be read owns nothing it can show.
+export function repoOwners(batches, read, start = { tickets: [], heads: [] }) {
+  const tickets = [...start.tickets]; const heads = [...start.heads];
+  for (const b of batches) {
+    try {
+      const o = read(b.queue);
+      tickets.push(...Object.values(o.tickets ?? {}));
+      if (o.base) heads.push(o.base);
+    } catch { /* owns nothing it can show */ }
+  }
+  return { tickets, heads };
+}
+
 // The PRs of `s` opened under the handle into the base that no ticket owns, as the queue records them,
 // in PR order: one without desk's fence carries `fence: false`.
 export function ticketlessPrs(s) {
