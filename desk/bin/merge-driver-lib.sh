@@ -43,10 +43,11 @@ pause_for(){
 hold_left(){ local left=$(( $1 - $(date +%s) )); [ "$left" -ge 1 ] || left=1; [ "$left" -le 120 ] || left=120; echo "$left"; }
 
 # The pause after a loop with no ready PR: MERGE_DRIVER_IDLE_SECS, doubled on each such loop in a row
-# (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS. A wake cuts a pause
-# short at most once every WAKE_GAP_SECS (LAST_WAKE), so workers exiting often cannot keep it at a slice.
+# (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS. Where the caller sets
+# WAKE_GAP_SECS, a wake cuts a pause short at most once in that many seconds (LAST_WAKE), so workers
+# exiting often cannot keep it at a slice; at 0 every wake cuts it short.
 IDLE_SECS="${MERGE_DRIVER_IDLE_SECS:-60}"; IDLE_MAX_SECS="${MERGE_DRIVER_IDLE_MAX_SECS:-600}"; WAKE_SECS="${MERGE_DRIVER_WAKE_SECS:-60}"
-WAKE_GAP_SECS=120
+WAKE_GAP_SECS=0
 IDLE_RUN=0; LAST_WAKE=0
 # IDLE_FILE, where the caller sets it, keeps IDLE_RUN as `<run> <epoch>` across a restart of the driver.
 IDLE_FILE=""

@@ -111,6 +111,9 @@ DUE="$R_STATE/merge-driver/confirm-due"
 # The idle run outlives this process, as the supervisor restarts the driver on each new install.
 # shellcheck disable=SC2034  # IDLE_FILE is read by idle_save and idle_restore in merge-driver-lib.sh
 IDLE_FILE="$R_STATE/merge-driver/idle-run"; idle_restore
+# Workers exit often, so a wake cuts an idle sweep's pause short at most once every 2 minutes.
+# shellcheck disable=SC2034  # WAKE_GAP_SECS is read by idle_pause in merge-driver-lib.sh
+WAKE_GAP_SECS=120
 SWEEP=0
 while true; do
   stop_if_asked
