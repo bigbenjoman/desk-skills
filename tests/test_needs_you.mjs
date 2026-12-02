@@ -2220,7 +2220,10 @@ t('DS-1170 AC3 a screenshot, snapshot or render makes a file that goes somewhere
   'Screenshot the Zendesk ticket in Chrome.',
   'Screenshot the Zendesk ticket in Chrome to DS-1170.',
   'Find the Zendesk ticket in Chrome to DS-1170.',
-].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none');
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170.',
+  'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x.',
+  'Find the Zendesk ticket in Chrome, into DS-1170.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none,none');
 t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
   'Navigate to the Stripe dashboard in Chrome and read the last charge.',
   'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',
