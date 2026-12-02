@@ -624,7 +624,46 @@ function ownerOf(req, starts) {
 const sameHolder = (store, req, p) => (req.pid == null && req.label && req.label !== 'unlabelled'
   ? store.leases.find((l) => l.pool === p.pool && l.owner === null && l.label === req.label) : null);
 
-// One try at a lease. req: { kind, key, units, ttl, label, pid (null: no owner), final, waited };
+// ---- front claims: an ownerless request that has waited too long ------------------------------
+// An ownerless request (a preview build's) has no process to hold a want, so it is not queued: each
+// try takes a unit only if one is free. A request with `front` (a base sync that has waited past its
+// bound, pass.mjs) that is refused leaves a claim instead: { pool, label, units, arrived, expires }.
+// While a claim is live, every other request for the pool counts its units ahead, so the next unit
+// that frees goes to the claimant's next try, whatever takes the slot between its tries. Claims are
+// served oldest first; one lapses at its expiry (the request's TTL, renewed by each try), so a
+// claimant that stops asking frees the pool, and is dropped once its request is granted.
+function sweepClaims(store, log, t) {
+  if (!store.claims) return;
+  store.claims = store.claims.filter((c) => {
+    const gone = t > Date.parse(c.expires);
+    if (gone) log({ event: 'claim-lapse', pool: c.pool, label: c.label, arrived: c.arrived });
+    return !gone;
+  });
+  if (!store.claims.length) delete store.claims;
+}
+// The units pool `p`'s live claims put ahead of `req`: every other label's, or for a front request
+// only the claims older than its own.
+function claimsAhead(store, req, p) {
+  const claims = (store.claims ?? []).filter((c) => c.pool === p.pool).sort(byArrival);
+  const mine = req.front ? claims.findIndex((c) => c.label === req.label) : -1;
+  const before = req.front ? claims.slice(0, mine < 0 ? claims.length : mine) : claims.filter((c) => c.label !== req.label);
+  return before.reduce((n, c) => n + c.units, 0);
+}
+function settleClaim(store, log, req, p, t, granted) {
+  if (!req.front || req.pid != null) return;
+  const claims = (store.claims ??= []);
+  const mine = claims.find((c) => c.pool === p.pool && c.label === req.label);
+  if (granted) {
+    if (mine) { store.claims = claims.filter((c) => c !== mine); log({ event: 'claim-served', pool: p.pool, label: req.label, arrived: mine.arrived }); }
+  } else if (mine) mine.expires = new Date(t + req.ttl * 1000).toISOString();
+  else {
+    claims.push({ pool: p.pool, label: req.label, units: req.units, arrived: new Date(t).toISOString(), expires: new Date(t + req.ttl * 1000).toISOString() });
+    log({ event: 'claim', pool: p.pool, label: req.label });
+  }
+  if (!store.claims.length) delete store.claims;
+}
+
+// One try at a lease. req: { kind, key, units, ttl, label, pid (null: no owner), final, waited, front? };
 // a refused try is logged only when `final` (a refuse with no wait, else gave-up). An ownerless
 // request whose label a live ownerless lease of the pool holds renews that lease instead. With the kind
 // on, a request with an owner that names its `queue` waits its turn in it (joinQueue); `lane()`, where
@@ -647,6 +686,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const t = now();
     const starts = ownerStarts(store, env, req.pid == null ? [] : [req.pid]);
     sweep(store, log, starts, t);
+    sweepClaims(store, log, t);
     const l = sameHolder(store, req, p);
     if (l) {
       Object.assign(l, { ttl: req.ttl, renewed: new Date(t).toISOString(), expires: new Date(t + req.ttl * 1000).toISOString() });
@@ -655,7 +695,11 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     }
     const owner = ownerOf(req, starts);
     const off = mode === 'on' && outside ? outside(p, store.leases) : [];
-    if (!(req.queue && owner && mode === 'on')) return place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, outside: off });
+    if (!(req.queue && owner && mode === 'on')) {
+      const r = place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, outside: off, ahead: claimsAhead(store, req, p) });
+      settleClaim(store, log, req, p, t, !!r.lease);
+      return r;
+    }
     const durable = durableOn(env);
     sweepWants(store, log, starts, t, durable);
     const w = joinQueue(store, log, req, p, owner, t, durable);
@@ -904,7 +948,7 @@ const CLASH_HEAD = ['KIND', 'KEY', 'AT', 'REQUESTER', 'HOLDER'].join('\t');
 const clashRow = (e) => ({ kind: e.kind, key: e.key, at: e.at, requester: e.label ?? 'unlabelled',
   holder: (e.holders ?? []).map((h) => h.label ?? 'unlabelled').join('; ') || 'unknown' });
 
-export const LEASE_USAGE = `usage: desk-env lease acquire <kind> <key> --ttl <seconds> [--units <n>] [--wait <seconds>] [--label <text>] [<owner>]
+export const LEASE_USAGE = `usage: desk-env lease acquire <kind> <key> --ttl <seconds> [--units <n>] [--wait <seconds>] [--label <text>] [--front] [<owner>]
        desk-env lease renew <lease id> <kind> <key> --ttl <seconds> [--units <n>] [--label <text>] [<owner>]
        desk-env lease release <lease id> [--pid <owner pid>] [--if-expires <its expires, unrenewed since>]
        ${forceReleaseCommand('<lease id>')}
@@ -916,6 +960,8 @@ kinds: port <number> | slot ${Object.keys(SLOTS).join('|')} | preview-build <ver
 (preview-build only: it lapses when its TTL passes). By default the owner is the calling process.
 An ownerless acquire whose --label a live ownerless lease of that pool holds renews that lease, so one
 PR's builds hold one unit; a renew with no --label keeps the lease's label.
+An ownerless acquire with --front that is refused claims the pool's next free unit: other requests count it
+ahead until its next try takes the unit, or its claim lapses at its TTL.
 A live owner that does not renew loses its lease at twice its TTL, except a slot's.
 Each kind is off, shadow or on from the machine profile's lease-kinds row (desk-env machine set lease-kinds=port=on); unnamed kinds are ${DEFAULT_LEASE_MODE}.
 force-release and reset are for a person clearing a stuck lease or an unreadable store.`;
@@ -969,7 +1015,7 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
   const [sub, ...rest] = args;
   try {
     if (sub === 'acquire' || sub === 'renew') {
-      const { pos, opt } = parseArgs(rest, ['ttl', 'units', 'wait', 'label', 'pid', 'owner'].filter((k) => sub === 'acquire' || k !== 'wait'), ['no-owner']);
+      const { pos, opt } = parseArgs(rest, ['ttl', 'units', 'wait', 'label', 'pid', 'owner'].filter((k) => sub === 'acquire' || k !== 'wait'), ['no-owner', ...(sub === 'acquire' ? ['front'] : [])]);
       const [id, kind, key, extra] = sub === 'acquire' ? [null, ...pos] : pos;
       if (extra != null) throw usage(`${sub} takes ${sub === 'renew' ? 'a lease id, ' : ''}a kind and a key, not "${extra}"`);
       if (sub === 'renew' && !id) throw usage('renew takes a lease id, a kind and a key');
@@ -980,6 +1026,8 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
       if (opt.wait != null && !/^\d+(\.\d+)?$/.test(opt.wait)) throw usage(`--wait is a number of seconds, not "${opt.wait}"`);
       if (problem) err(`desk-env lease: the machine profile's ${problem}`);
       const req = { kind, key, ...s, wait: opt.wait == null ? 0 : Number(opt.wait), pid: requestedOwner(opt, kind, env) };
+      if (opt.front && req.pid != null) throw usage('--front is for a request with --no-owner: one with an owner waits in the queue');
+      if (opt.front) req.front = true;
       const onWait = (why) => err(`desk-env lease: waiting for ${poolOf(kind, key, caps).one}: ${why}`);
       const r = sub === 'acquire' ? acquire(req, { env, dir, caps, onWait }) : renew(id, req, { env, dir, caps });
       if (sub === 'acquire' && r.lease) out(r.lease.id);

@@ -33,6 +33,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   merged: ['--pr', '--head', '--head-sha', '--base', '--by'],
   'next-pass': [],
   get: [],
+  'merge-after': [],
   list: [],
   render: [],
   rebuild: [],

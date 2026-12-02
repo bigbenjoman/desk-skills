@@ -49,6 +49,17 @@ check "DS-203 AC8: under a supervisor that line goes to the check-in digest with
 q set T-21 merge_after=OPS-9
 mpj "$T/config-ask.md"
 check "DS-407 AC1: with no merge driver, a green PR waiting on the person's step is held, never put to them to merge" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after your step OPS-9 is Done in Jira: do not merge it yet" && ! js ".waiting[]" | grep -q "T-21: READY TO MERGE"'
+# DS-1221 AC1: a merge_after key that is a ticket of the batch is merge order, not the person's step.
+q set T-21 merge_after=T-22
+mpj "$T/config-ask.md"
+check "DS-1221 AC1: a green PR merging after a ticket of its batch is held as merge order, never as your step" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after T-22 (merge order: another ticket'"'"'s code): do not merge it yet" && ! js ".message, .waiting[]" | grep -q "T-21: MERGE HELD.*your step"'
+# DS-1221 AC2: a code ticket in no batch the triage record lists is to admit, not the person's step.
+mkdir -p "$T/state/triage"
+printf '{"ticket":"T-21","blockers":[{"key":"OPS-77","category":"new","type":"Story","summary":"Add the export endpoint"}]}\n' > "$T/state/triage/T-21.json"
+q set T-21 merge_after=OPS-77
+mpj "$T/config-ask.md"
+check "DS-1221 AC2: a green PR merging after a code ticket in no batch is held, asking for it to be admitted" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after OPS-77, in no batch, so nothing builds it: admit it with /desk-admit OPS-77" && ! js ".message, .waiting[]" | grep -q "T-21: MERGE HELD.*your step"'
+rm -f "$T/state/triage/T-21.json"
 q set T-21 merge_after=null
 # issue-1981 AC1/AC4: an enrolled cloud PR whose shadow review is not logged is shown held, and gets no merge line.
 SHADOW_F=$(DESK_CONFIG="$T/config-ask.md" node "$B/shadow-review.mjs" file)

@@ -554,6 +554,57 @@ try {
     t('DS-912 AC10: two repos on the same team with one unit: the second waits', `${other.code} ${other.err.includes('the preview-build slot for acme is held by acme/web#5')}`, '75 true');
   }
 
+  // DS-1225 AC2: an ownerless request that has waited past its bound (--front) claims the next free
+  // unit, so a PR that takes the slot between its tries cannot starve it.
+  {
+    const d = fresh();
+    const held = pb(d, 'acme', 'acme/web#1').out;
+    const front = pb(d, 'acme', 'studia/web@feat/x', ['--front']);
+    t('DS-1225 AC2: a --front request is refused while the unit is held', front.code, 3);
+    t('DS-1225 AC2: and leaves a claim on the pool', store(d).claims.map((c) => c.label), ['studia/web@feat/x']);
+    cli(d, ['release', held]);
+    const other = pb(d, 'acme', 'acme/web#2');
+    t('DS-1225 AC2: another PR asking first is refused: the claim is ahead of it', `${other.code} ${json(d).length}`, '3 0');
+    const own = pb(d, 'acme', 'acme/web#1');
+    t('DS-1225 AC2: so is the old holder asking again', own.code, 3);
+    const again = pb(d, 'acme', 'studia/web@feat/x', ['--front']);
+    t('DS-1225 AC2: the claimant takes the unit on its next try', `${again.code} ${json(d).map((l) => l.label)}`, '0 studia/web@feat/x');
+    t('DS-1225 AC2: and its claim is gone', store(d).claims, undefined);
+    t('DS-1225 AC2: the log records the claim and its serving', log(d).filter((e) => e.event.startsWith('claim')).map((e) => e.event), ['claim', 'claim-served']);
+    t('DS-1225 AC2: --front is for an ownerless request only', cli(d, ['acquire', 'preview-build', 'acme', '--ttl', '60', '--front']).code, 2);
+  }
+  // A claimant that stops asking frees the pool once its claim's TTL passes.
+  {
+    const d = fresh();
+    const held = pb(d, 'acme', 'acme/web#1').out;
+    pb(d, 'acme', 'studia/web@feat/x', ['--front']);
+    cli(d, ['release', held]);
+    const st = store(d);
+    st.claims[0].expires = new Date(Date.now() - 1000).toISOString();
+    writeFileSync(join(d, 'leases.json'), JSON.stringify(st));
+    t('DS-1225 AC2: a lapsed claim holds nothing back', `${pb(d, 'acme', 'acme/web#2').code} ${store(d).claims}`, '0 undefined');
+    t('DS-1225 AC2: and its lapse is logged', log(d).some((e) => e.event === 'claim-lapse'), true);
+  }
+
+  // DS-1225 AC3: a base sync refused the slot releases the units of PRs no longer open, rather than
+  // counting them as holders; an open PR's, an unread one's and a branch's unit stay.
+  {
+    const d = fresh();
+    for (const l of ['acme/web#1', 'acme/web#2', 'acme/web#3', 'acme/web#4', 'acme/web@feat/y']) pb(d, 'acme', l, [], { DESK_MACHINE: machineWith({ 'lease-kinds': ALL_ON, 'preview-build-slots': '5' }) });
+    const was = { ...process.env };
+    Object.assign(process.env, { HOME: S, DESK_MACHINE: ON, DESK_CONFIG: join(S, 'none.md'), DESK_LEASE_DIR: d });
+    try {
+      const { reclaimClosedUnits } = await import('../desk/bin/preview-slot.mjs');
+      const states = { 1: 'MERGED', 2: 'CLOSED', 3: 'OPEN', 4: null };
+      const asked = [];
+      const freed = reclaimClosedUnits({ units: json(d), prState: (repo, n) => { asked.push(`${repo}#${n}`); return states[n]; } });
+      t('DS-1225 AC3: the merged and the closed PR\'s units are released', `${freed} ${json(d).map((l) => l.label).join(',')}`, '2 acme/web#3,acme/web#4,acme/web@feat/y');
+      t('DS-1225 AC3: only PR labels are read, each by its own repo', asked, ['acme/web#1', 'acme/web#2', 'acme/web#3', 'acme/web#4']);
+    } finally {
+      for (const k of ['HOME', 'DESK_MACHINE', 'DESK_CONFIG', 'DESK_LEASE_DIR']) { if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k]; }
+    }
+  }
+
   // AC9: repos on different teams never wait on each other.
   {
     const d = fresh();
