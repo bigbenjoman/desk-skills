@@ -1325,7 +1325,7 @@ function decide(state, s, v, q, now = new Date()) {
   if (take.length) {
     const taken = takeGaps(state, take, { repo: (() => { try { return E.ghRepo(); } catch { return null; } })(), now,
       record: (ticket, text) => {
-        const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'record', E.repoSlug(), ticket, 'answer', text], { cwd: process.cwd(), encoding: 'utf8' });
+        const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'record', E.repoSlug(), ticket, 'answer', text, '--by', 'decider'], { cwd: process.cwd(), encoding: 'utf8' });
         return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
       } });
     lines.push(...taken.lines);

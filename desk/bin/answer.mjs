@@ -226,8 +226,9 @@ if (waiting) {
 saveAnswer(STATE, ticket, text, stamp);
 
 // Who answered: the decider when taken, by default when the pass took a recommended option
-// (ASK_BY_ENV), else the person, in the session it came from where one is named.
-const by = taken ? 'decider' : process.env[ASK_BY_ENV] === 'default' ? 'default' : 'person';
+// (ASK_BY_ENV), the decider too when ASK_BY_ENV says so (needs-you.mjs record answer --by decider, a
+// review gap's recommendation it took on a PR), else the person, in the session it came from where one is named.
+const by = taken || process.env[ASK_BY_ENV] === 'decider' ? 'decider' : process.env[ASK_BY_ENV] === 'default' ? 'default' : 'person';
 const session = by === 'default' ? null : process.env.CLAUDE_CODE_SESSION_ID ?? null;
 
 recordDecision(ticket, STATE, { text, by, stamp, ruling: decisionFlag || answersQuestion });

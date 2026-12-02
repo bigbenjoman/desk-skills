@@ -284,9 +284,9 @@ export const gapDecision = (call) => ({
 // With the ticket's worker running or about to start, that worker is left alone: the answer goes into
 // the ticket's briefing for the next worker on the PR and is logged as taken, and a later decide whose
 // ticket no longer runs records it on the PR.
-// Otherwise it is recorded as the person's answer would be, through `record(ticket, answer)` (needs-you.mjs
-// record <repo> <TICKET> answer, which posts it on the PR, keeps it for the PR's next worker and
-// requeues it), then logged. A call taken once whose gap a later pass still lists on that PR, however it
+// Otherwise it is recorded through `record(ticket, answer)` (needs-you.mjs record <repo> <TICKET> answer
+// --by decider, which posts it on the PR marked as desk's take, keeps it for the PR's next worker,
+// out of the ticket's Decisions, and requeues it), then logged. A call taken once whose gap a later pass still lists on that PR, however it
 // is worded, is the person's. So is one needs-you refused: the refusal is kept, so no later tick tries it
 // again (needs-you posts on the PR before what can refuse it). Both come back in `hand`.
 // -> {lines, hand: [{item, why}]}.
