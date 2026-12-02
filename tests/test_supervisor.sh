@@ -13,7 +13,10 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
 # Resolved, as node resolves the script's own path: macOS temp dirs sit behind /private.
 T="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$T"' EXIT
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
+# The fake drivers a tick starts, detached, run until stopped.
+trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/bin" "$T/fakes" "$T/repo" "$T/state"
 export HOME="$T/home"
 unset DESK_CONFIG DESK_REPO_DIR DESK_REPO_ROOT DESK_SLUG DESK_STATE DESK_DEFAULT_BRANCH DESK_GH_REPO \
@@ -668,6 +671,19 @@ out=$(tick)
 check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
 config yes yes
 queue true '{}' "$DONE" b836b
+
+# ---- DS-1216: an idle batch with a ticket still owed its tracker Done step rechecks on the timer -----
+# Only a pass sees the last PR on its key merged and moves it, so the owed step makes the batch recheck.
+SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7},"tracker_done":"due"}}'
+tl_queue b1216 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1216 an idle batch owing a tracker Done step runs no pass before the recheck interval" '[ "$(count "$T/pass.calls")" = 1 ] && grep -q "or a ticket still owed its move to Done" "$LOG"'
+backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1216 once the interval has passed, it runs a pass, which makes the step" '[ "$(count "$T/pass.calls")" = 2 ]'
+SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
+queue true '{}' "$DONE" b1216b
 
 # ---- DS-783 AC2: an idle batch whose blind audit has exited runs a pass, which records it -----------
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'

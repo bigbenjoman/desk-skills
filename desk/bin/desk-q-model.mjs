@@ -16,6 +16,8 @@ import {
   bareHoldText,
   batchConcurrency,
   blockerThrough,
+  capacityHold,
+  capacityText,
   checksRerun,
   dateHeld,
   describeCrash,
@@ -134,6 +136,7 @@ import {
   billingUrl,
   readCosts,
 } from './costs.mjs';
+import { tookForPerson } from './decisions.mjs';
 import {
   FALLBACK_AT_DEFAULT,
   availableGiB,
@@ -427,12 +430,13 @@ export { LIVE_MS };
 // ready, and one held outside the batch or whose worker stopped needs the user.
 // `finishing`: a running ticket whose worker said it finished, holding no worker until a pass records it.
 // `checks`: a draft whose red checks name no file it changes, waiting on their one rerun (checksRerun).
-const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging' };
+// `held`: held back by the orchestrator to free capacity (queue.mjs hold --for), listed apart from Waiting.
+const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
 const groupOf = (k) => GROUP_OF[k] ?? k;
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
-const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks' });
+const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
 // The five shown states, in the order the Queue groups them.
 const SHOWN = ['running', 'ready', 'merging', 'waiting', 'needs'];
 const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
@@ -642,6 +646,7 @@ function holdContext(r) {
 // own step (`step`) or a blocker that finished with no PR (`finished`) only when no other needs them:
 // needs-you lists each of those apart, once for every ticket behind it, so it must not hide another ask.
 export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
+  if (capacityHold(t)) return { k: 'held', text: capacityText(t) };
   const day = dateHeld(t);
   if (day?.bad) return { k: 'needs', text: `held: ${badLabelText(day.label)}`, act: releaseCmd(t.key) };
   if (day) return { k: 'waiting', text: `held until ${day.until}, by its label ${day.label}` };
@@ -3028,7 +3033,12 @@ export const PACE_NOTE = '▲ ahead of pace: no new workers until it slows';
 // The note names the repos it holds: "▲ pranicuk ahead of pace: …".
 const paceNote = (heldBy) => (heldBy?.length ? PACE_NOTE.replace('▲ ', `▲ ${heldBy.join(', ')} `) : PACE_NOTE);
 const usageSgr = (pct, held) => (pct >= 85 ? FAIL : pct >= 60 || held ? WARN : GOOD);
-const resetText = (t, now) => (calendarDays(t, now) === 0 ? clock(t) : `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(t)}`);
+// Today a time, the next 6 days "Tue 06:00", 7 days or more (a monthly window's) "23 Dec".
+function resetText(t, now) {
+  const days = calendarDays(t, now);
+  if (days === 0) return clock(t);
+  return days < 7 ? `${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(t)}` : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
 // A window's bar and its use: the used part in `sgr`, the rest as the track, then the percentage.
 function barRun(pct, sgr, solid) {
   const used = Math.min(USAGE_BAR, Math.round((pct * USAGE_BAR) / 100));
@@ -3100,7 +3110,12 @@ const defaultOutNote = (s, now) => ({ tag: '▲ usage', sgr: WARN, text: [...def
 // the account check's (`desk-env logins check`), which the screen runs in the background: `checked` maps
 // `<tool> <folder>` to each login it lists, and a found folder it leaves out is signed out. Until a check
 // has run, every login reads as signed in.
-const U_NAME = 25, U_PLAN = 9, U_USE = 14, U_5H = 21, U_7D = 25, U_WORKERS = 7;
+// The long window is two columns: its label ("7d", or "Mth" for a monthly limit) under a blank header,
+// then its bar, use and reset under "Limit", so every row's bar starts at the same column.
+const U_NAME = 25, U_PLAN = 9, U_USE = 14, U_5H = 21, U_WIN = 4, U_LIMIT = 25, U_WORKERS = 7;
+const U_WINDOWS = U_5H + U_WIN + U_LIMIT;
+// A reading's long window: the monthly one where it carries that in place of the seven-day one.
+const longWindow = (r) => (r?.monthly != null && r?.seven_day == null ? 'monthly' : 'seven_day');
 // A WORKERS cell split as the repo header splits it: the workers here, then "· ☁ n" for the cloud
 // sessions on it, where any run.
 const workersCell = (w) => (w == null ? ['—', GREY] : !w.cloud ? [String(w.local), w.local ? null : GREY] : [`${w.local} · ☁ ${w.cloud}`, null]);
@@ -3245,6 +3260,12 @@ function windowCell(x, k, now, solid) {
   if (r?.at == null) return [['no reading yet', GREY]];
   return barCell(r[k] ?? { utilization: 0, resetsAt: 0 }, now, solid, x.login.rule === 'off');
 }
+// The long window's two cells: its label, blank where no bar is drawn, then its window cell.
+function longCells(x, now, solid) {
+  const r = x.reading, k = longWindow(r);
+  const label = r?.at != null && !r.none?.includes(k) ? [[WINDOW_LABELS[k], GREY]] : [];
+  return [...fitCell(label, U_WIN), ...fitCell(windowCell(x, k, now, solid), U_LIMIT)];
+}
 // What a login is used for: the tool's default (at its limit too: the limit shows in its bars), else
 // Claude's fallback, else how many repos are pinned to it, else unused.
 function useCell(x) {
@@ -3268,17 +3289,17 @@ function unusable(x) {
 const fixCommand = (x) => (x?.login && unusable(x) ? signInParts(x.login).shell : null);
 // A row's name: with accounts pinned a not set up folder has no account, so its folder's name.
 const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.name : loginLabel(x.login));
-function loginRow(x, now, solid) {
+export function loginRow(x, now, solid) {
   const no = unusable(x);
-  const windows = no ? fitCell([[no, YOU]], U_5H + U_7D)
-    : [...fitCell(x.login.rule === 'off' ? [['not used', GREY]] : windowCell(x, 'five_hour', now, solid), U_5H), ...fitCell(windowCell(x, 'seven_day', now, solid), U_7D)];
+  const windows = no ? fitCell([[no, YOU]], U_WINDOWS)
+    : [...fitCell(x.login.rule === 'off' ? [['not used', GREY]] : windowCell(x, 'five_hour', now, solid), U_5H), ...longCells(x, now, solid)];
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
   const plan = no && x.multi ? null : x.plan;
   const segs = [['  ', null], ...fitCell([[cut(rowLabel(x), U_NAME - 1), null]], U_NAME), ...fitCell([[cut(plan ?? '—', U_PLAN - 1), no || !plan ? GREY : null]], U_PLAN),
     ...fitCell([useCell(x)], U_USE), ...windows, ...fitCell([workersCell(x.workers)], U_WORKERS, true)];
   return { id: `login ${checkKey(x.tool, x.login.configDir)}`, segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: fixCommand(x) };
 }
-const tableHead = (name) => bold(`  ${pad(name, U_NAME)}${pad('PLAN', U_PLAN)}${pad('USE', U_USE)}${pad('5H', U_5H)}${pad('7D', U_7D)}${rpad('WORKERS', U_WORKERS)}`);
+const tableHead = (name) => bold(`  ${pad(name, U_NAME)}${pad('PLAN', U_PLAN)}${pad('USE', U_USE)}${pad('5H', U_5H)}${pad('', U_WIN)}${pad('Limit', U_LIMIT)}${rpad('WORKERS', U_WORKERS)}`);
 
 // The repo table under the subscriptions: each repo, the subscription it runs on, whether its row pins
 // it (an email that is no subscription here still pins it) or it follows the default, and its running
@@ -3317,7 +3338,7 @@ function repoDropdown(x, claude, at, now) {
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
 // The dropdown's lines, boxed in blue under the RUNS ON column, and the line of keys under the box.
 const DROP_IN = 2 + R_REPO, DROP_W = 58;
-function dropdownRows(d) {
+export function dropdownRows(d) {
   const lead = [' '.repeat(DROP_IN), null];
   const edge = (l, r) => ({ segs: [lead, [`${l}${'─'.repeat(DROP_W)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(DROP_W)}${r}` });
   const pct = (o, k) => {
@@ -3330,7 +3351,7 @@ function dropdownRows(d) {
     const name = [[cut(o.label, 23), k(on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
     const rest = o.value === 'default' ? fitCell([[o.def ? `→ ${o.def}` : '', k(GREY)]], 28)
       : [...fitCell([[o.plan ?? '—', k(o.plan ? null : GREY)]], 9),
-        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [' · 7d ', k(GREY)], [pct(o, 'seven_day'), k(null)]], 19)];
+        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [` · ${WINDOW_LABELS[longWindow(o.reading)]} `, k(GREY)], [pct(o, longWindow(o.reading)), k(null)]], 19)];
     const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]]
       .map(([s, c]) => [s, c ?? (on ? OPT_ON : null)]);
     const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]];
@@ -3387,7 +3408,7 @@ function addingRow(a) {
   const claude = a.tool === 'claude';
   const name = claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
   const segs = [['  ', null], ...fitCell([[cut(name, U_NAME - 1), null]], U_NAME), ...fitCell([['—', GREY]], U_PLAN), ...fitCell([UNUSED_CELL], U_USE),
-    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_5H + U_7D), ...fitCell([[claude ? '0' : '—', GREY]], U_WORKERS, true)];
+    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_WINDOWS), ...fitCell([[claude ? '0' : '—', GREY]], U_WORKERS, true)];
   return { id: 'adding', segs: segs.filter(([s]) => s), line: segText(segs) };
 }
 // Lines of coloured runs wrapped to `w`, the first after `lead` and the rest under it.
@@ -4372,8 +4393,12 @@ function countsLine(r, now = Date.now()) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
-  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${count(r, k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${count(r, k)} ${k}`);
-  for (const k of SHOWN.filter((g) => g !== 'needs')) if (count(r, k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  // A capacity hold is counted apart from Waiting, as the Queue lists it.
+  const held = [...r.rows, ...(r.prs ?? [])].filter((x) => x.k === 'held').length;
+  const n = (k) => count(r, k) - (k === 'waiting' ? held : 0);
+  const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${n(k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${n(k)} ${k}`);
+  for (const k of SHOWN.filter((g) => g !== 'needs')) if (n(k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
+  if (held) segs.push(['  ', null], [`${LABEL.held[0]} ${held} held`, STATE_SGR.held]);
   const drivers = (r.batches ?? [r]).map((b) => driverUp(b, now)).filter(Boolean).flatMap(({ b, up, last }) => [BAR,
     [`▸ ${r.batches && b.batch ? `${b.batch} ` : ''}merge driver up`, STATE_SGR.merging], ...(up == null ? [] : [[` ${since(up)}`, BOLD]]),
     [' · last: ', GREY], [last == null ? 'nothing logged yet' : cut(last, DRIVER_LAST_W), null]]);
@@ -4822,7 +4847,9 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   ], width), null);
   return { ...row, item: t.key, word: b?.word ?? r.word };
 };
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+// A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -4884,6 +4911,17 @@ export function admitHead(r, now) {
   const at = Date.parse(run?.at);
   return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
 }
+// What desk took for the person in the last day (decisions.mjs tookForPerson), across the repo's
+// batches: a heading, then one line per call with the option it took. Nothing when it took none.
+export const TOOK_MS = 24 * 60 * 60 * 1000;
+export function tookHead(r, now) {
+  const dirs = [...new Set((r.batches ?? [r]).map((b) => b.stateDir).filter(Boolean))];
+  const calls = dirs.flatMap((d) => tookForPerson(d, now - TOOK_MS)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  if (!calls.length) return [];
+  const one = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
+  return [`Desk took for you (last 24 h) · ${calls.length}`,
+    ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
+}
 function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
@@ -4916,6 +4954,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
+    ...tookHead(r, now),
     ...(r.unreadable ?? []).map(unreadableText),
     ...((p) => (p ? [uploadPauseText(p)] : []))(uploadPause()),
     ...(pinUsage ? [] : usageLines(usage ?? usageOf([r], now), { now, solid: solidBars(width) })),
@@ -4968,7 +5007,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
   const extraOf = { needs: items, [AFTER]: after, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
-    const g = list.filter((x) => groupOf(gk(x)) === k);
+    const g = list.filter((x) => queueGroup(gk(x)) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
     return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
@@ -4985,6 +5024,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
+  held: 'held by the orchestrator to free capacity, never yours: its release starts it',
   needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
@@ -5082,6 +5122,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (h) {
     if (h.k === 'waiting') return { text: `Moves without you: ${h.text}.` };
+    if (h.k === 'held') return { text: `Not yours: ${capital(h.text)}.` };
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };
