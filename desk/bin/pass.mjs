@@ -369,6 +369,7 @@ import {
   andList,
   groupsNow,
   keysOf,
+  prWhy,
 } from './desk-q-model.mjs';
 import {
   claimLock,
@@ -790,6 +791,7 @@ import {
   decideVerdict,
   decideVerdictLines,
   driftCandidates,
+  heldRoots,
   heldText,
   holdOf,
   ledgerLine,
@@ -802,6 +804,10 @@ import {
   verdictOf,
   whyIdle,
 } from './pass/report.mjs';
+import {
+  parseStatus,
+  parseTransitions,
+} from './pass/review-move.mjs';
 import {
   runPhase,
   runSteps,
@@ -1162,6 +1168,11 @@ import {
   usageDir,
 } from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
+import {
+  buildGraph,
+  compareLine,
+  loadBatches,
+} from './wait-graph.mjs';
 import {
   capValue,
   changeLine,
@@ -8043,13 +8054,11 @@ const TRACKER_HANDLERS = {
   'post-once': (a) => postOnce(a.key, a.mark, a.body),
   status: (a) => {
     const r = shOut('desk-jira', ['get', a.key, '--json']);
-    let status = null;
-    try { status = JSON.parse(r.out)?.fields?.status?.name ?? null; } catch { /* unread */ }
-    return { ok: r.ok, status, out: lastLine(r.out) };
+    return { ok: r.ok, ...parseStatus(r.ok ? r.out : ''), out: lastLine(r.out) };
   },
   transitions: (a) => {
     const r = shOut('desk-jira', ['transitions', a.key]);
-    return { ok: r.ok, out: lastLine(r.out), list: r.ok ? r.out.split('\n').map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => ({ id: c[0], to: c[2].replace(/^-> /, '').trim() })) : [] };
+    return { ok: r.ok, out: lastLine(r.out), list: r.ok ? parseTransitions(r.out) : [] };
   },
   transition: (a) => { const r = shOut('desk-jira', ['transition', a.key, a.id]); return { ok: r.ok, out: lastLine(r.out) }; },
 };
@@ -8684,7 +8693,9 @@ runSteps({
     tickets: queue().tickets, dry: DRY, repo: GH_REPO, now: new Date().toISOString(), tracker: onTracker(),
     comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
     close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
-    done: String(E.configValue('done-state') ?? '').trim(),
+    move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
+    done: String(E.configValue('done-state') ?? '').trim(), review: String(E.configValue('review-state') ?? '').trim(),
+    inProgress: String(E.configValue('in-progress-state') ?? '').trim(),
   }),
   decide: decideTrackerDone,
   handlers: {
@@ -10614,7 +10625,7 @@ const verdictSnap = {
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
-const { waiting, parked, idle, status } = verdictOf(verdictSnap);
+const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
 const lines = [];
 const LINE_HANDLERS = { ...PHASE_HANDLERS, line: (a) => lines.push(a.line) };
 // What is pushed now, as against shown in the session: the check-in digest once a slot has passed (one
@@ -10628,6 +10639,14 @@ runPhase({
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
 });
+// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line.
+try {
+  const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
+  let person = null;
+  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
+  const l = compareLine(buildGraph(graphBatches, { person, prWhy }), heldRoots(qEnd, needsYou), STATE);
+  if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
+} catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
 // only raised.
