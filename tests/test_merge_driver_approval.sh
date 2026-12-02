@@ -131,7 +131,9 @@ jq --arg s "$SHA34" '. + { "134": { head: "fix/T-34", base: "main", sha: $s, sta
 cloop "$T/config-noclose.md"; cloop "$T/config-noclose.md"
 check "DS-336 AC3: with jira-close-own-merged not yes, a merge moves nothing" '[ "$(merged)" = "131 132 134" ] && ! grep -q "T-34" "$T/jira-close.log" && echo "$out" | grep -q "#134 T-34 left as it is: config §3 jira-close-own-merged is ask"'
 mpj "$T/config-close.md"
-check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log" && [ "$(grep -c "^transition" "$T/jira-close.log")" = 1 ]'
+check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log"'
+check "DS-1216 a ticket the driver already moved is read Done by the pass, and not moved again" 'echo "$out" | grep -qF "T-31: PR #131 merged, already Done" && [ "$(grep -c "^transition T-31" "$T/jira-close.log")" = 1 ]'
+check "DS-1216 one the driver merged and left as it is, under a row since granted, is moved by the next pass" 'grep -qx "transition T-34 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-34")" = Done ]'
 
 # ---- #1709: with Tracker none, a merged issue-<n> ticket's issue closes where its keyword did not ----
 awk '{ print } /^\| `pr-ready`/ { print "| `gh-issue-close` | Close a merged ticket issue | `yes` | `yes` |" }' "$T/config.md" > "$T/config-issue.md"

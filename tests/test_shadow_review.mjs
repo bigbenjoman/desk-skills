@@ -3,7 +3,7 @@
 // covers: desk/bin/shadow-review.mjs desk/bin/ticket-ledger.mjs desk/bin/review-threads.mjs desk/bin/pass.mjs
 // runShadows() runs on a scratch HOME with a stub review worker: its spawn, end, review body, PR read,
 // post and ledger write are functions the test supplies. No process starts.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -320,6 +320,93 @@ for (let n = 1; n <= 10; n++) {
   w2.endedKeys.add(1973);
   await S.runShadows({ ...w2.deps, now: NOW + 2 * MIN });
   t('issue-1981 AC3 a P0 it finds after the merge is logged as a missed hold', w2.holds, [{ pr: 1973, outcome: 'missed', head: sha(1973) }]);
+}
+
+// DS-1239: a P0 or P1 a shadow review finds on a PR merged before that review was logged is filed once
+// as a follow-up in the repo's tracker under its create grant, else put to the person once.
+{
+  // A stub tracker: what it was asked to create, and the needs-you items, as asks.mjs keeps them (one of each text).
+  const tracker = ({ grant = 'yes', fail = 0 } = {}) => {
+    const tr = { created: [], asks: [], askCalls: 0, fail };
+    tr.followUp = S.followUpVia({
+      grant, row: 'Jira: create tickets',
+      create: (title, body) => { if (tr.fail > 0) { tr.fail--; return { ok: false, why: 'jira: 503' }; } tr.created.push({ title, body }); return { ok: true, ref: `DS-${900 + tr.created.length}` }; },
+      ask: (text) => { tr.askCalls++; if (!tr.asks.includes(text)) tr.asks.push(text); },
+    });
+    return tr;
+  };
+  // A cloud PR merged before its shadow review was logged, whose local review found `local`.
+  const merged = (slug, pr, local, tr) => {
+    S.enroll(S.shadowFile(slug), { ticket: `issue-${pr}`, pr, head: sha(pr), body: body(sha(pr)), now: NOW });
+    const v = world({ local: { [pr]: local }, pr: { [pr]: { state: 'MERGED', head: 'd'.repeat(40) } } });
+    Object.assign(v.deps, { slug, repo: 'o/r', followUp: tr.followUp });
+    return v;
+  };
+  const drive = async (v, pr, passes = 3) => {
+    const rs = [await S.runShadows({ ...v.deps, now: NOW + MIN })];
+    v.endedKeys.add(pr);
+    for (let n = 2; n <= passes + 1; n++) rs.push(await S.runShadows({ ...v.deps, now: NOW + n * MIN }));
+    return rs;
+  };
+  const followupOf = (slug, pr) => JSON.parse(readFileSync(S.shadowFile(slug), 'utf8')).items[`issue-${pr}#${pr}`].hold?.followup;
+
+  // AC1 and AC4: a missed P0 after the merge files one follow-up, naming its file:line and the PR's full URL.
+  const tr = tracker();
+  const v = merged('fu-yes', 2001, body(sha(2001), { p0: ['src/merge.ts:3 drops the hold'], p2: ['src/n.ts:1 naming'] }), tr);
+  const rs = await drive(v, 2001);
+  t('DS-1239 AC4 a missed P0 after merge files a follow-up, once', tr.created.length, 1);
+  t('DS-1239 AC1 the follow-up names the finding\'s file:line', [tr.created[0].title.includes('src/merge.ts:3'), tr.created[0].body.includes('- src/merge.ts:3 (P0): src/merge.ts:3 drops the hold')], [true, true]);
+  t('DS-1239 AC1 and links the merged PR by its full URL, not #<pr>', [tr.created[0].body.includes('https://github.com/o/r/pull/2001'), /(^|\s)#2001\b/.test(tr.created[0].body)], [true, false]);
+  t('DS-1239 AC1 the P2 beside it is not in the follow-up', tr.created[0].body.includes('src/n.ts:1'), false);
+  t('DS-1239 AC1 the follow-up is recorded on the hold, and the merge still logged as a missed hold', [followupOf('fu-yes', 2001).state, followupOf('fu-yes', 2001).ref, v.holds.map((h) => h.outcome)], ['filed', 'DS-901', ['missed']]);
+  t('DS-1239 AC1 the pass reports it', rs.some((r) => r.line?.includes('issue-2001 PR #2001 merged before its shadow review was logged: follow-up DS-901 filed')), true);
+  t('DS-1239 AC1 nothing is put to the person when it is filed', tr.asks, []);
+
+  // A P1 too, and a create that fails is tried again on a later pass, filed once.
+  const tf = tracker({ fail: 1 });
+  const vf = merged('fu-retry', 2002, body(sha(2002), { p1: ['src/auth.ts:42 the token is never checked'] }), tf);
+  const rf = await drive(vf, 2002);
+  t('DS-1239 AC1 a missed P1 is filed too, after a create that failed is tried again, once', [tf.created.length, tf.created[0]?.title.includes('src/auth.ts:42'), rf.some((r) => r.line?.includes('follow-up not filed yet, tried again next pass: jira: 503'))], [1, true, true]);
+
+  // AC2: no create grant puts one needs-you item naming the finding and the PR, once.
+  for (const grant of ['ask', 'no', 'never', 'stop']) {
+    const ta = tracker({ grant });
+    const va = merged(`fu-${grant}`, 2003, body(sha(2003), { p0: ['src/db.ts:9 drops the write'] }), ta);
+    await drive(va, 2003);
+    await S.runShadows({ ...va.deps, now: NOW + 9 * MIN });
+    t(`DS-1239 AC2 at create grant ${grant} nothing is filed, and one needs-you item is raised`, [ta.created.length, ta.askCalls, followupOf(`fu-${grant}`, 2003).state], [0, 1, 'asked']);
+    t(`DS-1239 AC2 at ${grant} it names the finding and the PR`, [ta.asks[0].includes('P0 at src/db.ts:9'), ta.asks[0].includes('https://github.com/o/r/pull/2003'), ta.asks[0].includes(`is "${grant}"`)], [true, true, true]);
+  }
+
+  // AC3: a P2 only files nothing and asks nothing.
+  const t3 = tracker();
+  const v3 = merged('fu-p2', 2004, body(sha(2004), { p2: ['src/x.ts:1 naming'] }), t3);
+  await drive(v3, 2004);
+  t('DS-1239 AC3 a P2 only files nothing and asks nothing', [t3.created.length, t3.askCalls, followupOf('fu-p2', 2004) ?? null], [0, 0, null]);
+
+  // An open PR with a missed P0 is held, not filed: the follow-up is only for one already merged.
+  const to = tracker();
+  const vo = merged('fu-open', 2005, body(sha(2005), { p0: ['src/q.ts:1 drops rows'] }), to);
+  vo.deps.prHead = () => ({ state: 'OPEN', head: sha(2005) });
+  await drive(vo, 2005);
+  t('DS-1239 an open PR with a missed P0 is held, not filed', [to.created.length, to.askCalls, vo.posted.length], [0, 0, 1]);
+
+  // A follow-up a sibling batch's pass has claimed (under the lock) is not filed again within its window.
+  const ts = tracker();
+  const vs = merged('fu-race', 2006, body(sha(2006), { p0: ['src/r.ts:5 races'] }), ts);
+  const offline = () => ({ ok: false, why: 'offline' });
+  await S.runShadows({ ...vs.deps, followUp: offline, now: NOW + MIN });
+  vs.endedKeys.add(2006);
+  await S.runShadows({ ...vs.deps, followUp: offline, now: NOW + 2 * MIN });
+  const f = S.shadowFile('fu-race');
+  const q = JSON.parse(readFileSync(f, 'utf8'));
+  q.items['issue-2006#2006'].hold.followup.filing_at = new Date(NOW + 3 * MIN).toISOString();
+  writeFileSync(f, JSON.stringify(q));
+  await S.runShadows({ ...vs.deps, now: NOW + 4 * MIN });
+  t('DS-1239 a follow-up another pass has claimed is not filed again within its window', ts.created.length, 0);
+  await S.runShadows({ ...vs.deps, now: NOW + 20 * MIN });
+  await S.runShadows({ ...vs.deps, now: NOW + 21 * MIN });
+  t('DS-1239 and is filed once past it', ts.created.length, 1);
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');
