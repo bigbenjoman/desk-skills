@@ -1200,8 +1200,9 @@ const LEGACY_HOLD = /\((?:[^,()]+), (in batch [^()]*|in no batch)\)/g;
 // An item's action names, once each: what a put-off entry records, so one it gains brings it back.
 const verbsOf = (item) => [...new Set(item.actions.map(([a]) => a.split(' ')[0]))];
 
-// A batch held on a usage limit is one item, named by this in place of a ticket: its paused workers
-// and held tickets are none of them stopped, so none is an item of its own.
+// A batch held on a usage limit is one row, named by this in place of a ticket: its paused workers
+// and held tickets are none of them stopped, so none is an item of its own. It lifts by itself, so
+// collect shows it as a note (`usage`), never an item; done hides it until a new hold starts.
 const USAGE_ITEM = 'usage-limit';
 const usageRow = (r) => (usageHoldOf(r) ? { t: { key: USAGE_ITEM }, usage: true } : null);
 // A supervised batch whose base is behind while §3 batch-base-push is `ask` (pass.mjs base_push_ask)
@@ -2704,6 +2705,8 @@ function putOffKey(r, t, item) {
   // A step: what waits on it in every batch of the repo, not its need, which names only those passed.
   if (item.kind === 'step') return { question: `${t.key} step`, inputs: { ticket: t.key, waiting: item.waiting.join(', ') } };
   if (item.kind === 'follow') return { question: `${t.key} follow-on`, inputs: { ticket: item.ticket, steps: item.need } };
+  // A usage hold is the same hold while its limit and reset stand: a new one brings it back.
+  if (item.kind === 'usage') return { question: `${t.key} usage`, inputs: { ticket: t.key, limit: String(r.q?.usage_hold?.type ?? ''), resets: String(r.q?.usage_hold?.resets_at ?? '') } };
   // A ticket newly held behind it brings it back.
   if (item.finished) return { question: `${t.key} finished`, inputs: { blocker: item.finished, waiting: item.waiting.join(', ') } };
   if (item.planFirst) return planFirstPutOff(item.planFirst);
@@ -2884,13 +2887,14 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 
 // Every item desk-q counts as needing the person, in the batches `word` names (all when null), less
 // those put off with unchanged inputs (`putOff` counts them). One whose inputs changed says what did.
-// A usage-limit hold is an item here, but not in desk-q's count; a base-push or subscription-off item is in both.
+// A usage-limit hold is a note (`usage`) in neither count; a base-push or subscription-off item is in both.
 // `reads` (READS) is how a draft whose review left gaps quotes them from GitHub; null reads none.
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
-  const items = [], off = [];
+  // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
+  const items = [], off = [], usage = [];
   let putOff = 0;
   const seen = new Map();
   const unsetIn = (slug, k) => { const id = `${slug}\t${k}`; if (!seen.has(id)) seen.set(id, repoPermissionUnset(slug, k)); return seen.get(id); };
@@ -2925,11 +2929,16 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const register = readRegister(r.stateDir);
     for (const x of [...batchRows(r), ...needsRows(r)]) {
       if (stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(x)) continue;
+      if (x.usage) {
+        const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));
+        if (!['put_off', 'dismissed'].includes(l.status)) usage.push({ r, text: usageHoldOf(r) });
+        continue;
+      }
       const { item, l } = judged(r, x, register, reads);
       if (l.status === 'dismissed') continue;
       // A put-off batch-wide hold is no ticket row, so a drop finds it in `off` as a repo-level item.
       if (l.status === 'put_off') { putOff++; if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir }); continue; }
-      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.usage ? timeOf(r.q.usage_hold.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
+      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
       const row = item.kind === 'parked' ? unsetRowOf(r, x.t, unsetIn) : null;
       if (row) {
         const id = `${r.slug}\t${row}`;
@@ -3024,7 +3033,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const moving = scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m })));
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
-  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held };
+  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
 }
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
@@ -3041,7 +3050,8 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
-  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('');
+  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
+  + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
 // A parked write awaiting approval, as listText prints it under its item: a header naming its kind and
 // target, the body line for line as the worker wrote it, and an end line, so the body is never cut or
@@ -3095,13 +3105,12 @@ export function listText(c, now = Date.now()) {
 
 // What an item waits on, as a key items with the same cause share, so one answer can settle them all:
 // the approval, check or gate holding a PR, the tickets outside the batch holding a ticket, the step
-// only the person takes, a usage hold or a subscription that is off. Null where the item is its own,
+// only the person takes, or a subscription that is off. Null where the item is its own,
 // as a failing check or a skipped draft is: each PR's is cleared on its own branch.
 const PR_CAUSES = { trigger: (w) => [w.base ?? '', ...[...w.names].sort()].join('|'), gate: (w) => one(w.text),
   behind: (w) => w.base ?? '', green: () => '', running: () => '', hold: (w) => one(w.why ?? w.text) };
 export function causeOf(i) {
   const at = (...parts) => [i.r.slug, ...parts].join(':');
-  if (i.kind === 'usage') return at('usage');
   if (i.kind === 'subscription-off') return at('subscription-off', i.r.q?.subscription_off?.email ?? '');
   if (i.kind === 'parked' && i.personOnly) return at('person-step', one(i.personOnly));
   if (i.outside?.length) return at('outside', [...i.outside].sort().join('|'));
@@ -3147,7 +3156,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i)).length, for_session: c.items.filter(forSession).length, put_off: c.putOff, items: c.items.map(json),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
-    held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })) };
+    held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -3564,7 +3574,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     }
     if (x.pr || heldDraft(x.t)) return prDone();
     if (item.kind === 'session') return sessionDone();
-    if (item.kind === 'usage') return say(true, 'noted: the batch carries on by itself once the usage limit lifts.');
+    if (item.kind === 'usage') {
+      const k = putOffKey(r, x.t, item);
+      dismissPutOff({ r, t: x.t, putOffKey: k, putOffDir: r.stateDir }, now);
+      return say(true, 'noted: the batch carries on by itself once the usage limit lifts, and this hold is not shown again; a new hold is.');
+    }
     if (item.kind === 'base-sync') return say(true, 'noted: the next pass reads the base again, and spawns once it is current.');
     if (item.kind === 'base-fix-start') return say(true, 'noted: the next pass syncs the base again, and drops this item once it is current.');
     if (item.kind === 'subscription-off') return say(true, 'noted: the next pass reads the repo\'s subscription again, and starts its work once that is not off.');
