@@ -2138,12 +2138,25 @@ t('DS-1170 AC3 a copy with a destination, "open" without a definite object, and 
   'Open the duplicate charge in Chrome -> refund $25.',
   'Open the duplicate charge in Chrome ~ refund it.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
-t('DS-1170 AC1 "open" with a possessive, a URL or a ticket key, and a copy with no destination, are reads', [
+t('DS-1170 AC3 a copy is never a read, and a read\'s object holds only listed words, a verb-noun only as its head', [
+  'Copy the Google Drive spreadsheet as Budget-2027 in Chrome.',
+  'No worker has a browser: copy the Stripe webhook secret in Chrome as STRIPE_WEBHOOK_SECRET in the Vercel project settings.',
+  'Copy the error message from the Sentry issue in Chrome.',
+  'Open the pull request from the feature branch in Chrome.',
+  'Open the duplicate charge in Chrome↪refund $25.',
+  'Open the duplicate charge in Chrome refund $25.',
+  'Open the Stripe dashboard in Chrome email customers.',
+  'Open the Stripe dashboard email customers in Chrome.',
+  'Open the Zendesk ticket in Chrome answer.',
+  'Open the Stripe dashboard duplicate charges in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC1 "open" with a possessive, a URL or a ticket key is a read, as is a verb-noun heading its phrase', [
   "Open Stripe's dashboard in Chrome and read the last charge.",
   'Open SV-2295 in Chrome and read what the customer asked.',
   'Open https://example.com/a in Chrome and say what it shows.',
-  'Copy the error message from the Sentry issue in Chrome.',
-].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,read');
+  'Read the duplicate charge on the Stripe dashboard in Chrome.',
+  'Read the Zendesk help centre article in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,read,read');
 t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
   'Open the Zendesk ticket in Chrome and read what the customer asked.',
   'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',

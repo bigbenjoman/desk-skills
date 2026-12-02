@@ -431,10 +431,14 @@ const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|
 // verb in it (EMBEDDED: "before refunding it", "for a refund", "where you refund it"), and its words
 // read as a noun phrase (objectOnly: no token without a letter or digit, as a bare dash or "→" is, and
 // no "&", bracket or arrow joining another action, no word
-// followed straight by an object, as "refund it" or "void the charge" are). Or it is a statement
+// followed straight by an object, as "refund it" or "void the charge" are). Every content word in
+// that object is one OBJECT_WORD lists (what a page shows, never a secret), a ticket key, a URL or a
+// number, and a word after "what" or "how" may also be one CLAUSE_WORD lists ("what it shows"), so an
+// unlisted verb anywhere in it ("in Chrome refund $25", "Chrome↪refund") makes it no read. "copy" is
+// none: a copy names a destination too many ways ("to", "as", "in Vercel"). Or it is a statement
 // every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a non-word.
 // Anything else (a modal or pronoun head, a verb after a preposition) is no read.
-const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|cop(?:y|ies|ied)|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)?|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|captur(?:e|es|ed|ing)|screenshot(?:s|ted|ting)?|snapshot(?:s|ted|ting)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|render(?:s|ed|ing)?|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)?|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
 const OPEN_DEFINITE = /^open\w*\s+(?:(?:the|this|that|these|those|its|their|his|her|my|our|it|them)\b|[\w-]+['’]s\b|https?:\/\/|[A-Z][A-Z0-9]+-\d+\b)/i;
 const OPEN_NEW = (s) => /^open\w*\b/i.test(s) && !OPEN_DEFINITE.test(s);
 const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
@@ -453,17 +457,62 @@ const QUESTION = new Set(['what', 'which', 'who', 'whom', 'whose', 'how', 'wheth
 const FUNCTION = new Set(['in', 'on', 'at', 'of', 'from', 'with', 'via', 'inside', 'about', 'to', 'across', 'through', 'within',
   'is', 'are', 'was', 'were', 'be', 'been', 'has', 'have', 'had', 'do', 'does', 'did', 'not']);
 const JOINT = /[—–&+()[\]{}|→⇒⟶➔➜]|->|=>|^[^\p{L}\p{N}]+$/u;
+// The content words a read's object may hold: the services a browser read opens and the things their
+// pages show, with the adjectives that pick one out. Never a secret, key, token or password (production
+// credentials are the person's), nor a word that is also an action ("pull", "draft", "refund").
+const OBJECT_WORD = new Set([
+  'zendesk', 'stripe', 'github', 'jira', 'vercel', 'sentry', 'linear', 'figma', 'notion', 'google', 'drive', 'gmail',
+  'intercom', 'hubspot', 'slack', 'confluence', 'datadog', 'posthog', 'supabase', 'cloudflare', 'shopify', 'chrome',
+  'chromium', 'claude', 'ci', 'signed-in', 'profile', 'browser', 'design', 'designs', 'canvas', 'canvases', 'mockup', 'mockups',
+  'ticket', 'tickets', 'page', 'pages', 'dashboard', 'dashboards', 'article', 'articles', 'board', 'boards', 'issue', 'issues',
+  'charge', 'charges', 'invoice', 'invoices', 'payment', 'payments', 'customer', 'customers', 'user', 'users', 'account',
+  'message', 'messages', 'conversation', 'conversations', 'thread', 'threads', 'comment', 'comments', 'email', 'emails',
+  'error', 'errors', 'log', 'logs', 'report', 'reports', 'chart', 'charts', 'graph', 'graphs', 'screen', 'screens',
+  'document', 'documents', 'doc', 'docs', 'spreadsheet', 'spreadsheets', 'sheet', 'sheets', 'row', 'rows', 'column',
+  'columns', 'table', 'tables', 'status', 'order', 'orders', 'record', 'records', 'entry', 'entries', 'event', 'events',
+  'detail', 'details', 'value', 'values', 'number', 'total', 'totals', 'field', 'fields', 'section', 'sections', 'view',
+  'version', 'versions', 'help', 'centre', 'center', 'help-centre', 'help-center', 'site', 'website', 'app', 'preview',
+  'deployment', 'deployments', 'run', 'runs', 'job', 'jobs', 'result', 'results', 'response', 'responses', 'question',
+  'questions', 'answer', 'answers', 'text', 'title', 'description', 'summary', 'body', 'link', 'links', 'url', 'image',
+  'images', 'screenshot', 'screenshots', 'snapshot', 'frame', 'frames', 'component', 'components', 'story', 'stories',
+  'settings', 'usage', 'billing', 'pricing', 'listing', 'landing', 'heading', 'webhook', 'webhooks', 'endpoint', 'endpoints',
+  'delivery', 'deliveries', 'attempt', 'attempts', 'last', 'latest', 'first', 'current', 'recent', 'new', 'old', 'duplicate',
+  'same', 'live', 'staging', 'production', 'public', 'failed', 'today', 'yesterday', 'week', 'month']);
+// Of those, the ones that are verbs too ("charge customers", "email users", "answer"): each may stand
+// only as the head of its noun phrase, last before a function word or the end, never before a word it
+// could act on. The browser's name ends its phrase the same way ("in Chrome answer").
+const VERB_TOO = new Set(['charge', 'charges', 'issue', 'issues', 'order', 'orders', 'report', 'reports', 'log', 'logs', 'record',
+  'records', 'comment', 'comments', 'message', 'messages', 'email', 'emails', 'answer', 'answers', 'question', 'questions',
+  'run', 'runs', 'link', 'links', 'text', 'page', 'pages', 'invoice', 'invoices', 'attempt', 'attempts', 'document',
+  'documents', 'design', 'designs', 'preview', 'screen', 'screens', 'table', 'tables', 'total', 'totals', 'value',
+  'values', 'field', 'fields', 'view', 'chart', 'charts', 'graph', 'graphs', 'frame', 'frames', 'title', 'image', 'images',
+  'board', 'boards', 'version', 'versions', 'detail', 'details', 'payment', 'payments', 'snapshot',
+  'screenshot', 'screenshots', 'profile', 'chrome', 'chromium', 'browser']);
+// The adjectives, which follow a determiner, a possessive or another adjective ("the duplicate charge"),
+// never a noun ("the dashboard duplicate pages").
+const ADJECTIVE = new Set(['last', 'latest', 'first', 'current', 'recent', 'new', 'old', 'duplicate', 'same', 'failed']);
+// Words that may follow "what" or "how" in a read's object, as in "say what the customer asked".
+const CLAUSE_WORD = new Set(['asked', 'asks', 'says', 'said', 'shows', 'showed', 'shown', 'contains', 'wrote', 'written', 'reads',
+  'lists', 'listed', 'looks', 'like', 'means', 'meant']);
+const LISTED = (w, raw) => OBJECT_WORD.has(w) || /^[A-Z][A-Z0-9]+-\d+$/.test(raw) || /^https?:\/\/\S+$/i.test(raw) || /^#?\d+$/.test(w);
 function objectOnly(rest) {
   const words = rest.trim().split(/\s+/).filter(Boolean);
   if (words.some((w) => JOINT.test(w))) return false;
-  const kinds = words.map((w) => w.replace(/^["'“‘]+|["'”’]+$/g, '').toLowerCase())
-    .map((w) => (DETERMINER.has(w) ? 'D' : PRONOUN.has(w) ? 'R' : QUESTION.has(w) ? 'W' : FUNCTION.has(w) ? 'F' : 'C'));
+  const raws = words.map((w) => w.replace(/^["'“‘]+|["'”’]+$/g, ''));
+  const owns = raws.map((raw) => /['’]s$/i.test(raw));
+  const bare = raws.map((raw) => raw.toLowerCase().replace(/['’]s$/, ''));
+  const kinds = bare.map((w, i) => (DETERMINER.has(w) ? 'D' : PRONOUN.has(w) ? 'R' : QUESTION.has(w) ? 'W' : FUNCTION.has(w) ? 'F'
+    : ADJECTIVE.has(w) ? 'A' : LISTED(w, raws[i]) ? 'C' : CLAUSE_WORD.has(w) ? 'V' : 'X'));
   let clause = false;
   return kinds.every((k, i) => {
     if (k === 'W') clause = true;
+    if (k === 'X' || (k === 'V' && !clause)) return false;         // a word no object holds: "refund", "pull"
     const next = kinds[i + 1];
-    if (k === 'C' && (next === 'D' || next === 'R')) return false; // a verb and its object: "refund it"
-    return !(k === 'R' && next === 'C' && !clause);                  // "it needs …" outside "what it shows"
+    const prev = kinds[i - 1];
+    if ((k === 'C' || k === 'A') && (next === 'D' || next === 'R')) return false; // a verb and its object: "refund it"
+    if (k === 'C' && VERB_TOO.has(bare[i]) && !owns[i] && next !== undefined && next !== 'F' && next !== 'W') return false;
+    if (k === 'A' && i > 0 && prev !== 'D' && prev !== 'A' && !owns[i - 1]) return false;
+    return !(k === 'R' && (next === 'C' || next === 'A' || next === 'V') && !clause); // "it needs …" outside "what it shows"
   });
 }
 const readRequest = (s) => {
@@ -477,10 +526,7 @@ const readRequest = (s) => {
 const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+/i;
 const TO_VERB = /\s+to\s+(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b)/i;
 const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
-// A copy with a destination ("to", "into", "onto") is a paste, so no read whatever follows "to": checked
-// on the whole request, before "to" splits it ("copy the secret to the Vercel settings").
-const COPY_TO = /\bcop(?:y|ies|ied|ying)\b[\s\S]*\b(?:to|into|onto)\b/i;
-const allReads = (asked) => asked.split(REQUESTS).every((r) => !COPY_TO.test(r)) && asked.split(REQUESTS).flatMap((s) => s.split(TO_VERB)).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
+const allReads = (asked) => asked.split(REQUESTS).flatMap((s) => s.split(TO_VERB)).map((s) => s.trim().replace(FILLER, '')).filter(Boolean).every(readRequest);
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
