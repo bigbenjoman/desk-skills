@@ -965,9 +965,12 @@ import {
 } from './scope-report.mjs';
 import {
   enroll as shadowEnroll,
+  heldLabel as shadowHeldLabel,
   readTrial as readShadowTrial,
   runShadows,
   shadowFile,
+  shadowItems,
+  shadowOn,
   shadowsRunning,
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
@@ -8053,12 +8056,14 @@ function recordVerdict(key, pr, head, location) {
       { by: 'pass', skip: verdictHeld });
   } catch (e) { report.failed.push(`${MISSED_PREFIX} for ${key}'s verdict at ${String(head).slice(0, 12)} (${location}): ${String(e?.message ?? e).split('\n')[0]}`); }
 }
-// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: one of the first
-// shadow-review.mjs SHADOW_LIMIT is enrolled for a local review at that head, its cloud findings read
-// from the latest desk-format review `handle` posted among `reviews` (GraphQL nodes or gh pr view's).
+// A verdict a cloud session posted at PR pr's head `head`, taken by this pass: enrolled for a local
+// review at that head (shadow-review.mjs), its cloud findings read from the latest desk-format review
+// `handle` posted among `reviews` (GraphQL nodes or gh pr view's). Not where §3b "Shadow review of
+// cloud PRs" is `off`, nor where that verdict is cross-vendor already (enroll).
 function enrollShadow(key, pr, head, reviews, handle, base = null) {
   // With no §4 Local review command there is no local review to run, nor a verdict for the driver to hold on.
   if (DRY || REPO_SLUG == null || !key || pr == null || !head || !localReviewSet(E.configValue('local-review'))) return;
+  if (!shadowOn(E.configValue('shadow-review'))) return;
   try {
     const file = shadowFile(REPO_SLUG);
     // The PRs taken are counted from the ticket ledger's shadow_review events (with no ledger, from the file).
@@ -9446,9 +9451,17 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
 if (!merger.driver && undrafted.length) {
   const gateCfg = gateLists();
   const feedbackFirst = E.permissionOrUnset('merge-feedback-first') !== 'no';
+  // The shadow reviews' holds (shadow-review.mjs), as the merge driver reads them: a held PR gets no merge line.
+  const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
     if (evaluateGate(s.checks, gateCfg).state !== 'pass') continue;
+    const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
+    if (shadowHeld) {
+      // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but ${shadowHeld}: do not merge it yet; the pass that logs a clean shadow review puts it to you to merge`);
+      continue;
+    }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
     const steps = keysOf(t.merge_after);
