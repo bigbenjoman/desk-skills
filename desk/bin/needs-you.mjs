@@ -377,6 +377,7 @@ import {
   followDue,
   followDueAt,
   followKind,
+  followWho,
   settled,
 } from './follow-steps.mjs';
 import {
@@ -1709,9 +1710,10 @@ function followItem(r, t, { gate, ready, waiting }) {
   const at = onProd ? Math.min(...ready.map((x) => x.at ?? Infinity)) : timeOf(outAt(r.q, t));
   const day = Number.isFinite(at) ? ` since ${new Date(at).toISOString().slice(0, 10)}` : '';
   const where = onProd ? 'production' : defaultOf(r);
-  return { kind: 'follow', ticket: t.key, steps: ready.map((x) => x.s),
+  const who = followWho(ready.map((x) => x.s), personStepLabels(r.slug));
+  return { kind: 'follow', ticket: t.key, steps: ready.map((x) => x.s), who,
     need: `${t.key} is on ${where}${day}.${notes}${checks}${later} Then say done.`,
-    actions: [['done', `once ${n === 1 ? 'it has' : 'each has'} run, or ${t.result?.pr != null ? `PR #${t.result.pr}'s` : "the PR's"} own checks already cover ${n === 1 ? 'it' : 'them'}; done takes ${t.follow_on.length > n ? 'these steps' : 'the item'} off your list`], ['not-now']],
+    actions: [['done', `once ${n === 1 ? 'it has' : 'each has'} run, or ${t.result?.pr != null ? `PR #${t.result.pr}'s` : "the PR's"} own checks already cover ${n === 1 ? 'it' : 'them'}; done takes ${t.follow_on.length > n ? 'these steps' : 'the item'} off ${who === 'agent' ? 'the list' : 'your list'}`], ['not-now']],
     since: timeOf(outAt(r.q, t)) };
 }
 
@@ -2777,8 +2779,8 @@ function stampItem(r, x, item) {
 // `stepRows` as needing the person too, so a row whose every step is put off is drawn put off.
 // `items` are the counted items that are not ticket rows (steps, follow-ons, asks, sign-ins, …), each
 // { r, t, item }, so a reader can draw a row for every one it counts; `offItems` those put off.
-// Follow steps are not in `shown` or `items`: `follows` lists those nobody has taken on and `checking`
-// those a session has claimed (followChecks), desk-q's "checks after merge".
+// Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
+// has taken on and `checking` those a session has claimed (followChecks), desk-q's "For a session".
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
@@ -2820,12 +2822,13 @@ export function needsCount(r) {
     return startSteps(b.q, x.t, b.ctx?.stepOf).some((k) => live.has(k)) || unmergedBlockers(b.q, x.t).some((k) => liveNoPr.has(`${b.stateDir}\t${k}`))
       || (planFirstHeld(x) && livePlanFirst.has(b.stateDir));
   });
-  // A follow step is a check after a merge, counted apart from what needs the person: `follows` those
-  // nobody has taken on, `checking` those a session has a live claim on (item.claim), neither in `shown`.
+  // A follow item a session can do (forSession) is counted apart from what needs the person: `follows`
+  // those nobody has taken on, `checking` those a session has a live claim on (item.claim), neither in
+  // `shown`. One that needs a person is in `items`, unless a session has claimed it.
   const follows = [], checking = [];
   for (const b of (r.batches ?? [r]).filter((x) => x.q)) {
     const off = [];
-    for (const f of followChecks(b, register(b), Date.now(), off)) (f.item.claim ? checking : follows).push(f);
+    for (const f of followChecks(b, register(b), Date.now(), off)) (f.item.claim ? checking : forSession(f.item) ? follows : items).push(f);
     putOff += off.length;
     offItems.push(...off);
   }
@@ -3007,13 +3010,19 @@ export const approvalLines = (key, a) => [
 const dependantsText = (keys) => `(one root holds ${keys.length} items, ${andList(keys)}: each one's own step is below, and record takes each one's answer)`;
 const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.length ? ` (${missingText(i.contract.missing)})` : ''}`;
 
+// A follow item every check of which a session can run or read (followWho): listed under For a session,
+// never as the person's.
+export const forSession = (i) => i.kind === 'follow' && i.who === 'agent';
+const sessionText = (c) => `For a session: ${c.length} check${c.length === 1 ? '' : 's'} after merge a session can run or read; claim one (claim <item> --by <session>), or say done once it has run.`;
 export function listText(c, now = Date.now()) {
-  if (!c.items.length) return `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c)}`;
+  const mine = c.items.filter((i) => !forSession(i)), theirs = c.items.filter(forSession);
+  const nothing = `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c)}`;
+  if (!mine.length && !theirs.length) return nothing;
   // A repo-level item is the person's own step, so who runs the batch says nothing about it.
-  const lines = [...new Set(c.items.filter((i) => !i.repoLevel).map((i) => i.r))].map(runLine);
-  const repos = [...new Set(c.items.map((i) => i.r))];
-  const shown = byRoot(c.items);
-  for (const i of shown) {
+  const lines = mine.length ? [...new Set(mine.filter((i) => !i.repoLevel).map((i) => i.r))].map(runLine) : [nothing];
+  const repos = [...new Set(mine.map((i) => i.r))];
+  const shown = byRoot(mine);
+  const itemLines = (i) => {
     const waited = i.since == null ? '' : ` ${since(now - i.since)}`;
     // The need is never cut: the session asks from this line, so a recommendation or URL in it must
     // survive. A done note follows it whole: what GitHub showed when the person last said done. An ask
@@ -3025,9 +3034,14 @@ export function listText(c, now = Date.now()) {
       const a = approveOf(m.t);
       if (a) lines.push(...approvalLines(m.t.key, a));
     }
-  }
+  };
+  shown.forEach(itemLines);
   const n = new Set(repos.map((r) => r.slug)).size;
-  lines.push(`${shown.length} item${shown.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c)}`);
+  if (mine.length) lines.push(`${shown.length} item${shown.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c)}`);
+  if (theirs.length) {
+    lines.push(sessionText(theirs));
+    byRoot(theirs).forEach(itemLines);
+  }
   return lines.join('\n');
 }
 
@@ -3078,12 +3092,15 @@ function itemJson(i, now) {
     approve: approveOf(i.t),
     // A usage hold's reset, as an ISO time (the queue keeps it in seconds), or null where the pass did not learn it.
     ...(i.kind === 'usage' ? { resets_at: Number.isFinite(Number(i.r.q?.usage_hold?.resets_at)) && i.r.q?.usage_hold?.resets_at != null ? new Date(Number(i.r.q.usage_hold.resets_at) * 1000).toISOString() : null } : {}),
+    ...(i.kind === 'follow' ? { who: i.who } : {}),
     actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })),
     contract: i.contract ?? null };
 }
 
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
-// does (refresh), and `settled` holds the lines that says; without it, it writes nothing.
+// does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
+// the items that need the person; `for_session` the follow items a session can do (forSession), which
+// `items` lists too, each with its `who`.
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now) : repos, reads });
@@ -3098,7 +3115,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   };
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
-    scope: c.named ? c.named.name : null, count: c.items.length, put_off: c.putOff, items: c.items.map(json),
+    scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i)).length, for_session: c.items.filter(forSession).length, put_off: c.putOff, items: c.items.map(json),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })) };
 }
 
