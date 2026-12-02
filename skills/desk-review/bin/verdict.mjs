@@ -93,6 +93,11 @@
 // Its `since` is `from`. It goes on a marker line and a visible line after the rests-on line, and
 // never decides clean: the counts are this round's, at this head.
 //
+// "range", from round 2 on a round that is not targeted, is what review-range.mjs printed for its
+// `since`: { "kind": "fix" | "rebase" | "merge" | "whole", "why": "<one line>" }. The heading names the
+// kind and a visible line after the markers gives the why, so a reader tells a narrowed round from
+// one that read the whole branch. It never decides clean.
+//
 // The rules, each a false clean otherwise:
 //   - every count is computed here; a count the caller leaves out is refused, never read as zero;
 //   - a CONFIRMED or UNREFUTED finding is outstanding, and counts in its p field;
@@ -119,8 +124,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 export const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
 // The round from which the finders read only the fix range and a P2 may be carried.
 const FIX_RANGE_ROUND = 2
-const TOP = ['sha', 'round', 'since', 'gaps', 'accepted', 'post_merge', 'settled', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex']
+const TOP = ['sha', 'round', 'since', 'range', 'gaps', 'accepted', 'post_merge', 'settled', 'skipped_files', 'seats', 'findings', 'rests_on', 'targeted', 'codex']
 const TARGETED = ['from', 'range', 'files', 'users']
+// The ranges review-range.mjs reads a round over; its "empty" is a stated stop, never a verdict.
+const RANGE_KINDS = ['fix', 'rebase', 'merge', 'whole']
+const RANGE_WHY_MAX = 300
 const REPO_PATH = (p) => typeof p === 'string' && !!p && !/[\r\n]/.test(p) && !p.startsWith('/')
 // With the codex lever on, the model and effort each codex role ran at, as `desk-codex settings` prints them.
 const CODEX_ROLES = ['finder', 'refuter']
@@ -252,8 +260,9 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky'], 'codex')
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
+    if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
@@ -352,6 +361,16 @@ export function tally(r) {
     if (!Array.isArray(x.users ?? []) || !(x.users ?? []).every(REPO_PATH)) no("targeted.users must list the PR's files that use them, repo-relative ([] when none)")
     targeted = { from: x.from, range: x.range, files: [...new Set(x.files)].sort(), users: [...new Set(x.users ?? [])].sort() }
   }
+  let range = null
+  if (r.range != null) {
+    keysOf(r.range, ['kind', 'why'], 'range')
+    if (!fixRange) no(`range is for round ${FIX_RANGE_ROUND} on; round ${r.round} reads the whole branch`)
+    if (targeted) no('a targeted round names its range in targeted, not range')
+    if (!RANGE_KINDS.includes(r.range.kind)) no(`range.kind must be one of ${RANGE_KINDS.join(', ')}, as review-range.mjs prints it`)
+    const why = r.range.why
+    if (typeof why !== 'string' || !why.trim() || /[\r\n]/.test(why) || why.length > RANGE_WHY_MAX) no(`range.why says on one line, within ${RANGE_WHY_MAX} characters, why this round read that range`)
+    range = { kind: r.range.kind, why: why.trim() }
+  }
   const died = [...seats.values()].filter((s) => s.status === 'died').map((s) => (s.reason ? `${s.role} (${s.reason.trim()})` : s.role))
   n.partial += died.length
   const fallback = [...seats.values()]
@@ -361,7 +380,7 @@ export function tally(r) {
   const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING).length
   return { sha, round: r.round, since: fixRange ? r.since : null, n, carried, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
-    settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, fixed,
+    settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
     vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, codex: r.codex ?? null,
     codexRead: [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran') }
@@ -455,7 +474,7 @@ export function render(r) {
   const verdict = isClean(n)
     ? `${carried ? 'No P0 or P1 findings' : 'No P0, P1 or P2 findings'}${kept.map((k) => `; ${k}`).join('')}`
     : `not clean: ${[...parts, ...kept].join(', ')}`
-  const range = t.targeted ? `, targeted after base range ${t.targeted.range}` : t.since ? `, fix range ${t.since.slice(0, 7)}..${t.sha.slice(0, 7)}` : ''
+  const range = t.targeted ? `, targeted after base range ${t.targeted.range}` : t.since ? `, ${rangeName(t)}` : ''
   const fell = t.fallback.length ? ` · ${plural(t.fallback.length, 'fallback seat')} (${t.fallback.join(', ')})` : ''
   const heading = `**desk-review, round ${t.round}${range}: ${verdict} at \`${t.sha.slice(0, 7)}\`** · ${how(t)}${fell}`
   const lines = ['<!-- desk-review:local -->', marker, heading]
@@ -468,7 +487,17 @@ export function render(r) {
   // JSON with every ">" escaped, so no path can close the comment.
   if (t.restsOn) lines.push(`<!-- desk-review:rests-on v=1 files=${JSON.stringify(t.restsOn).replace(/>/g, '\\u003e')} -->`)
   if (t.targeted) lines.push(...targetedLines(t))
+  if (t.range) lines.push(`Range read: ${t.range.why.replace(/`/g, "'")}`)
   return lines.join('\n')
+}
+
+// What a round from round 2 read, as the heading and the carried section name it. Never a SHA in
+// backticks: the gate reads one in the heading as the SHA it attests.
+const RANGE_NAMES = { fix: 'fix range', rebase: 'fix range after a rebase', merge: 'fix range after a base merge' }
+function rangeName(t) {
+  const from = `${t.since.slice(0, 7)}..${t.sha.slice(0, 7)}`
+  if (t.range?.kind === 'whole') return `whole branch ${from}`
+  return `${RANGE_NAMES[t.range?.kind ?? 'fix']} ${from}`
 }
 
 // The post-merge line: the count, then the items as JSON with every ">" escaped, so no step can close
@@ -491,7 +520,8 @@ const how = (t) => `${t.vendor === 'codex-cross'
   ? 'codex read the diff cold · refuted cross-vendor'
   : `same-vendor${t.codexRead ? '' : ' · codex did not read the diff'}`}${codexRuns(t)}`
 const codexRuns = (t) => {
-  const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}`)
+  const risky = (role) => (role === 'finder' && t.codex.risky && t.codex.risky !== 'no' ? ` for risky path ${t.codex.risky}` : '')
+  const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
   const on = t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : ''
   return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
 }
@@ -524,7 +554,7 @@ export function carriedSection(r) {
   return [
     '### Carried review findings',
     t.since
-      ? `desk-review round ${t.round} read the fix range ${t.since.slice(0, 7)}..${t.sha.slice(0, 7)}. ` +
+      ? `desk-review round ${t.round} read the ${rangeName(t)}. ` +
         `These P2 findings are left for later: from round ${FIX_RANGE_ROUND} only P0 and P1 block.`
       : `desk-review round ${t.round} read the whole branch at ${t.sha.slice(0, 7)}. ` +
         'These P2 findings were split to the follow-up tickets named, rather than fixed here.',

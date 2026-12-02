@@ -277,7 +277,7 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
 const base = () => ({
   repo: 'shop', width: 175, renders: [], lines: [{ view: 'queue', text: 'x'.repeat(175) }],
   queueRows: ['  Running · 1', '  1  SH-1  ● running', '  Ready · 1', '  2  SH-2  ○ ready'],
-  repoJson: { repo: { running: 1, ready: 1, merging: 0, waiting: 0, needs_you: 0, after_merge: 0 } },
+  repoJson: { repo: { running: 1, ready: 1, merging: 0, waiting: 0, needs_you: 0, for_session: 0 } },
   workers: { local: 1, cloud: 0 }, liveSids: new Set(['sid-1']), passRunning: [{ name: 'shop', pass: 1, shown: 1 }],
   batches: [{ tickets: [{ key: 'SH-1', ...RUNNING }, { key: 'SH-2', ...READY }], base_fix: null }],
   ready: [{ key: 'SH-2', wait: null, heldBy: {} }], finishing: [], spent: [],

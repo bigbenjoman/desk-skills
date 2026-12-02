@@ -310,7 +310,9 @@ t('issue-1894 AC2 one line says why', out.split('cloud sessions: none starts thi
 env = cloudWorld({ 'CL-3': CLOUD('CL-3'), 'CL-4': CLOUD('CL-4') });
 writeFileSync(CLOUD_FAIL, `${dirOf('c')}\n`);
 out = pass(env);
-t('issue-1894 AC2 a failed cloud start on the fallback is tried once, on the fallback only', cloudCalls().join(' '), dirOf('c'));
+// The start goes in Auto (§3b "Cloud sessions start in Auto", on by default), and a refused Auto start is
+// made once more without the mode (#1976): two calls, both on c, none on b.
+t('issue-1894 AC2 a failed cloud start on the fallback is tried on the fallback only', cloudCalls().join(' '), `${dirOf('c')} ${dirOf('c')}`);
 t('issue-1894 AC2 the failed ticket is not parked, and waits for a local worker', `${row('CL-3').state} ${row('CL-3').stage ?? null} ${row('CL-3').start_place?.where} ${row('CL-3').location ?? null}`, 'triaged null local null');
 t('issue-1894 AC2 the failed start is said in one line', /CL-3: cloud worker did not start on fallback login c, where new work runs: .*--cloud cannot be combined with --print.*It runs on this computer on c instead, not in the cloud on the default/.test(out), true);
 t('issue-1894 AC2 the next cloud-able ticket runs on this computer on the fallback', `${row('CL-4').state} ${on('CL-4')} ${row('CL-4').start_place?.where}`, 'running c local');
@@ -520,7 +522,10 @@ t('DS-630 AC2 the report says so', out.includes('K-1: no longer moved off login 
 // issue-1961: the pass's own model calls (triage and its challenge, the decider, epic planning) start
 // where new workers do: on the fallback login while the fallback rule has moved new work there.
 const FB = [['b', 'default', 98, 10], ['c', 'fallback', 10, 14]];
-const limitNote = (env2, type = 'seven_day', at = RESET) => spawnSync('node', [join(BIN, 'call-login.mjs'), 'limit-note', type, String(at)], { env: env2, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout.trim();
+// triage.sh's own call: limitNote, imported (DS-1209 AC3: call-login.mjs has no limit-note subcommand).
+const limitNote = (env2, type = 'seven_day', at = RESET) => spawnSync('node', ['--input-type=module', '-e',
+  `console.log((await import(${JSON.stringify(join(BIN, 'call-login.mjs'))})).limitNote({ type: ${JSON.stringify(type)}, resetsAt: ${at} }))`],
+{ env: env2, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout.trim();
 // `c` has answered the first-run prompts for the checkout, as the pass asks of a fallback taking work
 // from a default only past its share (fallback-login.mjs fallbackUnusable).
 const trustC = () => writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
@@ -542,6 +547,23 @@ got = calling(env);
 t('issue-1961 AC1 while a pass has moved new work to the fallback, triage and the decider run there', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
 preset(SWITCH(Math.round(Date.now() / 1000) - 60));
 t('issue-1961 a switch whose limit has reset moves nothing', calling(env).triage, dirOf('b'));
+// DS-1209 AC1/AC4: a pacing switch (resets_at null) left on an idle batch, the workers back on the
+// default: triage, the decider and epic planning run on the default, as the workers do.
+const PACED = { login_fallback: { since: new Date().toISOString(), login: 'c', why: 'past the usage pacing headroom', type: 'pace', resets_at: null } };
+const IDLE = join(dirname(QF), 'batches', 'IDLE-1', 'queue.json');
+mkdirSync(dirname(IDLE), { recursive: true });
+writeFileSync(IDLE, JSON.stringify({ version: 1, batch: 'IDLE-1', tickets: {}, ...PACED }));
+got = calling({ ...env, DESK_REPO_OVERRIDE: 'acme/widgets' });
+t('DS-1209 AC4 a stale pacing switch on an idle batch: triage runs on the default', got.triage, dirOf('b'));
+t('DS-1209 AC1 and so do the decider and epic planning', `${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')}`);
+rmSync(dirname(IDLE), { recursive: true, force: true });
+preset(PACED);
+t('DS-1209 AC1 a pacing switch on the pinned batch pins nothing either', calling(env).triage, dirOf('b'));
+// A switch for a limit whose reset was unread (a mid-pass fallback the probe could not name, with no
+// usage_hold written) still stands, as the pass holds it until a probe finds it lifted.
+preset({ login_fallback: { ...SWITCH().login_fallback, type: 'unknown', resets_at: null } });
+got = calling(env);
+t('DS-1209 a switch for a limit with no reset time still moves the calls, as the pass holds it', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
 // The default's limit held in the queue (a refused preflight): new work and the calls go to the fallback.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
 preset({ usage_hold: holdRow(RESET, 'b') });

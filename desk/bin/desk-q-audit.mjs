@@ -3,7 +3,7 @@
 // what each check reads; the checks here are pure, so a test feeds them a fixture of its own.
 //
 //   counts      each header count (the Queue's counts line as shown, and the repo JSON's running,
-//               ready, merging, waiting, needs_you, after_merge) equals the rows the Queue shows under
+//               ready, merging, waiting, needs_you, for_session) equals the rows the Queue shows under
 //               that section, and each section's heading count equals its rows
 //   workers     the workers shown running (local and cloud) equal the live worker sessions (the
 //               registry's sessions of running tickets and the base conflict fix, and each running
@@ -39,7 +39,7 @@ export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
-  ['needs_you', 'Needs you'], ['after_merge', 'Checks after merge'], [null, 'Put off']];
+  ['needs_you', 'Needs you'], ['for_session', 'For a session'], [null, 'Put off']];
 const HEADING = new RegExp(`^  (${SECTIONS.map(([, n]) => n).join('|')}) · (\\d+)$`);
 
 // The Queue's rows (plain text, in order) as { name: { n, rows } }: each heading's count and the rows
@@ -77,7 +77,7 @@ const HEADER_COUNTS = [
   ['Merging', (t) => num(/▸ (\d+) merging/, t)],
   ['Waiting', (t) => num(/(\d+) waiting\b/, t)],
   ['Needs you', (t) => num(/◆ (\d+) tickets? needs? you/, t)],
-  ['Checks after merge', (t) => num(/(\d+) checks? after merge/, t)],
+  ['For a session', (t) => num(/(\d+) checks? for a session/, t)],
 ];
 const num = (re, t) => Number(re.exec(t)?.[1] ?? 0);
 export function headerCounts(text) {
