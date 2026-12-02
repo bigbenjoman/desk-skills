@@ -33,7 +33,7 @@
 //   landed {key}                  -> intake.mjs blockerTruth(key) on the default branch: {landed, onBase, open}
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
-import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
+import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
   HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks } from '../batch-state.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
@@ -236,7 +236,8 @@ const openOutside = (s, rec, p) => (s.tickets[p] ? null : (Array.isArray(rec?.bl
 export const outsideStepOf = (s, rec, p) => { const b = openOutside(s, rec, p); return b ? personStep(b, rec, s.stepLabels, s.inputLabels) : null; };
 export function decidePersonSteps(s) {
   const out = [];
-  for (const t of Object.values(s.tickets).filter((x) => isHeld(x) && x.held_outside)) {
+  // A capacity hold ends only on queue.mjs release: nothing here re-parks or releases it.
+  for (const t of Object.values(s.tickets).filter((x) => isHeld(x) && x.held_outside && !capacityHold(x))) {
     const rec = s.triage[t.key] ?? null;
     // Only keys still in held_by: a person's release (held_by=null) leaves held_outside behind, and a
     // stale key there is no hold to lift (a date hold set since would be released on it).
@@ -258,7 +259,7 @@ export function decidePersonSteps(s) {
 // so a ticket both change keeps the step just moved to its merge gate.
 export function decidePersonInputs(s) {
   const out = [];
-  for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_after).length && !x.worktree && (x.state === 'triaged' || isHeld(x)))) {
+  for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_after).length && !x.worktree && (x.state === 'triaged' || isHeld(x)) && !capacityHold(x))) {
     const rec = s.triage[t.key] ?? null;
     const inputs = keysOf(t.merge_after).filter((p) => outsideStepOf(s, rec, p) === 'build');
     if (!inputs.length) continue;
@@ -450,7 +451,7 @@ export function* decideOutsideHolds(s) {
   const { ownEpicOf } = blockerViews(tickets, s.epic);
   const answers = { landed: new Map(), 'epic-merged': new Map() };
   const unpromoted = new Map();
-  for (const t of Object.values(tickets).filter((x) => holdsKept(x) && x.held_outside && !stoppedHold(x))) {
+  for (const t of Object.values(tickets).filter((x) => holdsKept(x) && x.held_outside && !stoppedHold(x) && !capacityHold(x))) {
     const outside = keysOf(t.held_outside);
     const rec = s.triage[t.key] ?? null;
     const ownEpic = outside.filter((p) => !tickets[p] && ownEpicOf(rec).includes(p));

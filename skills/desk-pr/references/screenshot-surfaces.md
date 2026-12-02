@@ -109,7 +109,8 @@ preview page.
 For a page behind real auth, on a development instance only. It needs §4 Env files
 (`desk-env list env-files`) to hold the instance's key pair for the app under test, and a test user
 who already holds the app's grant: §4 Test sign-in (`desk-env cmds test-signin`) gives one per app as
-`DIR<TAB>EMAIL`, so take the line whose directory is the app's, exactly as for the dev server. An
+`DIR<TAB>EMAIL`, so take the line whose directory is the app's, exactly as for the dev server. A
+line whose email is `none` is an app that needs no sign-in: capture it signed out. An
 app with no line there has no user to sign in as: `desk-env drift --app <dir>` names it `NOSIGNIN`.
 Where §4 Test sign-in permissions (`desk-env list test-signin-permissions`) names what the app's
 pages need, the same call reads the user from Clerk and names each permission it lacks `NOPERM`, or
