@@ -10,6 +10,7 @@ import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { causedReport } from '../desk/bin/pass/causes.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -105,10 +106,12 @@ const after = (fields = {}) => ({
     { key: 'H', merged_at: '2026-11-18T10:00:00Z', promotion_hold: 'run the migration', result: { pr: 9 } },
     { key: 'G', merged_at: '2026-11-18T09:00:00Z', promotion_hold: 'old', result: { pr: 8 } },
   ]);
-  const acts = decideReportLines(after({ tickets, base: 'feat/x', promotion: { pr: 40, since: '2026-11-18T09:30:00Z' }, report: { ...emptyReport(), waiting: ['W: earlier'] } }));
-  t('a merge hold since the last promotion is waiting on the person, after what was already waiting', j(acts), j([
-    { type: 'report', list: 'waiting', line: 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
-    { type: 'out', line: 'WAITING ON YOU:\n  W: earlier\n  promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
+  const report = causedReport({ ...emptyReport(), waits: [] });
+  report.say('answer', 'W: earlier');
+  const acts = decideReportLines(after({ tickets, base: 'feat/x', promotion: { pr: 40, since: '2026-11-18T09:30:00Z' }, report }));
+  t('a merge hold since the last promotion is waiting on the person, after what was already waiting, each saying why it is theirs', j(acts), j([
+    { type: 'report', list: 'waiting', cause: 'step', line: 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
+    { type: 'out', line: 'WAITING ON YOU:\n  W: earlier (yours: an answer only you can give)\n  promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration (yours: a step only you can take)' },
   ]));
   t('with no promotion PR yet, the hold names the base and the default branch',
     lines(decideReportLines(after({ tickets, base: 'feat/x' })))[0].split(':')[0], 'WAITING ON YOU');

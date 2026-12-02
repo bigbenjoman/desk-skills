@@ -1,0 +1,125 @@
+// suite: desk-q says when desk is installed at another release than the one it started on (issue-1918)
+// layer: L2
+// covers: desk/bin/desk-q.mjs desk/bin/installed.mjs
+// The real interactive() on injected input and output, loaded from a release folder of a throwaway desk
+// home (relA: desk-q.mjs copied, so it knows its own folder, every other file linked). The installed
+// release is then switched to relB as install.sh leaves it (`current` and installed.json), and back.
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const NOW = Date.now();
+const T = realpathSync(scratch('desk-q-release-'));
+const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+  DESK_SKILLS_DIR: join(T, 'skills'), DESK_LOCK_DIR: join(T, 'locks') };
+for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k.startsWith('AUTOPILOT_')) delete process.env[k];
+Object.assign(process.env, env);
+process.env.NO_COLOR = '1';
+mkdirSync(env.DESK_LOCK_DIR, { recursive: true });
+writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+
+// Releases as install.sh leaves them: relA live, relB installed later, relA2 a reinstall of relA's
+// commit (a dirty tree) into a new folder.
+const A = 'a'.repeat(40), B = 'b'.repeat(40);
+const H = env.DESK_HOME;
+for (const [name, commit] of [['relA', A], ['relB', B], ['relA2', A]]) {
+  const bin = join(H, 'releases', name, 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const f of readdirSync(BIN)) {
+    if (f === 'desk-q.mjs') copyFileSync(join(BIN, f), join(bin, f));
+    else symlinkSync(join(BIN, f), join(bin, f));
+  }
+  writeFileSync(join(H, 'releases', name, 'release.json'), JSON.stringify({ commit, release: name }));
+}
+symlinkSync('current/bin', join(H, 'bin'));
+const install = (name, commit) => {
+  symlinkSync(join('releases', name), join(H, '.current.tmp'));
+  renameSync(join(H, '.current.tmp'), join(H, 'current'));
+  writeFileSync(join(H, 'installed.json'), JSON.stringify({ commit, release: name }));
+};
+install('relA', A);
+
+// One repo with a batch, so Home has its summary lines and table.
+const SLUG = 'acme__rho';
+const QUEUE = join(H, 'repos', SLUG, 'queue.json');
+const dir = join(T, 'repos', 'rho');
+mkdirSync(dir, { recursive: true });
+mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', SLUG), { recursive: true });
+writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'),
+  `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${dir}\` |\n\n`
+  + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n');
+mkdirSync(dirname(QUEUE), { recursive: true });
+writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
+  tickets: { 'R-1': { key: 'R-1', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 3600000).toISOString() } } }));
+
+const RELA = join(H, 'releases', 'relA', 'bin', 'desk-q.mjs');
+const Q = await import(RELA);
+const BANNER = `desk updated to bbbbbbb since this desk-q started: press r to restart`;
+
+t('a desk-q loaded from relA started on relA', Q.startedRelease(), 'relA');
+t('one run from a checkout has no release, so never reads as old', `${Q.startedRelease(BIN)} ${Q.newerRelease(Q.startedRelease(BIN))}`, 'null null');
+
+const REFRESH = 40;
+const input = new PassThrough();
+Object.assign(input, { isTTY: true, setRawMode() {} });
+const output = { buf: '', columns: 160, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const frames = () => output.buf.split('\x1b[H').length - 1;
+const frameAt = (i) => (output.buf.split('\x1b[H')[i] ?? '').replace(ANSI, '').split('\r\n');
+const last = () => frameAt(frames());
+const said = { exit: [], restart: 0 };
+const ui = Q.interactive({ input, output, exit: (c) => said.exit.push(c), restart: () => { said.restart++; }, opener() {}, refreshMs: REFRESH, probeMs: 600000,
+  probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }) });
+await sleep(REFRESH * 3);
+t('on the installed release Home has no note', last().some((l) => l.includes('desk updated')), false);
+input.write('r');
+await sleep(20);
+t('r while current restarts nothing and leaves the screen open', `${said.restart} ${said.exit.length}`, '0 0');
+
+// AC2: relB installed; the first frame drawn after it says so, under Home's summary lines.
+const before = frames();
+install('relB', B);
+while (frames() <= before) await sleep(5);
+const first = frameAt(before + 1);
+const at = first.findIndex((l) => l.includes(BANNER));
+t('AC1/AC2 the first refresh after the install shows the note', at >= 0, true);
+t('AC1 in note style, tagged ▲ desk', at >= 0 && /^note +▲ desk +desk updated/.test(first[at].trim()), true);
+const machine = first.findIndex((l) => l.includes('GiB free'));
+const table = first.findIndex((l) => /^\s+REPO\s/.test(l));
+t('AC1 under the summary lines, above the table', machine >= 0 && machine < at && at < table, true);
+
+// A rollback to relA takes the note away again.
+install('relA', A);
+await sleep(REFRESH * 3);
+t('back on relA the note is gone', last().some((l) => l.includes('desk updated')), false);
+
+// A reinstall of the same commit into a new folder is still another release: its files may differ.
+install('relA2', A);
+await sleep(REFRESH * 3);
+t('a same-commit reinstall into a new folder shows the note', last().some((l) => l.includes('desk updated to aaaaaaa since this desk-q started: press r to restart')), true);
+
+// --plain from relA, with relB installed, says the same first.
+install('relB', B);
+const plain = execFileSync(process.execPath, [RELA, '--plain'], { env: process.env, encoding: 'utf8' }).split('\n');
+t('AC1 --plain prints the note first', /^note +▲ desk +desk updated to bbbbbbb since this desk-q started: run desk-q again$/.test(plain[0].trim()), true);
+const fresh = execFileSync(process.execPath, [join(H, 'releases', 'relB', 'bin', 'desk-q.mjs'), '--plain'], { env: process.env, encoding: 'utf8' });
+t('a desk-q started on the installed release prints none', fresh.includes('desk updated'), false);
+
+// AC1: r on the old desk-q leaves the screen and restarts, without exiting first.
+await sleep(REFRESH * 3);
+input.write('r');
+await sleep(20);
+t('AC1 r restarts it on the installed release', `${said.restart} ${said.exit.length}`, '1 0');
+t('AC1 having left the full screen first', output.buf.endsWith(Q.LEAVE_SCREEN), true);
+
+ui.finish(0);
+console.log(fails ? `${fails} checks did not pass` : 'all desk-q release checks passed');
+process.exit(fails ? 1 : 0);

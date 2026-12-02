@@ -1015,4 +1015,41 @@ else process.exit(1);
   });
 }
 
+// DS-1214: the pass checks the driver's red record against the base read now, so a gate gone green
+// between the driver's loop and the pass is no RED BASE.
+{
+  const { readBaseNow, redNow } = await import('../desk/bin/base-red.mjs');
+  const { decideBaseRed } = await import('../desk/bin/pass/base-gate.mjs');
+  const kept = { branch: 'main', sha: sha('a'), checks: [{ name: 'CI gate', sha: sha('a'), url: 'u/1' }], merges: [], repair_key: 'base-red-main-20261201002434',
+    since: '2026-12-01T00:24:34Z', at: '2026-12-01T02:20:00Z' };
+  const recorded = { branch: 'main', check: 'CI gate', checks: ['CI gate'], since: kept.since, deadline: '2026-12-01T01:24:34Z', merges: [], escalated: '2026-12-01T01:25:00Z' };
+  const at = '2026-12-01T02:24:00Z';
+  const now = (commits) => readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: reader(commits) });
+  test('DS-1214 AC3 a required gate that turns green between cache and pass shows no RED BASE line', () => {
+    // The repair commit's gate passed after the driver's last red read.
+    const s = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'success', 'u/2')] }, [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/1')] } });
+    assert.equal(s.state, 'green');
+    assert.equal(redNow(kept, s), null);
+    const acts = decideBaseRed({ recorded, red: redNow(kept, s), known: true, line: null, repairWait: null, at, dry: false });
+    assert.deepEqual(acts, [{ type: 'set-batch', fields: ['base_red=null'] }]);
+  });
+  test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
+    const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });
+    assert.equal(red.state, 'red');
+    assert.equal(redNow(kept, red), kept);
+    assert.equal(redNow(kept, { state: 'unread', why: 'x' }), kept);
+    assert.equal(redNow(kept, null), kept);
+    const acts = decideBaseRed({ recorded, red: redNow(kept, red), known: true, line: 'l', repairWait: null, at, dry: false });
+    assert.ok(acts.some((a) => a.type === 'report' && /main: RED BASE — it has been red for \d+ minutes/.test(a.line)));
+  });
+  test('DS-1214 AC1 green, unknown and no_ci are no red, as the driver removes its record on each; none (no check to read by) keeps it', () => {
+    for (const state of ['green', 'unknown', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+    assert.equal(redNow(kept, { state: 'none' }), kept);
+    assert.equal(redNow(null, { state: 'red' }), null);
+    assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
+    const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
+    assert.equal(going.state, 'unknown');
+  });
+}
+
 console.log(`base-red: ${pass} passed, 0 failed`);

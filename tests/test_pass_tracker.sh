@@ -346,13 +346,19 @@ case "\$*" in
 esac
 EOF
 x7(){ printf '{"fields":{"issuelinks":[{"type":{"inward":"is blocked by"},"inwardIssue":{"key":"X-7","fields":{"status":{"statusCategory":{"key":"%s"}}}}}]}}\n' "$1" > "$T/jira/J-7.json"
-  printf '[{"number":70,"state":"%s","title":"fix(x): X-7 a thing","headRefName":"fix/X-7-thing","baseRefName":"main","mergeCommit":null}]\n' "$2" > "$T/prs-x7.json"
+  printf '[{"number":70,"state":"%s","title":"fix(x): X-7 a thing","headRefName":"fix/X-7-thing","baseRefName":"%s","mergeCommit":null}]\n' "$2" "${3:-main}" > "$T/prs-x7.json"
   q set J-7 outside_blockers_read=null outside_read=null; }
-q add J-7; q set J-7 state=parked held_by=X-7 held_outside=X-7 'park={"question":"held by orchestrator: blocked by X-7 — starts once their PRs merge"}'
+hold_j7(){ q set J-7 state=parked held_by=X-7 held_outside=X-7 'park={"question":"held by orchestrator: blocked by X-7 — starts once their PRs merge"}'; }
+q add J-7; hold_j7
 printf '%s\n' '{"epic":null,"blockers":[{"key":"X-7","category":"new"}]}' > "$T/state-j/triage/J-7.json"
-x7 new MERGED; out=$(node "$B/pass.mjs" 2>&1)
-check "DS-391 AC1 a blocker in no batch whose PR merged but is not Done keeps the ticket held, and not STUCK" \
+x7 new MERGED feat/other; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-391 AC1 a blocker in no batch whose PR merged only into another branch and is not Done keeps the ticket held, and not STUCK" \
   '[ "$(field J-7 state)" = "\"parked\"" ] && [ "$(field J-7 held_outside)" = "\"X-7\"" ] && ! echo "$out" | grep -q "J-7: STUCK"'
+# Git is the test, Jira only a hint: a blocker whose PR merged into the base lifts the hold though not Done.
+x7 new MERGED; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1107 AC1 a blocker in no batch not Done in Jira whose PR merged into the base releases the ticket" \
+  '[ "$(field J-7 state)" = "\"triaged\"" ] && [ "$(field J-7 held_outside)" = null ] && echo "$out" | grep -q "outside hold: J-7: X-7 merged and on main, though not Done in Jira; RELEASED"'
+hold_j7
 x7 'done' OPEN; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-391 AC4 a blocker Done in Jira whose PR has not merged to the base keeps the ticket held" \
   '[ "$(field J-7 state)" = "\"parked\"" ] && [ "$(field J-7 held_by)" = "\"X-7\"" ] && ! echo "$out" | grep -q "J-7: STUCK"'
@@ -464,7 +470,9 @@ q add J-715; q set J-715 state=parked lane=C held_by=X-7 held_outside=X-7 'park=
 printf '%s\n' '{"epic":null,"blockers":[{"key":"X-7","category":"done","resolution":"Done"}]}' > "$T/state-j/triage/J-715.json"
 links J-715 X-7 'done' Done; x7 'done' OPEN; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-715 AC4 a lane C park behind a blocker in no batch Done whose PR has not merged keeps the hold" \
-  '[ "$(field J-715 held_by)" = "\"X-7\"" ] && [ "$(field J-715 held_outside)" = "\"X-7\"" ] && [ "$(field J-715 state)" = "\"parked\"" ] && ! echo "$out" | grep -q "outside hold: J-715"'
+  '[ "$(field J-715 held_by)" = "\"X-7\"" ] && [ "$(field J-715 held_outside)" = "\"X-7\"" ] && [ "$(field J-715 state)" = "\"parked\"" ] && ! echo "$out" | grep "outside hold: J-715" | grep -qv "still open"'
+check "DS-1107 AC4 and its open PR is recorded and asked about once, naming the PR" \
+  '[ "$(field J-715 open_blocker_pr | jq -c .)" = "{\"X-7\":[70]}" ] && [ "$(echo "$out" | grep -c "outside hold: J-715: X-7 is Done in Jira, but PR #70 naming it is still open")" = 1 ]'
 links J-715 X-7 'done' Done; x7 'done' MERGED; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-715 AC6 once that blocker is Done and on the base, the hold leaves held_by and held_outside and the lane C park stays" \
   '[ "$(field J-715 held_by)" = null ] && [ "$(field J-715 held_outside)" = null ] && [ "$(field J-715 state)" = "\"parked\"" ] && [ "$(field J-715 park.question)" = "\"lane C — the plan needs agreeing\"" ] && echo "$out" | grep -q "outside hold: J-715: X-7 Done and on main; hold lifted, and it stays parked: lane C — the plan needs agreeing" || { echo "     J-715: $(field J-715 held_by) $(field J-715 held_outside) $(field J-715 state); $(echo "$out" | grep "J-715")"; false; }'

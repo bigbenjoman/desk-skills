@@ -954,8 +954,8 @@ check "its resumed session starts its progress clock again: no earlier progress 
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
 
-# A started worker paused at a limit on a login that is not the repo's subscription moves onto the
-# default (its WIP committed, a fresh session from its handoff stage), as queue.mjs requeue moves one;
+# With the machine profile's paused-login-move on, a started worker paused at a limit on a login that
+# is not the repo's subscription moves onto the default (its WIP committed, a fresh session from its handoff stage), as queue.mjs requeue moves one;
 # one paused on the default itself stays paused at the default's limit. The repo's subscription is
 # `own` (~/.claude), with login b beside it.
 mkdir -p "$HOME/.claude" "$HOME/.claude-logins/b"
@@ -966,14 +966,21 @@ probe_says limited "$wreset" seven_day
 cp "$T/stub/claude" "$T/claude.saved"
 { head -n 1 "$T/claude.saved"; printf '[ "$1" = auth ] && { printf "{\\"loggedIn\\":true,\\"email\\":\\"t@example.com\\"}"; exit 0; }\n'; tail -n +2 "$T/claude.saved"; } > "$T/stub/claude"
 paused_on(){ killed "$1" "$2"; git init -q -b "fix/$1" "$T/wt/$1"; git -C "$T/wt/$1" config user.name t; git -C "$T/wt/$1" config user.email t@example.com; git -C "$T/wt/$1" commit -q --allow-empty -m start; q set "$1" "login={\"name\":\"$3\",\"config_dir\":\"$4\"}"; usage_exit "$1" "$wreset" seven_day; echo wip > "$T/wt/$1/wip.txt"; }
+# With the machine profile's paused-login-move unset, nothing moves: it waits on its own login, as before.
+paused_on M-0 sess-m0 b "$HOME/.claude-logins/b"; q set M-0 handoff_stage=5
+out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+check "#1929 AC3 with paused-login-move unset, a paused worker on a non-default login stays paused on its own login" \
+  '[ "$(field M-0 state)" = "\"running\"" ] && [ "$(field M-0 session_id)" = "\"sess-m0\"" ] && [ "$(field M-0 usage_paused.type)" = "\"seven_day\"" ] && ! echo "$out" | grep -q "M-0: .*moved to a fresh session" && [ -n "$(git -C "$T/wt/M-0" status --porcelain)" ]'
+q set M-0 state=done
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `paused-login-move` | `on` | test |\n' > "$T/machine-move.md"
 paused_on M-1 sess-m1 b "$HOME/.claude-logins/b"; q set M-1 handoff_stage=5
 mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"; hfile M-1 5/9 "the suite passes"
-out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+out=$(DESK_MACHINE="$T/machine-move.md" DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
 check "a paused worker on a non-default login is moved to the default: its WIP committed and a fresh session from its handoff stage" \
   'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b: moved to a fresh session on this repo.s subscription own" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && echo "$out" | grep -q "M-1: .*it starts again at Stage 5" && spawned_for M-1 | grep -q "^M-1 " && ! spawned_for M-1 | grep -q "resume=yes" && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
 q set M-1 state=done
 paused_on M-2 sess-m2 own "$HOME/.claude"
-out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
+out=$(DESK_MACHINE="$T/machine-move.md" DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
 check "a paused worker already on the default stays paused at the default's limit" \
   '[ "$(field M-2 state)" = "\"running\"" ] && [ "$(field M-2 session_id)" = "\"sess-m2\"" ] && [ "$(field M-2 usage_paused.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "^paused on the usage limit: M-2 on the weekly usage limit" && ! echo "$out" | grep -q "M-2: .*moved to a fresh session" && [ -n "$(git -C "$T/wt/M-2" status --porcelain)" ]'
 q set M-2 state=done
@@ -1134,6 +1141,7 @@ check "DS-1037 each handoff that queues a fresh session is counted on the ticket
 midfile H-10; hlog H-10 "$(printf 'AUTOPILOT_STAGE: 5/9 evidence\nAUTOPILOT_HANDOFF: 5')"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1037 the third in a row at one stage parks, spawning nothing" '[ "$(field H-10 state)" = "\"parked\"" ] && field H-10 park.question | grep -qF "handed off partway through Stage 5 3 times in a row on context" && [ "$(spawned_for H-10 | wc -l | tr -d " ")" = 2 ]'
+check "#1951 AC2 a park after a raise names resuming at the stage with a higher handoff_pct first, and Stage 0 second" 'p=$(field H-10 park.question); grep -qF "Recommended: resume it at Stage 5 with a higher handoff threshold: queue.mjs set H-10 handoff_pct=80, then queue.mjs requeue H-10. Or start it again from Stage 0, which discards the work on its branch and open PR: queue.mjs set H-10 handoff_stage=null" <<< "$p"'
 check "DS-1037 and the parked one is not counted as a handoff" '[ "$(field H-10 handoffs)" = 2 ]'
 q set H-10 state=done
 # The streak counts one stage only: a mid-stage handoff at the next stage starts it again, and a
@@ -1160,6 +1168,7 @@ check "#1539 AC2 the first stageless session counts one, and raises nothing" '[ 
 stamp H-12 20; midhand H-12 3
 check "#1539 AC2 the second raises its threshold from the 20 it ran on to 45, logged, and spawns rather than parks" 'echo "$out" | grep -qF "its last 2 sessions handed off partway through Stage 3 without moving a stage or adding a commit, so its handoff threshold is raised from 20% to 45% for the sessions after this" && [ "$(field H-12 handoff_pct)" = 45 ] && [ "$(field H-12 state)" = "\"running\"" ]'
 check "#1539 AC2 the next session runs at 45" '[ "$(grep "^H-12 " "$T/pcts" | tail -1)" = "H-12 45" ]'
+check "#1951 AC3 stageless handoffs keep their own raise and line, not the mid-stage run's" '! echo "$out" | grep -qF "would have parked it" && [ "$(field H-12 handoff_repeats)" = 0 ]'
 q set H-12 state=done
 # AC4: sessions that move a stage, or add a commit, before they hand off change nothing.
 handing H-13; midhand H-13 3
@@ -1176,7 +1185,8 @@ git -C "$T/wt/H-14" -c user.name=t -c user.email=t@example.com commit -q --allow
 midhand H-14 3
 check "DS-1087 AC1 a third Stage 3 handoff after a commit of its own spawns a fresh Stage 3 session rather than parking" '[ "$(field H-14 state)" = "\"running\"" ] && [ "$(field H-14 handoff_repeats)" = 0 ] && [ "$(spawned_for H-14 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-14 | tail -1 | grep -o "stage=[^ ]*")" = stage=3 ]'
 q set H-14 state=done
-handing H-15; midhand H-15 3; midhand H-15 3
+# Its threshold was already raised once (#1951), so the repeat parks rather than raises.
+handing H-15; q set H-15 handoff_pct=55; midhand H-15 3; midhand H-15 3
 base=$(git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit-tree -p main -m "base moved" "main^{tree}")
 git -C "$T/repo" update-ref refs/heads/main "$base"; git -C "$T/repo" update-ref refs/remotes/origin/main "$base"
 git -C "$T/wt/H-15" merge -q --ff-only main
@@ -1189,8 +1199,25 @@ handing H-16; midhand H-16 3
 for n in 2 3 4 5; do git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip $n"; midhand H-16 3; done
 check "DS-1087 a fifth Stage 3 handoff in a row, each after a commit of its own, still spawns" '[ "$(field H-16 state)" = "\"running\"" ] && [ "$(field H-16 handoff_repeats)" = 0 ] && [ "$(field H-16 handoff_mid_runs)" = 5 ] && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 5 ]'
 git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip 6"; midhand H-16 3
-check "DS-1087 the sixth in a row parks though its session committed, spawning nothing" '[ "$(field H-16 state)" = "\"parked\"" ] && field H-16 park.question | grep -qF "handed off partway through Stage 3 6 times in a row on context" && field H-16 park.question | grep -qF "its sessions add commits but do not finish Stage 3" && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 5 ] && [ "$(field H-16 handoff_mid_runs)" = null ]'
+check "#1951 AC1 the sixth in a row, though committed, raises its threshold once from 30 to 55 and resumes at the stage" '[ "$(field H-16 state)" = "\"running\"" ] && [ "$(field H-16 handoff_pct)" = 55 ] && [ "$(field H-16 handoff_mid_runs)" = 1 ] && [ "$(spawned_for H-16 | tail -1 | grep -o "stage=[^ ]*")" = stage=3 ] && echo "$out" | grep -qF "would have parked it, so its handoff threshold is raised once, from 30% to 55%, and Stage 3 resumes instead"'
+for n in 7 8 9 10 11; do git -C "$T/wt/H-16" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "wip $n"; midhand H-16 3; done
+check "DS-1087 the sixth in a row after the raise parks though its session committed, spawning nothing" '[ "$(field H-16 state)" = "\"parked\"" ] && field H-16 park.question | grep -qF "handed off partway through Stage 3 6 times in a row on context" && field H-16 park.question | grep -qF "its sessions add commits but do not finish Stage 3" && [ "$(spawned_for H-16 | wc -l | tr -d " ")" = 10 ] && [ "$(field H-16 handoff_mid_runs)" = null ] && [ "$(field H-16 handoff_pct)" = 55 ]'
+check "#1951 AC2 the ceiling park names resuming at Stage 3 with handoff_pct 80 before Stage 0" 'p=$(field H-16 park.question); grep -qF "Recommended: resume it at Stage 3 with a higher handoff threshold: queue.mjs set H-16 handoff_pct=80" <<< "$p" && [ "$(grep -bo "Recommended" <<< "$p" | cut -d: -f1)" -lt "$(grep -bo "from Stage 0" <<< "$p" | cut -d: -f1)" ]'
 q set H-16 state=done
+# #1951 AC3: three mid-stage handoffs at Stage 4b, each after commits landed on its branch that are not
+# its sessions' own, raise the threshold once and resume at 4b; the same run after the raise parks,
+# naming resume-at-stage first.
+base4b(){ local b; b=$(git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit-tree -p main -m "base $1" "main^{tree}"); git -C "$T/repo" update-ref refs/heads/main "$b"; git -C "$T/repo" update-ref refs/remotes/origin/main "$b"; git -C "$T/wt/H-17" merge -q --ff-only main; }
+handing H-17; midhand H-17 4b; base4b 1; midhand H-17 4b; base4b 2; midhand H-17 4b
+check "#1951 AC3 three mid-stage handoffs with commits at 4b raise once from 30 to 55, then resume at 4b" '[ "$(field H-17 state)" = "\"running\"" ] && [ "$(field H-17 handoff_pct)" = 55 ] && [ "$(field H-17 handoff_repeats)" = 0 ] && [ "$(spawned_for H-17 | wc -l | tr -d " ")" = 3 ] && [ "$(spawned_for H-17 | tail -1 | grep -o "stage=[^ ]*")" = stage=4b ] && echo "$out" | grep -qF "H-17 handed off partway through Stage 4b on context (31% used; handoff-threshold 30): queued for a fresh session from Stage 4b; its run of handoffs partway through Stage 4b would have parked it, so its handoff threshold is raised once, from 30% to 55%, and Stage 4b resumes instead"'
+check "#1951 AC3 the next session runs at 55" '[ "$(grep "^H-17 " "$T/pcts" | tail -1)" = "H-17 55" ]'
+base4b 3; midhand H-17 4b; base4b 4; midhand H-17 4b
+check "#1951 AC3 the same run after the raise parks, resume-at-stage first and Stage 0 second" '[ "$(field H-17 state)" = "\"parked\"" ] && [ "$(spawned_for H-17 | wc -l | tr -d " ")" = 4 ] && p=$(field H-17 park.question) && grep -qF "handed off partway through Stage 4b 3 times in a row on context" <<< "$p" && grep -qF "Recommended: resume it at Stage 4b with a higher handoff threshold: queue.mjs set H-17 handoff_pct=80, then queue.mjs requeue H-17. Or start it again from Stage 0, which discards the work on its branch and open PR" <<< "$p"'
+q set H-17 state=done
+# A ticket already at the raise cap parks naming the cap, with an interactive session recommended.
+handing H-18; q set H-18 handoff_pct=80; midhand H-18 3; midhand H-18 3; midhand H-18 3
+check "#1951 a ticket already at the cap parks saying so, recommending an interactive session before Stage 0" '[ "$(field H-18 state)" = "\"parked\"" ] && field H-18 park.question | grep -qF "Its handoff threshold is already at the cap (80%), so a higher one cannot help. Recommended: carry Stage 3 on in an interactive session in its worktree $T/wt/H-18. Or start it again from Stage 0"'
+q set H-18 state=done
 
 # #1680: a Stage 7 session is told to push and open its draft PR before any review round; after two
 # Stage 7 handoffs with no new commit and no review verdict posted, the PR's head goes to a review try
@@ -1292,6 +1319,10 @@ parking R-3 "5/9 evidence" "which page shows it?"; resumefile R-3 fix/R-3-old
 parking R-4 "4/9 verify" "which size?"
 parking R-5 "6/9 hygiene" "which reviewer?"
 parking R-6 "4/9 verify" "which border?"; stateresume R-6 fix/R-6-old
+# issue-1955: R-7's and R-8's sessions started at their handoffs to Stage 4b, finished it, and parked at
+# Stage 5. R-8's resume file is for another branch, so its round cannot be resumed.
+parking R-7 "5/9 evidence" "which test sign-in does the portal app use?"; q set R-7 handoff_stage=4b handoff_cost=1.25
+parking R-8 "5/9 evidence" "which page shows the badge?"; q set R-8 handoff_stage=4b; resumefile R-8 fix/R-8-old
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-156 a worker's park records the stage its round reached and its question" '[ "$(field R-1 state)" = "\"parked\"" ] && [ "$(field R-1 last_round.stage)" = "\"4/9\"" ] && [ "$(field R-1 last_round.question)" = "\"which colour does the badge take?\"" ]'
 node "$B/answer.mjs" R-1 "green, as on the cards" >/dev/null 2>&1
@@ -1333,6 +1364,19 @@ check "DS-339 AC2 a worker's resume file in the state dir on another branch star
 check "DS-339 the not-resumed briefing names the state-dir file it rejected" 'brief R-6 | grep -qF "do not resume from its resume file $DESK_AUTOPILOT_STATE/resume/R-6.json"'
 check "DS-339 a round started at Stage 0 moves the stale state-dir resume file aside" '[ ! -e "$DESK_AUTOPILOT_STATE/resume/R-6.json" ] && [ -f "$DESK_AUTOPILOT_STATE/resume/R-6.json.old" ]'
 q set R-6 state=done
+check "issue-1955 AC1 a park at Stage 5 after a handoff to 4b records Stage 5 on the ticket" '[ "$(field R-7 state)" = "\"parked\"" ] && [ "$(field R-7 last_round.stage)" = "\"5/9\"" ]'
+handoff1955(){ printf '{"ticket":"%s","criteria":["AC1: the badge shows"],"lane":"A","verification":["tests: pass"]}' "$1" > "$T/state-h/handoffs/$1.json"; }
+handoff1955 R-7; rq=$(node "$B/queue.mjs" requeue R-7 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1955 AC3 a ticket handed off at 4b and parked at 5 resumes at 5 on a plain requeue, not at 4b" \
+  'echo "$rq" | grep -qF "it resumes at Stage 5, where its last round parked, not at Stage 4b, where its handoff began" && spawned_for R-7 | grep -q "^R-7 [0-9a-f-]* stage=5 branch=fix/R-7 " && echo "$out" | grep -qF "R-7 fresh session from Stage 5 (handed off at Stage 4b; resumed at Stage 5, where its last round parked)"'
+check "issue-1955 the resumed round's briefing keeps its handoff, then the round it resumes" \
+  'b=$(brief R-7); for s in "## Handoff: this session starts at Stage 5" "AC1: the badge shows" "## Last round: this session resumes at Stage 5" "which test sign-in does the portal app use?"; do grep -qF -- "$s" <<< "$b" || exit 1; done'
+check "issue-1955 the resumed round keeps the cost of the sessions before its handoff" '[ "$(field R-7 handoff_cost | tr -d "\"")" = 1.25 ]'
+q set R-7 state=done
+handoff1955 R-8; rq=$(node "$B/queue.mjs" requeue R-8 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1955 a round past its handoff that cannot be resumed starts at the handoff's stage, saying why" \
+  'spawned_for R-8 | grep -q "^R-8 [0-9a-f-]* stage=4b " && echo "$out" | grep -qF "R-8 fresh session from Stage 4b (handed off at Stage 4b; not resumed at Stage 5, where its last round parked: its resume file is for branch fix/R-8-old" && brief R-8 | grep -qF "## Handoff: this session starts at Stage 4b" && ! brief R-8 | grep -q "## Last round"'
+q set R-8 state=done
 
 # ---- #1465: a requeue after the ticket file's Decisions change restarts at Stage 3 ---------------
 # Each ticket has a PR, opened 2026-11-01 with no desk review, and a ticket file. Q-1 and Q-2 handed off

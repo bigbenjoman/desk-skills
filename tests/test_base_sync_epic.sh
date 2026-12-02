@@ -64,7 +64,10 @@ check "DS-416 a failed reopen is owed on the ticket and said, the head still rec
 c=$(closes); out=$(node "$B/pass.mjs" --json 2>/dev/null)
 check "DS-416 a second failed reopen records the PR closed and still owed" \
   '[ "$(jq -r ".tickets[\"T-1\"].pr_status.state" "$DESK_QUEUE")" = CLOSED ] && [ "$(jq -r ".tickets[\"T-1\"].reopening" "$DESK_QUEUE")" = 801 ] && [ "$(closes)" = "$c" ]'
-check "DS-416 a batch whose last PR is closed and owed its reopen is not idle" '[ "$(printf "%s" "$out" | jq -r .status)" = show_person ]'
+check "DS-416 a batch whose last PR is closed and owed its reopen is not idle" '[ "$(printf "%s" "$out" | jq -r .status)" != idle ]'
+# DS-1192: the next pass retries the reopen itself, so it waits on nobody rather than the person.
+check "DS-1192 a reopen the next pass retries is listed as waiting on nobody" \
+  '[ "$(printf "%s" "$out" | jq -r .status)" = nothing_yet ] && [[ "$(printf "%s" "$out" | jq -r .message)" == *"nothing for you to do:"*"reopen: PR #801 (T-1) is closed"* ]]'
 rm -f "$T/reopenfail"; pass
 check "DS-416 the next pass reads the closed PR again and reopens it without closing it again" \
   '[ "$(cat "$T/prstate")" = OPEN ] && [ "$(closes)" = "$c" ] && [ "$(jq -r ".tickets[\"T-1\"].reopening" "$DESK_QUEUE")" = null ] && [[ "$out" == *"closed and reopened PR #801 (T-1)"* ]]'
