@@ -208,16 +208,16 @@ export function latestPerCheck(checks) {
 }
 
 // Whether workflow run `r` (as readRuns lists it), still queued or in progress, is a stale run another
-// trigger event's run has passed over (DS-1323): a run of the same workflow at the same commit, for
+// trigger event's run has passed over: a run of the same workflow at the same commit, for
 // another event, created after it (a higher run id, which GitHub gives in creation order), completed
 // with success, and `r` has no job left to report. desk's gate workflow runs on both pull_request and
 // pull_request_review, so a review's passing run can sit beside the PR's own run that GitHub left
 // listed as queued or in progress. jobsOf(runId): that run's latest jobs, as GitHub's run jobs endpoint
 // lists them, or null when they cannot be read. A job can still report unless it is completed (queued,
-// in_progress, waiting, requested, pending all can). Held, as before, when: the jobs cannot be read;
+// in_progress, waiting, requested, pending all can). Held when: the jobs cannot be read, or not all;
 // the run lists no job yet (GitHub may still be creating them); `r` is in any other status (waiting,
 // requested, pending: a run held for approval or a concurrency group starts later); the newer run
-// skipped or failed; or either run has no event or id. The same event is DS-1321's, not this.
+// skipped or failed; the newer run is of the same event; or either run has no event or id.
 const STALE_RUN = new Set(['queued', 'in_progress']);
 export function staleCrossEvent(r, runs, jobsOf = () => null) {
   const id = Number(r?.databaseId);
@@ -922,9 +922,12 @@ const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignor
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
 export const readRuns = (repo, sha) =>
   JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,event,status,conclusion']));
-// A run's latest jobs ([{ status, ... }]), for staleCrossEvent. Throws when gh cannot read them.
-export const readRunJobs = (repo, id) =>
-  JSON.parse(gh(['api', `repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`])).jobs;
+// A run's latest jobs ([{ status, ... }]), for staleCrossEvent: null when GitHub counts more than the
+// one page read. Throws when gh cannot read them.
+export const readRunJobs = (repo, id) => {
+  const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`]));
+  return Array.isArray(r?.jobs) && Number(r.total_count) <= r.jobs.length ? r.jobs : null;
+};
 
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);

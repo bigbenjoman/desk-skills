@@ -190,6 +190,16 @@ t('DS-1323 another workflow\'s passing run passes over nothing', G(cross, { runs
 t('DS-1323 a run with no event or id is never passed over',
   [staleCrossEvent({ databaseId: 60, workflowName: 'Validate PRs', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]),
     staleCrossEvent({ workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }])].join(), 'false,false');
+{
+  // readRunJobs reads one page: a run GitHub counts more jobs for than that page holds reads as unread.
+  const tmp = scratch('gate-run-jobs-');
+  writeFileSync(join(tmp, 'gh'), '#!/bin/sh\nprintf \'%s\' "$JOBS_JSON"\n', { mode: 0o755 });
+  const read = (json) => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { readRunJobs } from ${JSON.stringify(new URL('../desk/bin/gate.mjs', import.meta.url).pathname)}; console.log(JSON.stringify(readRunJobs('o/r', 60)));`],
+    { encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, JOBS_JSON: json } }).stdout.trim();
+  t('DS-1323 every job on the page GitHub counts: read', read('{"total_count":1,"jobs":[{"status":"completed"}]}'), '[{"status":"completed"}]');
+  t('DS-1323 more jobs than the page read: null, so the run holds', read('{"total_count":101,"jobs":[{"status":"completed"}]}'), 'null');
+}
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
 // production, and on pushes to main.
