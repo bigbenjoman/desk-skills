@@ -670,7 +670,8 @@ rmSync(gtmp, { recursive: true, force: true });
 {
   // DS-1097: an unreadable PR file list is read again after each wait, then from git, and throws (no hold)
   // only when neither reads.
-  const { readPrFiles, nameStatusFiles, FILES_RETRY_MS } = await import('../desk/bin/gate.mjs');
+  const { readPrChanges, nameStatusChanges, changedFiles, FILES_RETRY_MS } = await import('../desk/bin/gate.mjs');
+  const readPrFiles = (o) => changedFiles(readPrChanges(o));
   const { execFileSync } = await import('node:child_process');
   const dir = scratch('gate-git-');
   const g = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -686,7 +687,7 @@ rmSync(gtmp, { recursive: true, force: true });
   g(['checkout', '-q', 'main']);
   writeFileSync(join(dir, 'main-only.txt'), 'm\n'); g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'main moves']);
   g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return 'modified\tfrom-gh.ts\t\n'; } }; };
+  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return '["modified","from-gh.ts",""]\n'; } }; };
   // The scratch repo has no remote: its fetch answers as a reached origin would, with origin/main set above.
   const fetched = (args) => (args[0] === 'fetch' ? '' : g(args));
   const read = (gh, git = fetched) => { const waits = []; const files = (() => { try { return readPrFiles({ repo: 'a/b', n: '7', base: 'main', head, run: gh.run, git, sleep: (ms) => waits.push(ms) }); } catch { return null; } })(); return { files, waits, calls: gh.calls.gh }; };
@@ -694,16 +695,16 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1097 AC1 gh failing once then answering: the retry\'s list is used, after one 2s wait', JSON.stringify(read(ghFailing(1))), JSON.stringify({ files: ['from-gh.ts'], waits: [2000], calls: 2 }));
   t('DS-1097 AC2 gh failing three times: the files come from git\'s diff since the merge base, both sides of the rename, nothing main changed',
     JSON.stringify(read(ghFailing(3))), JSON.stringify({ files: ['keep.txt', 'new.txt', 'old.txt'], waits: [2000, 8000], calls: 3 }));
-  t('DS-1097 AC3 gh and git both failing: readPrFiles throws, so prHolds gives no files and no hold',
+  t('DS-1097 AC3 gh and git both failing: readPrChanges throws, so prHolds gives no files and no hold',
     JSON.stringify(read(ghFailing(3), () => { throw new Error('not a git repository'); })), JSON.stringify({ files: null, waits: [2000, 8000], calls: 3 }));
   t('DS-1097 a head git does not have is not read as no files', read(ghFailing(3), (args) => (args[0] === 'fetch' ? '' : g(args.map((a) => (a === head ? 'f'.repeat(40) : a))))).files, null);
   t('DS-1097 a fetch that fails is git failing: no diff against a base that may be stale', read(ghFailing(3), g).files, null);
-  t('DS-1097 nameStatusFiles keeps both sides of a rename or copy, NUL-separated paths whole',
-    JSON.stringify(nameStatusFiles('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0')), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
+  t('DS-1097 git\'s name-status as files keeps both sides of a rename or copy, NUL-separated paths whole',
+    JSON.stringify(changedFiles(nameStatusChanges('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0'))), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
 }
 // ---- DS-1293: a diff adding or changing a file under §2 Design canvases directory is refused ---------
 {
-  const { designFiles, tsvChanges, nameStatusChanges, readPrChanges, localChanges, designRefusal, PR_CHANGES_JQ } = await import('../desk/bin/gate.mjs');
+  const { designFiles, jsonChanges, nameStatusChanges, readPrChanges, localChanges, designRefusal, PR_CHANGES_JQ } = await import('../desk/bin/gate.mjs');
   const { designDirOf } = await import('../desk/bin/config-schema.mjs');
   t('DS-1293 the design dir: unset is docs/design, a trailing slash and ./ are dropped, none is null',
     JSON.stringify([designDirOf(null), designDirOf(['docs/design/']), designDirOf('./design//'), designDirOf(['none']), designDirOf('TODO'), designDirOf('docs/./design'), designDirOf('none/design')]),
@@ -724,8 +725,9 @@ rmSync(gtmp, { recursive: true, force: true });
     designFiles([ch('removed', 'docs/design/T-1/board.html'), ch('renamed', 'archive/board.html', 'docs/design/T-2/board.html')], dir).length, 0);
   t('DS-1293 a sibling path that only starts with the dir name is not under it', designFiles([ch('added', 'docs/designs.md'), ch('added', 'docs/design-notes/a.md')], dir).length, 0);
   t('DS-1293 with the dir none, nothing is refused', designFiles([ch('added', 'docs/design/a.html')], null).length, 0);
-  t('DS-1293 tsvChanges reads gh\'s status, file and previous file',
-    JSON.stringify(tsvChanges('added\tdocs/design/a b.html\t\nrenamed\tnew.ts\told.ts\n')), JSON.stringify([ch('added', 'docs/design/a b.html'), ch('renamed', 'new.ts', 'old.ts')]));
+  t('DS-1293 jsonChanges reads gh\'s status, file and previous file, a name with a backslash or tab whole',
+    JSON.stringify(jsonChanges('["added","docs/design/a b.html",""]\n["renamed","new.ts","old.ts"]\n["modified","infra/a\\\\b\\tc.tf",""]\n')),
+    JSON.stringify([ch('added', 'docs/design/a b.html'), ch('renamed', 'new.ts', 'old.ts'), ch('modified', 'infra/a\\b\tc.tf')]));
   t('DS-1293 nameStatusChanges reads git\'s letters, a rename or copy as its new path from its old',
     JSON.stringify(nameStatusChanges('A\0docs/design/a.html\0M\0b.ts\0D\0docs/design/c.html\0R087\0old.ts\0new.ts\0C100\0s.ts\0copy.ts\0')),
     JSON.stringify([ch('added', 'docs/design/a.html'), ch('modified', 'b.ts'), ch('removed', 'docs/design/c.html'), ch('renamed', 'new.ts', 'old.ts'), ch('copied', 'copy.ts', 's.ts')]));
@@ -734,7 +736,7 @@ rmSync(gtmp, { recursive: true, force: true });
   // gh asked with the status jq answers.
   let asked = null;
   t('DS-1293 readPrChanges asks gh for each file\'s status',
-    JSON.stringify(readPrChanges({ repo: 'a/b', n: '7', base: 'main', head: 'h', run: (args) => { asked = args; return 'removed\tdocs/design/a.html\t\n'; }, sleep: () => {} })),
+    JSON.stringify(readPrChanges({ repo: 'a/b', n: '7', base: 'main', head: 'h', run: (args) => { asked = args; return '["removed","docs/design/a.html",""]\n'; }, sleep: () => {} })),
     JSON.stringify([ch('removed', 'docs/design/a.html')]));
   t('DS-1293 with the jq that gives them', asked.includes(PR_CHANGES_JQ) && asked.join(' ').includes('repos/a/b/pulls/7/files'), true);
   // A real repo: the branch adds a canvas, changes one and deletes one, against a base that moved on.
@@ -773,6 +775,8 @@ rmSync(gtmp, { recursive: true, force: true });
     return `${r.status} ${r.stdout.trim().split('\n').join(',')}`;
   };
   t('DS-1293 a --base git would read as an option is refused before any git runs', cli('| Primary repo root | `/x` |', '--upload-pack=touch x'), '1 ');
+  g(['branch', '-q', 'rel+1', 'main']); g(['update-ref', 'refs/remotes/origin/rel+1', 'main']);
+  t('DS-1293 a branch name git allows, + included, is a base', cli('| Primary repo root | `/x` |', 'rel+1'), '3 docs/design/T-1/board.html,docs/design/T-3/board.html');
   t('DS-1293 AC2 gate.mjs design-files --local refuses with exit 3, printing each file', cli('| Primary repo root | `/x` |'), '3 docs/design/T-1/board.html,docs/design/T-3/board.html');
   t('DS-1293 with the row none it passes', cli('| Design canvases directory | `none` |'), '0 ');
   g(['checkout', '-q', 'delete-only']);

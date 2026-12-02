@@ -44,7 +44,7 @@
 //   readPrChanges({ repo, n, base, head, run, git, sleep }) -> the PR's changes [{ status, path, from }]
 //                            from gh, retried after each FILES_RETRY_MS wait, else from git's diff since the
 //                            merge base; throws when neither reads
-//   readPrFiles(same)        -> those changes as paths, both sides of a rename (changedFiles)
+//   changedFiles(changes)    -> those changes as paths, both sides of a rename
 //   localChanges({ base, git }) -> the same for HEAD against its merge base with origin/<base>
 //   designFiles(changes, dir) -> the files under dir the changes add or change (a delete-only diff gives none)
 //   matchHolds(files, holds, contents) -> [{ glob, why, routine, files }]
@@ -526,22 +526,19 @@ export function prFilesAt({ cache, repo, n, head, read, kind = '' }) {
 export const FILES_RETRY_MS = [2000, 8000];
 // The files a list of changes touches, both sides of a rename or copy, as PR_FILES_JQ reads them.
 export const changedFiles = (changes) => changes.flatMap((c) => [c.path, c.from]).filter(Boolean);
-// `git diff --name-status -z` output as those paths.
-export const nameStatusFiles = (out) => changedFiles(nameStatusChanges(out));
-// The files PR n changes: readPrChanges' list as paths.
-export const readPrFiles = (o) => changedFiles(readPrChanges(o));
 
 // ---- design files: nothing new lands under §2 Design canvases directory ----------------------
 // Canvases live on refs/desk/designs, not on a branch, so a diff that adds or changes a file under the
 // directory is refused, by desk-pr before each push and by the merge driver. Deleting them passes.
 // The directory is config-schema.mjs designDirOf, as desk-design reads it.
 
-// A PR's changes from `gh api pulls/<n>/files` as `<status>\t<file>\t<previous file>` lines.
-export const PR_CHANGES_JQ = '.[] | [.status, .filename, (.previous_filename // "")] | @tsv';
+// A PR's changes from `gh api pulls/<n>/files`, one JSON `[status, file, previous file]` per line, so a
+// name holding a tab, newline or backslash comes through as it is.
+export const PR_CHANGES_JQ = '.[] | [.status, .filename, (.previous_filename // "")] | @json';
 // Those lines as [{ status, path, from }], status as GitHub gives it (added, modified, removed, renamed…).
-export function tsvChanges(out) {
+export function jsonChanges(out) {
   return String(out ?? '').split('\n').filter(Boolean).map((l) => {
-    const [status, path, from] = l.split('\t');
+    const [status, path, from] = JSON.parse(l);
     return { status, path, from: from || null };
   }).filter((c) => c.path);
 }
@@ -569,7 +566,7 @@ export function designFiles(changes, dir) {
 // run: gh; git: git in the repo the driver runs in, a fetch bounded by remote-git.mjs.
 export function readPrChanges({ repo, n, base, head, run = gh, git = gitRun, sleep = sleepSync }) {
   for (let i = 0; ; i++) {
-    try { return tsvChanges(run(['api', '--paginate', `repos/${repo}/pulls/${n}/files?per_page=100`, '--jq', PR_CHANGES_JQ])); }
+    try { return jsonChanges(run(['api', '--paginate', `repos/${repo}/pulls/${n}/files?per_page=100`, '--jq', PR_CHANGES_JQ])); }
     catch (e) { if (i >= FILES_RETRY_MS.length) { if (!head || !base) throw e; break; } }
     sleep(FILES_RETRY_MS[i]);
   }
@@ -1095,7 +1092,7 @@ if (isMain) {
       if (rest[0] === '--local') {
         const base = optOf(rest, '--base') ?? defaultOf(E);
         // A branch name, never an option git would take from it.
-        if (!/^[\w.][\w./-]*$/.test(base ?? '')) throw new Error(`${usage}: --base ${base} is not a branch name`);
+        if (!base || base.startsWith('-')) throw new Error(`${usage}: --base ${base} is not a branch name`);
         what = `HEAD against origin/${base}`;
         if (dir) changes = localChanges({ base });
       } else {
