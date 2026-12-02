@@ -62,7 +62,9 @@ export const SLOT_FRONT_MS = 30 * 60 * 1000;
 export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
   // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
-  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
+  // A requeue's findings carry the check each was frozen with (withChecks), which is no part of the finding
+  // a judge rules on.
+  const listed = rf.call === 'requeue' ? (rf.fix?.findings ?? []).map(({ check: _c, semantic: _s, ...f }) => f) : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
   const standing = standingRulings(t, listed);
   const open = pendingDisputes(t, listed);
   if (!open.length) return withRulings(rf, standing);
