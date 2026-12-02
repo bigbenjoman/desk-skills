@@ -37,6 +37,7 @@ import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
+import { addAsk } from './asks.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
 import { closeTicket, stuckEvent } from './stuck-time.mjs';
 import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS } from './queue-writer.mjs';
@@ -1210,7 +1211,7 @@ function transfer(q, key, to) {
 
 const [, , cmd, ...args] = process.argv;
 
-const WRITES = ['init', 'add', 'adopt', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
+const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
@@ -1345,35 +1346,66 @@ switch (cmd) {
   // the pass and desk-q list it while it waits. The key is checked as a merge driver --tickets entry is.
   // One adopted with its ticket (--filed, a tracker key or issue-<n>) gets the pass's fix and review tries
   // on its branch like any batch PR; one with none is the person's to fix (desk-env.mjs adoptedTicketless).
-  case 'adopt': {
+  // takeover: the same, for a PR by another author than §1 GitHub handle, which the merge driver would not
+  // merge: its head commit goes to a new branch <its branch>-takeover, a draft PR by the handle opens from
+  // it with the same title and body and a line naming the PR it takes over, and that PR is adopted. The
+  // original's close is the person's to approve, so it goes on needs-you as an ask naming both PRs. A PR by
+  // the handle is adopted as adopt does, with no new branch.
+  case 'adopt':
+  case 'takeover': {
     const filed = args.includes('--filed');
     const [key, prArg] = args.filter((a) => a !== '--filed');
-    if (!key || !/^[1-9][0-9]*$/.test(String(prArg ?? ''))) throw new Error('usage: queue.mjs adopt <TICKET> <PR number> [--filed]');
+    if (!key || !/^[1-9][0-9]*$/.test(String(prArg ?? ''))) throw new Error(`usage: queue.mjs ${cmd} <TICKET> <PR number> [--filed]`);
+    const nothing = cmd === 'takeover' ? 'nothing taken over' : 'nothing adopted';
     const kind = ticketKind(key);
     if (!kind.ok) throw new Error(kind.error);
     // A key in the tracker's pattern is a real ticket, which the merge driver moves to Done when the PR
     // merges: only the ticket filed for this PR, said so with --filed. A made-up one would close another.
     if (kind.kind === 'tracker' && !filed) throw new Error(`${key} is a tracker key, and the merge driver moves that ticket to Done when PR #${prArg} merges: give the PR an id from §4 Other work id patterns, or, if ${key} is the ticket filed for this PR, say so with --filed`);
-    if (Object.hasOwn(q.tickets, key)) throw new Error(`${key} is already in the queue (${q.tickets[key].state}): adopt takes a key no ticket has`);
+    if (Object.hasOwn(q.tickets, key)) throw new Error(`${key} is already in the queue (${q.tickets[key].state}): ${cmd} takes a key no ticket has`);
     const elsewhere = belongsElsewhere(key);
     if (elsewhere) throw new Error(elsewhere.why);
     const repo = ghRepo();
     let pr;
     try {
-      pr = JSON.parse(execFileSync('gh', ['pr', 'view', prArg, '--repo', repo, '--json', 'number,state,headRefName,baseRefName,title,author'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-    } catch (e) { throw new Error(`gh could not read PR #${prArg} on ${repo} (${String(e.stderr ?? e.message).trim().split('\n').pop()}): nothing adopted`); }
-    if (pr.state !== 'OPEN') throw new Error(`PR #${prArg} is ${String(pr.state).toLowerCase()}, not open: nothing adopted`);
+      pr = JSON.parse(execFileSync('gh', ['pr', 'view', prArg, '--repo', repo, '--json', `number,state,headRefName,baseRefName,title,author${cmd === 'takeover' ? ',body,headRefOid' : ''}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    } catch (e) { throw new Error(`gh could not read PR #${prArg} on ${repo} (${String(e.stderr ?? e.message).trim().split('\n').pop()}): ${nothing}`); }
+    // gh's state is OPEN, CLOSED or MERGED: only an open one is taken in.
+    if (pr.state !== 'OPEN') throw new Error(`PR #${prArg} is ${String(pr.state).toLowerCase()}, not open: ${nothing}`);
     const base = baseOf(q);
-    if (pr.baseRefName !== base) throw new Error(`PR #${prArg} is on ${pr.baseRefName}, not this batch's base ${base}: the merge driver would not merge it, so nothing adopted`);
+    if (pr.baseRefName !== base) throw new Error(`PR #${prArg} is on ${pr.baseRefName}, not this batch's base ${base}: the merge driver would not merge it, so ${nothing}`);
     // The merge driver lists only PRs by §1 GitHub handle.
     let handle = null;
     try { handle = githubHandle(); } catch { /* unset: the driver refuses to start, so it is not checked here */ }
-    if (handle && pr.author?.login && pr.author.login.toLowerCase() !== handle.toLowerCase()) throw new Error(`PR #${prArg} is by ${pr.author.login}, and the merge driver merges only PRs by ${handle}: nothing adopted`);
-    const owner = Object.values(q.tickets).find((t) => t.branch === pr.headRefName);
+    const login = pr.author?.login ?? null;
+    if (cmd === 'adopt' && handle && login && login.toLowerCase() !== handle.toLowerCase()) throw new Error(`PR #${prArg} is by ${login}, and the merge driver merges only PRs by ${handle}: nothing adopted. queue.mjs takeover ${key} ${prArg}${filed ? ' --filed' : ''} takes it over on a branch and draft PR of ${handle}'s`);
+    // takeover of a PR by anyone but the handle (an author gh cannot name included): a new branch and PR.
+    const theirs = cmd === 'takeover' && handle && String(login ?? '').toLowerCase() !== handle.toLowerCase();
+    const branch = theirs ? `${pr.headRefName}-takeover` : pr.headRefName;
+    const owner = Object.values(q.tickets).find((t) => t.branch === branch);
     // A red-base repair recorded done (closed on a green read, say) whose branch holds the fix PR gives
     // the branch up: the fix is this PR now, and the done entry has nothing left to merge.
-    const takeOver = owner && owner.state === 'done' && isBaseRedKey(owner.key, base);
-    if (owner && !takeOver) throw new Error(`PR #${prArg}'s branch ${pr.headRefName} is already ${owner.key}'s: nothing adopted`);
+    const takeOver = !theirs && owner && owner.state === 'done' && isBaseRedKey(owner.key, base);
+    if (owner && !takeOver) throw new Error(`PR #${prArg}'s branch ${branch} is already ${owner.key}'s: ${nothing}`);
+    let original = null;
+    if (theirs) {
+      if (!/^[0-9a-f]{40}$/.test(String(pr.headRefOid ?? ''))) throw new Error(`gh gave no head commit for PR #${prArg}: ${nothing}`);
+      const ghOpts = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+      const why = (e) => String(e.stderr ?? e.message).trim().split('\n').pop();
+      // The branch is made on GitHub at the PR's head, so no local clone needs the commit.
+      try { execFileSync('gh', ['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${pr.headRefOid}`], ghOpts); } catch (e) { throw new Error(`gh could not make branch ${branch} at PR #${prArg}'s head ${pr.headRefOid.slice(0, 12)} on ${repo} (${why(e)}): ${nothing}`); }
+      const body = `${String(pr.body ?? '').trimEnd()}${pr.body ? '\n\n' : ''}Takes over #${pr.number}${login ? ` (by ${login})` : ''}.`;
+      let url;
+      try { url = execFileSync('gh', ['pr', 'create', '--repo', repo, '--base', base, '--head', branch, '--draft', '--title', pr.title, '--body', body], ghOpts).trim(); } catch (e) {
+        let left = `, and branch ${branch} is left on GitHub: delete it before trying again`;
+        try { execFileSync('gh', ['api', '-X', 'DELETE', `repos/${repo}/git/refs/heads/${branch}`], ghOpts); left = `, and branch ${branch} was deleted again`; } catch { /* kept: said so */ }
+        throw new Error(`gh could not open a draft PR from ${branch} on ${repo} (${why(e)})${left}: ${nothing}`);
+      }
+      const n = url.match(/\/pull\/([1-9][0-9]*)\s*$/)?.[1];
+      if (!n) throw new Error(`gh opened a PR from ${branch} on ${repo} but gave no PR number (${url || 'no output'}): ${nothing}; adopt that PR with queue.mjs adopt ${key} <its number>${filed ? ' --filed' : ''}`);
+      original = { number: pr.number, login };
+      pr = { number: Number(n), headRefName: branch, title: pr.title };
+    }
     if (takeOver) { owner.branch = null; owner.updated_at = new Date().toISOString(); }
     const now = new Date().toISOString();
     q.tickets[key] = {
@@ -1383,10 +1415,24 @@ switch (cmd) {
       park: null, log: null, result: { pr: String(pr.number), summary: `adopted: ${pr.title}` }, adopted: true,
       // Adopted with the ticket filed for it: the pass sends its PR fix and review tries, on its branch.
       ...(filed || ticketedKind(kind) ? { adopted_ticket: true } : {}),
+      ...(original ? { took_over: String(original.number) } : {}),
       added_at: now, updated_at: now,
     };
     save(q);
     if (takeOver) console.log(`${owner.key} is a done red-base repair, so it gave up its branch ${pr.headRefName}`);
+    if (original) {
+      const by = original.login ? ` by ${original.login}` : '';
+      const ask = addAsk(repoStateOf(stateDir()), `Close PR #${original.number}${by}: draft PR #${pr.number} (${pr.headRefName}) takes it over at the same head commit, adopted as ${key}. Close #${original.number} with a comment naming #${pr.number}`, Date.now(), {
+        contract: {
+          blocked: `PR #${original.number} stays open beside PR #${pr.number}, which takes it over`,
+          why_you: `PR #${original.number} is${by || ' by another author'}, and closing someone else's PR is yours to approve`,
+          recommendation: `gh pr close ${original.number} --repo ${repo} --comment "Taken over by #${pr.number}."`,
+          if_silent: `#${original.number} stays open; the merge driver merges only #${pr.number}`,
+        },
+      });
+      console.log(`${key} took over PR #${original.number}${by}: its head is on ${pr.headRefName}, and draft PR #${pr.number} opened from it with the same title and body`);
+      console.log(`needs-you ask:${ask.id}: close PR #${original.number}, naming PR #${pr.number}; it is yours to approve`);
+    }
     const tries = !adoptedTicketless(q.tickets[key]) ? `, and the pass sends it fix and review tries on ${pr.headRefName} as it does any batch PR` : `; with no ticket, no worker takes it, so what its review or checks find is yours to fix on the PR`;
     console.log(`${key} adopted PR #${pr.number} (${pr.headRefName} into ${base}): the merge driver merges it with the batch's tickets, and the pass and desk-q list it until it does${tries}`);
     break;
