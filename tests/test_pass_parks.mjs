@@ -247,6 +247,8 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const back = drive(decidePersonInputs, { ...s, tickets: byKey(input), triage: { B: { blockers: [{ key: 'P-1', category: 'new', labels: ['my-input'] }] } } }, {}, false);
   t('a merge gate on a blocker now labelled as the person input is a full hold again', j(types(back)), j(['park', 'set', 'date-line']));
   t('held behind it', j(sets(back)), j(['held_by=P-1', 'held_outside=P-1', 'merge_after=null']));
+  const cap = { ...input, state: 'parked', park: { question: 'held for capacity: other work', kind: 'capacity', from: 'triaged' } };
+  t('issue-1959 a capacity hold is never re-parked as a person-input hold', j(drive(decidePersonInputs, { ...s, tickets: byKey(cap), triage: { B: { blockers: [{ key: 'P-1', category: 'new', labels: ['my-input'] }] } } }, {}, false)), '[]');
 }
 
 // ---- outside blockers ----
@@ -278,6 +280,10 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('and it says so', lines(as, 'epic-line')[0], 'outside hold: A: X-1 Done and on main; still held behind X-2');
   const all = drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
   t('lifting the last releases it to the front', j(types(all.filter((a) => !['epic-merged', 'other-repo', 'landed'].includes(a.type)))), j(['set', 'front', 'epic-line']));
+  // A release by hand leaves held_outside behind; a capacity hold set since is ended only by queue.mjs release.
+  const cap = { key: 'A', state: 'parked', park: { question: 'held for capacity: other work', kind: 'capacity', from: 'triaged' }, held_outside: 'X-1' };
+  const capAs = drive(decideOutsideHolds, { ...s, tickets: byKey(cap), triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
+  t('issue-1959 a stale outside blocker landing never releases a capacity hold', j(types(capAs).filter((x) => ['set', 'front'].includes(x))), '[]');
   const away = drive(decideOutsideHolds, s, { 'other-repo': (a) => a.key === 'X-1', landed: (a) => { if (a.key === 'X-1') throw new Error('asked'); return L(false); } });
   t('Done in another repo lifts it with no landed read', lines(away, 'epic-line')[0], 'outside hold: A: X-1 Done in Jira, in another repo; still held behind X-2');
   const none = drive(decideOutsideHolds, s);

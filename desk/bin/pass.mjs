@@ -3839,7 +3839,8 @@ const linkLines = [];
   const notStarted = (t) => !t.worktree && (t.state === 'triaged' || isHeld(t) || parkedAtTriage(t));
   const started = (t) => !!t.worktree && !['done', 'failed'].includes(t.state);
   const due = Object.values(qL.tickets).filter((t) => {
-    if (!onJira || !(notStarted(t) || started(t))) return false;
+    // A capacity hold's links are read once queue.mjs release returns it, never re-parked under it.
+    if (!onJira || capacityHold(t) || !(notStarted(t) || started(t))) return false;
     if (t.outside_blockers_read && Date.now() - Date.parse(t.outside_blockers_read) < INTAKE_EVERY_MS) return false;
     const k = E.ticketKind(t.key);
     return k.ok && k.kind === 'tracker' && !!triageRec(t.key);

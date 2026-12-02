@@ -5050,6 +5050,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (h) {
     if (h.k === 'waiting') return { text: `Moves without you: ${h.text}.` };
+    if (h.k === 'held') return { text: `Not yours: ${capital(h.text)}.` };
     return { text: `Needs you. ${capital(h.text)}.`, ...(h.act ? { lead: `Run, in ${r.name}:`, cmds: h.act.split(/, then /) } : {}) };
   }
   if (answeredPark(t, r.ctx)) return { text: `Moves without you: ${answeredText(r.q)}, and a worker picks it up from there.` };

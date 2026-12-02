@@ -38,7 +38,7 @@ import { blockersOf } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
 import { closeTicket, stuckEvent } from './stuck-time.mjs';
-import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, LOCK_WAIT_MS } from './queue-writer.mjs';
+import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
 import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
@@ -1369,7 +1369,7 @@ switch (cmd) {
       const flag = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : null);
       const at = new Set(['--for', '--by'].flatMap((f) => (args.includes(f) ? [args.indexOf(f), args.indexOf(f) + 1] : [])));
       const [key, ...extra] = args.filter((_, i) => !at.has(i));
-      if (!key || extra.length || (args.includes('--by') && !String(flag('--by') ?? '').trim())) throw new Error('usage: queue.mjs hold <TICKET> --for "<why, and until when>" [--by <who>]');
+      if (!key || extra.length || (args.includes('--by') && !String(flag('--by') ?? '').trim())) throw new Error(CAPACITY_USAGE);
       const said = holdForCapacity(ticket(q, key), flag('--for'), flag('--by'));
       save(q);
       console.log(said);

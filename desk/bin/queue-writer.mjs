@@ -67,7 +67,7 @@ export function parkArgs(args) {
 
 // The states a capacity hold takes a ticket from, and its release returns it to.
 export const CAPACITY_FROM = ['queued', 'triaged'];
-const CAPACITY_USAGE = 'usage: queue.mjs hold <TICKET> --for "<why, and until when>" [--by <who>]';
+export const CAPACITY_USAGE = 'usage: queue.mjs hold <TICKET> --for "<why, and until when>" [--by <who>]';
 
 // `hold <KEY> --for <reason> [--by <who>]` on ticket `t`: the orchestrator holds it back to free capacity
 // for other work. Parked as kind capacity, so no pass spawns it and nobody is asked about it, with the
