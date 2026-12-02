@@ -624,10 +624,14 @@ async function runReview(args) {
     run('git', ['commit', '--quiet', '-m', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} so cloud sessions self-review`]);
     // A branch left from an earlier offer whose PR was closed is replaced: it holds only this commit.
     run('git', ['push', '--quiet', '--force-with-lease', '-u', 'origin', `${REVIEW_BRANCH}:${REVIEW_BRANCH}`]);
-    const url = run('gh', ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
+    const gh = (a) => { const r = spawnSync('gh', a, { cwd: wt, encoding: 'utf8' }); return { ok: r.status === 0, out: (r.status === 0 ? r.stdout : r.stderr || r.stdout).trim() }; };
+    const { made, note } = E.createLabelled(gh, ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
       '--title', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} for cloud self-review`,
-      '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`]);
-    console.log(`PR ${url}`);
+      '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`],
+      E.ticketlessWaiver(), () => gh(['pr', 'list', '--repo', ghRepo, '--head', REVIEW_BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url']));
+    if (!made.ok) throw new Error(`gh pr create: ${made.out}`);
+    console.log(`PR ${made.out}`);
+    if (note) console.log(`note ${note}`);
     return 0;
   } catch (e) {
     console.log(`FAIL ${e.message}`);

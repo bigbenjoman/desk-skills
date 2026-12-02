@@ -84,7 +84,12 @@ export function lastRun(dir) {
   const end = runs.findLast((r) => r.kind === 'run');
   if (!end) return null;
   const of = (k) => runs.filter((r) => r.run === end.run && r.kind === k);
-  return { ...end, filed: of('filed'), commented: of('commented') };
+  // A Jira ticket's admit is recorded after the run: each filed record carries how its admit went, and
+  // the run the admits refused, with why.
+  const admits = new Map(of('admit').map((a) => [a.key, a]));
+  const withAdmit = (r) => { const a = admits.get(r.key); return a ? { ...r, admitted: a.admitted, ...(a.why ? { admit_refused: a.why } : {}) } : r; };
+  const notAdmitted = [...admits.values()].filter((a) => !a.admitted).map((a) => ({ key: a.key, why: a.why }));
+  return { ...end, filed: of('filed').map(withAdmit), commented: of('commented'), ...(end.admitting ? { not_admitted: notAdmitted } : {}) };
 }
 
 // An issue's label: its Jira key, or #<number> on GitHub.
@@ -97,7 +102,8 @@ export function statusLines(dir, now = Date.now()) {
   if (!last && !n) return [];
   const wait = n ? `${n} finding${n === 1 ? '' : 's'} waiting` : '';
   if (!last) return [`Desk findings: ${wait}, none filed yet`];
-  const did = [...last.filed.map((r) => `filed ${refLabel(r)}`), ...last.commented.map((r) => `commented on ${refLabel(r)}`)];
+  const admitNote = (r) => (r.admitted === false ? ' (not admitted)' : r.admitted == null && last.admitting?.includes(r.key) ? ' (admitting)' : '');
+  const did = [...last.filed.map((r) => `filed ${refLabel(r)}${admitNote(r)}`), ...last.commented.map((r) => `commented on ${refLabel(r)}`)];
   const hrs = Math.round((now - Date.parse(last.at)) / 3_600_000);
   const when = hrs < 1 ? 'under an hour ago' : hrs < 48 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
   const to = last.tracker === 'jira' ? ` to Jira ${last.project}` : last.repo ? ` to ${last.repo}` : '';
