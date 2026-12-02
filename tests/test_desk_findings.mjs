@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
   checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
-  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft,
+  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft, jiraFor, filingPrompt,
 } from '../desk/bin/desk-findings.mjs';
 import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
@@ -261,5 +261,114 @@ t('a named batch\'s command names it', fileCommand('/s/repo/batches/b2', '/s/rep
 
 t('no findings, no desk-q line', j(statusLines(scratch('desk-findings-empty-'))), '[]');
 t('findings waiting before any run', statusLines(seed().dir)[0], 'Desk findings: 2 findings waiting, none filed yet');
+
+// DS-1229: in Jira, a new ticket is labelled, assigned to the person and admitted behind the queue, from
+// the home repo or a client repo. desk-jira and intake.mjs admit are a stub runner; config is a stub E.
+{
+  const realE = await import('../desk/bin/desk-env.mjs');
+  const HOME_CFG = { tracker: 'jira', 'jira-project': 'DS', 'jira-size-field': '' };
+  const stubE = ({ own = 'acme/desk', cfg = HOME_CFG, perms = {} } = {}) => {
+    const reads = [];
+    const p = (id) => perms[id] ?? 'yes';
+    return {
+      reads,
+      ghRepo: () => own,
+      slugOf: realE.slugOf,
+      otherRepoEnv: () => ({ PATH: process.env.PATH, DESK_BATCH: 'b2' }),
+      configValue: (id) => { reads.push(['own', id]); return own === 'acme/desk' ? cfg[id] ?? null : null; },
+      permission: (id) => { reads.push(['own', id]); return own === 'acme/desk' ? p(id) : 'no'; },
+      repoConfigValue: (slug, id) => { reads.push([slug, id]); return slug === 'acme__desk' ? cfg[id] ?? null : null; },
+      repoPermission: (slug, id) => { reads.push([slug, id]); return slug === 'acme__desk' ? p(id) : 'no'; },
+      permissionKey: (id) => id,
+      jiraSized: realE.jiraSized,
+      createdJiraKey: realE.createdJiraKey,
+    };
+  };
+  const stubRun = ({ refuse = {} } = {}) => {
+    const calls = [];
+    let n = 100;
+    const run = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      if (cmd === 'desk-jira' && args[0] === 'search') return { status: 0, stdout: j({ issues: [] }), stderr: '' };
+      if (cmd === 'desk-jira' && args[0] === 'create') { n += 1; return { status: 0, stdout: `created DS-${n}  https://x.atlassian.net/browse/DS-${n}\n  assignee: Avi`, stderr: '' }; }
+      if (cmd === 'node' && args[1] === 'admit') {
+        const key = args[2];
+        const res = refuse[key]
+          ? { ran: true, lines: [`not admitted ${key}: ${refuse[key]}`, 'summary: 0 of 1 admitted'], admitted: [], refused: [key] }
+          : { ran: true, lines: [`admitted ${key} by findings into batch standing-1 (lane A, S)`], admitted: [key], refused: [] };
+        return { status: refuse[key] ? 11 : 0, stdout: j(res), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: `unexpected ${cmd} ${args[0]}` };
+    };
+    return { run, calls };
+  };
+  const twoNew = (a, b) => ({ groups: [
+    { ids: [a.id], title: 'fix(pass): a suite waiting on the lock is not a stall', what: 'The stall check runs before the wait is read.', acs: ['A waiting suite is not parked.'], size: 'S', label: 'serious' },
+    { ids: [b.id], title: 'fix(desk-q): the lane column names the triaged lane', what: 'desk-q shows a lane the triage did not give.', acs: ['desk-q shows the triaged lane.'], size: 'XS', label: 'display' },
+  ] });
+
+  // AC5: two recorded groups file two labelled, assigned tickets and admit both.
+  {
+    const { dir, a, b } = seed();
+    const { run, calls } = stubRun();
+    const jira = jiraFor(stubE(), 'acme/desk', { run });
+    const r = file(dir, { gh: () => ({ ok: false, err: 'gh is not the filer' }), jira, target: () => 'acme/desk', now: clock(NOW), model: () => ({ payload: twoNew(a, b) }) });
+    const creates = calls.filter((c) => c.cmd === 'desk-jira' && c.args[0] === 'create');
+    t('AC5 two tickets are filed in Jira', j(r.filed.map((x) => x.key)), j(['DS-101', 'DS-102']));
+    t('AC1 the create call carries label serious for work it stopped, display for a misreport', j(creates.map((c) => c.args.filter((x) => x.startsWith('labels=')))), j([['labels=serious'], ['labels=display']]));
+    t('AC2 with §3 jira-assign-self yes the create call assigns the person', creates.every((c) => c.args.includes('assignee=me')), true);
+    const admits = calls.filter((c) => c.cmd === 'node');
+    t('AC3 each new ticket goes through intake.mjs admit, at normal position, unattended', j(admits.map((c) => c.args.slice(1))), j([
+      ['admit', 'DS-101', '--by', 'findings', '--assign', 'no', '--json'], ['admit', 'DS-102', '--by', 'findings', '--assign', 'no', '--json']]));
+    t('AC3 the admit is not pinned to the filing batch', admits.every((c) => !('DESK_BATCH' in c.opts.env) && !('DESK_QUEUE' in c.opts.env)), true);
+    t('AC5 both are admitted, and the run log says so', j([r.filed.map((x) => x.admitted), r.lines.filter((l) => l.includes('admitted DS-'))]), j([[true, true], ['  admitted DS-101 behind the queue', '  admitted DS-102 behind the queue']]));
+    const last = lastRun(dir);
+    t('AC5 the last run records both admitted', j([last.filed.map((x) => [x.key, x.label, x.admitted]), last.not_admitted]), j([[['DS-101', 'serious', true], ['DS-102', 'display', true]], []]));
+  }
+
+  // AC3: a refused admit is recorded on the run with its reason; the ticket stays filed.
+  {
+    const { dir, a, b } = seed();
+    const { run } = stubRun({ refuse: { 'DS-102': 'open triage questions: which lane' } });
+    const jira = jiraFor(stubE(), 'acme/desk', { run });
+    const r = file(dir, { gh: () => ({ ok: false }), jira, target: () => 'acme/desk', now: clock(NOW), model: () => ({ payload: twoNew(a, b) }) });
+    const last = lastRun(dir);
+    t('AC3 a refused admit is recorded on the run with its reason', j(last.not_admitted), j([{ key: 'DS-102', why: 'not admitted DS-102: open triage questions: which lane' }]));
+    t('AC3 and said in the run log', r.lines.includes('  not admitted: DS-102: not admitted DS-102: open triage questions: which lane'), true);
+    t('AC3 the refused ticket is still filed, so it is not filed again', waiting(dir).length, 0);
+    t('AC3 desk-q\'s line names it not admitted', statusLines(dir, NOW)[0], 'Desk findings: last filed under an hour ago to Jira DS: filed DS-101, filed DS-102 (not admitted)');
+  }
+
+  // AC1: a label the model leaves out or misspells is serious.
+  {
+    const fs = [findingEntry({ finding: F1, source: 'pass', ticket: null })];
+    const g = (label) => checkGroups({ groups: [{ ids: [fs[0].id], title: 't', what: 'w', acs: ['a'], label }] }, fs, [], { jira: true }).issues[0].label;
+    t('AC1 the model\'s label is kept, and anything else is serious', j([g('display'), g('DISPLAY'), g('serious'), g(undefined), g('cosmetic')]), j(['display', 'display', 'serious', 'serious', 'serious']));
+    t('AC1 the Jira prompt asks for the label', filingPrompt(fs, [], { jira: true }).includes('`label` (serious when the defect stopped or misrouted work, display when it only misreported it)'), true);
+  }
+
+  // AC2: at jira-assign-self ask, no, never or unset, the create call assigns no one.
+  for (const v of ['ask', 'no', 'never', 'stop']) {
+    const { run, calls } = stubRun();
+    jiraFor(stubE({ perms: { 'jira-assign-self': v } }), 'acme/desk', { run }).create('t', 'b', 'S', 'serious');
+    t(`AC2 at jira-assign-self ${v} the create call assigns no one`, calls[0].args.includes('assignee=me'), false);
+  }
+
+  // AC4: from a client repo whose home repo's §4 Tracker is jira, the filer is Jira, reading the home
+  // repo's config and running in desk's source checkout.
+  {
+    const E = stubE({ own: 'acme/studia-web' });
+    const { run, calls } = stubRun();
+    const jira = jiraFor(E, 'acme/desk', { run, dir: '/src/desk' });
+    t('AC4 from a client repo the filer is Jira, not gh', jira?.project, 'DS');
+    t('AC4 it reads the home repo\'s config, not the client\'s', E.reads.every(([slug]) => slug === 'acme__desk'), true);
+    jira.create('t', 'b', 'S', 'display');
+    jira.admit('DS-101');
+    t('AC4 desk-jira and the admit run in desk\'s source checkout', calls.every((c) => c.opts.cwd === '/src/desk' && c.opts.env.DESK_REPO_DIR === '/src/desk' && !('DESK_BATCH' in c.opts.env)), true);
+    t('AC4 the home repo\'s jira-assign-self assigns the person', calls[0].args.includes('assignee=me'), true);
+    t('a client repo with no source checkout files nothing in Jira', jiraFor(E, 'acme/desk', { run }), null);
+    t('a home repo whose tracker is not jira is filed with gh', jiraFor(stubE({ own: 'acme/studia-web', cfg: { tracker: 'github', 'jira-project': 'DS' } }), 'acme/desk', { run, dir: '/src/desk' }), null);
+  }
+}
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
