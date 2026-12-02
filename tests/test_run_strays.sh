@@ -10,7 +10,8 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"; T="$(cd "$(mktemp -d)" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
-trap 'stop_drivers "$T"; for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$T"' EXIT
+cleanup(){ local f; stop_drivers "$T"; for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$T"; }
+trap cleanup EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME" "$T/bin"
 : > "$GIT_CONFIG_GLOBAL"
 PASS=0; FAIL=0
