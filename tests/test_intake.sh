@@ -910,6 +910,8 @@ printf '{"ticket":"V-5","mode":"on","verdict":"hold","why":"blocked by X-8, outs
 search V-5; out=$(intake)
 check "DS-1136: a child a rule holds in its feature batch is held on that batch's base, not handed on" '[ "$(vget tickets.V-5)" = undefined ] && [ "$(jget "$T/state/intake.json" tickets.V-5.outcome)" = held ] && [ "$(jget "$T/state/intake.json" tickets.V-5.until)" = "[\"X-8\"]" ] && [ "$(jget "$T/state/intake.json" tickets.V-5.base)" = feat/V-1 ] && grep -q "^intake: V-5 held until X-8 lands on batch V-1.s base, then joins it: " <<< "$out"'
 check "DS-1136: that held child is not put on needs-you, as intake checks its hold itself" '[ ! -f "$T/state/asks.json" ] || ! grep -q "V-5" "$T/state/asks.json"'
+check "DS-1136: its hold is read on the feature base while that batch is live, and on the standing base once it is gone" \
+  '[ "$(node --input-type=module -e "import { holdBase } from \"$B/intake.mjs\"; const e = { base: \"feat/V-1\", batch: \"V-1\" }; console.log([holdBase(e, \"main\", new Set([\"V-1\"])), holdBase(e, \"main\", new Set()), holdBase({ base: \"main\" }, \"main\", new Set()), holdBase({}, \"main\", new Set())].join(\" \"))")" = "feat/V-1 main main main" ]'
 rm -f "$T/recs/V-5.batchrules.json"
 rm -rf "$VB" "$T/state/asks.json"
 

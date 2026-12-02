@@ -126,8 +126,9 @@ export function intakeQuery(raw = E.configValue('intake-query')) {
 
 // ---- the register ------------------------------------------------------------------------------
 // {last_run, tickets: {KEY: {at, outcome: admitted | handed | triage_failed | elsewhere | held, text, tries, batch, repo, until}}}
-// `batch` is the other batch an `elsewhere` ticket belongs to; `repo` the other repo a rule routed an
-// admitted one to; `until` the blockers a rule holds a `held` one behind.
+// `batch` is the other batch an `elsewhere` ticket belongs to, or the feature batch a `held` one waits to
+// join; `repo` the other repo a rule routed an admitted one to; `until` the blockers a rule holds a `held`
+// one behind, and `base` the base they must land on (holdBase).
 export const intakePath = (state) => join(state, 'intake.json');
 export function readIntake(state) {
   const r = readJson(intakePath(state), null);
@@ -537,6 +538,10 @@ export function holdStill(entry, base, { category = jiraCategory, landed = (k, b
   }
   return waits.length ? { holds: true, why: waits.join('; ') } : { holds: false };
 }
+// The base a `held` entry's hold is read on: its own `base`, else `standing`. One held to join a feature
+// batch (settle's `batch`) reads `standing` once that batch is no longer among `live` (a Set of names),
+// so a batch that finished first never leaves it held on a base nothing syncs any more.
+export const holdBase = (entry, standing, live) => ((entry?.batch && !live.has(entry.batch)) ? null : entry?.base) ?? standing;
 // holdStill with each blocker's reads made once (`cache`, a Map kept for one run).
 const cachedReads = (cache = new Map()) => {
   const once = (tag, f) => (...a) => { const id = `${tag}:${a.join('@')}`; if (!cache.has(id)) cache.set(id, f(...a)); return cache.get(id); };
@@ -813,10 +818,11 @@ async function intake({ state, query, reg, now }) {
   const reads = cachedReads();
   const heldBase = q?.base ?? E.configValue('default-branch') ?? 'main';
   const stillHeld = new Set();
+  const live = new Set(liveFeatureBatches().map((b) => b.name));
   for (const i of open) {
     const e = reg.tickets[i.key];
     if (e?.outcome !== 'held') continue;
-    const h = holdStill(e, e.base ?? heldBase, reads);
+    const h = holdStill(e, holdBase(e, heldBase, live), reads);
     if (!h.holds) continue;
     stillHeld.add(i.key);
     lines.push(`intake: ${i.key} still held: ${h.why}; no triage, no model call`);
@@ -941,7 +947,7 @@ async function settle(key, rec, { state, reg, now, by, started, lines, admitted,
     // its condition read on that base, so each intake checks it in code and joins it once it has landed.
     if (j.hold) {
       const { hold, base, text } = j.hold;
-      reg.tickets[key] = { at: now.toISOString(), outcome: 'held', until: hold, ...(base ? { base } : {}), text: `${r.elsewhere.why}, held before it joins batch ${to}: ${text}` };
+      reg.tickets[key] = { at: now.toISOString(), outcome: 'held', until: hold, ...(base ? { base } : {}), batch: to, text:`${r.elsewhere.why}, held before it joins batch ${to}: ${text}` };
       writeIntake(state, reg);
       lines.push(`intake: ${key} held until ${hold.join(', ') || 'its blockers'} ${hold.length === 1 ? 'lands' : 'land'} on batch ${to}'s base, then joins it: ${r.elsewhere.why}`);
       return out('held');
