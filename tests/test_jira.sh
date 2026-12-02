@@ -308,8 +308,6 @@ out=$(cd "$C" && "$J" create Story s body.md customfield_10208=M customfield_102
 check "create with every required field goes, options wrapped by name" '[ $rc -eq 0 ] && [ "$(sent_fields)" = "{\"s\":{\"value\":\"M\"},\"p\":{\"value\":\"P2\"}}" ]'
 check "create reads back every field it sent" 'printf "%s" "$out" | grep -q "^  customfield_10208: M$" && printf "%s" "$out" | grep -q "^  customfield_10207: P2$"'
 check "DS-1232 create prints the new ticket's URL with the site's own scheme, once" 'printf "%s" "$out" | grep -qE "^created KAN-[0-9]+  http://127\.0\.0\.1:$PORT/browse/KAN-[0-9]+$"'
-out=$(cd "$C" && "$J" create Story s body.md size=M customfield_10207=P2 --no-lint 2>&1); rc=$?
-check "DS-1232 AC2 create size=M sends the §4 Size field as an option" '[ $rc -eq 0 ] && [ "$(sent_fields)" = "{\"s\":{\"value\":\"M\"},\"p\":{\"value\":\"P2\"}}" ]'
 out=$(cd "$C" && "$J" create Story dropped body.md customfield_10208=M customfield_10207=P2 --no-lint 2>&1); rc=$?
 check "create names a field that came back empty" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^  customfield_10207: (empty - the write did not stick)$" && printf "%s" "$out" | grep -q "^  customfield_10208: M$"'
 

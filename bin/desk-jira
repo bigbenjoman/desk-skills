@@ -1053,8 +1053,8 @@ size_field() {  # [names json]
          "${PROJECT:-none}" "$(jq -r 'join(", ")' <<<"$fit")" >&2 ;;
   esac
 }
-# size=<option> names the size field: Jira has no field called size, and a select field takes its
-# option as {"value"}. Sets SIZED, the pairs with each size= pair renamed to the field's id.
+# size=<option> names the size field, since Jira has no field called size; fields_from_args then
+# shapes the value as for that field. Sets SIZED, the pairs with each size= renamed to the field's id.
 SIZED=()
 size_pairs() {  # pairs...
   local a sf='' v
@@ -1064,9 +1064,7 @@ size_pairs() {  # pairs...
       [[ -n "$sf" ]] || sf=$(size_field) || exit 2
       [[ -n "$sf" ]] || die 'desk-jira: size= needs a size field: add the "Size field" row to config §4'
       v="${a#*=}"
-      if [[ -z "$v" || "$v" == null ]]; then v=null
-      else v=$(jq -cn --arg v "$v" '$v | (try fromjson catch $v) | if type == "object" then . elif type == "string" then {value: .} else {value: $v} end'); fi
-      a="$sf=$v"
+      a="$sf=${v:-null}"
     fi
     SIZED+=("$a")
   done
@@ -1194,7 +1192,7 @@ Bodies:        a .md file (create's description, comment, edit description=@file
 Field values:  field=@file reads a file · JSON passes through · a bare value is wrapped
                (customfield_12345=P1 -> {"value":"P1"}, assignee=me -> your accountId,
                assignee=none or null -> no one, assignee=<accountId> -> that account,
-               labels=a,b -> ["a","b"], the array Jira takes, size=S -> §4 Size field as {"value":"S"})
+               labels=a,b -> ["a","b"], the array Jira takes; on edit, size=S -> the §4 Size field)
                parent=ABC-12 files the new issue under that epic or story; on edit, an empty
                parent= takes the issue out of its epic or story (read back, so it fails if it stays)
 
@@ -1460,7 +1458,6 @@ case "$cmd" in
         *) pairs+=("$a") ;;
       esac
     done
-    size_pairs ${pairs[@]+"${pairs[@]}"}; pairs=(${SIZED[@]+"${SIZED[@]}"})
     # parent=@<row> names an earlier row of a create-batch, which exists only once the batch sends
     # it: create-batch checks such a row with --check and DESK_JIRA_PENDING_PARENT, then sends it
     # with the real key.
