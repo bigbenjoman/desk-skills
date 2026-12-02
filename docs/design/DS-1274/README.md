@@ -40,3 +40,32 @@ Do not edit these files by hand. When the artifact has a newer version, re-save 
 | E4 · Electron: choose a Go subscription's model | 1280px | project/AppModel.dc.html |
 | E5 · Electron: coding subscription at its 5-hour limit | 1280px | project/AppLimit.dc.html |
 | E6 · Electron: add a subscription | 1280px | project/AppAdd.dc.html |
+
+## Screens
+
+Rendered by `desk-design render` from version 1796210010-2189 on 2026-12-02T11:13:44.407Z, at the
+Breakpoints (none) and each board's own width.
+
+| Width | Label | Boards drawn at it |
+|---|---|---|
+| 900px | drawn (not a breakpoint) | 0 · Today, for reference |
+| 1200px | drawn (not a breakpoint) | 1 · Every subscription in one table, with a coding and a reviews role, 2 · c on any row makes it the default coder (here a Kimi one), 3 · Kimi codes, Codex reviews, 4 · Pin one repo's coding to any subscription (here Codex), 5 · r: any subscription can be the default reviewer, and a repo can pin its own, 6 · The coding subscription at its 5-hour limit, 7 · a: add a subscription of any kind, 8 · m: choose the model a Go subscription codes with |
+| 1280px | drawn (not a breakpoint) | E1 · Electron: Usage & costs › Subscriptions, E2 · Electron: ⋯ on a row, use it for coding, E3 · Electron: pin one repo to a subscription, E4 · Electron: choose a Go subscription's model, E5 · Electron: coding subscription at its 5-hour limit, E6 · Electron: add a subscription |
+
+| Board | 900px | 1200px | 1280px |
+|---|---|---|---|
+| 0 · Today, for reference | [drawn](screens/0-today-for-reference@900.png) | - | - |
+| 1 · Every subscription in one table, with a coding and a reviews role | - | [drawn](screens/1-every-subscription-in-one-table-with-a-coding-and-a-reviews-role@1200.png) | - |
+| 2 · c on any row makes it the default coder (here a Kimi one) | - | [drawn](screens/2-c-on-any-row-makes-it-the-default-coder-here-a-kimi-one@1200.png) | - |
+| 3 · Kimi codes, Codex reviews | - | [drawn](screens/3-kimi-codes-codex-reviews@1200.png) | - |
+| 4 · Pin one repo's coding to any subscription (here Codex) | - | [drawn](screens/4-pin-one-repo-s-coding-to-any-subscription-here-codex@1200.png) | - |
+| 5 · r: any subscription can be the default reviewer, and a repo can pin its own | - | [drawn](screens/5-r-any-subscription-can-be-the-default-reviewer-and-a-repo-can-pin-its-own@1200.png) | - |
+| 6 · The coding subscription at its 5-hour limit | - | [drawn](screens/6-the-coding-subscription-at-its-5-hour-limit@1200.png) | - |
+| 7 · a: add a subscription of any kind | - | [drawn](screens/7-a-add-a-subscription-of-any-kind@1200.png) | - |
+| 8 · m: choose the model a Go subscription codes with | - | [drawn](screens/8-m-choose-the-model-a-go-subscription-codes-with@1200.png) | - |
+| E1 · Electron: Usage & costs › Subscriptions | - | - | [drawn](screens/e1-electron-usage-costs-subscriptions@1280.png) |
+| E2 · Electron: ⋯ on a row, use it for coding | - | - | [drawn](screens/e2-electron-on-a-row-use-it-for-coding@1280.png) |
+| E3 · Electron: pin one repo to a subscription | - | - | [drawn](screens/e3-electron-pin-one-repo-to-a-subscription@1280.png) |
+| E4 · Electron: choose a Go subscription's model | - | - | [drawn](screens/e4-electron-choose-a-go-subscription-s-model@1280.png) |
+| E5 · Electron: coding subscription at its 5-hour limit | - | - | [drawn](screens/e5-electron-coding-subscription-at-its-5-hour-limit@1280.png) |
+| E6 · Electron: add a subscription | - | - | [drawn](screens/e6-electron-add-a-subscription@1280.png) |
