@@ -188,12 +188,20 @@ const releasedIn = (t, head, split) => {
   const held = baseHeldAt(t, head);
   return !!split?.mine?.some((f) => held.has(f.name));
 };
-// Of the named red checks, those red at the PR's merge base that have passed on the base since. A check
-// its base red hold names at this head is never one: once it passes on the base it is the PR's own and
-// goes to a fix try at that head. read: failure-class.mjs baseSplit's reads.
+// Of the named red checks, those red at the PR's merge base that have passed on the base since, and
+// those that went red on the base after the PR branched and passed again at a commit its head lacks
+// (read.repairedOnBase, base-reads.mjs): either way the PR is red on a base since repaired, whether or not
+// it was ever classed base red. The second reading ties no failing test to the base's, so it is taken only
+// while no update from the base has gone through for the ticket (`base_refresh` ok, at any head, for any
+// check): once one has, a red check is the PR's own, or the base's latest red, and goes its usual way, so a
+// base that flakes, on one check or on several in turn, cannot hold its fix try off with update after
+// update. A check its base red hold names
+// at this head is never one: once it passes on the base it is the PR's own and goes to a fix try at that
+// head. read: failure-class.mjs baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
-  return names.filter((n) => !held.has(n) && read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass');
+  const updated = t?.base_refresh?.ok === true;
+  return names.filter((n) => !held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || (!updated && !!read.repairedOnBase?.(n))));
 }
 // A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
 // since is red on the base it was built on, not on its own change: a re-run replays the same merge commit
@@ -1419,12 +1427,16 @@ export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.sta
   && (draftHasGaps(t) || personGapsIn(t.stuck?.why).some(acceptOnly));
 // Whether a PR is held on review gaps the person settles: a draft whose review has gaps, or a ready PR
 // whose `stuck` (the record as it holds at the PR's head) names tagged gaps. needs-you offers its call
-// on such a PR from this (needs-you.mjs prItem).
+// on such a PR from this (needs-you.mjs itemOf).
 export const reviewGapsHeld = (t, stuck) => draftHasGaps(t) || (t?.pr_status?.isDraft === false && personGapsIn(stuck?.why).length > 0);
-// A stuck record that names no checks, as it holds at the PR's head: one written at another head no
-// longer does (desk-q-model.mjs stuckOf).
-const stuckAtHead = (t) => {
-  const s = t?.stuck, head = t?.pr_status?.head;
+// The ticket's pr_status where it is PR `pr`'s (by default the ticket's current PR, result.pr), else
+// null: a status kept from an earlier PR says nothing of this one (batch-state.mjs prStatusOf).
+const statusOf = (t, pr = t?.result?.pr) => (pr != null && t?.pr_status?.pr != null && Number(t.pr_status.pr) === Number(pr) ? t.pr_status : null);
+// A stuck record that names no checks, as it holds at the head of PR `pr` (by default the ticket's
+// current PR): one written at another head no longer does (desk-q-model.mjs stuckOf). A status for
+// another PR names no head, so it drops nothing.
+export const stuckAtHead = (t, pr) => {
+  const s = t?.stuck, head = statusOf(t, pr)?.head;
   return !s || Array.isArray(s.checks) || (s.head && head && s.head !== head) ? null : s;
 };
 // How a ticket done on an open PR held on such gaps takes the person's call, as needs-you offers it:
@@ -1432,8 +1444,12 @@ const stuckAtHead = (t) => {
 // { route: 'answer', draft } (a draft's gaps are on the PR, so whether they all are is not known here).
 // null when the PR is not held on them. answer.mjs and queue.mjs requeue name the route (accept-gaps.mjs
 // gapsRoute).
+// A pr_status for another PR (the ticket moved to a new one) is read as none: nothing is known of this
+// PR's state yet, so it is not held on it.
 export function gapsOnOpenPr(t) {
-  if (t?.state !== 'done' || t.result?.pr == null || t.pr_status?.state === 'MERGED' || t.pr_status?.state === 'CLOSED') return null;
+  if (t?.state !== 'done' || t.result?.pr == null) return null;
+  t = { ...t, pr_status: statusOf(t) };
+  if (t.pr_status?.state === 'MERGED' || t.pr_status?.state === 'CLOSED') return null;
   const stuck = stuckAtHead(t);
   if (!reviewGapsHeld(t, stuck)) return null;
   const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
@@ -1571,6 +1587,64 @@ export function settleable(t, head, left) {
   return resolvable(t, head).filter((q) => open.has(q.id) && !later(q, open.get(q.id)));
 }
 const REPLY_LEAD = "Worked by desk's fix try";
+
+// ---- threads a fix try's commit addressed -----------------------------------------
+// A finished fix try of any other kind (a review, checks or conflict fix) can land a commit that fixes the
+// finding an open review thread names, though the try never quoted that thread. Once its worker pushed
+// past the try's head, the pass reads the commits since (each { commit, subject, files: { path: hunks } },
+// hunks as diffHunks reads them) and answers each open thread on a line one of them changed: a reply
+// naming the commit and what it changed, resolved only where §3 pr-reply is yes. A thread so answered,
+// with nothing newer on it than that reply, waits on its reviewer's re-review at the head, not on a try.
+export const ANSWER_LEAD = "Addressed by desk's fix try";
+// Whether t's last try is one whose commits the pass reads for threads they addressed now.
+export function answerable(t, head) {
+  const f = t.fix;
+  return !!(f && f.kind !== 'feedback' && workerFinished(f) && t.state === 'done' && head && f.head && head !== f.head && !f.answer_done);
+}
+// The hunks `git show -U0` (or `git diff -U0`) prints, by the file they change (its new path):
+// { path: [{ old: [from, to], now: [from, to] }] }, a side that adds or drops lines only marking the line
+// it is at.
+export function diffHunks(text) {
+  const files = {};
+  let path = null;
+  for (const l of String(text ?? '').split('\n')) {
+    const p = /^\+\+\+ (?:b\/(.+)|\/dev\/null)$/.exec(l);
+    if (p) { path = p[1] ?? null; if (path) files[path] ??= []; continue; }
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
+    if (!h || !path) continue;
+    const span = (from, n) => { const a = Number(from), c = n == null ? 1 : Number(n); return [a, a + Math.max(c, 1) - 1]; };
+    files[path].push({ old: span(h[1], h[2]), now: span(h[3], h[4]) });
+  }
+  return files;
+}
+// Of the open threads `left`, those on a line a commit in `commits` changed (old or new side of a hunk in
+// the thread's file), each with the newest such commit and its subject: [{ ...thread, commit, subject }].
+// A thread a review opened at one of those commits, or at `head`, was raised on the fix itself, so no
+// commit of it answers that thread.
+export function addressedThreads(left, commits, head = null) {
+  const hits = [];
+  const fix = new Set([...(commits ?? []).map((k) => k.commit), head].filter(Boolean));
+  for (const x of left ?? []) {
+    if (!x.id || !x.path || !x.line || fix.has(x.on)) continue;
+    const on = ([a, b]) => x.line >= a && x.line <= b;
+    const c = [...(commits ?? [])].reverse().find((k) => (k.files?.[x.path] ?? []).some((h) => on(h.old) || on(h.now)));
+    if (c) hits.push({ ...x, commit: c.commit, subject: c.subject ?? '' });
+  }
+  return hits;
+}
+// The reply the pass posts on a thread a fix try's commit addressed.
+export const addressedReply = (f, x, resolve) => `${ANSWER_LEAD} ${f.try} of ${f.of}: commit ${String(x.commit).slice(0, 12)}${x.subject ? ` ("${x.subject}")` : ''} changes ${x.path}:${x.line}, the line this thread is on. ${resolve ? 'Resolved; reopen this thread if it still stands.' : `Left open for ${x.by ?? 'the reviewer'} to re-review at the PR's head and resolve.`}`;
+// Of the open threads `left`, those t's last try answered (fix.answered, [{ id, at }]) with nothing newer on
+// them than that reply, but the pass's own.
+export function answeredOpen(t, left) {
+  const done = new Map((t.fix?.answered ?? []).map((a) => [a.id, a]));
+  return (left ?? []).filter((x) => {
+    const a = done.get(x.id);
+    if (!a) return false;
+    const since = Date.parse(a.at ?? ''), last = Date.parse(x.last?.at ?? '');
+    return !(Number.isFinite(since) && last > since && !String(x.last?.first ?? '').startsWith(ANSWER_LEAD));
+  });
+}
 // The reply the pass posts on a thread a feedback try worked, before resolving it.
 export const feedbackReply = (f, head) => `${REPLY_LEAD} ${f.try} of ${f.of} at ${String(head).slice(0, 12)}: the worker's reply, naming this thread, is on the PR's conversation, and ${f.external ? `${f.external.login} reviews that head next` : 'a fresh desk-review is posted on that head'}. Reopen this thread if it still stands.`;
 

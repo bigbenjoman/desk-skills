@@ -18,6 +18,9 @@
 //   desk-q <repo> move <KEY> <n>         put it at position n of the unfinished tickets
 //   desk-q <repo> workers <n>            the batch's worker count (queue.mjs set-batch), up to the cap
 //   desk-q <repo> supervisor [on|off]    the repo's supervisor: its status, or install or uninstall it
+//   desk-q resolve <repo> <id> <option> ["<text>"]
+//                                        a needs-you item answered: the option by its number in
+//                                        needs-you.mjs list or its name, recorded by needs-you.mjs record
 //   desk-q levers                        opens the Levers page in the browser, rebuilt first when it is
 //                                        over 10 minutes old (levers-refresh.mjs); with --plain, prints
 //                                        home's Levers line and the page's path
@@ -43,9 +46,12 @@
 // the same views open full-screen, with arrow keys, Enter and Esc, ←→, Tab or 1–7 for a place's Queue,
 // Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
 // computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
-// the Levers page); piped output gets the plain text.
+// the Levers page); piped output gets the plain text. On a repo's or an epic's Queue, or a ticket's
+// screen, n resolves the selected needs-you item: its options as needs-you.mjs list gives them,
+// numbered, or for an open question a line to type the answer in (tab between the two), recorded by
+// needs-you.mjs record as /desk-needs-you records it, as resolve typed after : is.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
-// of the repo named. Usage changes a login's rule or removes it with desk-env's logins set and remove,
+// of the repo named, and resolve's needs-you.mjs record. Usage changes a login's rule or removes it with desk-env's logins set and remove,
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
@@ -66,7 +72,9 @@ import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
 import {
   availableGiB,
+  binDir,
   costsPath,
+  releaseDirOf,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -78,6 +86,7 @@ import {
   FAINT,
   GREY,
   LABEL,
+  NEEDS_YOU_MJS,
   OPT_BOLD,
   OPT_GOOD,
   OPT_GREY,
@@ -113,14 +122,19 @@ import {
   epicsParts,
   forecastOf,
   forgetLogins,
+  freeTextAction,
   hhmm,
   isCommand,
   isWrite,
+  itemFor,
   jiraBrowseOf,
   leversDue,
   loadOrRefuse,
   logPath,
   loginLabel,
+  needsList,
+  needsText,
+  needsYouEnv,
   noSupervisor,
   openLeversPage,
   overviewParts,
@@ -130,8 +144,11 @@ import {
   printable,
   probesDue,
   readHidden,
+  recordArgs,
+  recordSaid,
   repoParts,
   repoPlace,
+  resolvePlan,
   resolveRepo,
   run,
   runningOn,
@@ -141,11 +158,13 @@ import {
   serverProbesLogin,
   shownRepos,
   shownState,
+  staleReleaseLines,
   stateStamp,
   supervisorState,
   supplierPageParts,
   supplierParts,
   systemOpener,
+  takesText,
   target,
   ticketParts,
   timelineParts,
@@ -153,6 +172,7 @@ import {
   usageLines,
   usageOf,
   usageParts,
+  verbOf,
   whatsNewCommand,
   whatsNewParts,
   wrap,
@@ -160,6 +180,10 @@ import {
 } from './desk-q-model.mjs';
 import { serverModel } from './desk-q-server.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
+import {
+  currentRelease,
+  readInstalled,
+} from './installed.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
   defaultLogin,
@@ -196,6 +220,7 @@ import {
   realpathSync,
 } from 'node:fs';
 import {
+  basename,
   dirname,
   join,
 } from 'node:path';
@@ -210,6 +235,7 @@ export * from './desk-q-model.mjs';
 export const REFRESH_MS = 2000;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
+const RESOLVE_KEY = 'n resolve';
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
 const labelLine = (text) => segLine([['Label for the new Codex login: ', BOLD], [text, null], ['  enter add · esc cancel', DIM]]);
@@ -256,8 +282,12 @@ function migrationSaid(r) {
   return out.some((l) => / -> | moved to Removed: /.test(l)) ? out.filter((l) => / -> | moved to Removed: |\(previous copy: /.test(l)) : [];
 }
 const deskEnvSubscription = (args, done) => deskEnvRun(['subscription', ...args], done);
-function deskEnvRun(args, done) {
-  const p = spawn(process.execPath, [DESK_ENV_MJS, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+const deskEnvRun = (args, done) => nodeRun(DESK_ENV_MJS, args, done);
+// needs-you.mjs list or record in the background, so reading an item's options or recording its
+// answer never holds the screen; the answer is the person's (needsYouEnv).
+const needsYouRun = (args, done) => nodeRun(NEEDS_YOU_MJS, args, done, needsYouEnv());
+function nodeRun(script, args, done, env = process.env) {
+  const p = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env });
   let out = '', err = '';
   p.stdout.on('data', (d) => { out += d; });
   p.stderr.on('data', (d) => { err += d; });
@@ -273,6 +303,24 @@ function rebuildLevers(done) {
   const p = spawn(process.execPath, [LEVERS_REFRESH_MJS], { stdio: 'ignore' });
   p.on('error', end);
   p.on('close', end);
+}
+// The release folder this desk-q runs from, so one left open across an install reads as old, a
+// reinstall of the same commit into a new folder included. One run from a checkout, outside any
+// release folder, has none and never reads as old.
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const startedRelease = (bin = HERE) => { const dir = releaseDirOf(bin); return dir ? basename(dir) : null; };
+// The installed commit (else the installed folder's name) while ~/.claude/desk resolves to another
+// release folder than `started`, else null.
+export function newerRelease(started) {
+  const now = started ? currentRelease() : null;
+  return now && now !== started ? (readInstalled()?.commit ?? now) : null;
+}
+// r on an old desk-q: the installed one started in this terminal with the same arguments, this one
+// ending with its code once it ends.
+function restartInstalled() {
+  const p = spawn(process.execPath, [join(binDir(), 'desk-q.mjs'), ...process.argv.slice(2)], { stdio: 'inherit' });
+  p.on('error', (e) => { console.error(`desk-q could not start again: ${e.message}`); process.exit(1); });
+  p.on('exit', (code) => process.exit(code ?? 1));
 }
 // The account check is rerun this often while Usage is shown, and while a login is being added, this
 // often whatever is shown, so a sign-in shows well within a minute.
@@ -361,15 +409,20 @@ const placeOf = (v) => (v.kind === 'timeline' || v.kind === 'days'
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
-// ↑↓ select, : takes a command, q quits. Redraws every REFRESH_MS, rereading the queues when their
+// ↑↓ select, : takes a command, q quits, and r, while desk is installed at another release than the one
+// it started on, starts it again on that one. Redraws every REFRESH_MS, rereading the queues when their
 // files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
 export function interactive({
   input = process.stdin, output = process.stdout, start = { kind: 'overview', all: false },
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
-  addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, word = null,
+  addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
+  restart = restartInstalled,
 } = {}) {
+  // The release it started on, and the installed one while that differs (withRelease), which r restarts on.
+  const started = startedRelease();
+  let newer = null;
   // Started on a repo (`desk-q <repo>`, scopeWord), the screen loads only that repo, as run() does,
   // while it shows that repo's own queue, timeline, days, epics or tickets. Anywhere else, and a workers
   // change, read every repo, so the first move there loads every repo, and so does every reread after.
@@ -426,6 +479,10 @@ export function interactive({
   let typed = null, adding = null, addTimer = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
+  // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
+  // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
+  // in) or recording; `question` an open question, whose answer line opens first.
+  let resolving = null;
   // While the Levers page rebuilds before it opens.
   let leversBusy = false;
   // What's new's rows, fixed the first time it is shown: `since`, the day it was opened before, and the
@@ -528,9 +585,9 @@ export function interactive({
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
       return { badge: badge([rp]), ...repoParts(rp, { now, width: w, checkin, pinUsage: true }), ...claude(rp.q && !rp.error ? [rp] : null),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}${cmdKeys}` };
+        keys: `↑↓ select · enter open · ${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}${RESOLVE_KEY} · ${cmdKeys}` };
     }
-    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own), keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${cmdKeys}` };
+    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own), keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${RESOLVE_KEY} · ${cmdKeys}` };
     if (!r.q?.tickets?.[view.key]) return { head: [`${view.key} is no longer in ${r.name}'s queue.`], rows: [], foot: [], keys: cmdKeys };
     if (view.kind === 'log') {
       const p = logPath(r, view.key);
@@ -544,7 +601,7 @@ export function interactive({
     const s = ticketParts(r, view.key, { width: w, jiraUrl: jira, now, checkin, open: unfold });
     const pr = prToOpen(r, view.key, selId);
     const fold = [['a', 'blockers'], ['y', 'why lane'], ['f', 'files']].filter(([k]) => s.can[k]).map(([k, d]) => `${k} ${unfold.has(k) ? `fold ${d}` : d} · `).join('');
-    const keys = `${s.rows.some(pickable) ? '↑↓ select a blocker · enter open it · ' : ''}${fold}${MOVE_KEYS} · l log · ${jira ? 'o Jira · ' : ''}${pr ? `g open #${pr.pr} · ` : ''}c parked dates · ${cmdKeys}`;
+    const keys = `${s.rows.some(pickable) ? '↑↓ select a blocker · enter open it · ' : ''}${fold}${MOVE_KEYS} · l log · ${jira ? 'o Jira · ' : ''}${pr ? `g open #${pr.pr} · ` : ''}c parked dates · ${RESOLVE_KEY} · ${cmdKeys}`;
     return { badge: badge([r]), ...s, keys };
   }
 
@@ -555,9 +612,20 @@ export function interactive({
       if (done) return;
       try { widen(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
+      screen = withRelease(screen);
       crumbs = crumbParts();
       frame();
     });
+  }
+
+  // While desk is installed at another release than this desk-q's, every screen says so under its summary
+  // lines: before the head's first blank line, else at its end. Read on every build, so within one refresh.
+  function withRelease(s) {
+    try { newer = newerRelease(started); } catch { newer = null; }
+    if (!newer) return s;
+    const head = [...s.head], at = head.indexOf('');
+    head.splice(at < 0 ? head.length : at, 0, ...staleReleaseLines(newer, { width: width() }));
+    return { ...s, head };
   }
 
   // Writes the screen last built, reading nothing: all a change of selection, window or command line
@@ -600,7 +668,7 @@ export function interactive({
     // usage lines stay put above it and the keys, a blank line above them.
     // A message's lines are split at `\n`, each wrapped under its own indent.
     const said = String(msg ?? '').split('\n').flatMap((p) => { const lead = /^ */.exec(p)[0]; return wrap(p, w - lead.length).map((l) => lead + l); });
-    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(typed != null ? [labelLine(typed)] : ask ? [askLine(ask.name)] : cmd != null ? [`:${cmd}`] : keyLines(screen.keys, w))].filter(Boolean).map(fit)];
+    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(typed != null ? [labelLine(typed)] : ask ? [askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.keys, w))].filter(Boolean).map(fit)];
     const room = Math.max(1, h - status.length - pinned.length);
     const first = 1 + head.length;
     let top = 0;
@@ -944,10 +1012,103 @@ export function interactive({
     });
   }
 
+  // ---- resolving a needs-you item ----
+  // n reads the selected item's options from needs-you.mjs list --json, then opens the options strip,
+  // or for an open question the answer line first; tab switches between the two. The choice is recorded
+  // by needs-you.mjs record, and the queues are reread so the screen shows what it did.
+  const resolveOpen = () => ['pick', 'text'].includes(resolving?.phase);
+  function resolveKey(rows) {
+    const x = view.kind === 'ticket' ? null : rows[sel];
+    const key = view.kind === 'ticket' ? view.key : x?.item ?? x?.id;
+    if (!key) { msg = 'Select a row under Needs you first.'; return; }
+    startResolve({ word: x?.word ?? repoOf(x?.open?.slug ?? view.slug)?.word, key });
+  }
+  // `pick` and `text` come from a resolve typed after :, which records without opening the strip
+  // unless the option needs text it was not given.
+  function startResolve({ word, key, pick = null, text = '' }) {
+    if (resolving) { msg = resolving.phase === 'recording' ? 'Still recording the last answer.' : `Still reading ${resolving.key}'s options.`; return; }
+    if (!word) { msg = `${key} is in no batch desk-q can name, so it has nothing to resolve here.`; return; }
+    resolving = { word, key, phase: 'loading' };
+    msg = `Reading ${key}'s options…`;
+    needsYouWith(['list', '--json', '--no-settle', word], (res) => {
+      if (done) return;
+      try {
+        const list = needsList(word, res);
+        if (pick != null) {
+          const p = resolvePlan(list, { word, key, pick, text });
+          if (!p.needsText) return recordAnswer(p.args);
+          resolving = { word, key, phase: 'text', item: p.item, action: p.action, text: '', question: false };
+          msg = `${p.item.key}: ${p.item.question}`;
+          return draw();
+        }
+        const item = itemFor(list, key, word);
+        if (!item) {
+          resolving = null;
+          msg = `${key} is not on the needs-you list, so it has no options to pick. One put off with not-now still takes :resolve ${word} ${key} drop.`;
+          return draw();
+        }
+        const free = freeTextAction(item);
+        resolving = { word, key, item, phase: free ? 'text' : 'pick', action: free, text: '', question: !!free };
+        msg = `${item.key}: ${item.question}`;
+      } catch (e) { resolving = null; msg = e instanceof Usage ? e.message : describeCrash(e); }
+      draw();
+    });
+  }
+  function recordAnswer(args) {
+    resolving = { ...resolving, phase: 'recording' };
+    msg = 'Recording…';
+    needsYouWith(args, (res) => {
+      resolving = null;
+      if (done) return;
+      msg = recordSaid(res);
+      try { repos = newBuild(reload); } catch (e) { msg = `${msg}\nCould not reread the queues: ${describeCrash(e)}`; }
+      draw();
+    });
+    frame();
+  }
+  // The keys while the strip or the answer line is open: digits pick, enter records, esc cancels.
+  function resolveInput(str, key) {
+    const s = resolving;
+    if (key.name === 'escape') { resolving = null; msg = ''; return; }
+    if (key.name === 'tab') {
+      if (s.question) resolving = s.phase === 'pick' ? { ...s, phase: 'text', action: freeTextAction(s.item), text: '' } : { ...s, phase: 'pick' };
+      return;
+    }
+    if (s.phase === 'pick') {
+      const a = /^[1-9]$/.test(str ?? '') ? s.item.actions[Number(str) - 1]?.action : null;
+      if (!a) return;
+      // An option's own text line is named for it; only the question's free-text option is its answer line.
+      if (takesText(a)) resolving = { ...s, phase: 'text', action: a, text: '', question: s.question && a === freeTextAction(s.item) };
+      else recordAnswer(recordArgs(s.item.batch, s.item.key, a));
+      return;
+    }
+    if (key.name === 'return' || key.name === 'enter') {
+      if (needsText(s.action) && !s.text.trim()) { msg = `${s.item.key}: ${s.item.question}\nType the ${s.question ? 'answer' : 'text'} first, or esc to cancel.`; return; }
+      recordAnswer(recordArgs(s.item.batch, s.item.key, s.action, s.text));
+      return;
+    }
+    if (key.name === 'backspace') resolving = { ...s, text: s.text.slice(0, -1) };
+    else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') resolving = { ...s, text: s.text + str };
+  }
+  // The strip or the answer line, in place of the keys, or null while neither is open. A line typed past
+  // the width shows its end.
+  function resolveLine(w) {
+    const s = resolving;
+    if (s?.phase === 'pick') {
+      const opts = s.item.actions.flatMap((a, i) => [...(i ? [[' · ', null]] : []), [String(i + 1), BOLD], [` ${a.action}${a.recommended ? ' (recommended)' : ''}`, null]]);
+      return [segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
+    }
+    if (s?.phase !== 'text') return null;
+    const label = `${s.question ? 'answer' : verbOf(s.action)}: `, hint = `  enter record · ${s.question ? 'tab options · ' : ''}esc cancel`;
+    const room = Math.max(10, w - label.length - hint.length - 1);
+    const typed = s.text.length >= room ? `…${s.text.slice(-(room - 1))}` : s.text;
+    return [segLine([[label, BOLD], [`${typed}_`, null], [hint, DIM]])];
+  }
+
   // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers
   // line opens the Levers page as v does, on a row selects and opens it. The wheel moves the selection as the arrows do.
   function onMouse(b, x, y) {
-    if (done || !layout || cmd != null || typed != null || ask) return;
+    if (done || !layout || cmd != null || typed != null || ask || resolveOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
@@ -1004,7 +1165,8 @@ export function interactive({
     if (partial) flush = setTimeout(() => { const p = partial; partial = ''; if (!done) keys.write(p); }, PARTIAL_MS);
   }
 
-  function finish(code) {
+  // Leaves the screen, then `then` (exit, or restart on the installed release) with the code.
+  function finish(code, then = exit) {
     if (done) return;
     done = true;
     clearInterval(timer);
@@ -1017,7 +1179,7 @@ export function interactive({
     if (input.isTTY) input.setRawMode(false);
     input.pause?.();
     output.write(LEAVE_SCREEN);
-    exit(code);
+    then(code);
   }
 
   // Opens the Levers page, rebuilding it first (leversWith, in the background) when it is due; the
@@ -1053,6 +1215,7 @@ export function interactive({
       const v = target(repos, words);
       if (v.kind === 'supervisor') act(v);
       else if (v.kind === 'levers') openLevers();
+      else if (v.kind === 'resolve') startResolve(v);
       else if (isWrite(v)) {
         // A change typed anywhere lands on that repo's Queue, with the moved ticket selected.
         if (!(view.kind === 'repo' && view.slug === v.slug && tab === 'queue')) { goPlace({ kind: 'repo', slug: v.slug }); tab = 'queue'; }
@@ -1074,6 +1237,7 @@ export function interactive({
       return frame();
     }
     if (typed != null) return labelKey(str, key);
+    if (resolveOpen()) { resolveInput(str, key); return frame(); }
     if (ask) {
       if (str === 'y') { const v = ask.v; ask = null; act(v); }
       else if (str === 'n' || key.name === 'escape') { ask = null; msg = ''; }
@@ -1101,7 +1265,8 @@ export function interactive({
     else if (view.kind === 'epic' && moveVerb) msg = REORDER_IN_REPO;
     else if (hasTabs() && tab !== 'queue' && moveVerb) msg = REORDER_HERE;
     else if (queueView && moveVerb) {
-      const k = view.kind === 'ticket' ? view.key : rows[sel]?.id;
+      // A Needs you row that is not a ticket (a step, an ask, a check after merge) has no place to move.
+      const k = view.kind === 'ticket' ? view.key : rows[sel]?.item ? null : rows[sel]?.id;
       if (k && repoOf(batchSlug)?.q) act({ kind: 'move', slug: batchSlug, key: k, verb: moveVerb });
     } else if (queueView && (str === '+' || str === '-')) {
       const r = repoOf(batchSlug);
@@ -1122,9 +1287,11 @@ export function interactive({
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
+    else if (str === 'n' && ((['repo', 'epic'].includes(view.kind) && tab === 'queue') || view.kind === 'ticket')) resolveKey(rows);
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
+    else if (str === 'r' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
@@ -1286,6 +1453,10 @@ if (isMain && process.argv[2] === 'rollback') {
     if (ui) {
       process.on('SIGTERM', () => ui.finish(143));
       process.on('SIGHUP', () => ui.finish(129));
-    } else console.log(run(argv, { repos: served?.repos }));
+    } else {
+      // Plain text says the same first, while this desk-q's release is not the installed one.
+      const newer = ['--json', '--help'].some((f) => argv.includes(f)) ? null : newerRelease(startedRelease());
+      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), run(argv, { repos: served?.repos })].join('\n'));
+    }
   } catch (e) { console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1); }
 }

@@ -148,13 +148,18 @@ export function* decideEligibility(s) {
 }
 
 // The borrow plan (borrow.mjs borrowPlan) for `workers` running, under decideSlots's snapshot `s`.
-const planOf =(s, workers, on = s.borrowOn) => borrowPlan({
+// `baseFix` is how many of `workers` are the batch's base conflict fix; the rest of the repo's workers
+// on the machine (that fix where `workers` leaves it out, its audits and shadow reviews) are `elsewhere`,
+// so a higher Batch priority's claim is taken from the machine's room as machineBudget counts it.
+const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
   on, share: s.concurrency, cap: s.cap, running: workers, wanted: s.spawnable,
-  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy,
+  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null,
+  elsewhere: Math.max(0, (s.ownBaseFix ?? 0) - baseFix) + (s.auditWorkers ?? 0),
 });
 
 // How many workers this pass may start: up to the batch's own number, and with config §3b "Borrow idle
-// workers" on, above it into slots no other live batch has first claim on (borrow.mjs). With a machine
+// workers" on, above it into slots once no other live batch has a first claim open (borrow.mjs), and a
+// higher config §3b "Batch priority"'s claim before its own number (`priority`). With a machine
 // profile its worker cap is a hard limit across every repo (machineBudget), and the repo's §3b cap is
 // shared by all its batches (repoBudget). Snapshot, beside planOf's:
 //   running       this batch's running tickets, and ownBaseFix 1 while its base conflict fix runs
@@ -162,6 +167,7 @@ const planOf =(s, workers, on = s.borrowOn) => borrowPlan({
 //   baseWanted    whether a base worker with no ticket to spawn wants its one slot
 //   auditWanted   whether a blind audit due in the repo wants its one slot, within the batch's own number
 //   machineProfiled  whether there is a machine profile; repoCaps each repo's §3b cap, by slug
+//   repoSides     each other repo's running audits and shadow reviews, by slug (pass.mjs repoSideOf)
 //   machineCeiling   the machine profile's memory ceiling, or null; weight this repo's workerWeight and
 //                    repoWeights each other repo's GB per worker, by slug (borrow.mjs)
 //   otherRepos    every other queue (borrow.mjs otherQueues), and repoBatches this repo's other batches
@@ -170,8 +176,11 @@ const planOf =(s, workers, on = s.borrowOn) => borrowPlan({
 export function decideSlots(s) {
   const plan = planOf(s, s.running);
   const tickets = Math.min(plan.slots, s.spawnable);
-  // A due audit adds its one slot where the batch's own number has one the tickets leave free.
-  const audit = s.auditWanted && tickets < s.concurrency - s.running - s.ownBaseFix ? 1 : 0;
+  // A due audit adds its one slot where the batch's own number has one the tickets leave free, and a
+  // higher Batch priority claim leaves one too (borrow.mjs priorityRoom; the pass gates its base workers
+  // and audits on it as well).
+  const priorityRoom = plan.priorityRoom ?? Infinity;
+  const audit = s.auditWanted && tickets < s.concurrency - s.running - s.ownBaseFix && tickets < priorityRoom ? 1 : 0;
   const wanted = (tickets + audit) || (s.baseWanted ? 1 : 0);
   // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
   const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
@@ -179,6 +188,7 @@ export function decideSlots(s) {
     running: busy, wanted, machine: s.machineCap, queues: s.otherRepos,
     profiled: s.machineProfiled, capOf: (slug) => s.repoCaps[slug],
     ceiling: s.machineCeiling ?? null, weight: s.weight ?? null, weightOf: (slug) => s.repoWeights?.[slug] ?? null,
+    sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
   });
   // The memory reservations sit beside the worker count, and the stricter of the two decides.
   const mem = memBudget(s.memPool, { wanted });
@@ -196,7 +206,8 @@ export function decideSlots(s) {
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room);
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line }];
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+    priorityRoom, priorityLine: plan.priorityLine ?? null }];
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
@@ -205,6 +216,6 @@ export function decideSlots(s) {
 //   -> {workers, plan, slots}
 export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn }) {
   const workers = s.running + (baseFixLive ? 1 : 0);
-  const plan = planOf(s, workers, s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1));
+  const plan = planOf(s, workers, s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1), baseFixLive ? 1 : 0);
   return { workers, plan, slots: Math.min(slots, plan.slots) };
 }
