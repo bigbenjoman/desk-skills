@@ -1355,6 +1355,19 @@ t('DS-187 AC6 (DS-218) the lane rationale, the files in scope and never-runs-wit
   `${at2('Why lane A') < at2('Files in scope · 1')} ${at2('Files in scope · 1') < at2('Never runs with M-5')} ${at2('Never runs with M-5') < at2('Open')}`, 'true true true');
 t('DS-187 AC7 a ticket nothing waits on has no Holding up line', fieldsOf(lines(Q.ticketScreen(mixed(), 'M-5', { width: 120, now: FIXED }))).includes('Holding up'), false);
 
+// DS-1165: a merged ticket's page shows when it shipped, each time with its deployment link whole.
+const shippedRepo = mixed();
+shippedRepo.q.tickets['M-5'] = { ...shippedRepo.q.tickets['M-5'], state: 'done', merged_at: new Date(FIXED - 7_200_000).toISOString(), result: { pr: 9 } };
+const shipLink = (where) => `https://github.com/acme/mixed/actions/runs/1234567890/job/9876543210?deployment=${where}`;
+writeFileSync(join(shippedRepo.stateDir, 'post-merge.jsonl'), ['staging', 'prod'].map((target) => JSON.stringify({ kind: 'shipped', target, ticket: 'M-5', pr: 9,
+  [`${target}_at`]: new Date(FIXED - 3_600_000).toISOString(), url: shipLink(target) })).join('\n'));
+const shipPage = lines(Q.ticketScreen(shippedRepo, 'M-5', { width: 60, now: FIXED }));
+const shipAt = shipPage.findIndex((l) => l.startsWith('Shipped'));
+t('DS-1165 AC5 the ticket page shows staging and production, each with its time', `${/^Shipped +staging {5}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt])} ${/^ +production {2}(\S.* )?\d\d:\d\d$/.test(shipPage[shipAt + 2])}`, 'true true');
+t('DS-1165 AC5 and each one\'s evidence link, whole on a narrow screen', [shipPage[shipAt + 1], shipPage[shipAt + 3]].map((l) => l?.trim()).join(' '), `${shipLink('staging')} ${shipLink('prod')}`);
+t('DS-1165 a ticket with no recorded time has no Shipped line', lines(Q.ticketScreen(mixed(), 'M-2', { width: 120, now: FIXED })).some((l) => l.startsWith('Shipped')), false);
+rmSync(join(shippedRepo.stateDir, 'post-merge.jsonl'));
+
 const Gm = screen({ kind: 'repo', slug: 'acme__mixed' }, 140, () => FIXED);
 await sleep(20);
 const selKey = () => /^›\s+\d+\s+(\S+)/.exec(Gm.selected())?.[1] ?? Gm.selected();
@@ -2391,6 +2404,11 @@ t('DS-279 AC9 no row with a failed check leads with a pass count, on PRs red on 
   `${/#801 · e2e failed/.test(fxRow(qGo, 'F-1'))} ${[fxRow(qNo, 'F-1'), fxRow(qRr, 'F-1')].every((l) => /#801 · 1 check failed/.test(l))} ${[...qGo, ...qNo, ...qRr].filter((l) => /failed/.test(l) && /passed|\d+ of \d+ done/.test(l)).join(' | ')}`, 'true true ');
 t('DS-279 a conflict names the batch\'s base, as its fix try will', rail279('F-4', rGo), 'Moves without you: PR #804, merge conflict with develop · the next pass sends it to a worker, try 1 of 2.');
 t('DS-279 a fix worker that parked needs your answer on its page, as its row says', `${/F-5 +◆ needs you/.test(fxRow(qGo, 'F-5'))} ${rail279('F-5', rGo).startsWith('Needs your answer: which copy?')}`, 'true true');
+// issue-1955: handed off to Stage 4b and parked at Stage 5, its page names Stage 5 as where a requeue resumes.
+put(I.T, I.env, 'i1955', { port: 5955, conc: '3 / 5', beat: 1, queue: { batch: 'i1955', concurrency: 3, supervised: true, tickets: {
+  'V-1': { state: 'parked', lane: 'A', handoff_stage: '4b', last_round: { stage: '5/9', question: 'which sign-in?', at: '2026-11-30T10:00:00Z' }, park: { question: 'which sign-in?' } } } } });
+t('issue-1955 AC2 a park past its handoff\'s stage names the stage a requeue resumes at', rail279('V-1', Q.loadRepos(NOW).find((r) => r.name === 'i1955')),
+  'Needs your answer: which sign-in? Answer, in i1955, and the orchestrator decides whether to requeue it (a requeue resumes it at Stage 5):');
 // DS-1211: an unpinned ticket's progress-budget lever is its own repo's row, not desk-q's process repo's.
 put(I.T, I.env, 'fixpb', { port: 5650, conc: '3 / 5', beat: 1, levers: 'progress-budget', queue: { batch: 'fixpb', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 const reposPb = Q.loadRepos(NOW), rPb = reposPb.find((r) => r.name === 'fixpb'), rNoPb = reposPb.find((r) => r.name === 'fixno');

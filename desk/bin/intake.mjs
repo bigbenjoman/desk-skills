@@ -225,14 +225,36 @@ const promotionsAfter = (repo, head, base, since, fields = 'number,mergedAt') =>
 // (none, or only closed ones); false while one is open or merged only elsewhere; null when GitHub cannot
 // be read. With `via` (the repo's default branch, where `base` is a batch's base that syncs from it), a
 // promotion merged into `via` after it lands it too, once its merge commit is on origin/<base>.
-export function landedOn(key, base, via = base) {
+export const landedOn = (key, base, via = base) => blockerTruth(key, base, via).landed;
+
+// What git says of ticket `key`'s code on `base`, as landedOn reads it: { landed, onBase, open }.
+// `landed` is landedOn's answer. `onBase` is whether a PR naming it has its code on origin/<base> by
+// git alone, whatever Jira says: merged into `base`, its merge commit on origin/<base> or held there
+// (merging it into origin/<base> changes nothing: a squash or cherry-pick of it), or promoted as landedOn
+// promotes it; false when none is, null when GitHub cannot be read. `open` is the numbers of its open PRs.
+export function blockerTruth(key, base, via = base) {
+  const unread = { landed: null, onBase: null, open: [] };
   let repo, root;
-  try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return null; }
+  try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
   const mine = prsNamingKey(repo, 'all', key, 'state,baseRefName,mergeCommit,mergedAt');
-  if (!mine) return null;
-  const reaches = (sha) => !!sha && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, `origin/${base}`], { stdio: 'ignore' }).status === 0;
-  const merged = mine.filter((p) => p.state === 'MERGED');
+  if (!mine) return unread;
+  const open = mine.filter((p) => p.state === 'OPEN').map((p) => p.number);
+  const onBase = mergedOn(repo, root, mine.filter((p) => p.state === 'MERGED'), base, via);
+  const landed = onBase === false ? !mine.some((p) => p.state === 'OPEN' || p.state === 'MERGED') : onBase;
+  return { landed, onBase, open };
+}
+
+// Whether any of `merged` (merged PRs) has its code on origin/<base>: true, false, or null when a
+// promotion list GitHub cannot read leaves it unknown.
+function mergedOn(repo, root, merged, base, via) {
+  const git = (...a) => {
+    const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
+  };
+  const reaches = (sha) => !!sha && git('merge-base', '--is-ancestor', sha, `origin/${base}`).ok;
+  const held = (sha) => !!sha && git('cat-file', '-e', `${sha}^{commit}`).ok && E.baseHolds(git, `origin/${base}`, sha);
   if (merged.some((p) => p.baseRefName === base || reaches(p.mergeCommit?.oid))) return true;
+  if (merged.some((p) => held(p.mergeCommit?.oid))) return true;
   let unread = false;
   for (const p of merged) {
     if (!p.baseRefName || !Date.parse(p.mergedAt)) continue;
@@ -244,8 +266,7 @@ export function landedOn(key, base, via = base) {
     if (!viaPromotions) { unread = true; continue; }
     if (viaPromotions.some((q) => reaches(q.mergeCommit?.oid))) return true;
   }
-  if (unread) return null;
-  return !mine.some((p) => p.state === 'OPEN' || p.state === 'MERGED');
+  return unread ? null : false;
 }
 
 // Where ticket `key`'s code waits when landedOn finds it merged only into another branch: { branch, pr,

@@ -35,7 +35,7 @@ import { runsState, FAILED } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
 import { execGit } from './remote-git.mjs';
 import { openCache } from './read-cache.mjs';
-import { stepFailed, runnerFault } from './gate.mjs';
+import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
 
 export const FILE = 'base-red.json';
@@ -97,6 +97,22 @@ const live = (r, { branch = null, now = Date.now() } = {}) => {
   return Number.isFinite(at) && now - at <= STALE_MS ? r : null;
 };
 export const liveBaseRed = (state, o) => live(readBaseRed(state), o);
+
+// The driver's record checked against the base as it reads now: a pass that trusts the record alone
+// reports a base red that a gate has turned green since the driver's last loop. `now` is baseState's
+// answer for the record's branch, read by the pass itself (readBaseNow). -> null where it reads green,
+// unknown or no_ci, states the driver removes its record on; else the record: red, unread, no read, or
+// none (no check the pass can read the base by, so nothing it read contradicts the driver's).
+const CLEARS = new Set(['green', 'unknown', 'no_ci']);
+export const redNow = (rec, now) => (rec && !CLEARS.has(now?.state) ? rec : null);
+// baseState for `branch` as the pass reads it before it reports a red base: by the checks the driver reads
+// it by (configChecks, unless `checks` is given), through conditional reads kept in `cache` (condGet's
+// ETags: an unchanged answer is a 304, a changed one is read in full, so no answer is older than GitHub's),
+// and no list kept by cachedRead, whose red lists outlive a rerun. `was` is the driver's record
+// (readBaseRed), so a pass that tested nothing keeps a check red as the driver's own read does.
+export function readBaseNow({ repo, branch, checks = configChecks(branch).checks, was = null, cache = null, read = null }) {
+  return checks.length ? baseState({ required: checks, branch, read: read ?? ghRead(repo, { cache, branch }), was }) : { state: 'none' };
+}
 
 // Where a required check stands on `branch`: each one's newest completed run, read commit by commit down
 // the branch's first-parent line from its tip, at most WALK commits. `read` gives
@@ -345,6 +361,12 @@ export function checksFor(branch, { home, required = [], base = [] }) {
   const feature = home != null && branch !== home && base.length > 0;
   return { checks: feature ? base : required, feature };
 }
+// The checks `branch` is read by from this repo's config (checksFor over §0 Default branch, §4 Required
+// checks and §4 Base checks, `none` dropped): the driver's `check` and the pass's readBaseNow both read it.
+export function configChecks(branch) {
+  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
+  return checksFor(branch, { home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks') });
+}
 // When the driver first read `sha` as `branch`'s tip: `was` (the kept { branch, sha, at }) while the tip
 // is the same, else now.
 export const tipSeen = (was, branch, sha, at) => (was?.branch === branch && was.sha === sha && typeof was.at === 'string' ? was : { branch, sha, at });
@@ -364,6 +386,12 @@ export function noCi(s, { checks, tipRuns, seen, now = Date.now() }) {
     why: `no run of ${checks.map((c) => `"${c}"`).join(', ')} on the tip ${short(seen.sha)} since it was first read at ${seen.at}` };
 }
 // The no-CI record while it is current (live); else null.
+// The driver's record of offline self-hosted runners (gate.mjs offlineRecord) while it is current; else null.
+export function liveOffline(state, o) {
+  let r;
+  try { r = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { return null; }
+  return r && Array.isArray(r.runners) ? live(r, o) : null;
+}
 export function liveNoCi(state, o) {
   let r;
   try { r = JSON.parse(readFileSync(join(state, NO_CI_FILE), 'utf8')); } catch { return null; }
@@ -582,8 +610,7 @@ if (isMain) {
   const branch = flag('--branch');
   const repo = flag('--repo') ?? E.ghRepo();
   const state = flag('--state') ?? E.stateDir();
-  const names = (id) => [].concat(E.configValues(id) ?? []).filter((c) => c && !E.isNone(c));
-  const { checks: required, feature } = checksFor(branch, { home: E.configValue('default-branch'), required: names('required-checks'), base: names('base-checks') });
+  const { checks: required, feature } = configChecks(branch);
   // A cache shared across repos would answer one repo's SHA from another's, so its keys are repo-scoped
   // by living in the repo's own state directory, which the driver passes.
   const cache = openCache(flag('--cache') || null);
