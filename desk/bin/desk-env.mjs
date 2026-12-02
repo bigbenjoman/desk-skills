@@ -56,6 +56,8 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs ticketless-label <id>   print the §4 Ticketless PR label a PR for <id> opens with, nothing for a
+//                                             ticketed id or row `none`; with §3 pr-edit short of yes, why on stderr, exit 3
 //   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
 //                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
@@ -977,6 +979,55 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Ticketless PR label: the label the repo's PR-title gate takes in place of a ticket key (a waiver,
+// e.g. `no-jira`), as written. null when the row is unset or `none`.
+// This repo's, or repo `slug`'s.
+export function ticketlessLabel(slug = null) {
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    return v && !isNone(v) ? String(v).trim() : null;
+  } catch { return null; }
+}
+// What a PR desk opens for `key` carries at creation where its title holds no ticket key (ticketKind
+// reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
+// label, under §3 pr-edit. -> null (a ticketed key, or no label set) | { label } | { label: null, why }.
+export function ticketlessLabelFor(key) {
+  return ticketKind(key).kind === 'tracker' ? null : ticketlessWaiver();
+}
+// §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
+// -> null (row unset or none) | { label } | { label: null, why }.
+export function ticketlessWaiver(slug = null) {
+  const label = ticketlessLabel(slug);
+  if (!label) return null;
+  let perm = 'no';
+  try { perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit'); } catch { /* unreadable is no */ }
+  return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
+}
+// `gh pr create` (`create`, its arguments) with `waiver`'s label added (ticketlessWaiver). `run(args)`
+// runs gh -> { ok, out }; `opened()` reads the open PR from the same head -> { ok, out }. A create that
+// fails is read for a PR it opened before its label step failed; one refused over the label itself is
+// tried once without it, so a misnamed row never keeps a PR from opening. Any other failure stands.
+// -> { made: run's answer for the create that stands, note: a line to report, or null }.
+export function createLabelled(run, create, waiver, opened) {
+  if (!waiver?.label) return { made: run(create), note: waiver?.why ?? null };
+  const made = run([...create, '--label', waiver.label]);
+  if (made.ok) return { made, note: null };
+  const last = String(made.out ?? '').trim().split('\n').pop();
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { made: { ...was, ok: true }, note: `gh pr create with §4 Ticketless PR label ${waiver.label} failed (${last}), but the PR is open: check it carries the label` };
+  if (!/label/i.test(made.out ?? '')) return { made, note: null };
+  const plain = run(create);
+  return { made: plain, note: plain.ok ? `gh pr create refused §4 Ticketless PR label ${waiver.label} (${last}), so it opened without it: check the row names a label the repo has` : null };
+}
+// A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
+// (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.
+const CONVENTIONAL = /^[a-z]+(\([a-z0-9./_-]+\))?!?: \S/;
+export function ticketlessTitle(subject, { type = 'fix', slug = null } = {}) {
+  let row = null;
+  try { row = slug == null ? configValue('pr-title') : repoConfigValue(slug, 'pr-title'); } catch { /* unset */ }
+  const s = String(subject ?? '').trim();
+  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `${type}: ${s}` : s;
+}
 // §4 Priority proposal labels: patterns for a label proposing a new priority, which a person promotes or
 // rejects (priority-proposal.mjs), as written: a pattern is not lowercased, so its groups stay as given.
 export function proposalLabelPatterns(slug = null) {
@@ -3155,7 +3206,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
@@ -3320,6 +3371,13 @@ if (isMain) {
         const r = ticketKind(args[0]);
         if (!r.ok) { console.error(`desk: ${r.error}`); process.exit(2); }
         console.log(r.kind);
+        break;
+      }
+      case 'ticketless-label': {
+        if (!args[0]) { console.error('usage: desk-env ticketless-label <TICKET>'); process.exit(2); }
+        const w = ticketlessLabelFor(args[0]);
+        if (w?.label) console.log(w.label);
+        else if (w?.why) { console.error(`desk: ${w.why}`); process.exit(3); }
         break;
       }
       case 'tracker-change': {
