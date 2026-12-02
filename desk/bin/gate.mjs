@@ -8,7 +8,8 @@
 //      (neutral or absent does not count);
 //   2. no other check failed, errored, timed out, was cancelled, or is still queued or running,
 //      unless §4 Advisory checks names it; and no workflow run for that commit is still in flight,
-//      but one a newer passing run of another trigger event left with no job to report (staleCrossEvent);
+//      but one a newer completed run of its workflow for the same event superseded (supersededRun),
+//      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
 // The merge is then pinned to that commit with `--match-head-commit <sha>`. The merge driver (`gate.mjs
 // pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
@@ -207,6 +208,23 @@ export function latestPerCheck(checks) {
   return [...keep, ...best.values()];
 }
 
+// Whether workflow run `r` (as readRuns lists it) is superseded: a run of the same workflow at the same
+// commit, for the same event, created after it (a higher run id, which GitHub gives in creation order) has
+// completed. Only the same event: a newer run of another trigger (a review or label event whose jobs are
+// all skipped) completes at once while the PR's own run is still to come, and its skipped checks already
+// stand in for that run's in latestPerCheck, so this run is then all that holds the PR. Such a
+// run still listed as queued or in progress holds nothing: its checks give way to the newer run's in
+// latestPerCheck, and GitHub can leave an old run listed so for good (an Actions outage's queued runs,
+// which it then refuses to cancel as completed). A run with no id is never superseded. A newer run of
+// another event passes it over only as staleCrossEvent allows.
+export function supersededRun(r, runs) {
+  const id = Number(r?.databaseId);
+  if (!Number.isFinite(id)) return false;
+  const wf = r.workflowName || r.name;
+  return (runs ?? []).some((o) => (o.workflowName || o.name) === wf && (o.event ?? null) === (r.event ?? null)
+    && Number(o.databaseId) > id && lc(o.status) === 'completed');
+}
+
 // Whether workflow run `r` (as readRuns lists it), still queued or in progress, is a stale run another
 // trigger event's run has passed over: a run of the same workflow at the same commit, for
 // another event, created after it (a higher run id, which GitHub gives in creation order), completed
@@ -217,7 +235,7 @@ export function latestPerCheck(checks) {
 // in_progress, waiting, requested, pending all can). Held when: the jobs cannot be read, or not all;
 // the run lists no job yet (GitHub may still be creating them); `r` is in any other status (waiting,
 // requested, pending: a run held for approval or a concurrency group starts later); the newer run
-// skipped or failed; the newer run is of the same event; or either run has no event or id.
+// skipped or failed; the newer run is of the same event (supersededRun's); or either run has no event or id.
 const STALE_RUN = new Set(['queued', 'in_progress']);
 export function staleCrossEvent(r, runs, jobsOf = () => null) {
   const id = Number(r?.databaseId);
@@ -433,7 +451,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   }
   for (const r of runs) {
     if (offRuns.has(String(r.databaseId ?? ''))) continue;
-    if (lc(r.status) !== 'completed' && !adv.has(r.name) && !adv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
+    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !adv.has(r.name) && !adv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
       pending.push(`run ${r.name || r.workflowName || r.databaseId}`);
       running.push({ name: `run ${r.name || r.workflowName || r.databaseId}`, runId: r.databaseId ?? null });
       reasons.push(`workflow run "${r.name || r.workflowName || r.databaseId}" is ${lc(r.status)}`);
