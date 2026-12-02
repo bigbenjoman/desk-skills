@@ -216,9 +216,9 @@ function* gate(s) {
 // ---- the red base ----------------------------------------------------------
 // A red base (base-red.mjs: the merge driver's record of its base failing a §4 Required check) is a
 // condition of the batch, kept as the queue's `base_red` { branch, check, since, deadline, merges,
-// escalated? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
+// repair?, escalated? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
 // and each keeps only its own hold, the checks red at its merge base (fix-tries.mjs againstBase). Its one line is
-// said on the pass that first records the spell, and not again; past its deadline it is escalated once
+// said on the pass that first records the spell, and again only when the repair it is on changes; past its deadline it is escalated once
 // (pass/deadlines.mjs baseRedWait). It is cleared once the driver reads the base green, and left as it
 // is while the base cannot be read: the driver's record gone stale says nothing about the base now.
 //
@@ -227,6 +227,7 @@ function* gate(s) {
 //   red        the driver's live record (base-red.mjs liveBaseRed), or null
 //   known      whether the base's state is known: false when the driver's record is there but stale
 //   line       the red base's one line for the batch (base-red.mjs batchLine), with `red`
+//   repair     the repair key the spell is on, with " waiting" or " capped" where none is admitted, or null
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
 //   at, dry    the pass's time (ISO), and a dry run
@@ -242,13 +243,17 @@ export function decideBaseRed(s) {
   // fix-tries.mjs baseSpells); `check` is the line's.
   const names = s.red.checks.map((c) => c.name);
   const live = { check: names.join(', '), checks: names, merges: (s.red.merges ?? []).map((m) => ({ pr: m.pr, ticket: m.ticket ?? null })) };
-  const rec = same ? { ...was, ...live }
-    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline: new Date(Date.parse(s.red.since) + BASE_RED_MS).toISOString(), merges: live.merges };
-  if (!same) acts.push({ type: 'notice', line: s.line });
+  // `repair`, the repair the spell is on and whether it waits or is capped, is kept so a change of it
+  // mid-spell (a repair merged with the base still red) is said again; a record from before it has none.
+  const mark = s.repair != null ? { repair: s.repair } : {};
+  const moved = same && s.repair != null && was.repair !== undefined && was.repair !== s.repair;
+  const rec = same ? { ...was, ...live, ...mark }
+    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline: new Date(Date.parse(s.red.since) + BASE_RED_MS).toISOString(), merges: live.merges, ...mark };
+  if (!same || moved) acts.push({ type: 'notice', line: s.line });
   const { rec: next, line } = baseRedWait(rec, s.at);
   if (line) acts.push(waiting('step', line));
   // A repair that needs the person is said on every pass after the notice, which already names it.
-  if (same && s.repairWait) acts.push(waiting('step', s.repairWait));
+  if (same && !moved && s.repairWait) acts.push(waiting('step', s.repairWait));
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) acts.unshift(setBatch(`base_red=${JSON.stringify(next)}`));
   return acts;
 }
