@@ -224,6 +224,17 @@ export function checksToday(events, now = Date.now()) {
   return [...by.values()];
 }
 
+// The drift checks recorded in the 24 hours up to `now`, the last per repo and compared day: a check made
+// in the afternoon (UTC) still reaches the next morning's digest.
+export function recentChecks(events, now = Date.now()) {
+  const by = new Map();
+  for (const e of events) {
+    const at = e.kind === 'check' ? Date.parse(e.at) : NaN;
+    if (at <= now && at > now - 24 * 60 * 60 * 1000) by.set(`${e.repo} ${e.day}`, e);
+  }
+  return [...by.values()];
+}
+
 // Records the drift check of `repo` for UTC `day` under the ledger lock: `ledger` and `provider` in cents,
 // or `why` the provider usage could not be read. Drift over DRIFT_CENTS freezes the repo for the rest of
 // the day of `now`, in the same line; unread usage freezes nothing. A repo and day already checked
@@ -254,7 +265,7 @@ export function checkLine(c) {
 }
 
 // The digest's lines, one per repo with ledger rows this month: month-to-date against its monthly
-// budget and today against its daily brake; then one per drift check recorded today.
+// budget and today against its daily brake; then one per drift check recorded in the last 24 hours.
 export function digestLines(events, now = Date.now(), rows = SPEND_ROWS) {
   const { repos } = totals(events, now);
   const lines = Object.keys(repos).sort().map((name) => {
@@ -263,7 +274,7 @@ export function digestLines(events, now = Date.now(), rows = SPEND_ROWS) {
     const brake = row.daily == null ? 'no daily brake set' : dollars(row.daily);
     return `${name}: ${dollars(t.month)} of ${dollars(row.monthly ?? 0)} this month; ${dollars(t.today)} of ${brake} today${frozenToday(events, name, now) ? ' (frozen today)' : ''}`;
   });
-  const checks = checksToday(events, now).sort((a, b) => a.repo.localeCompare(b.repo) || a.day.localeCompare(b.day));
+  const checks = recentChecks(events, now).sort((a, b) => a.repo.localeCompare(b.repo) || a.day.localeCompare(b.day));
   return [...lines, ...checks.map(checkLine)];
 }
 

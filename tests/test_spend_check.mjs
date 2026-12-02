@@ -46,6 +46,8 @@ const DOC_REPORT = { results: [{ day: '2026-01-01', model: 'anthropic/claude-son
   t('AC1 the repo is frozen for today', frozenToday(events, 'voicepa', NOW), true);
   t('AC1 the freeze is written in the check line itself', j(events.filter((e) => e.kind === 'check').map((e) => [e.freeze?.day, e.freeze?.reason])), j([['2026-12-10', 'drift']]));
   t('AC1 the digest shows both figures', digestLines(events, NOW).at(-1), 'voicepa: spend on 2026-12-09: the ledger counted $0.40 and the provider $1.00, drift $0.60 over, more than $0.50: frozen for 2026-12-10');
+  t('AC1 the next morning\'s digest still shows the check', digestLines(events, NOW + 20 * 3_600_000).at(-1).startsWith('voicepa: spend on 2026-12-09:'), true);
+  t('a check over a day old leaves the digest', digestLines(events, NOW + 25 * 3_600_000).some((l) => l.includes('spend on 2026-12-09')), false);
   // AC4: a reservation that day is refused with the reason spend drift.
   const refused = reserve({ repo: 'voicepa', ticket: 'V-1', cents: 1, dir, now: clock(NOW + 3_600_000), ceiling: '10' }).refused;
   t('AC4 a reservation on the frozen day is refused for spend drift', refused, 'voicepa is frozen for the rest of 2026-12-10 (UTC): spend drift: on 2026-12-09 the ledger counted $0.40 and the provider $1.00, $0.60 apart, over $0.50');
@@ -87,7 +89,16 @@ const DOC_REPORT = { results: [{ day: '2026-01-01', model: 'anthropic/claude-son
 {
   const events = [{ kind: 'reserve', repo: 'forewatt', at: `${YESTERDAY}T01:00:00Z` }, { kind: 'reserve', repo: 'ai-agents', at: '2026-12-10T01:00:00Z' },
     { kind: 'check', repo: 'studia-web', day: YESTERDAY, at: '2026-12-10T01:00:00Z' }];
-  t('a repo with a source or with rows that day is due, less one checked today', j(dueRepos(events, src('voicepa', 'studia-web'), YESTERDAY, NOW)), j(['forewatt', 'voicepa']));
+  t('a repo with a source or with rows yesterday is due, less one checked today', j(dueRepos(events, src('voicepa', 'studia-web'), NOW)), j([{ repo: 'forewatt', day: YESTERDAY }, { repo: 'voicepa', day: YESTERDAY }]));
+  t('a Bedrock source compares the day before yesterday, as Cost Explorer reports late', j(dueRepos([], { 'ai-agents': { bedrock: { profile: 'p' } } }, NOW)), j([{ repo: 'ai-agents', day: '2026-12-08' }]));
+  {
+    const d = fresh();
+    mkdirSync(d, { recursive: true });
+    appendFileSync(ledgerFile(d), `${j({ kind: 'reserve', id: 'b1', repo: 'ai-agents', ticket: 'A-1', cents: 30, at: '2026-12-08T10:00:00.000Z' })}\n${j({ kind: 'reserve', id: 'b2', repo: 'ai-agents', ticket: 'A-2', cents: 70, at: `${YESTERDAY}T10:00:00.000Z` })}\n`);
+    const seen = [];
+    const r = await runChecks({ dir: d, now: clock(NOW), readers: { bedrock: async (s, day) => { seen.push(day); return 30; } }, sources: { 'ai-agents': { bedrock: { profile: 'p' } } } });
+    t('the Bedrock check reads and totals that same day', j([seen, r.checks.map((c) => [c.day, c.ledger, c.drift, !!c.freeze])]), j([['2026-12-08'], [['2026-12-08', 30, 0, false]]]));
+  }
   const dir = fresh();
   t('no source and no spend checks nothing', (await runChecks({ dir, now: clock(NOW), sources: {} })).checks.length, 0);
   mkdirSync(dir, { recursive: true });

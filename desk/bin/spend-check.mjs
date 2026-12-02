@@ -10,13 +10,14 @@
 // A repo's provider is set in <spend dir>/sources.json, one entry per repo as the spend rows name it:
 //   { "voicepa": { "gateway": { "keyFile": "~/.config/desk/keys/voicepa-gateway" } },
 //     "ai-agents": { "bedrock": { "profile": "ai-agents-test" } } }
-// gateway reads the AI Gateway spend report for the key in keyFile (`api_key_id=self`); bedrock reads
-// Cost Explorer for the profile, Bedrock's usage only (a day behind, which is why the check compares
-// yesterday). A repo with a source, or with ledger rows yesterday, is due once a UTC day; one with
-// rows and no source is checked as unverified. Every provider read is billed, so each repo is read at
-// most once a day, unread or not. No check runs before CHECK_FROM_HOUR UTC: a read just after midnight
-// gets yesterday's usage before the provider has reported all of it, and that partial figure would stand
-// for the day.
+// gateway reads the AI Gateway spend report for the key in keyFile (`api_key_id=self`) for yesterday;
+// bedrock reads Cost Explorer for the profile, Bedrock's usage only, for the day before yesterday:
+// Cost Explorer runs a day behind, and AWS says some of a day's data comes later than 24 hours
+// (LAG_DAYS). A repo with a source, or with ledger rows yesterday, is due once a UTC day; one with rows
+// and no source is checked as unverified for yesterday. Every provider read is billed, so each repo is
+// read at most once a day, unread or not. No check runs before CHECK_FROM_HOUR UTC: a read just after
+// midnight gets the day's usage before the provider has reported all of it, and that partial figure
+// would stand for the day.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +27,8 @@ import { checkLine, checksToday, dayCents, ledgerFile, readLedger, recordCheck, 
 
 const DAY = 24 * 60 * 60 * 1000;
 export const CHECK_FROM_HOUR = 12;
+// How many days behind `now` each provider's compared day is; a repo with no source compares yesterday.
+export const LAG_DAYS = Object.freeze({ gateway: 1, bedrock: 2 });
 export const GATEWAY_REPORT = 'https://ai-gateway.vercel.sh/v1/report';
 export const GATEWAY_TIMEOUT_MS = 30 * 1000;
 
@@ -89,12 +92,19 @@ export async function providerUsage(source, day, readers = READERS, deps = {}) {
   try { return { provider: await readers[kinds[0]](source[kinds[0]], day, deps) }; } catch (e) { return { why: e.message }; }
 }
 
-// The repos due for a check of `day` at `now`: those with a source or with ledger rows that day, less
-// those already checked today.
-export function dueRepos(events, sources, day, now) {
-  const done = new Set(checksToday(events, now).filter((c) => c.day === day).map((c) => c.repo));
-  const spent = events.filter((e) => e.kind === 'reserve' && utcDay(e.at) === day).map((e) => repoName(e.repo));
-  return [...new Set([...Object.keys(sources), ...spent])].filter((r) => !done.has(r)).sort();
+// The UTC day a check at `now` compares for a repo with `source`: LAG_DAYS of its one provider, else 1.
+export function checkDay(source, now) {
+  const kinds = Object.keys(source ?? {}).filter((k) => k in LAG_DAYS);
+  return utcDay(now - (kinds.length === 1 ? LAG_DAYS[kinds[0]] : 1) * DAY);
+}
+
+// The checks due at `now`, as { repo, day }: each repo with a source or with ledger rows yesterday, at
+// its compared day, less those already checked today for that day.
+export function dueRepos(events, sources, now) {
+  const done = checksToday(events, now);
+  const spent = events.filter((e) => e.kind === 'reserve' && utcDay(e.at) === utcDay(now - DAY)).map((e) => repoName(e.repo));
+  return [...new Set([...Object.keys(sources), ...spent])].sort().map((repo) => ({ repo, day: checkDay(sources[repo], now) }))
+    .filter(({ repo, day }) => !done.some((c) => c.repo === repo && c.day === day));
 }
 
 // Checks every repo due, one provider read each. Only one run reads providers at a time on this
@@ -107,12 +117,11 @@ export async function runChecks({ dir = spendDir(), now = () => Date.now(), read
   if (tryLock(lock) !== true) return { checks: [], busy: true };
   try {
     const at = now();
-    const day = utcDay(at - DAY);
     let src = sources;
     let unread = null;
     if (!src) try { src = readSources(sourcesFile(dir)); } catch (e) { src = {}; unread = `${sourcesFile(dir)} could not be read: ${e.message}`; }
     const checks = [];
-    for (const repo of dueRepos(readLedger(ledgerFile(dir)), src, day, at)) {
+    for (const { repo, day } of dueRepos(readLedger(ledgerFile(dir)), src, at)) {
       const usage = unread ? { why: unread } : await providerUsage(src[repo], day, readers, deps);
       const ledger = dayCents(readLedger(ledgerFile(dir)), repo, day, now());
       checks.push(recordCheck({ repo, day, ledger, ...usage, dir, now }));
