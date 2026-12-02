@@ -153,7 +153,7 @@ function normalizer(roots) {
 // `fix-<id>.md`) is treated the same way, digits or not: each tree's pass started at a different time.
 // So is a lease id (`L-<id>`, ten random hex characters): about one in 110 is all digits. So is the
 // red spell a base repair's key ends in (`base-red-<branch>-<YYYYMMDDHHMMSS>`, desk-env.mjs baseRedKey),
-// as a suite keys it from a time it works out from the clock (DS-1223).
+// as test_pass_fixes.sh keys it from a time it works out from the clock.
 // Ports are treated the same way: two runs take different free ports, but two tickets given one port
 // on one tree and two on the other still differ. A port a stale lease held was picked by an earlier
 // pass, from what was free on the machine then, so whether it is one of this run's ports differs
