@@ -125,5 +125,32 @@ export function preflightHitLimit(ctx, t, cost, login) {
   report.stalled.push(`${t.key}: its preflight was refused at ${limitName(ctx.usageHold.type)} — not failed, and nothing else spawns until the limit lifts`);
   return false;
 }
+// The preflight of a review worker (a blind audit, a shadow review) on the login new work starts on,
+// as a ticket's start runs it: refused at the usage limit on the default, with new work moved to the
+// fallback (preflightHitLimit), it runs again there, so a default at its limit does not stall it.
+// `run(vars)` runs the preflight with a login's spawn variables. -> { pre, pick, wait }: the last
+// preflight and the login it ran on, and why the review waits (null unless the usage limit refused
+// it on every login tried, or the fallback had no login to start on), naming each login that holds it.
+export function reviewPreflight(ctx, key, pick, run) {
+  const tried = [];
+  const say = (p) => `${p.fallback ? 'fallback ' : ''}login ${p.login.name}`;
+  let pre = run(pick.vars);
+  while (pre.limit) {
+    tried.push(say(pick));
+    // New work moves to the fallback once a pass (fallBackMidPass), so a second refusal ends it.
+    if (!preflightHitLimit(ctx, { key }, pre.cost, pick.login) || tried.length > 1) {
+      const fb = ctx.fallbackLogin;
+      const def = ctx.repoSub?.login;
+      const why = tried.length > 1 ? '' : pick.fallback && def ? `, where new work runs while default login ${def.name} is full`
+        : !pick.fallback && fb && fb.dir !== pick.login.dir ? `, and new work could not move to fallback login ${fb.name}` : '';
+      return { pre, pick, wait: `its preflight was refused at the usage limit on ${tried.join(' and then on ')}${why}` };
+    }
+    const next = repoLogin(ctx);
+    if (!next) return { pre, pick, wait: `its preflight was refused at the usage limit on ${tried.join(', ')}, and new work moved to the fallback, which has no login to start on${ctx.noLoginWhy ? ` (${ctx.noLoginWhy})` : ''}` };
+    pick = next;
+    pre = run(pick.vars);
+  }
+  return { pre, pick, wait: null };
+}
 export const preflightNote = ({ usd, turns, skipped }) => (skipped ? 'preflight skipped on a matching fingerprint'
   : `preflight ${usd == null ? 'cost unknown' : `$${usd.toFixed(2)}`}, ${turns == null ? 'turns unknown' : `${turns} turn(s)`}`);

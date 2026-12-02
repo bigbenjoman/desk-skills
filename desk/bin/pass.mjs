@@ -861,6 +861,7 @@ import {
   preflightNote,
   refusedOf,
   repoLogin,
+  reviewPreflight,
   signedOut,
 } from './pass/start-login.mjs';
 import { decideTicketless } from './pass/ticketless-prs.mjs';
@@ -9649,23 +9650,26 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const pick = repoLogin(CTX);
-  if (!pick) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
+  const first = repoLogin(CTX);
+  if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
     if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${sha}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', ...(fetch ? [fetch] : [])], { tolerant: true });
     const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', wt, sha]);
     if (!add.ok) return { error: `git worktree add at ${sha.slice(0, 12)} failed: ${add.out.split('\n').pop()}` };
   }
-  const workerEnv = { AUTOPILOT_BRANCH: '', AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model === 'default' ? '' : model, ...pick.vars };
+  const baseEnv = { AUTOPILOT_BRANCH: '', AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model === 'default' ? '' : model };
   // Its own briefing, with no sibling notes or triage: nothing in it may name the lever or the arm.
   mkdirSync(join(STATE, 'briefings'), { recursive: true });
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
-  const pre = preflight(CTX,key, wt, workerEnv);
+  // On the login new work starts on: refused on the default with new work moved to the fallback, it
+  // runs there instead, as a ticket's start does (reviewPreflight). Refused on every login it tried, it
+  // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
+  const { pre, pick, wait } = reviewPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
-  // Refused at the usage limit, it holds the batch as a ticket's would, and the audit waits untried.
-  if (pre.limit) { preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return { wait: 'window_tight', why: 'its preflight was refused at the usage limit', preflight_usd }; }
+  if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
   if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
