@@ -16,8 +16,10 @@
 // Where the home repo's §4 Tracker is jira, run in it or in a client repo, the search, comments and new
 // tickets go to that Jira project through desk-jira instead (jiraFor), and each is recorded by its key.
 // Each new ticket there is labelled serious or display, assigned to the person under the home repo's
-// §3 jira-assign-self, and admitted behind the queue through intake.mjs admit (/desk-admit's checks);
-// a refused admit is recorded on the run with its reason.
+// §3 jira-assign-self, and admitted behind the queue through intake.mjs admit (/desk-admit's checks,
+// desk-env admitInRepo). A triage outlasts the pass that files, so the run is recorded first and the
+// admits run after it in a detached `admit-filed`, each recorded under the run as it ends, a refused one
+// with its reason.
 //
 // The home repo is public and a finding comes from a private client repo, so what is posted is only the
 // model's rewrite, scrubbed (publicText), and the evidence that names desk's own files: a worker's own
@@ -29,16 +31,15 @@
 //   desk-findings.mjs file                             file now, due or not, at §3 yes
 //   desk-findings.mjs file --dry-run                   print what would be posted, and save it as the draft
 //   desk-findings.mjs file --approved                  post that draft exactly, no new model call (§3 ask)
+//   desk-findings.mjs admit-filed <run> <KEY>...       admit a run's new Jira tickets (started detached by a run)
 //   desk-findings.mjs status                           the last run and how many findings wait
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, realpathSync, openSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
-
-const HERE = dirname(fileURLToPath(import.meta.url));
 
 export const PERM = 'desk-file-findings';
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -125,10 +126,12 @@ export function lastRun(dir) {
   const end = runs.findLast((r) => r.kind === 'run');
   if (!end) return null;
   const of = (k) => runs.filter((r) => r.run === end.run && r.kind === k);
-  // A Jira ticket's admit is recorded after it is filed: each filed record carries how its admit went.
+  // A Jira ticket's admit is recorded after the run: each filed record carries how its admit went, and
+  // the run the admits refused, with why.
   const admits = new Map(of('admit').map((a) => [a.key, a]));
   const withAdmit = (r) => { const a = admits.get(r.key); return a ? { ...r, admitted: a.admitted, ...(a.why ? { admit_refused: a.why } : {}) } : r; };
-  return { ...end, filed: of('filed').map(withAdmit), commented: of('commented') };
+  const notAdmitted = [...admits.values()].filter((a) => !a.admitted).map((a) => ({ key: a.key, why: a.why }));
+  return { ...end, filed: of('filed').map(withAdmit), commented: of('commented'), ...(end.admitting ? { not_admitted: notAdmitted } : {}) };
 }
 
 // Whether the step is due at `now`: findings wait and no run ended in the last day.
@@ -325,23 +328,19 @@ const ghRun = (args, input) => {
 };
 
 // desk-jira, as a run's filer: {project, search(words), comment(key, body), create(title, body, size, label),
-// admit(key)}, each -> {ok, out, err} (search's out a [{key, title, state}], create's the new key). Where
+// admit(key)}, each -> {ok, out, err} (search's out a [{key, title, state}], create's the new key; admit's
+// {ok} or {ok: false, err}). Where
 // desk's home repo's §4 Tracker is jira, whether this runs in that repo or in a client repo: desk's
 // findings about itself are then the home repo's tickets. From a client repo the home repo's config is
 // read by its slug, and desk-jira and the admit run in desk's source checkout (`dir`), whose origin is
 // the home repo, so they resolve its project, credentials and queue. null otherwise, and the findings
 // go to the home repo's GitHub issues.
-// `run(cmd, args, {env, cwd, timeout})` is spawnSync's; tests pass a stub.
+// `run(cmd, args, {env, cwd, timeout})` is spawnSync's; tests pass a stub. The admit is E.admitInRepo's.
 const spawnRun = (cmd, args, { env, cwd, timeout }) => spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env, cwd, timeout, maxBuffer: 16 << 20 });
 const said = (r) => {
   const all = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split('\n').map((l) => l.trim()).filter(Boolean);
-  return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), all, err: all.slice(-3).join(' / ') || r.error?.message || `exit ${r.status}` };
+  return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: all.slice(-3).join(' / ') || r.error?.message || `exit ${r.status}` };
 };
-// A triage is a headless model call, so an admit may take minutes.
-const ADMIT_TIMEOUT_MS = 30 * 60 * 1000;
-// The variables that pin a desk script to this batch's state: the admit goes behind the home repo's
-// standing queue, whichever batch files it.
-const BATCH_VARS = new Set(['DESK_AUTOPILOT_STATE', 'DESK_QUEUE', 'DESK_BATCH', 'DESK_DEFAULT_BRANCH']);
 // A body desk-jira reads from a .md file in a temp folder of its own (desk-jira sends a body only from a
 // temp dir, the repo or $DESK_STATE), removed once sent.
 const withBodyFile = (body, fn) => {
@@ -363,8 +362,8 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
   const perm = (id) => { try { return here ? E.permission(id) : E.repoPermission(slug, id); } catch { return 'no'; } };
   const tracker = cfg('tracker').toLowerCase(), project = cfg('jira-project');
   if (!/^jira\b/.test(tracker) || !/^[A-Z][A-Z0-9_]*$/.test(project)) return null;
-  const env = Object.fromEntries(Object.entries(here ? process.env : E.otherRepoEnv()).filter(([k]) => !BATCH_VARS.has(k)));
-  if (!here) env.DESK_REPO_DIR = dir;
+  // desk-jira from a client repo: nothing of this repo's or batch's in its environment, as admitInRepo does.
+  const env = here ? process.env : Object.fromEntries([...Object.entries(E.otherRepoEnv()).filter(([k]) => !(E.PER_REPO_ENV ?? []).includes(k)), ['DESK_REPO_DIR', dir]]);
   const at = here ? {} : { cwd: dir };
   const jiraRun = (args) => said(run('desk-jira', args, { env, ...at, timeout: 60_000 }));
   const refusal = (id) => {
@@ -372,7 +371,7 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
     return grant === 'yes' || (grant === 'ask' && approved) ? null
       : { ok: false, out: '', err: `config §3 ${E.permissionKey(id)} is "${grant}"${grant === 'ask' ? ': post it with file --approved after a dry run' : ''}` };
   };
-  // Only `yes` assigns: no one is here to answer `ask`, and the admit is told no (--assign no) for the same reason.
+  // Only `yes` assigns: no one is here to answer `ask`, and admitInRepo tells the admit no (--assign no) for the same reason.
   const assign = perm('jira-assign-self') === 'yes';
   return {
     project,
@@ -398,15 +397,12 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
         return key ? { ...r, out: key } : { ...r, ok: false, err: r.ok ? `no key in the create output (${r.out.split('\n').pop()})` : r.err };
       });
     },
-    // /desk-admit's checks, at normal position: {ok: true} once intake admitted it, else {ok: false, err}
-    // with intake's last line naming the ticket (else its last line, else the exit).
+    // /desk-admit's checks, at normal position, behind the home repo's standing queue (admitInRepo strips
+    // this batch's and repo's variables). One already in a batch there counts as admitted.
     admit: (key) => {
-      const r = said(run('node', [join(HERE, 'intake.mjs'), 'admit', key, '--by', 'findings', '--assign', 'no', '--json'], { env, ...at, timeout: ADMIT_TIMEOUT_MS }));
-      let res = null;
-      try { res = JSON.parse(r.all.filter((l) => l.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
-      if (Array.isArray(res?.admitted) && res.admitted.includes(key)) return { ok: true };
-      const lines = (Array.isArray(res?.lines) ? res.lines : r.all).filter((l) => l && !l.startsWith('{'));
-      return { ok: false, err: clean(lines.filter((l) => l.includes(key)).pop() ?? lines.pop() ?? res?.error ?? r.err, 300) };
+      // In desk's source checkout, else (in the home repo) this one.
+      const a = E.admitInRepo({ root: dir ?? E.currentRepo().dir, ghRepo: home }, key, { by: 'findings' });
+      return a.ok ? { ok: true } : { ok: false, err: clean(a.why, 300) };
     },
   };
 }
@@ -429,6 +425,19 @@ export async function liveDeps({ refused, approved = false } = {}) {
     gh: ghRun,
     target,
     jira: jiraFor(E, target(), { approved, dir: src }),
+    // The admits after a run, in a detached admit-filed of this state folder, so no pass or idle step
+    // waits on a triage; its output goes to findings-admit.log beside the runs. -> null, or why not started.
+    admitLater: (run, keys, dir = E.stateDir()) => {
+      let fd = null;
+      try {
+        mkdirSync(dir, { recursive: true });
+        fd = openSync(join(dir, 'findings-admit.log'), 'a');
+        const c = spawn(process.execPath, [fileURLToPath(import.meta.url), 'admit-filed', run, ...keys],
+          { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, DESK_AUTOPILOT_STATE: dir } });
+        c.unref();
+        return null;
+      } catch (e) { return `the admit could not be started (${e.message})`; } finally { if (fd != null) closeSync(fd); }
+    },
     // A path git tracks in desk's source checkout.
     isDeskFile: (path) => !!src && spawnSync('git', ['-C', src, 'ls-files', '--error-unmatch', '--', path], { stdio: 'ignore' }).status === 0,
     // The repo this batch works in, and its name, unless it is the home repo itself.
@@ -494,10 +503,24 @@ function filerFor(posts, { gh, jira }) {
   };
 }
 
-function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null }) {
+// The admits of the tickets a run filed, recorded under that run as each ends (desk-q reads them through
+// lastRun). -> the run log's lines.
+export function admitFiled(dir, { run, repo = null, keys, admit, now = () => new Date() }) {
+  const lines = [];
+  for (const key of keys) {
+    const a = admit(key);
+    append(runsPath(dir), [{ run, at: now().toISOString(), kind: 'admit', repo, key, admitted: !!a.ok, ...(a.ok ? {} : { why: a.err }) }]);
+    lines.push(a.ok ? `  admitted ${key} behind the queue` : `  not admitted: ${key}: ${a.err}`);
+  }
+  return lines;
+}
+
+// `admitLater(run, keys)` starts the admits after the run, outside it (liveDeps: a detached admit-filed);
+// without it they run here, once the run is recorded.
+function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null, admitLater = null }) {
   const { repo } = posts;
   const to = filerFor(posts, { gh, jira });
-  const filed = [], commented = [], failed = [...before], notAdmitted = [];
+  const filed = [], commented = [], failed = [...before];
   for (const g of posts.comments) {
     const r = to.comment(g);
     if (!r.ok) { failed.push(`comment on ${refLabel(g)}: ${r.err}`); continue; }
@@ -511,20 +534,19 @@ function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null 
     const rec = { run, at: at(), kind: 'filed', repo, ...to.fields(r.ref, r.url), title: g.title, ids: g.ids, ...(g.label ? { label: g.label } : {}) };
     append(runsPath(dir), [rec]);
     filed.push(rec);
-    // Filed is recorded first, so a refused or cut-off admit never files the ticket twice.
-    if (to.admit) {
-      const a = to.admit(r.ref);
-      rec.admitted = !!a.ok;
-      if (!a.ok) { rec.admit_refused = a.err; notAdmitted.push({ key: r.ref, why: a.err }); }
-      append(runsPath(dir), [{ run, at: at(), kind: 'admit', repo, key: r.ref, admitted: !!a.ok, ...(a.ok ? {} : { why: a.err }) }]);
-    }
   }
   const left = waiting(dir).length;
   const said = [...filed.map((r) => `filed ${refLabel(r)} ${r.title}`), ...commented.map((r) => `commented on ${refLabel(r)}`)];
-  const lines = [`desk findings → ${to.where}: ${said.length ? said.join(', ') : 'nothing filed'}${left ? `; ${left} left for the next run` : ''}`,
-    ...filed.filter((r) => r.admitted).map((r) => `  admitted ${refLabel(r)} behind the queue`),
-    ...notAdmitted.map((n) => `  not admitted: ${n.key}: ${n.why}`), ...failed.map((f) => `  not done: ${f}`)];
-  append(runsPath(dir), [{ run, at: at(), kind: 'run', repo, ...to.run, filed: filed.length, commented: commented.length, failed, ...(to.admit ? { not_admitted: notAdmitted } : {}), left, cost }]);
+  // The run is recorded before any admit: a triage can outlast the pass that files, and a run cut off
+  // there would leave the step due again.
+  const keys = to.admit ? filed.map((r) => r.key) : [];
+  const lines = [`desk findings → ${to.where}: ${said.length ? said.join(', ') : 'nothing filed'}${left ? `; ${left} left for the next run` : ''}`, ...failed.map((f) => `  not done: ${f}`)];
+  append(runsPath(dir), [{ run, at: at(), kind: 'run', repo, ...to.run, filed: filed.length, commented: commented.length, failed, ...(keys.length ? { admitting: keys } : {}), left, cost }]);
+  if (keys.length && admitLater) {
+    const why = admitLater(run, keys, dir);
+    lines.push(why ? `  not admitted: ${keys.join(', ')}: ${why}` : `  admitting ${keys.join(', ')} behind the queue, after this run: desk-q shows how each went`);
+    if (why) append(runsPath(dir), keys.map((key) => ({ run, at: at(), kind: 'admit', repo, key, admitted: false, why })));
+  } else if (keys.length) lines.push(...admitFiled(dir, { run, repo, keys, admit: to.admit, now: () => new Date(at()) }));
   return { lines, filed, commented, left };
 }
 
@@ -537,7 +559,7 @@ const readDraft = (dir) => { try { return JSON.parse(readFileSync(draftPath(dir)
 // be posted and saves it as the draft fileDraft posts.
 // With `jira` (jiraFor), the home repo's tickets are in Jira: the search, the comments and the new
 // tickets go there instead of to its GitHub issues.
-export function file(dir, { gh, jira = null, model, target, privateNames = () => [], isDeskFile = () => false, now = () => new Date(), dryRun = false }) {
+export function file(dir, { gh, jira = null, model, target, privateNames = () => [], isDeskFile = () => false, now = () => new Date(), dryRun = false, admitLater = null }) {
   const all = waiting(dir);
   if (!all.length) return { lines: [], filed: [], commented: [], left: 0 };
   const run = now().toISOString();
@@ -586,12 +608,12 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
       '', `Saved to ${draftPath(dir)}: \`file --approved\` posts exactly this.`];
     return { lines, filed: [], commented: [], left: all.length };
   }
-  return post(dir, posts, { gh, jira, run, at, failed: dropped, cost: m.cost ?? null });
+  return post(dir, posts, { gh, jira, run, at, failed: dropped, cost: m.cost ?? null, admitLater });
 }
 
 // Posts the last dry run's draft as it was shown, with no new model call, skipping any group whose
 // findings a run has handled since. -> {lines, filed, commented, left}, or {lines, missing: true}.
-export function fileDraft(dir, { gh, jira = null, now = () => new Date() }) {
+export function fileDraft(dir, { gh, jira = null, now = () => new Date(), admitLater = null }) {
   const d = readDraft(dir);
   if (!d?.repo || !Array.isArray(d.comments) || !Array.isArray(d.issues)) return { lines: [`desk findings: no dry run to post; run \`file --dry-run\` first, read it, then \`file --approved\``], missing: true };
   // A draft for Jira posts only to that project, and a GitHub one never to Jira: either change since
@@ -603,7 +625,7 @@ export function fileDraft(dir, { gh, jira = null, now = () => new Date() }) {
   const open = (g) => Array.isArray(g?.ids) && g.ids.length && !g.ids.some((id) => done.has(id));
   const posts = { repo: d.repo, ...(d.tracker === 'jira' ? { tracker: 'jira', project: d.project } : {}), comments: d.comments.filter(open), issues: d.issues.filter(open) };
   if (!posts.comments.length && !posts.issues.length) return { lines: [`desk findings: everything in the dry run of ${d.at} is filed already`], filed: [], commented: [], left: waiting(dir).length };
-  return post(dir, posts, { gh, jira, run: now().toISOString(), at: () => now().toISOString() });
+  return post(dir, posts, { gh, jira, run: now().toISOString(), at: () => now().toISOString(), admitLater });
 }
 
 // The command that files a batch's findings by hand: a named batch's state folder is
@@ -653,7 +675,8 @@ export function statusLines(dir, now = Date.now()) {
   if (!last && !n) return [];
   const wait = n ? `${n} finding${n === 1 ? '' : 's'} waiting` : '';
   if (!last) return [`Desk findings: ${wait}, none filed yet`];
-  const did = [...last.filed.map((r) => `filed ${refLabel(r)}${r.admitted === false ? ' (not admitted)' : ''}`), ...last.commented.map((r) => `commented on ${refLabel(r)}`)];
+  const admitNote = (r) => (r.admitted === false ? ' (not admitted)' : r.admitted == null && last.admitting?.includes(r.key) ? ' (admitting)' : '');
+  const did = [...last.filed.map((r) => `filed ${refLabel(r)}${admitNote(r)}`), ...last.commented.map((r) => `commented on ${refLabel(r)}`)];
   const hrs = Math.round((now - Date.parse(last.at)) / 3_600_000);
   const when = hrs < 1 ? 'under an hour ago' : hrs < 48 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
   const to = last.tracker === 'jira' ? ` to Jira ${last.project}` : last.repo ? ` to ${last.repo}` : '';
@@ -665,7 +688,11 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
+// The CLI runs once this module has evaluated, never as a top-level await: liveDeps' imports lead back to
+// this file, and a top-level await holding its evaluation open would leave that import never settled
+// (node exits 13, having run nothing).
+if (isMain) main();
+async function main() {
   const E = await import('./desk-env.mjs');
   const [cmd, ...rest] = process.argv.slice(2);
   const dir = E.stateDir();
@@ -692,10 +719,23 @@ if (isMain) {
     if (!r) { console.error(`desk findings: another filing run holds ${lockPath(dir)}; try again once it ends`); process.exit(1); }
     console.log(r.lines.length ? r.lines.join('\n') : 'desk findings: nothing waiting');
     if (r.missing) process.exit(1);
+  } else if (cmd === 'admit-filed') {
+    // A run's admits, started by liveDeps' admitLater once the run is recorded: each recorded under it.
+    const [run, ...keys] = rest;
+    if (!run || Number.isNaN(Date.parse(run)) || !keys.length || !keys.every((k) => E.SAFE_ID.test(k))) { console.error('usage: desk-findings.mjs admit-filed <run> <KEY>...'); process.exit(2); }
+    let jira = null;
+    try { ({ jira } = await liveDeps()); } catch (e) {
+      append(runsPath(dir), keys.map((key) => ({ run, at: new Date().toISOString(), kind: 'admit', key, admitted: false, why: `the admit failed (${e.message})` })));
+      console.error(`desk findings: admit-filed failed: ${e.message}`);
+      process.exit(1);
+    }
+    const admit = jira?.admit ?? (() => ({ ok: false, err: 'desk files in no Jira project from here now, so nothing admits it' }));
+    const repo = readRuns(dir).findLast((r) => r.kind === 'run' && r.run === run)?.repo ?? null;
+    console.log([`desk findings: admitting ${keys.join(', ')} (run ${run})`, ...admitFiled(dir, { run, repo, keys, admit })].join('\n'));
   } else if (cmd === 'status') {
     console.log(statusLines(dir).join('\n') || 'desk findings: none recorded');
   } else {
-    console.error('usage: desk-findings.mjs add [--ticket <KEY>] \'<json>\' | step | file [--dry-run | --approved] | status');
+    console.error('usage: desk-findings.mjs add [--ticket <KEY>] \'<json>\' | step | file [--dry-run | --approved] | admit-filed <run> <KEY>... | status');
     process.exit(2);
   }
 }
