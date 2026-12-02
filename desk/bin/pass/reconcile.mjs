@@ -170,7 +170,7 @@ function* typedClears(t, s, ledger) {
     return;
   }
   const [key] = keys;
-  if (!key || !keyRe) return;
+  if (!key || !keyRe || !keyRe.test(key)) return;
   yield* settle(s, 'reconcile-typed-clears', {
     id: `${t.key}|${key}|${h(c.text)}`, key: t.key, verb: 'set', category: 'engineering',
     fields: [`park.clears_when=${JSON.stringify({ kind: 'ticket-done', ticket: key })}`],
