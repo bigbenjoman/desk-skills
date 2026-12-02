@@ -356,6 +356,7 @@ import {
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
@@ -431,8 +432,11 @@ import {
   heldSpell,
   hostFull,
   hostSpells,
+  landingRefusal,
+  landingRetries,
   parseOperatorChecks,
   prInConflict,
+  rebuildPush,
   redraftable,
   resumesAtSeven,
   stageSevenConflictPark,
@@ -4985,7 +4989,11 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
-const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
+// An escalation try (fix-tries.mjs escalationStep) runs on a local worker: its model, effort and Codex
+// diagnosis are set at a local start.
+// The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
+const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
+const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
 // What ticket t's worktree holds that origin lacks (pass/shared.mjs unpushedIn), read once a pass.
 const unpushedSeen = new Map();
 function worktreeUnpushed(t) {
@@ -7281,7 +7289,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
   const base = models.off ? '' : models[tier];
-  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: startModel(t, base) };
+  // A Fable escalation try (fix-tries.mjs escalationStep) runs on its own model and effort, and its brief
+  // carries a diagnose-only Codex run's root cause, made once here in its worktree and kept on the try.
+  const fable = t.fix && !t.fix.finished && t.fix.escalate === 'fable' ? t.fix : null;
+  if (fable && !fable.diagnosis) {
+    t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnosed(fable, wt) };
+    if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`);
+  }
+  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: fable ? fable.model : startModel(t, base), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its
@@ -8084,6 +8099,40 @@ const foldedNow = () => {
     return Object.fromEntries(Object.values(st.tickets).filter((t) => t.batch === LEDGER_AT.batch).map((t) => [t.key, t.merge_log ?? -1]));
   } catch { return null; }
 };
+// A rebuild try's worker leaves the rebuild on its own local branch (fix-tries.mjs rebuildSteps): once it
+// has finished, the pass force-pushes that branch with lease to the PR's head branch, as pushParked
+// pushes, under config §3 git-push and git-force-with-lease, through shOut and holding the branch's
+// preview slot, unless landingRefusal says why not. It then moves the worktree's branch onto the rebuild
+// and deletes the rebuild branch. Anything refused leaves the PR as it was, said in the report, and the
+// next read of the PR judges the try as one that made no progress. A landing left to retry
+// (landingRetries: a busy slot, a 5xx or a push that reached nothing) returns true, and the fix-finished
+// step then leaves the try unfinished, so the next pass lands it.
+function landRebuild(t) {
+  const p = rebuildPush(t);
+  if (!p || DRY) return false;
+  const said = (cause, line) => { sayWait(cause, line); return landingRetries(cause); };
+  const f = t.fix, what = `${tryLabel(f)} on PR #${f.pr}`;
+  const git = (args) => shOut('git', ['-C', p.cwd, ...args]);
+  const tip = existsSync(p.cwd) ? shOut('git', ['-C', p.cwd, 'rev-parse', '--verify', '-q', p.ref], { fresh: true }) : { ok: false };
+  const behind = tip.ok && shOut('git', ['-C', p.cwd, 'merge-base', '--is-ancestor', tip.out.trim(), f.head], { fresh: true }).ok;
+  const why = landingRefusal(f, { perm: (k) => E.permission(k), tip: tip.ok ? tip.out.trim() : null, behind });
+  // A §3 row only the person can change is theirs; any other refusal is final, the try one that made no
+  // progress, which the budget's next read of the PR judges and parks with what each try changed.
+  if (why) return said(why.startsWith('config §3') ? 'grant' : 'step', `${t.key}: its ${what} was not pushed to the PR: ${why}`);
+  const slot = previewSlot(t, t.branch);
+  if (slot.wait) return said('slot', `${t.key}: its ${what} was not pushed to the PR yet: it ${slot.wait}; the next pass tries again`);
+  const push = git(p.push);
+  if (!push.ok) {
+    freeSlot(slot);
+    const last = String(push.out).split('\n').pop();
+    const cause = pushCause(push);
+    return said(cause, `${t.key}: its ${what} was not pushed to the PR: ${transientPush(push.out) ? `GitHub answered 5xx (${last})` : push.unreached || unreachedPush(push.out) ? `the push reached nothing (${last})` : `the force-push with lease was refused (${last})`}${landingRetries(cause) ? '; the next pass tries again' : ''}`);
+  }
+  keepSlot(slot, f.pr);
+  const reset = git(p.reset), drop = reset.ok ? git(p.drop) : null;
+  out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.ok ? (drop.ok ? '' : `, but its rebuild branch was not deleted (${String(drop.out).split('\n').pop()})`) : `, but its worktree was not moved onto it (${String(reset.out).split('\n').pop()})`}`);
+  return false;
+}
 let unknownMergers = 0;
 runSteps({
   name: 'PR status',
@@ -8094,6 +8143,8 @@ runSteps({
     ...OUT_HANDLERS,
     'fix-finished': (a) => {
       const t = qNow.tickets[a.key];
+      // A rebuild the pass could not land yet keeps its try open, so the next pass's step lands it.
+      if (landRebuild(t)) return;
       q('set', a.key, `fix.finished=${a.at}`); t.fix.finished = a.at;
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },
@@ -9152,7 +9203,9 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     if (!DRY) recordWait(STATE, t.key, { class: fc.class, waiting: fc.waiting, blockers: [...new Set(blockersOf(t))], pr: n, head }, PASS_AT);
     return;
   }
-  const f = { ...c.fix, class: fc.class, class_rule: fc.class_rule };
+  // An escalation try's rebuild and diagnosis read the PR's base (fix-tries.mjs rebuildSteps, diagnose.mjs):
+  // a review or red-check try carries none of its own, so it gets the PR's, as its last read gave it.
+  const f = { ...c.fix, class: fc.class, class_rule: fc.class_rule, ...(c.fix.escalate && !c.fix.base ? { base: t.pr_status?.base ?? DEFAULT_BRANCH } : {}) };
   const insteadOf = instead ? `, instead of ${instead}` : '';
   // One in place of a Stage 7 resume runs before the report's lines are opened (`out`), so it is said
   // in the report's recovered group.
