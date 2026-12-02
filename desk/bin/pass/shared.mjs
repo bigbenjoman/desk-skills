@@ -41,6 +41,10 @@ export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key }
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
+// How long a base sync waits for the preview-build slot before it claims the next free unit
+// (pass/batch-base.mjs), as desk-q's note on the wait says.
+export const SLOT_FRONT_MS = 30 * 60 * 1000;
+
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.
 export const LIMIT_GRACE_MS = 30 * 60 * 1000;
