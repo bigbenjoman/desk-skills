@@ -415,7 +415,6 @@ import {
   awaitsAcceptance,
   baseSpells,
   ciReviewOwed,
-  reviewOwedHold,
   confirmMergeable,
   diffHunks,
   emptySevenTry,
@@ -433,6 +432,7 @@ import {
   prInConflict,
   redraftable,
   resumesAtSeven,
+  reviewOwedHold,
   stageSevenConflictPark,
   staleChecks,
   stuckLessHeld,
@@ -9471,6 +9471,13 @@ if (!merger.driver && undrafted.length) {
       sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
       continue;
     }
+    // Changes requested are put first, as they were before any try this pass sent: the person checks the
+    // threads either way. A stuck owed review is still said as its own hold.
+    const changesAsked = feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED';
+    if (changesAsked && sentNow.get(t.key) !== 'stuck') {
+      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`);
+      continue;
+    }
     // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
     if (sentNow.has(t.key)) {
       if (sentNow.get(t.key) === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
@@ -9483,10 +9490,6 @@ if (!merger.driver && undrafted.length) {
     // next pass reads the head again and sends its review try, so the wait is not the person's.
     if (reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks })) {
       sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
-      continue;
-    }
-    if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED') {
-      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`);
       continue;
     }
     sayWait('step', `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): merge it yourself${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);

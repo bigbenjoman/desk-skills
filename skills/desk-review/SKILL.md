@@ -224,15 +224,9 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
   merged duplicate is `"result": "DUPLICATE"` with `duplicate_of` naming the finding kept, and it
   still counts unless that one is counted at the same severity or higher: merging must never drop a
   confirmed finding behind a rejected one.
-- `check` on each counted finding a test, a command or a text assertion can prove fixed, so a later
-  fix try settles it by running that check, not by a model reading it again: `{"test": "<command
-  running the test that fails while it stands>"}`, `{"command": "<command that exits 0 once it is
-  fixed>"}`, or `{"file": "<repo path>", "absent": "<text the faulty code holds>"}` (or `"present"`:
-  text a fix must add). Each is one line, run from the worktree root. Where no check can settle it,
-  `"semantic": true`; one with neither is read as semantic. A finding a review try settled by its
-  saved check (`fix-tries.mjs --verify`, below the review try's briefing) and still failing is
-  `"checked": true`, `CONFIRMED` with its `check` and no `refuted_by`. `verdict.mjs` puts them on its
-  last line, the checks line, which the autopilot pass saves on the fix try.
+- `check` on each counted finding a test, a command or a text assertion can prove fixed, else
+  `"semantic": true`; `"checked": true` on one a saved check settled. Their forms are in
+  `references/phase-6-report.md`, *Each finding's check*.
 - `gaps`, `skipped_files`: the open requirement gaps and the files the oversized cap skipped. Every
   count is required, `0` when there are none: one left out is refused, never read as zero.
 - `since`: from round 2 on, the start of the range this round read, as `bin/review-range.mjs` printed it.
