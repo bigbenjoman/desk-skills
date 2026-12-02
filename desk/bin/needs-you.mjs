@@ -379,11 +379,11 @@ import {
   approvalFiles,
   evaluateGate,
   globToRegExp,
+  holdConfigGap,
   holdNeedsPerson,
   latestPerCheck,
   normaliseRollup,
   promotionStatus,
-  holdConfigGap,
   utcMinute,
 } from './gate.mjs';
 import { requeueStage } from './handoff.mjs';
