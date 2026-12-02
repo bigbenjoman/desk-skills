@@ -881,8 +881,8 @@ import {
   takePreviewSlot,
 } from './preview-slot.mjs';
 import {
-  promotionRef,
   STANDING_ROW,
+  promotionRef,
   standingOn,
   standingPromotion,
   urgentPromotion,

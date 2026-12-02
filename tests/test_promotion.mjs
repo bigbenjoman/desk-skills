@@ -242,6 +242,16 @@ const p10 = goPromote({ inputs: s10In, state: S10.state, sha: TO, cmd: CMD, by: 
   exec: (c, a) => { if (a.includes('fetch') && !during) { during = goPromote({ inputs: s10In, state: S10.state, sha: TO, cmd: CMD, by: 'Bea', exec: ex10, shell }); } return ex10(c, a); } });
 t('a second go during the first one’s checks: exactly one command runs', `${during?.ok} ${p10.ok} ${/was already promoted to origin\/production on Bea's go/.test(p10.line)} ${ran.length - before10}`, 'true false true 1');
 
+// Two gos one person gives for one SHA in the same millisecond are still two gos: the second finds the
+// first promoted, rather than finding no unused go because it matched the first one's record.
+const S11 = repo('acme__s11');
+const s11In = inputs({ slug: 'acme__s11' });
+const same = new Date('2026-12-01T11:00:00Z');
+const before11 = ran.length;
+goPromote({ inputs: s11In, state: S11.state, sha: TO, cmd: CMD, by: 'Bea', now: same, exec: standExec(), shell });
+const p11 = goPromote({ inputs: s11In, state: S11.state, sha: TO, cmd: CMD, by: 'Bea', now: same, exec: standExec(), shell });
+t('a second go in the same millisecond finds the SHA promoted and runs nothing', `${p11.ok} ${/was already promoted/.test(p11.line)} ${ran.length - before11}`, 'false true 1');
+
 // With the standing item on, the day's last check-in asks no promotion question for that repo.
 const late = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-23', '17:01'), dir, list, bin: BIN, self: 'acme__a', promote: promoteFake, standingFor: (r) => r.slug === 'acme__a' });
 t('DS-1164 with the standing item on, the window asks nothing', readFileSync(late.page, 'utf8').includes('- [ ] Promote '), false);

@@ -104,13 +104,13 @@ import {
 } from './pass-metrics.mjs';
 import {
   PRODUCTION_BROKEN,
+  STANDING_ROW,
   approve,
   promotionFor,
   promotionInputs,
   promotionQuestion,
   promotionSlot,
   recordOffered,
-  STANDING_ROW,
   standingOn,
 } from './promotion.mjs';
 import {

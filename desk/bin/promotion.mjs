@@ -8,6 +8,7 @@
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { execGit } from './remote-git.mjs';
 import { parseCommandItem } from './config-schema.mjs';
@@ -282,11 +283,12 @@ export function standingText(s, def = 'main', now = Date.now()) {
 // Whether a go for this SHA and target already ran, so its standing item is answered.
 export const promotedAlready = (s, st) => (s.approvals ?? []).some((a) => a.sha === st.sha && a.target === st.target && a.promoted_at);
 
-// Records a go: {repo, sha, target, by, at}, appended to `approvals`, and clears any refusal.
+// Records a go: {id, repo, sha, target, by, at}, appended to `approvals`, and clears any refusal. The id
+// tells apart two gos one person gave for one SHA within the same millisecond.
 export function recordGo({ slug, state, sha, target, by, now = new Date() }) {
   if (!FULL_SHA.test(String(sha ?? ''))) return { ok: false, why: `'${sha}' is not a full commit SHA` };
   if (!String(target ?? '').trim()) return { ok: false, why: 'a go needs the target it promotes to' };
-  const go = { repo: slug, sha, target, by, at: now.toISOString() };
+  const go = { id: randomUUID(), repo: slug, sha, target, by, at: now.toISOString() };
   updatePromotionState(state, (s) => ({ approvals: [...(s.approvals ?? []), go], refused: null }));
   return { ok: true, go };
 }
@@ -316,7 +318,8 @@ const runShell = (cmd, cwd) => execFileSync('bash', ['-c', cmd], { cwd, encoding
 // less than the command's timeout ago, and not yet ended) or has promoted it, this go is dropped
 // (`dropped_at`) and nothing runs. Another target's go is never used. `now` fixes the clock (tests).
 // -> {ok, sha, out} or {ok: false, why}.
-const sameGo = (x) => (a) => a.sha === x.sha && a.at === x.at && a.target === x.target && a.by === x.by;
+const sameGo = (x) => (a) => (x.id || a.id ? a.id === x.id
+  : a.sha === x.sha && a.at === x.at && a.target === x.target && a.by === x.by);
 export function promoteApproved({ inputs, state, target, go: want = null, cmd: raw, now = null, exec = run, shell = runShell }) {
   const time = () => now ?? new Date();
   const unused = (a) => a.repo === inputs.slug && a.target === target && !a.promoted_at && !a.refused_at && !a.started_at && !a.dropped_at;
