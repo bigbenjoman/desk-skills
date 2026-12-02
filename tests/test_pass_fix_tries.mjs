@@ -858,6 +858,13 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1923 AC2 an uphold on a try that pushed nothing sends the next try, not the person', j([upSame?.call, upSame?.fix?.upheld?.[0]?.reasoning]), j(['requeue', 'it loops']));
   const nextPass = applied(drive(snap([[tk({ ...sameHead, rulings: [sameRuling('uphold')] }), green]]), { feedback: fb, judge: () => { throw new Error('judged twice'); } }))[0]?.call;
   t('issue-1923 and on the next pass, the uphold recorded, it still does', j([nextPass?.call, nextPass?.fix?.upheld?.length]), j(['requeue', 1]));
+  // Under the progress budget, with the Fable step still left: the answer read before the ruling takes the
+  // disputing try for a stall and carries that step, so the uphold must read it again.
+  const budgeted = tk({ ...sameHead, levers: { set: ['progress-budget'] } });
+  const upBudget = applied(drive(snap([[budgeted, green]]), { feedback: fb, judge: sameRuling('uphold') }))[0]?.call;
+  t('issue-1923 under the budget, the try an uphold sends carries the uphold and no escalation step', j([upBudget?.call, upBudget?.fix?.upheld?.length, 'escalate' in (upBudget?.fix ?? {}), upBudget?.fix?.model]), j(['requeue', 1, false, undefined]));
+  const stallBudget = applied(drive(snap([[tk({ ...budgeted, disputes: [] }), green]]), { feedback: fb }))[0]?.call;
+  t('issue-1923 the budget control: with no dispute, the try that pushed nothing takes its Fable step', stallBudget?.fix?.escalate, 'fable');
   const escSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('escalate') }))[0]?.call;
   t('issue-1923 an escalation on a try that pushed nothing goes to the person', j([escSame?.call, /^DISPUTED — /.test(escSame?.why ?? '')]), j(['stuck', true]));
   // The same, for a finding the review posted only inline: the body lists none of it.

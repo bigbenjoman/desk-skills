@@ -50,7 +50,9 @@ export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key }
 // where `rf` is stuck; `gate` marks a §4 Gate reviewer's review. A dry run asks no judge.
 // `refix(t)` reads the review fix again for the ticket with this pass's rulings on it (reviewFix): a try
 // that disputed every finding pushed nothing, so `rf` is stuck at its own head, and an all-uphold ruling
-// sends the next try that must address them, not the person.
+// sends the next try that must address them, not the person. A requeue is read again too: `rf` was read
+// before the ruling, so it took that try for a stall and may carry its escalation step, which the uphold
+// excuses.
 export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
   // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
@@ -67,7 +69,7 @@ export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry =
   if (!rulings.length) return withRulings(rf, standing);
   const all = [...(t.rulings ?? []), ...rulings];
   yield set(t.key, `rulings=${JSON.stringify(all)}`);
-  const upheld = rf.call !== 'requeue' && refix && rulings.every((r) => r.outcome === 'uphold');
+  const upheld = refix && rulings.every((r) => r.outcome === 'uphold');
   return withRulings((upheld && refix({ ...t, rulings: all })) || rf, [...standing, ...rulings]);
 }
 
