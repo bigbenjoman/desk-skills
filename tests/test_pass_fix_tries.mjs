@@ -65,6 +65,19 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('a PR a person has seen reads the reviewed row', applied(seen).length, 1);
 }
 
+// DS-1318 AC1: a ready PR whose only missing required check is the review gate, with no desk-review verdict
+// at its head, is sent to a review worker; a clean verdict there sends none.
+{
+  const STATE = [{ name: '🔐 Review gate', kind: 'approval' }];
+  const gate = { required: ['tests', '🔐 Review gate'], advisory: [] };
+  const fb = { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], payload: {} };
+  const none = { head: HEAD, clean: false, why: 'no desk-review verdict at its head', settle: false, person: false };
+  const run = (v) => drive(snap([[tk(), pr([ok('tests')])]], { gate, stateChecks: STATE }), { feedback: fb, reads: () => reads({ ctx: { ...gate, stateChecks: STATE }, reads: { verdict: () => v } }) });
+  const c = applied(run(none))[0]?.call;
+  t('DS-1318 AC1 the pass sends it to a review worker at its head, out of draft', `${c?.call} ${c?.fix?.kind} ${c?.fix?.ready} ${c?.fix?.pr} ${c?.fix?.head === HEAD}`, 'requeue rereview true 697 true');
+  t('DS-1318 a clean verdict at the head sends nothing', applied(run({ ...none, clean: true, why: null })).length, 0);
+}
+
 // #737: with merge-feedback-first on, a red check reading an outside reviewer's review goes ahead of the
 // feedback route: a stale changes-requested decision from that reviewer's older review, after a feedback
 // try, waits for its review of the new head rather than going to the person.

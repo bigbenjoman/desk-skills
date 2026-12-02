@@ -492,7 +492,8 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   const mergeOnly = mergeOnlyOf(fb, reads, moves);
   // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
   // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
-  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  // verdict: the verdict at the head whatever waits on it, for a review gate that never reported there.
+  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, verdict: () => reads.verdict?.(fb.payload, carry, scope) ?? null, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
   const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
   // A head that merges from the base alone moved since its last clean verdict owes a review
   // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to
