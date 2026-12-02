@@ -282,7 +282,6 @@ asked here.
 - About to stop the loop while `pass.mjs` exits 10, or exits 11 with a `status` other than `idle` or `error`
 - About to decide what to do next from a script's wording rather than its exit code and `--json` fields
 - About to hold a ticket by hand-writing a park reason instead of `queue.mjs hold` (no `held_by`, so nothing keeps the batch alive or releases it)
-- About to park a ticket only to free capacity for other work (`queue.mjs park … "held for …"`) instead of `queue.mjs hold <KEY> --until "<condition>" --reason "<why>"`, or `--for "<why, and until when>"` with no condition desk can read: a park is counted as needing the person
 
 ## Rationalizations
 
