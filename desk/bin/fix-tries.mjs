@@ -1891,7 +1891,7 @@ export function verdictTry(t, s, ctx) {
   return driverReviewTry(t, s, ctx);
 }
 
-// DS-1318: the required checks a PR's gate is absent on, where each is a §4 State check of kind verdict
+// The required checks a PR's gate is absent on, where each is a §4 State check of kind verdict
 // or approval (a review gate) and nothing else holds the gate: no check failing or running, and none
 // the pass found its workflow never runs on the base, or runs only once the base is synced or the PR
 // reopened (pr_status untriggered, behind, reopen). [] otherwise. A bare or external state check is
