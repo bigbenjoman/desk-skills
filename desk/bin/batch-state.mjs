@@ -462,30 +462,29 @@ const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|
 // unlisted verb anywhere in it ("in Chrome refund $25", "Chrome↪refund") makes it no read. "copy" is
 // none: a copy names a destination too many ways ("to", "as", "in Vercel"), and so is a screenshot,
 // snapshot or render, which makes a file that goes somewhere ("in the Slack thread", "on the Jira
-// ticket", "via Slack"), so asking for one is never a read. Or it is a statement
-// every word of which is STATEMENT's ("No worker has a browser"), a ticket key, a URL or a non-word.
+// ticket", "via Slack"), so asking for one is never a read. Or it is a statement, one of the whole
+// shapes STATEMENTS lists ("No worker has a browser"), or a piece with no letter or digit.
 // Anything else (a modal or pronoun head, a verb after a preposition) is no read.
 const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
 const OPEN_DEFINITE = /^open\w*\s+(?:(?:the|this|that|these|those|its|their|his|her|my|our|it|them)\b|[\w-]+['’]s\b|https?:\/\/|[A-Z][A-Z0-9]+-\d+\b)/i;
 const OPEN_NEW = (s) => /^open\w*\b/i.test(s) && !OPEN_DEFINITE.test(s);
 const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
-const STATEMENT = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'they', 'them', 'their', 'there', 'here',
-  'no', 'not', 'none', 'nothing', 'nobody', 'any', 'every', 'each', 'all', 'both', 'some', 'one', 'only', 'is', 'are', 'was', 'were',
-  'be', 'been', 'has', 'have', 'had', 'cannot', "can't", 'in', 'on', 'at', 'from', 'with', 'without', 'via', 'for', 'of', 'as', 'by',
-  'into', 'inside', 'under', 'worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile', 'signed-in',
-  'session', 'sessions', 'interactive', 'headless', 'autopilot', 'use', 'using']);
+// A statement is one of an exact list of whole shapes, never a piece whose words merely come from a
+// vocabulary: an open vocabulary kept letting a place through ("In desk using Chrome", "On the board in
+// Chrome use"), which is where a later request writes. Each shape says only that the workers lack the
+// browser, or which browser to use, and names no place, channel, mention, ticket key or URL.
+const THE_BROWSER = String.raw`(?:(?:a|the|any)\s+)?(?:signed-in\s+)?(?:browser(?:\s+profile)?|chrome|chromium|claude[- ]in[- ]chrome|profile)`;
+const THE_WORKERS = String.raw`(?:(?:the|a|an)\s+)?(?:(?:desk|autopilot|headless)\s+)?(?:worker|workers|session|sessions)`;
+const STATEMENTS = [
+  new RegExp(String.raw`^(?:no|not\s+one|none\s+of\s+the)\s+(?:(?:desk|autopilot|headless)\s+)?(?:worker|workers|session|sessions)\s+(?:has|have|can\s+use)\s+${THE_BROWSER}$`, 'i'),
+  new RegExp(String.raw`^${THE_WORKERS}\s+(?:has|have|had)\s+no\s+(?:signed-in\s+)?(?:browser(?:\s+profile)?|chrome|chromium|profile)$`, 'i'),
+  new RegExp(String.raw`^${THE_WORKERS}\s+(?:cannot|can't|can\s+not)\s+use\s+${THE_BROWSER}$`, 'i'),
+  new RegExp(String.raw`^only\s+(?:an|the)\s+interactive\s+session\s+(?:has|can\s+use)\s+${THE_BROWSER}$`, 'i'),
+  new RegExp(String.raw`^(?:use|using)\s+${THE_BROWSER}(?:\s+in\s+(?:chrome|chromium|the\s+browser))?$`, 'i'),
+];
+const statement = (s) => STATEMENTS.some((re) => re.test(s.trim().replace(/\s+/g, ' ')));
 // A URL is one only in plain ASCII URL characters, so nothing glued on ("…/ch_1↪refund") rides in it.
 const URL_TOKEN = /^https?:\/\/[A-Za-z0-9._~:/?#@=%-]+$/i;
-// A statement says something about the browser or the workers, so it names one of them, and never a
-// ticket key or URL: a piece naming one ("On DS-1170 in Chrome: …", ", via https://… in Chrome") is
-// where a request sends its object, wherever it sits, and no read.
-const STATEMENT_SUBJECT = new Set(['worker', 'workers', 'desk', 'claude', 'chrome', 'chromium', 'browser', 'browsers', 'profile',
-  'signed-in', 'session', 'sessions', 'interactive', 'headless', 'autopilot']);
-const statementWord = (w) => STATEMENT.has(w.toLowerCase()) || !/[\p{L}\p{N}]/u.test(w);
-// And it says it with a verb ("No worker has a browser", "Use the signed-in profile"): a piece that is
-// only a place ("In #desk", "In desk", "On the board in Chrome") is where a later request writes, so no
-// read. A channel or mention ("#desk", "@desk") keeps its mark, so it is never a word STATEMENT holds.
-const STATEMENT_VERB = new Set(['is', 'are', 'was', 'were', 'be', 'been', 'has', 'have', 'had', 'cannot', "can't", 'use', 'using']);
 // The words of a read's object, by kind: a determiner, an object pronoun, a word opening a question
 // clause ("say what it shows"), and the function words that are neither content nor a second verb.
 const DETERMINER = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'their', 'his', 'her', 'my', 'your', 'our',
@@ -553,9 +552,7 @@ function objectOnly(rest) {
     return !(k === 'R' && (next === 'C' || next === 'A' || next === 'V') && !clause); // "it needs …" outside "what it shows"
   });
 }
-// A statement's words are trimmed of anything but letters and digits in any script, so a request in
-// another script ("返金して") stays a word STATEMENT does not hold, and one whose letters leave no word is
-// no read.
+// A piece with a letter or digit in any script that is no statement ("返金して") is no read.
 // A read verb that writes something for someone ("say", "tell me", "show us", "describe", "summarise")
 // answers here, so one naming a place ("tell us in Slack", "summarise it on the ticket") is a post
 // there, and no read.
@@ -573,12 +570,7 @@ function sentTo(verb, rest) {
   return words.some((w) => DESTINATION.test(w));
 }
 const readRequest = (s) => {
-  if (!READ_VERB.test(s)) {
-    const words = s.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}:/#@]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
-    return !(/\p{L}/u.test(s) && !words.length) && words.every(statementWord)
-      && (!words.length || (words.some((w) => STATEMENT_SUBJECT.has(w.toLowerCase()))
-        && words.some((w) => STATEMENT_VERB.has(w.toLowerCase()))));
-  }
+  if (!READ_VERB.test(s)) return !/[\p{L}\p{N}]/u.test(s) || statement(s);
   const rest = s.replace(READ_VERB, '');
   return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !sentTo(s.match(READ_VERB)[0], rest) && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
 };

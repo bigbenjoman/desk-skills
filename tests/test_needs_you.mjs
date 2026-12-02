@@ -2247,6 +2247,16 @@ t('DS-1170 AC3 a statement says something with a verb, so a piece that is only a
   'No #desk worker has a browser: read the Zendesk ticket in Chrome.',
   'No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked.',
 ].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,read');
+t('DS-1170 AC3 a statement is one of an exact list of shapes: a place carrying "use" or "using" is still where a later request writes', [
+  'In desk using Chrome: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'On the board in Chrome use: read the Zendesk ticket and say what it shows.',
+  'In the Slack thread, use Chrome: read the Zendesk ticket and tell us what it shows.',
+  'Using Chrome in desk: read the Zendesk ticket in Chrome and say what the customer asked.',
+  'Desk workers use the browser in the Slack thread: read the Zendesk ticket in Chrome.',
+  'Workers cannot use the browser: read the Zendesk ticket in Chrome.',
+  'Only an interactive session has Chrome: read the Zendesk ticket in Chrome.',
+  'Using the signed-in profile in Chrome: read the Zendesk ticket.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read,read,read');
 t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
   'Navigate to the Stripe dashboard in Chrome and read the last charge.',
   'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',
