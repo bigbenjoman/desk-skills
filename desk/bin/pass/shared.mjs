@@ -40,6 +40,9 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+// The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or
+// null: how both Done steps pick the move.
+export const transitionTo = (list, state) => (list ?? []).find((x) => sameState(x.to, state)) ?? null;
 
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.

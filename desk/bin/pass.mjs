@@ -885,7 +885,6 @@ import {
   workerLabel,
 } from './port-lease.mjs';
 import {
-  mergedPr,
   postMergeWatch,
   readPostMerge,
 } from './post-merge.mjs';
@@ -8426,6 +8425,25 @@ runSteps({
   report,
 });
 
+// What both Done steps (the tracker Done step and the done when step) read and write beside the tracker:
+// the PRs still open on a key, and the GitHub issues a Done ticket links, closed.
+const DONE_HANDLERS = {
+  ...TRACKER_HANDLERS,
+  // As the merge driver's close_issues: each line linked-issues.mjs prints is the pass's, by the ticket.
+  'close-issues': (a) => {
+    const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
+    for (const l of r.out.split('\n').filter((x) => x.trim())) out.push(`${a.key} ${l}`);
+  },
+  // Every PR open on the key, by anyone, on any base, but the merged one, as the merge driver lists them:
+  // its branch or title names the key.
+  'open-prs': (a) => {
+    try {
+      const list = prsNaming(GH_REPO, 'open', a.key, { fields: 'title', inTitle: true, search: false, limit: 500 });
+      return { ok: true, prs: list.filter((p) => Number(p.number) !== Number(a.pr)).map((p) => p.number) };
+    } catch (e) { return { ok: false, prs: [], out: lastLine(String(e?.stderr || e?.message || e)) }; }
+  },
+};
+
 // ---- a merged tracker ticket's Done step ----------------------------------
 // The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
 // outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done.
@@ -8442,22 +8460,8 @@ runSteps({
   }),
   decide: decideTrackerDone,
   handlers: {
-    ...TRACKER_HANDLERS,
+    ...DONE_HANDLERS,
     out: (a) => out.push(a.line),
-    // As the merge driver's close_issues: each line linked-issues.mjs prints is the pass's, by the ticket.
-    'close-issues': (a) => {
-      const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
-      for (const l of r.out.split('\n').filter((x) => x.trim())) out.push(`${a.key} ${l}`);
-    },
-    // Every PR open on the key, by anyone, on any base, but the merged one: its title or branch names the key.
-    'open-prs': (a) => {
-      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--search', a.key, '--limit', '100', '--json', 'number,title,headRefName']);
-      if (!r.ok) return { ok: false, prs: [], out: lastLine(r.out) };
-      let list;
-      try { list = JSON.parse(r.out || '[]'); } catch { return { ok: false, prs: [], out: 'gh gave no JSON' }; }
-      const re = new RegExp(keyPattern(a.key));
-      return { ok: true, prs: list.filter((p) => p?.number !== a.pr && re.test(`${p.title ?? ''} ${p.headRefName ?? ''}`)).map((p) => p.number) };
-    },
     ask: (a) => {
       try { addAsk(E.repoStateOf(STATE), a.text); sayWait('step', `${a.key}: ${a.text}; on needs-you`); }
       catch (e) { sayWait('step', `${a.key}: ${a.text}; it could not be put on needs-you (${lastLine(e.message)})`); }
@@ -9573,7 +9577,7 @@ runSteps({
   snapshot: () => {
     const qq = queue();
     let records = null;
-    const ships = (t) => shipTimes(records ??= readPostMerge(STATE), t.key, mergedPr(t));
+    const ships = (t, pr) => shipTimes(records ??= readPostMerge(STATE), t.key, pr);
     // Read wrong, a production hold could be moved at its merge, so an unread row moves nothing.
     let mode;
     try { mode = doneWhen(E.configValue); } catch (e) { out.push(`done when: not run, config §4 Done when could not be read (${lastLine(String(e?.message ?? e))})`); return { tickets: {} }; }
@@ -9587,20 +9591,7 @@ runSteps({
     };
   },
   decide: decideDoneWhen,
-  handlers: {
-    ...TRACKER_HANDLERS,
-    // Every author's open PRs on any base whose branch or title names the key, as the merge driver lists them.
-    'open-prs': (a) => {
-      try {
-        const list = prsNaming(GH_REPO, 'open', a.key, { fields: 'title', inTitle: true, search: false, limit: 500 });
-        return { ok: true, open: list.filter((p) => Number(p.number) !== Number(a.pr)).map((p) => p.number) };
-      } catch (e) { return { ok: false, out: lastLine(String(e?.stderr || e?.message || e)) }; }
-    },
-    'linked-issues': (a) => {
-      const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
-      for (const l of r.out.split('\n').filter(Boolean)) out.push(`${a.key} ${l}`);
-    },
-  },
+  handlers: DONE_HANDLERS,
   report,
 });
 // A merge red on a lane that runs only after merge is re-run once and judged for a revert (revert-first.mjs).

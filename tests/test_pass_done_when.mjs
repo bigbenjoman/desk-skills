@@ -17,15 +17,15 @@ const snap = (tickets, fields = {}) => {
   return {
     tickets: Object.fromEntries(tickets.map((x) => [x.key, x])), tracker: new Set(tickets.map((x) => x.key)), mode: 'production',
     close: 'yes', closeRow: 'jira-close-own-merged', done: 'Done', child: false, landed: () => null,
-    ships: (x) => shipTimes(records, x.key, x.result.pr), dry: false, now: NOW, ...fields,
+    ships: (x, pr) => shipTimes(records, x.key, pr), dry: false, now: NOW, ...fields,
   };
 };
 // The runner with a fake Jira: statuses by key, a transition sets one (or is refused).
-function drive(s, { status = {}, refuse = false, open = [], openUnread = false, transitions = [] } = {}) {
+function drive(s, { status = {}, refuse = false, open = [], openUnread = false, transitions = [{ id: '31', to: 'Done' }] } = {}) {
   const st = { ...status };
   const handlers = {
-    set: () => {}, report: () => {}, 'linked-issues': () => {},
-    'open-prs': () => (openUnread ? { ok: false, out: 'HTTP 502' } : { ok: true, open }),
+    set: () => {}, report: () => {}, 'close-issues': () => {},
+    'open-prs': () => (openUnread ? { ok: false, prs: [], out: 'HTTP 502' } : { ok: true, prs: open }),
     status: (a) => ({ ok: true, status: st[a.key] ?? 'In Review' }),
     transitions: () => ({ ok: true, list: transitions }),
     transition: (a) => { if (refuse) return { ok: false, out: 'no such transition' }; st[a.key] = transitions.find((x) => x.id === a.id)?.to ?? a.id; return { ok: true }; },
@@ -41,7 +41,7 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
 // AC3: production, with a prod_at a deployment record backs: moved to Done, read back, recorded.
 {
   const { actions, st } = drive(snap([ticket('T-1')], { records: [shipped('T-1')] }));
-  t('DS-1166 AC3: a held ticket live on production by a deployment record is moved to Done', moves(actions), ['T-1 Done']);
+  t('DS-1166 AC3: a held ticket live on production by a deployment record is moved to Done', moves(actions), ['T-1 31']);
   t('DS-1166 AC3: and read back before it is recorded', [st['T-1'], actions.filter((a) => a.type === 'status').length], ['Done', 2]);
   t('DS-1166 AC3: its hold is recorded done at the pass\'s time', sets(actions), [`T-1 done_when=${NOW}`]);
   t('DS-1166 AC3: the line names the deployment', lines(actions, 'advanced'), ['T-1 → Done: PR #701 is live on production (https://github.com/o/r/deployments/9) (§3 jira-close-own-merged)']);
@@ -62,7 +62,7 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
     t(`DS-1166 AC5: a child not yet promoted is not moved to Done (${mode})`, [moves(actions), sets(actions)], [[], []]);
   }
   const { actions } = drive(snap([ticket('T-3')], { mode: 'merge', child: true, landed: () => ({ pr: 900, merged_at: '2026-12-01T09:00:00Z' }) }));
-  t('DS-1166 AC5: at merge, once its promotion PR has merged, it is moved to Done', moves(actions), ['T-3 Done']);
+  t('DS-1166 AC5: at merge, once its promotion PR has merged, it is moved to Done', moves(actions), ['T-3 31']);
   t('DS-1166 AC5: the line names the promotion PR', lines(actions, 'advanced'), ['T-3 → Done: PR #701 is on the default branch by promotion PR #900 (§3 jira-close-own-merged)']);
 }
 
@@ -93,6 +93,15 @@ const lines = (as, list) => as.filter((a) => a.type === 'report' && a.list === l
   t('DS-1166: open PRs that cannot be listed hold it too, said and tried next pass', [moves(unlisted.actions), lines(unlisted.actions, 'failed').length], [[], 1]);
   const byId = drive(snap([ticket('T-15')], { records: [shipped('T-15')] }), { transitions: [{ id: '21', to: 'In Review' }, { id: '31', to: 'Done' }] });
   t('DS-1166: the move goes by the transition that leads to Done state', [moves(byId.actions), byId.st['T-15']], [['T-15 31'], 'Done']);
+  const noWay = drive(snap([ticket('T-16')], { records: [shipped('T-16')] }), { transitions: [{ id: '21', to: 'In Review' }] });
+  t('DS-1166: with no transition leading to Done state, nothing moves and the person is asked once, as the tracker Done step asks', [moves(noWay.actions), sets(noWay.actions), lines(noWay.actions, 'waiting')[0]?.includes('no transition from In Review leads to Done')], [[], ['T-16 done_when=asked'], true]);
+  // Requeued onto a new PR, its old merge's hold acts on nothing until that PR merges (round 5 C1).
+  const reworked = drive(snap([ticket('T-17', { merge: { pr: 701, at: MERGED }, result: { pr: 702 } })], { mode: 'merge', child: true, landed: () => ({ pr: 903, merged_at: '2026-12-01T09:00:00Z' }) }));
+  t('DS-1166: a ticket requeued onto a new PR is not moved on its earlier merge, though it reads done', [moves(reworked.actions), sets(reworked.actions)], [[], []]);
+  const remerged = drive(snap([ticket('T-18', { merge: { pr: 702, at: '2026-12-01T08:00:00Z' }, result: { pr: 702 } })], { records: [{ ...shipped('T-18'), pr: 702 }] }));
+  t('DS-1166: once the new PR merges, the deployment of that PR moves it', moves(remerged.actions), ['T-18 31']);
+  const stale = drive(snap([ticket('T-19', { merge: { pr: 702, at: '2026-12-01T08:00:00Z' }, result: { pr: 702 } })], { records: [shipped('T-19')] }));
+  t('DS-1166: the first PR\'s deployment does not move it once a later PR merged', moves(stale.actions), []);
 }
 
 // The tracker Done step every merge owes (pass/tracker-done.mjs) leaves a held move to this step.

@@ -35,7 +35,7 @@
 //   { type: 'close-issues', key }           close the GitHub issues its web links name (linked-issues.mjs)
 //   { type: 'ask', key, text }               put text on needs-you as one item (asks.mjs), and say so
 //   { type: 'out', line }                    a line of the pass's output
-import { set, say, waitOn, sameState as same } from './shared.mjs';
+import { set, say, waitOn, sameState as same, transitionTo } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 
 export const doneMark = (key, pr) => `(${key}/desk-autopilot merged PR #${pr})`;
@@ -85,7 +85,7 @@ export function* decideTrackerDone(s) {
     else {
       const list = yield { type: 'transitions', key: t.key };
       if (!list?.ok) { yield say(t.key, 'failed', `${t.key}: merged PR #${pr}'s Done step not made, its transitions could not be read (${list?.out}): tried again next pass`); continue; }
-      const to = list.list.find((x) => same(x.to, s.done));
+      const to = transitionTo(list.list, s.done);
       if (!to) ask = `no transition from ${st.status} leads to ${s.done}: ${byHand}`;
       else {
         let commented = false;
