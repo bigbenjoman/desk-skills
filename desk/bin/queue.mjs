@@ -45,7 +45,7 @@ import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions
 import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows } from './batches.mjs';
+import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
@@ -1847,12 +1847,17 @@ switch (cmd) {
       applySet(t, [...shippedSet(foreign ? { ...t, pr_status: null } : t, `PR #${pr} merged by the merge driver`, Number(pr), new Date(when).toISOString()).slice(2),
         ...(foreign ? ['pr_status=null'] : []), `shipped_pr=${pr}`]);
     }
+    const first = t.merged_at == null;
     t.merged_at ??= new Date(when).toISOString();
     // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
     // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
     if (pr != null || t.merge == null) {
       t.merge = { by: got['--by']?.v ?? null, pr: pr == null ? null : Number(pr), head_sha: sha, base: got['--base']?.v ?? null, at: new Date(when).toISOString() };
     }
+    // A merge owes the ticket its tracker Done step (pass/tracker-done.mjs): its first, and any later one
+    // naming a PR (the last PR on the key, merged after an earlier one), whoever made it. Where the merge
+    // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
+    if (first || pr != null) t.tracker_done = 'due';
     t.updated_at = new Date().toISOString();
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
@@ -1921,6 +1926,19 @@ switch (cmd) {
   case 'get': {
     const t = found(q, args[0]);
     console.log(JSON.stringify(t.state === 'running' && t.location !== 'cloud' ? { ...t, live: liveOf(t) } : t, null, 2));
+    break;
+  }
+
+  // queue.mjs merge-after <TICKET>: its merge_after keys by what holds them (batches.mjs mergeAfterKinds),
+  // tab-separated, each list comma-separated: the person's steps, then tickets in no batch to admit,
+  // then the merge order (another ticket's code). The merge driver words its hold from it (DS-1221).
+  case 'merge-after': {
+    const t = found(q, args[0]);
+    let rec = null, slug = null;
+    try { rec = readTriage(stateDir(), t.key); } catch { /* no record: no key reads as a step from it */ }
+    try { slug = repoSlug(); } catch { /* outside a repo: this batch alone */ }
+    const m = mergeAfterKinds(t, { slug, queues: [q], rec, stepLabels: personStepLabels(), inputLabels: personInputLabels() });
+    console.log([m.steps, m.admit, [...m.order, ...m.gate]].map((l) => l.join(', ')).join('\t'));
     break;
   }
 

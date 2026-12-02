@@ -1349,8 +1349,11 @@ export function deniedRoute(gap, workerMay) {
 function takenGaps(person, judgement, alone, workerMay) {
   if (judgement !== 'yes' || !alone || !person.length) return [];
   const taken = person.map((gap) => ({ gap, answer: recommendedOf(gap) }));
-  return taken.every((x) => x.answer && !askCategoryIn(x.gap) && !deniedRoute(x.gap, workerMay) && !acceptOnly(x.gap)) ? taken : [];
+  return taken.every((x) => takeableGap(x.gap, workerMay)) ? taken : [];
 }
+// Whether one tagged gap may be settled on its recommendation, as takenGaps and the supervisor's
+// decider (decider.mjs gapCall) both read it.
+export const takeableGap = (gap, workerMay) => !!recommendedOf(gap) && !askCategoryIn(gap) && !deniedRoute(gap, workerMay) && !acceptOnly(gap);
 // A gap the review did not tag whose recommendation needs a denied route is the person's all the same:
 // tagged as their call wherever it is quoted, so a stuck reason gives it up to needs-you (personGapsIn).
 const personLabel = (workerMay) => (g) => (!personsCall(g) && deniedRoute(g, workerMay) ? `PERSON'S CALL · ${g}` : g);
@@ -1534,7 +1537,9 @@ export function personGapsCall(review, opts = {}) {
 // The person's call on a PR's review gaps (desk-needs-you), as the fix it sends back: not one of the
 // FIX_TRIES_MAX tries, which are the pass's own. `ready` is a PR out of draft, which its worker leaves
 // out of draft.
-export const gapsFix = ({ pr, head, ready, answer }) => ({ kind: 'gaps', pr, head: head ?? null, ready: ready === true, what: 'review gaps: your call', answer });
+// `by` 'decider' is a review's own recommendation the decider took for the person under config §3
+// autopilot-judgement (decider.mjs takeGaps), which the worker's briefing and task name as such.
+export const gapsFix = ({ pr, head, ready, answer, by = null }) => ({ kind: 'gaps', pr, head: head ?? null, ready: ready === true, what: 'review gaps: your call', answer, ...(by === 'decider' ? { by } : {}) });
 
 // A draft whose review verdict at its head has requirement gaps open, as its undraft record says.
 export const draftHasGaps = (t) => t?.pr_status?.isDraft === true && /not clean \([^)]*\bgaps=[1-9]/.test(String(t.undraft?.why ?? ''));
@@ -2278,7 +2283,7 @@ export function fixBrief(t, review = null) {
   }
   if (f.kind === 'gaps') {
     return [`## Your call on PR #${f.pr}'s review gaps`, '',
-      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and the ${reviewName(review)} posted on its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} left requirement gaps. The person has ruled on them (also posted on the PR):`, '',
+      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and the ${reviewName(review)} posted on its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} left requirement gaps. ${f.by === 'decider' ? 'Desk took the review\'s own recommendation on them for the person, under config §3 autopilot-judgement (also posted on the PR, marked as desk\'s take):' : 'The person has ruled on them (also posted on the PR):'}`, '',
       ...String(f.answer ?? '').split('\n').map((l) => `> ${l}`), '', 'Carry out that call on each gap, and nothing else.', '',
       // A gap accepted changes no code, so only a verdict that records it settles it: without one the
       // verdict at the head still counts it open, and the PR goes back to the person.
@@ -2566,7 +2571,7 @@ function fixTaskText(t, review = null) {
     : f.kind === 'conflict' ? ' said=<one line: what you resolved, or what is still in conflict and why>'
     : f.kind === 'sync' ? ' said=<one line: what the merge broke and how you fixed it, or what still fails and why>' : '';
   const task = gaps
-    ? `Your task is to carry out the person's call on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
+    ? `Your task is to carry out ${f.by === 'decider' ? 'the call desk took for the person' : 'the person\'s call'} on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
     : instruction ? `Your task is to carry out the person's instruction on PR #${f.pr}, already open on your branch: the "The person's instruction" section of your briefing quotes it. `
     : `Your task is ${f.person ? 'the fix try the person sent' : f.extra ? 'the extra fix try' : `fix try ${f.try} of ${f.of}`} on PR #${f.pr}, already open on your branch: the "Fix try" section of your briefing says what is wrong. `;
   return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
