@@ -1,4 +1,4 @@
-// suite: budget replay (issue-1925: past tickets replayed under the progress budget, and the no-worse decision)
+// suite: budget replay (past tickets replayed under the progress budget, and the no-worse decision)
 // layer: L1
 // covers: desk/bin/budget-replay.mjs desk/bin/fix-tries.mjs desk/bin/desk-env.mjs
 // A fixture queue archive holds tickets whose recorded fix tries the new rules would continue, escalate
@@ -7,7 +7,7 @@
 // scratch config only. Scratch folders only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { asRecorded, collectTickets, escalationBrief, judgePrompt, measures, noWorse, openIds, parseArgs, readMisses, renderReport, replayTicket, runEscalation, runReplay } from '../desk/bin/budget-replay.mjs';
+import { asRecorded, collectTickets, escalationBrief, escalationId, escapedIn, judgePrompt, measures, noWorse, openIds, parseArgs, readMisses, renderReport, replayTicket, runEscalation, runReplay } from '../desk/bin/budget-replay.mjs';
 import { addRepoLever, repoConfigValues } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -64,6 +64,15 @@ const beyond = replayTicket({ key: 'T-6', result: { pr: 106 }, added_at: '2026-1
   fix_tries: [checks(1, 'f1', ['unit', 'lint']), checks(2, 'f2', ['unit'])] });
 t('AC1 a stuck ticket whose tries still made progress goes past the record, counted as parked', [beyond.verdict, beyond.beyond, beyond.parked], ['continued', true, true]);
 
+// A park the person answered: the try they sent cleared `stuck`, and the PR merged after it.
+const answered = replayTicket(merged('T-8', 108, [review(1, 'h1', [F_A]), review(2, 'h2', [F_A]), review(3, 'h3', [F_A], { person: true })]));
+t('AC1 the old rules parked a merged ticket the person sent a try for, its findings kept', [answered.old.parked, answered.old.findings.map((f) => f.text)], [true, [F_A.text]]);
+
+// Two conflict tries at one head: the budget's conflict call (fix-tries.mjs conflictStall) takes the rebuild step.
+const conflict = (n, head) => ({ try: n, head, kind: 'conflict', what: 'conflicts with main', base: 'main', at: `2026-11-0${n}T00:00:00Z`, finished: `2026-11-0${n}T00:20:00Z` });
+const rebuilt = replayTicket(merged('T-7', 107, [conflict(1, 'g1'), conflict(2, 'g1')]));
+t('AC1 a conflict try at the head the last one left takes the rebuild step', [rebuilt.verdict, rebuilt.escalations.map((e) => [e.at, e.step, e.made])], ['escalated', [[1, 'rebuild', '2026-11-02T00:00:00Z']]]);
+
 // ---- AC3: the measures, and escaped bugs from review-misses.jsonl ----
 const misses = readMisses([missesFile]);
 t('AC3 review-misses rows with misses are read; a torn line and an unread row are not', misses.map((m) => m.key), ['T-4']);
@@ -75,6 +84,11 @@ t('AC3 time to merge is compared on the tickets both rules merge', [m.ttmOver, m
 t('AC3 a finding the new rules stopped chasing that a review miss names is an escaped bug', [m.old.escaped, m.new.escaped], [0, 1]);
 const ran = { 'T-2.1.fable': { ok: true, progress: true, said: 'P0/P1 1 → 0', seconds: 1800 } };
 t('AC3 a replayed escalation takes its own duration in the time to merge', measures(list, misses, ran).new.ttm, 172800000 - 1800000 / 2);
+const stalled = measures(list, misses, { 'T-2.1.fable': { ok: true, progress: false, said: 'P0/P1 1 → 1', seconds: 1800 } });
+t('AC2 a replayed escalation that made no progress parks its ticket under the new rules, after its try', [stalled.new.parks, stalled.new.tries, stalled.ttmOver], [3, 2.5, 1]);
+t('AC3 every escalation without a judged replay is counted', [m.unjudged, measures(list, misses, ran).unjudged], [5, 4]);
+t('AC3 a review miss matches only its own repo\'s ticket, by key or PR', [escapedIn([F_B], { key: 'T-4', pr: 104, repo: 'o__a' }, misses).length, escapedIn([F_B], { key: 'X-1', pr: 104, repo: null }, misses).length, escapedIn([F_B], { key: 'X-1', pr: 104, repo: 'o__b' }, misses).length], [0, 1, 0]);
+t('AC2 an escalation\'s id carries its repo', [escalationId({ key: 'T-2', repo: 'o__a' }, { at: 1, step: 'fable' }), escalationId({ key: 'T-2', repo: null }, { at: 1, step: 'fable' })], ['o__a.T-2.1.fable', 'T-2.1.fable']);
 
 // ---- AC4: the no-worse decision ----
 const side = (rate, ttm, escaped) => ({ rate, ttm, escaped });
@@ -84,11 +98,14 @@ t('AC4 a higher park rate: off, named', noWorse({ old: side(0.25, 10, 1), new: s
 t('AC4 a slower merge: off, named', noWorse({ old: side(0.5, 10, 1), new: side(0.5, 11, 1) }), { ok: false, worse: ['time to merge'] });
 t('AC4 more escaped bugs: off, named', noWorse({ old: side(0.5, 10, 0), new: side(0.5, 10, 1) }), { ok: false, worse: ['escaped bugs'] });
 t('AC4 no ticket merged under both: time to merge is not worse', noWorse({ old: side(0.5, null, 0), new: side(0.5, null, 0) }), { ok: true, worse: [] });
-t('AC4 the fixture is worse on park rate and escaped bugs', noWorse(m), { ok: false, worse: ['park rate', 'escaped bugs'] });
+t('AC4 no ticket replayed: off, and says so', noWorse({ n: 0, unjudged: 0, old: side(0, null, 0), new: side(0, null, 0) }), { ok: false, worse: [], why: 'no archived ticket with a fix try was read' });
+t('AC4 an escalation not replayed and judged: off, and says so', noWorse({ n: 4, unjudged: 1, old: side(0.5, 10, 1), new: side(0.25, 8, 0) }).why, '1 escalation(s) the new rules make were not replayed and judged (run with --escalate)');
+t('AC4 the fixture is worse on park rate and escaped bugs, and its escalations were not replayed', noWorse(m), { ok: false, worse: ['park rate', 'escaped bugs'], why: '5 escalation(s) the new rules make were not replayed and judged (run with --escalate)' });
 
 const report = renderReport({ rows: list, m, decision: noWorse(m), sources: [archive] });
 t('AC3 the report has the three measures for both rules', ['| Park rate | 1 of 4 (25%) | 2 of 4 (50%) |', '| Time to merge, median over the 2 ticket(s) both merge | 48.0 h | 48.0 h |', '| Escaped bugs (stopped-chasing findings in review-misses.jsonl) | 0 | 1 |'].every((l) => report.includes(l)), true);
-t('AC4 a worse report keeps the lever off and names the measure', report.includes('The progress-budget lever stays off: the new rules are worse on park rate and escaped bugs.'), true);
+t('AC4 a report with escalations not replayed keeps the lever off and says why', report.includes('The progress-budget lever stays off: 5 escalation(s) the new rules make were not replayed and judged (run with --escalate). On the record so far the new rules are worse on park rate and escaped bugs.'), true);
+t('AC4 a worse report keeps the lever off and names the measure', renderReport({ rows: list, m, decision: { ok: false, worse: ['park rate', 'escaped bugs'] }, sources: [archive] }).includes('The progress-budget lever stays off: the new rules are worse on park rate and escaped bugs.'), true);
 t('AC2 an escalation not replayed says so', report.includes('- T-2 (PR #102) try 2: escalated: Fable at high effort with a Codex diagnosis — not replayed'), true);
 
 // ---- AC4: turning the lever on in a repo's config ----
@@ -102,20 +119,30 @@ t('AC4 the row reads it on', repoConfigValues('o__a', 'levers', root), ['codex',
 t('AC4 a lone none is replaced', [addRepoLever('o__b', 'progress-budget', root).now, repoConfigValues('o__b', 'levers', root)], [['progress-budget'], ['progress-budget']]);
 t('AC4 a lever already on changes nothing', addRepoLever('o__a', 'progress-budget', root).changed, false);
 
-// --apply through runReplay, with a better record: the lever goes on in each repo whose archive was read, and is logged.
-const good = join(dir, 'good');
+// --apply through runReplay, with a better record: the lever goes on in each repo with a replayed ticket,
+// and is logged; a repo whose archive held no fix-try ticket is left as it was.
+const good = join(dir, 'good'), idle = join(dir, 'idle');
 mkdirSync(good, { recursive: true });
+mkdirSync(idle, { recursive: true });
 writeFileSync(join(good, 'queue.archive.json'), JSON.stringify({ tickets: { 'T-1': T['T-1'], 'T-3': T['T-3'] } }));
+writeFileSync(join(idle, 'queue.archive.json'), JSON.stringify({ tickets: { 'T-5': T['T-5'] } }));
 const state = join(dir, 'state-c');
 config('o__c', '`none`');
+config('o__d', '`none`');
 process.env.DESK_CONFIG_ROOT = root;
-const inputs = async () => ({ repoOf: (f) => (f === join(good, 'queue.archive.json') ? { slug: 'o__c', root: null } : null), stateOf: () => state, archives: [], misses: [] });
+const repoOf = (f) => (f === join(good, 'queue.archive.json') ? { slug: 'o__c', root: '/repo-c' } : f === join(idle, 'queue.archive.json') ? { slug: 'o__d', root: '/repo-d' } : null);
+const inputs = async () => ({ repoOf, stateOf: () => state, archives: [], misses: [] });
+const judged = (cmd, args) => (cmd === 'claude' ? { status: 0, stdout: JSON.stringify({ type: 'result', result: args.includes('opus') ? 'OPEN: none' : 'done' }) } : { status: 0, stdout: 'abc123\n', stderr: '' });
 const out = join(dir, 'out');
-const r = await runReplay(parseArgs(['--out', out, '--archive', join(good, 'queue.archive.json'), '--misses', missesFile, '--apply']), { inputs });
-t('AC4 a no-worse record turns the lever on in the repo whose archive was read', [r.run.decision.ok, r.run.applied.map((x) => [x.slug, x.changed]), repoConfigValues('o__c', 'levers', root)], [true, [['o__c', true]], ['progress-budget']]);
+const held = await runReplay(parseArgs(['--out', join(dir, 'out-held'), '--archive', join(good, 'queue.archive.json'), '--misses', missesFile, '--apply']), { inputs });
+t('AC4 --apply with escalations not replayed changes no config', [held.run.decision.ok, held.run.applied, repoConfigValues('o__c', 'levers', root)], [false, null, ['none']]);
+const r = await runReplay(parseArgs(['--out', out, '--archive', join(good, 'queue.archive.json'), '--archive', join(idle, 'queue.archive.json'), '--misses', missesFile, '--escalate', '--apply']), { inputs, run: judged });
+t('AC4 a no-worse record turns the lever on in the repo with a replayed ticket, and only there', [r.run.decision.ok, r.run.applied.map((x) => [x.slug, x.changed]), repoConfigValues('o__c', 'levers', root), repoConfigValues('o__d', 'levers', root)], [true, [['o__c', true]], ['progress-budget'], ['none']]);
 t('AC4 the report says the lever was turned on', r.text.includes('The progress-budget lever is turned on in o__c'), true);
 t('AC4 the change is logged in the repo\'s decision log', readFileSync(join(state, 'decisions.jsonl'), 'utf8').includes('"question":"Is progress-budget on in o__c?"'), true);
 t('AC4 the report and every row are written', [readFileSync(join(out, 'budget-replay.md'), 'utf8') === r.text, JSON.parse(readFileSync(join(out, 'budget-replay.json'), 'utf8')).rows.length], [true, 2]);
+t('AC2 each replay is kept under the repo\'s id, and a later run reuses it without --escalate', [JSON.parse(readFileSync(join(out, 'escalations', 'o__c.T-3.1.fable.json'), 'utf8')).ok,
+  (await runReplay(parseArgs(['--out', out, '--archive', join(good, 'queue.archive.json'), '--misses', missesFile]), { inputs, run: () => { throw new Error('no call'); } })).run.measures.unjudged], [true, 0]);
 
 // ---- AC2: a replayed escalation, with git and claude stubbed ----
 const calls = [];
@@ -134,6 +161,25 @@ t('AC2 its worker runs on Fable at high effort, git push and gh denied', calls.s
 t('AC2 the brief says push nothing', escalationBrief(rows['T-2'], e).includes('Push nothing, open no PR'), true);
 t('AC2 the judge is asked about each finding', judgePrompt(e, 'b2').includes(`F1: P1: ${F_A.text}`), true);
 t('AC2 the judge\'s reply is read', [openIds('x\nOPEN: F1, C2\n'), openIds('OPEN: none'), openIds('no line')], [['F1', 'C2'], [], null]);
+
+// A rebuild starts from the base as it stood when the try was made, never today's, and made progress
+// where it committed a change there.
+const rcalls = [];
+const rstub = (changed) => (cmd, args) => {
+  rcalls.push([cmd, ...args].join(' '));
+  if (cmd === 'git' && args[0] === 'rev-list') return { status: 0, stdout: 'base0\n' };
+  if (cmd === 'git' && args[0] === 'diff') return { status: changed ? 1 : 0, stdout: '' };
+  if (cmd === 'claude') return { status: 0, stdout: JSON.stringify({ type: 'result', result: 'done' }) };
+  return { status: 0, stdout: '', stderr: '' };
+};
+const re = rebuilt.escalations[0];
+const rgot = runEscalation(rebuilt, re, '/repo', { run: rstub(true) });
+t('AC2 a rebuild checks out the base as it stood before the try', [rcalls.includes('git rev-list -1 --first-parent --before=2026-11-02T00:00:00Z origin/main'), rcalls.some((c) => /^git worktree add --detach \S+ base0$/.test(c))], [true, true]);
+t('AC2 a rebuild that committed a change made progress, with no judge', [rgot.ok, rgot.progress, rcalls.filter((c) => c.startsWith('claude')).length], [true, true, 1]);
+t('AC2 a rebuild that changed nothing made none', runEscalation(rebuilt, re, '/repo', { run: rstub(false) }).progress, false);
+t('AC2 a recorded base_sha is the rebuild\'s start', (rcalls.length = 0, runEscalation(rebuilt, { ...re, base_sha: 'sha9' }, '/repo', { run: rstub(true) }), [rcalls.some((c) => c.startsWith('git rev-list')), rcalls.some((c) => /^git worktree add --detach \S+ sha9$/.test(c))]), [false, true]);
+t('AC2 a clean rebuild\'s brief carries the ticket, or says where to take its intent from', [escalationBrief(rows['T-3'], rows['T-3'].escalations[1], { from: 'base0', ticket: '## Acceptance criteria\n- AC1: unit passes' }).includes('> - AC1: unit passes'),
+  escalationBrief(rows['T-3'], rows['T-3'].escalations[1], { from: 'base0' }).includes("The ticket's text could not be read here")], [true, true]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);

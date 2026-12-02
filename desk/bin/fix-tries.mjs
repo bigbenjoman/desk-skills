@@ -474,14 +474,22 @@ const withStep = (fix, step) => (step ? { ...fix, escalate: step, what: `${ESCAL
 // own caps go on as without the lever. `now` is { head, base_sha, merge_base } as conflictTriesMade reads it.
 function conflictEscalation(t, done, { pr, head, fix, now, stuck }) {
   if (!budgetOn(t)) return null;
+  const s = conflictStall(done, { ...now, head });
+  if (!s) return null;
+  if (s.park) return { call: 'stuck', why: `${stuck}; ${budgetText({ lead: `progress budget: ${s.park}`, report: budgetReport(done, null) })}` };
+  return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
+}
+// The budget's call on a PR still in conflict at `now` ({ head, base_sha, merge_base }): null where the
+// last counted try was not a conflict try or its repair worked; else { park: why }, at the ceiling or
+// with the rebuild step made, or { step: 'rebuild' }.
+export function conflictStall(done, now) {
   const counted = budgetTries(done), last = counted.at(-1);
   if (last?.kind !== 'conflict') return null;
   const read = Boolean(last.base_sha && last.merge_base && now?.base_sha && now?.merge_base);
-  if (last.head !== head && !(read && !repairWorked(last, now))) return null;
-  const b = (lead) => `${stuck}; ${budgetText({ lead: `progress budget: ${lead}`, report: budgetReport(done, null) })}`;
-  if (counted.length >= PROGRESS_CEILING) return { call: 'stuck', why: b(`its ceiling of ${tries(PROGRESS_CEILING)} is reached`) };
-  if (last.escalate === 'rebuild' || escalated(done, 'rebuild')) return { call: 'stuck', why: b(`fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left`) };
-  return budgetTry({ call: 'requeue', fix: { pr, head, ...withStep(fix, 'rebuild') } }, done, null);
+  if (last.head !== now?.head && !(read && !repairWorked(last, now))) return null;
+  if (counted.length >= PROGRESS_CEILING) return { park: `its ceiling of ${tries(PROGRESS_CEILING)} is reached` };
+  if (last.escalate === 'rebuild' || escalated(done, 'rebuild')) return { park: `fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left` };
+  return { step: 'rebuild' };
 }
 // A park under the budget that budgetSpent does not make (a conflict's own caps, a finding spent at its
 // head) names the tries that counted and each escalation step among them, as budgetReport does, once a
@@ -609,7 +617,7 @@ export function baseSpells(was, checks, now, since = null) {
 // review, capture, protected-files and renames tries) included, and each of those caps leaves out a
 // try given back.
 // -> [{ index (in fix_tries), cond, spell }]
-const sentFor = (x) => x.checks ?? (/^red: ([^;]+)/.exec(x.what ?? '')?.[1].split(', ') ?? []);
+export const sentFor = (x) => x.checks ?? (/^red: ([^;]+)/.exec(x.what ?? '')?.[1].split(', ') ?? []);
 const ownTests = (x) => (x.checks ? (x.own?.length ?? 0) > 0 : /but failing its own tests there/.test(x.what ?? ''));
 // Each condition's test of a try, given the spell, whether its worker moved the head, and the checks a
 // base-red spell overlapping the try names (`red`).
@@ -714,7 +722,7 @@ function triesByKind(done) {
 const CONFLICT_REPAIRS_MAX = 5;
 const conflictTry = (base, files, draft, at) => ({ kind: 'conflict', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft ' : ''}conflicts with ${base}`, base, files: files ?? null, ...(at ?? {}) });
 const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
-export const repairWorked = (x, next) => !!(x.base_sha && x.merge_base && next?.base_sha && next.merge_base
+const repairWorked = (x, next) => !!(x.base_sha && x.merge_base && next?.base_sha && next.merge_base
   && next.head !== x.head && next.merge_base !== x.merge_base && next.base_sha !== x.base_sha);
 export const conflictTriesMade = (done, now) => {
   const all = conflictTries(done);
