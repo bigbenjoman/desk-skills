@@ -11,6 +11,7 @@ import {
   SPEND_ROWS,
   UNSETTLED_MS,
   digestLines,
+  frozenToday,
   ledgerFile,
   readLedger,
   repoName,
@@ -150,6 +151,13 @@ t('spend-ceiling-usd refuses a $ sign', /`spend-ceiling-usd` is "\$10"/.test(ben
   const over = reserve({ repo: 'voicepa', ticket: 'V-11', cents: 4, dir: dir2, now: clock(NOW), ceiling: '10' });
   t('AC7 a fine-grained overrun settles and freezes', settle({ id: over.id, cents: 6.00001, dir: dir2, now: clock(NOW) }).frozen, true);
   t('AC7 the repo is frozen after it', /voicepa is frozen/.test(reserve({ repo: 'voicepa', ticket: 'V-12', cents: 1, dir: dir2, now: clock(NOW), ceiling: '10' }).refused), true);
+  const lines2 = readLedger(ledgerFile(dir2));
+  t('AC7 the freeze is written in the settle line itself, one write', j(lines2.filter((e) => e.kind !== 'reserve').map((e) => [e.kind, e.freeze?.repo, e.freeze?.day])), j([['settle', 'voicepa', '2026-12-10']]));
+  t('AC7 a standalone freeze line is still read', frozenToday([{ kind: 'freeze', repo: 'pr-ninja', day: '2026-12-10' }], 'pr-ninja', NOW), true);
+  // A finite cost too large to sum exactly is refused, never written (it would overflow to a null cost).
+  const huge = reserve({ repo: 'pr-ninja', ticket: 'P-9', cents: 1, dir: dir2, now: clock(NOW), ceiling: '10' });
+  t('a cost too large to record is refused', settle({ id: huge.id, cents: 2e304, dir: dir2, now: clock(NOW) }).error, 'the actual cost 2e+304 is too large to record');
+  t('and leaves the reservation unsettled, so it can still be settled', settle({ id: huge.id, cents: 1, dir: dir2, now: clock(NOW) }).counts, 1);
 }
 
 // The CLI, and AC4: parallel reservers under one lock.

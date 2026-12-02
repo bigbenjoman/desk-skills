@@ -16,8 +16,10 @@
 // paid host action handler passes on (host-actions.mjs spendRefusal) so the work stops with one ask.
 //
 // The ledger is one file per computer, <dir>/ledger.jsonl (DESK_SPEND_DIR overrides
-// ~/.desk-autopilot/spend), one JSON line per event: reserve {id, repo, ticket, cents}, settle {id,
-// cents} and freeze {repo, day}. A settled reservation counts at its actual cost. One not settled within
+// ~/.desk-autopilot/spend), one JSON line per event: reserve {id, repo, ticket, cents} and settle {id,
+// cents, freeze?: {repo, day}}. A settle that freezes carries the freeze in the same line, so no crash
+// between two writes can record the overrun without its freeze (a standalone freeze {repo, day} line is
+// still read). A settled reservation counts at its actual cost. One not settled within
 // UNSETTLED_MS counts at its reserved size, and a late settle never lowers it: an expiry can never free budget that was really spent. An actual cost
 // over FREEZE_RATIO times its reservation freezes the repo for the rest of the day. Days and months are
 // UTC, as provider usage is. Budgets are never raised by desk.
@@ -85,8 +87,9 @@ export function reservations(events, now = Date.now()) {
   });
 }
 
+const freezeOf = (e) => (e.kind === 'freeze' ? e : e.kind === 'settle' ? e.freeze : null);
 export const frozenToday = (events, repo, now = Date.now()) =>
-  events.some((e) => e.kind === 'freeze' && e.repo === repoName(repo) && e.day === utcDay(now));
+  events.some((e) => { const f = freezeOf(e); return !!f && f.repo === repoName(repo) && f.day === utcDay(now); });
 
 // A settled cost may be a fraction of a cent. Settle records it rounded up to a whole UNITS_PER_CENT unit
 // (a token-priced cost such as 0.01851 cents is kept as 0.0186: spend is never under-counted), so totals
@@ -173,6 +176,9 @@ export function reserve({ repo, ticket, cents, dir = spendDir(), now = () => Dat
 export function settle({ id, cents: actual, dir = spendDir(), now = () => Date.now() }) {
   if (typeof actual !== 'number' || !Number.isFinite(actual) || actual < 0) return { error: `the actual cost ${JSON.stringify(actual)} is not a number of cents, 0 or more` };
   const cents = upToUnit(actual);
+  // Past this the ledger's whole-unit sums lose exactness, and far past it the cost overflows to
+  // Infinity, which a JSON line would store as null: an unsettled reservation.
+  if (!(cents * UNITS_PER_CENT <= Number.MAX_SAFE_INTEGER)) return { error: `the actual cost ${actual} is too large to record` };
   mkdirSync(dir, { recursive: true });
   return withDirLock(lockDir(dir), () => {
     const file = ledgerFile(dir);
@@ -181,9 +187,8 @@ export function settle({ id, cents: actual, dir = spendDir(), now = () => Date.n
     if (!r) return { error: `no reservation ${id} in the ledger` };
     if (r.settled != null) return { error: `reservation ${id} is already settled at ${r.settled} cents` };
     const at = now();
-    append(file, { kind: 'settle', id, cents, at: new Date(at).toISOString() });
     const frozen = actual > FREEZE_RATIO * r.reserved;
-    if (frozen && !frozenToday(events, r.repo, at)) append(file, { kind: 'freeze', repo: r.repo, day: utcDay(at), id, at: new Date(at).toISOString() });
+    append(file, { kind: 'settle', id, cents, at: new Date(at).toISOString(), ...(frozen ? { freeze: { repo: r.repo, day: utcDay(at) } } : {}) });
     const counts = reservations(readLedger(file), at).find((x) => x.id === id).counts;
     return { id, cents, counts, frozen };
   }, { waitMs: 30_000 });
