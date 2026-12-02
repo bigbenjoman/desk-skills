@@ -1414,10 +1414,10 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless] -> 0 when it merged
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
-  # disarmed where its holds apply, as a hold would have it.
+  # disarmed where its holds apply, or on any base where design files went unchecked, as a hold would have it.
   out=$(printf '%s' "$g" | jq -r '.unevaluated // empty')
   if [ -n "$out" ]; then
-    [ "$(printf '%s' "$g" | jq -r .holdsApply)" = true ] && disarm "$n" "$g"
+    [ "$(printf '%s' "$g" | jq -r '.holdsApply or .designUnchecked == true')" = true ] && disarm "$n" "$g"
     log "#$n could not be evaluated: $out"
     return 1
   fi

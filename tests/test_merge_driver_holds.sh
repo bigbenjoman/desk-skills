@@ -303,6 +303,14 @@ check "DS-1293 AC3: a file renamed into the design directory is refused too" \
   'echo "$out" | grep -q "#182 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-82/board.html"'
 dloop T-83; dloop T-83
 check "DS-1293 AC4: a PR that only deletes design files (or renames one out) merges" '[ "$(merged)" = 183 ] && [ "$(qf T-83 .merge_blocked)" = null ] && ! grep -q "^18[12] " "$T/merges.log"'
+# Changes neither gh nor git can give, on a feature base: not merged, and its armed auto-merge disarmed,
+# since design files hold the merge on every base.
+SHA85=a855555555555555555555555555555555555555
+jq --arg s "$SHA85" '. + { "185": { "head": "feat/T-85", "base": "feat/epics", "sha": $s, "state": "open", "draft": false, "autoMerge": true, "files": "unreadable", "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-85 Story A; q set T-85 branch=feat/T-85 state=done result.pr=185
+: > "$T/gh.log"; dloop T-85
+check "DS-1293 AC3: unreadable changes on a feature base are not merged, and the armed auto-merge is disarmed" \
+  'echo "$out" | grep -q "#185 could not be evaluated: .*design files under docs/design/ were not checked" && ! grep -q "^185 " "$T/merges.log" && grep -q "^pr merge 185 --repo acme/widgets --disable-auto" "$T/gh.log"'
 # §2 Design canvases directory `none`: the repo saves no canvases, so nothing is refused.
 sed -e '/^| Primary repo root |/a\
 | Design canvases directory | `none` |' "$T/config.md" > "$T/config-nodesign.md"

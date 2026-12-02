@@ -686,7 +686,7 @@ rmSync(gtmp, { recursive: true, force: true });
   g(['checkout', '-q', 'main']);
   writeFileSync(join(dir, 'main-only.txt'), 'm\n'); g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'main moves']);
   g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return 'from-gh.ts\n'; } }; };
+  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return 'modified\tfrom-gh.ts\t\n'; } }; };
   // The scratch repo has no remote: its fetch answers as a reached origin would, with origin/main set above.
   const fetched = (args) => (args[0] === 'fetch' ? '' : g(args));
   const read = (gh, git = fetched) => { const waits = []; const files = (() => { try { return readPrFiles({ repo: 'a/b', n: '7', base: 'main', head, run: gh.run, git, sleep: (ms) => waits.push(ms) }); } catch { return null; } })(); return { files, waits, calls: gh.calls.gh }; };
@@ -703,10 +703,12 @@ rmSync(gtmp, { recursive: true, force: true });
 }
 // ---- DS-1293: a diff adding or changing a file under §2 Design canvases directory is refused ---------
 {
-  const { designDirOf, designFiles, tsvChanges, nameStatusChanges, readPrChanges, localChanges, designRefusal, PR_CHANGES_JQ } = await import('../desk/bin/gate.mjs');
+  const { designFiles, tsvChanges, nameStatusChanges, readPrChanges, localChanges, designRefusal, PR_CHANGES_JQ } = await import('../desk/bin/gate.mjs');
+  const { designDirOf } = await import('../desk/bin/config-schema.mjs');
   t('DS-1293 the design dir: unset is docs/design, a trailing slash and ./ are dropped, none is null',
-    JSON.stringify([designDirOf(null), designDirOf(['docs/design/']), designDirOf('./design//'), designDirOf(['none']), designDirOf('TODO')]),
-    JSON.stringify(['docs/design', 'docs/design', 'design', null, 'docs/design']));
+    JSON.stringify([designDirOf(null), designDirOf(['docs/design/']), designDirOf('./design//'), designDirOf(['none']), designDirOf('TODO'), designDirOf('docs/./design'), designDirOf('none/design')]),
+    JSON.stringify(['docs/design', 'docs/design', 'design', null, 'docs/design', 'docs/design', 'none/design']));
+  t('DS-1293 the DESK_DESIGN_DIR override wins over the row, as desk-design saves there', JSON.stringify([designDirOf('docs/design/', 'art/boards/'), designDirOf('none', 'art')]), JSON.stringify(['art/boards', 'art']));
   for (const bad of ['/abs/design', '../design', 'a/../../b', '.']) {
     let threw = false; try { designDirOf(bad); } catch { threw = true; }
     t(`DS-1293 a design dir outside the repo is refused: ${bad}`, threw, true);
@@ -729,7 +731,7 @@ rmSync(gtmp, { recursive: true, force: true });
     JSON.stringify([ch('added', 'docs/design/a.html'), ch('modified', 'b.ts'), ch('removed', 'docs/design/c.html'), ch('renamed', 'new.ts', 'old.ts'), ch('copied', 'copy.ts', 's.ts')]));
   t('DS-1293 the refusal names each file and the dir', designRefusal(['docs/design/a.html', 'docs/design/b.html'], dir),
     'adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/a.html, docs/design/b.html');
-  // gh asked with the status jq answers; gh failing every time falls back to git's diff since the merge base.
+  // gh asked with the status jq answers.
   let asked = null;
   t('DS-1293 readPrChanges asks gh for each file\'s status',
     JSON.stringify(readPrChanges({ repo: 'a/b', n: '7', base: 'main', head: 'h', run: (args) => { asked = args; return 'removed\tdocs/design/a.html\t\n'; }, sleep: () => {} })),
@@ -755,14 +757,22 @@ rmSync(gtmp, { recursive: true, force: true });
   g(['update-ref', 'refs/remotes/origin/main', 'HEAD']); g(['checkout', '-q', 'adds']);
   t('DS-1293 AC2 a branch adding and changing canvases is refused naming each, never a file only the base changed',
     JSON.stringify(designFiles(localChanges({ base: 'main', git: fetched }), dir)), JSON.stringify(['docs/design/T-1/board.html', 'docs/design/T-3/board.html']));
+  // gh failing every time: the PR's changes come from git's diff since the merge base, after fetching its head.
+  const fetches = [];
+  const fromGit = readPrChanges({ repo: 'a/b', n: '7', base: 'main', head: g(['rev-parse', 'HEAD']).trim(), run: () => { throw new Error('HTTP 502'); }, sleep: () => {},
+    git: (args) => { if (args[0] === 'fetch') { fetches.push(args.join(' ')); return ''; } return g(args); } });
+  t('DS-1293 AC3 gh failing, the merge driver\'s read falls back to git and still names each canvas', JSON.stringify(designFiles(fromGit, dir)), JSON.stringify(['docs/design/T-1/board.html', 'docs/design/T-3/board.html']));
+  t('DS-1293 having fetched the base and the PR\'s head', fetches.join('|'), 'fetch -q origin main pull/7/head');
   t('DS-1293 a fetch that fails still compares with the last fetch', designFiles(localChanges({ base: 'main', git: (args) => { if (args[0] === 'fetch') throw new Error('offline'); return g(args); } }), dir).length, 2);
   // The command desk-pr runs before each push: exit 3 naming each file, exit 0 on a delete-only branch.
   const cfg = join(repo, '..', `${repo.split('/').pop()}-config.md`);
-  const cli = (row) => {
+  const cli = (row, base = 'main') => {
     writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`a/b\` |\n| Default branch | \`main\` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n${row}\n`);
-    const r = spawnSync(process.execPath, [join(import.meta.dirname, '../desk/bin/gate.mjs'), 'design-files', '--local', '--base', 'main'], { cwd: repo, encoding: 'utf8', env: { ...process.env, DESK_CONFIG: cfg } });
+    const env = { ...process.env, DESK_CONFIG: cfg }; delete env.DESK_DESIGN_DIR;
+    const r = spawnSync(process.execPath, [join(import.meta.dirname, '../desk/bin/gate.mjs'), 'design-files', '--local', '--base', base], { cwd: repo, encoding: 'utf8', env });
     return `${r.status} ${r.stdout.trim().split('\n').join(',')}`;
   };
+  t('DS-1293 a --base git would read as an option is refused before any git runs', cli('| Primary repo root | `/x` |', '--upload-pack=touch x'), '1 ');
   t('DS-1293 AC2 gate.mjs design-files --local refuses with exit 3, printing each file', cli('| Primary repo root | `/x` |'), '3 docs/design/T-1/board.html,docs/design/T-3/board.html');
   t('DS-1293 with the row none it passes', cli('| Design canvases directory | `none` |'), '0 ');
   g(['checkout', '-q', 'delete-only']);
