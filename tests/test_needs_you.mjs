@@ -4742,7 +4742,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'ticketless:3907 mousedown | PR #3907 ("feat(home): the new hero") from feat/home-hero into main waits on mousedown, its requested reviewer: it is yours again once the review is answered');
   t('DS-1235 AC1 the list says it waits on the reviewer, not that it needs the person', N.listText(c),
     'Nothing needs you in review1235. Waiting on mousedown: PR #3907, a review requested from them; yours again once it is answered.');
-  t('DS-1235 AC1 desk-q\'s count leaves it out, and keeps it as waiting', `${N.needsCount(standing()).items.filter((i) => i.item.kind === 'ticketless').length} ${N.needsCount(standing()).waiting.map((s) => s.t.key).join()}`, '0 ticketless:3907');
+  t('DS-1235 AC1 desk-q\'s count leaves it out', `${N.needsCount(standing()).items.filter((i) => i.item.kind === 'ticketless').length} ${N.needsCount(standing()).shown}`, '0 0');
   const j1235 = N.listItems({ word: 'review1235', reads: null });
   t('DS-1235 AC1 list --json counts it out and lists it under waiting', `${j1235.items.filter((i) => i.kind === 'ticketless').length} ${JSON.stringify(j1235.waiting.map(({ key, pr, waiting_on }) => ({ key, pr, waiting_on })))}`,
     '0 [{"key":"ticketless:3907","pr":3907,"waiting_on":["mousedown"]}]');

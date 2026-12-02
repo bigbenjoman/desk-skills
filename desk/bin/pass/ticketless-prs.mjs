@@ -13,6 +13,7 @@
 //   handle    §1 GitHub handle, or null unread
 //   base      the batch's base branch
 //   recorded  the queue's `ticketless_prs`, or null
+//   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
 //   dry       a dry run
 import { prNames } from '../recoveries.mjs';
 
@@ -51,8 +52,16 @@ export function ticketlessPrs(s) {
       && !(s.heads ?? []).includes(p.headRefName) && !ownerOf(p, s.tickets))
     .map((p) => ({ pr: Number(p.number), title: p.title ?? '', branch: p.headRefName ?? '', since: p.createdAt ?? null,
       ...(String(p.body ?? '').includes(DESK_PR_FENCE) ? {} : { fence: false }),
-      ...(waitingOn(p, s.handle).length ? { waiting_on: waitingOn(p, s.handle) } : {}) }))
+      ...waitingField(s, p) }))
     .sort((a, b) => a.pr - b.pr);
+}
+
+// A PR's `waiting_on` field: its reviewers other than the person, or, with the requests unread, what
+// was recorded for it, so a failed read neither lists the PR as the person's nor drops a wait.
+function waitingField(s, p) {
+  const was = (Array.isArray(s.recorded) ? s.recorded : []).find((w) => Number(w?.pr) === Number(p.number));
+  const names = s.reviewsUnread ? (Array.isArray(was?.waiting_on) ? was.waiting_on : []) : waitingOn(p, s.handle);
+  return names.length ? { waiting_on: names } : {};
 }
 
 // -> actions:

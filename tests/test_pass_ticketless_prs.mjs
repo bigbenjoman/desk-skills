@@ -45,6 +45,8 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('DS-1235 AC3 with the review answered (no request pending) it records no waiting_on', 'waiting_on' in ticketlessPrs(snap({ prs: [asked([])] }))[0], false);
   t('DS-1235 AC3 gh listing no reviewRequests at all records none either', 'waiting_on' in ticketlessPrs(snap({ prs: [asked(undefined)] }))[0], false);
   const before = ticketlessPrs(snap({ prs: [asked([{ login: 'mousedown' }])] }));
+  t('DS-1235 review requests gh could not read: the PR keeps the wait recorded for it', j(ticketlessPrs(snap({ prs: [asked(undefined)], reviewsUnread: true, recorded: before }))[0].waiting_on), '["mousedown"]');
+  t('DS-1235 review requests unread and none recorded: nothing is made up', 'waiting_on' in ticketlessPrs(snap({ prs: [asked(undefined)], reviewsUnread: true }))[0], false);
   t('DS-1235 AC3 the review answered, the next pass rewrites the record without it, and says nothing new', j(decideTicketless(snap({ prs: [asked([])], recorded: before }))),
     j([{ type: 'set-batch', fields: [`ticketless_prs=${j(ticketlessPrs(snap({ prs: [asked([])] })))}`] }]));
 }

@@ -2854,12 +2854,11 @@ export function needsCount(r) {
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
-  // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: in `waiting`, not counted.
-  const waiting = [];
+  // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
-    if (s.item.waitingOn) waiting.push(s); else place(s, s.dir);
+    if (!s.item.waitingOn) place(s, s.dir);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking, waiting };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
 }
 
 // The batches `word` names, else every batch desk-q's home screen shows.
