@@ -42,7 +42,7 @@ import { closeTicket, stuckEvent } from './stuck-time.mjs';
 import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS, expediteLabel, toExpedited, expeditedFirst } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
-import { workerFindings, addFindings, unreadableNote } from './desk-findings.mjs';
+import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
 import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds } from './batches.mjs';

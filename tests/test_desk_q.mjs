@@ -2906,14 +2906,21 @@ put454('tld', 5880, 'B2', 'the batch base sync holds every spawn', 185, { cause:
 const tld1048 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tld'), { now: NOW, avail: 30, hidden: new Map([['· tld hold memory machine', NOW]]) });
 t('DS-1048 AC3 / DS-1049 AC2 a hidden hold note stays hidden when a sibling batch stalls for another reason; a base it cannot sync is amber with the command',
   `${notesIn(lines(tld1048), 'tld').join(' / ')} | ${greyIn(lines(tld1048), 'tld').length}`,
-  "batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
+  "batch B2: nothing started or merged for 3h 5m: batch B2's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. | 0");
 // Two batches of one repo each held on its own base keep a note each, each naming its batch and lag.
 const baseHold1048 = { cause: 'base', scope: 'batch', numbers: null, holders: [], tickets: [], action: null };
 put454('tle', 5890, null, 'the batch base sync holds every spawn: main is 3 behind', 185, baseHold1048);
 put454('tle', 5890, 'B2', 'the batch base sync holds every spawn: feat-x is 5 behind', 185, baseHold1048);
 t('DS-1048 two batches held on different bases keep a note each',
   notesIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tle'), { now: NOW, avail: 30 })), 'tle').join(' / '),
-  "the default batch: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: the batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
+  "the default batch: nothing started or merged for 3h 5m: the default batch's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session. / batch B2: nothing started or merged for 3h 5m: batch B2's base cannot take the latest changes, so no new work starts from it. Run /desk-needs-you in a Claude session.");
+// DS-1225 AC4: a base sync waiting for the preview-build slot says which batch stalled and why, in grey.
+put454('tlf', 5895, null, null, 5);
+put454('tlf', 5895, 'SV-4396', 'the batch base sync holds every spawn: waits for the preview-build slot (the push to feat/SV-4396 waits on the preview build for acme: held)', 185,
+  { ...baseHold1048, detail: 'waits for the preview-build slot (the push to feat/SV-4396 waits on the preview build for acme: held)' });
+t('DS-1225 AC4 a base waiting for the preview-build slot names its batch and why, and is nothing to do',
+  greyIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'tlf'), { now: NOW, avail: 30 })), 'tlf').join(' / '),
+  "nothing started or merged for 3h 5m: batch SV-4396's base sync is waiting for the preview-build slot. Nothing to do: it syncs once the slot frees, and claims the next free one after 30 minutes.");
 t('DS-1048 AC3 a note from a pass that wrote no structured hold keeps the key its wording gives', Q.noteKey({ tag: '▲ x', text: [['nothing started for 2h.', null]] }), '▲ x nothing started for #.');
 
 // ---- DS-1049: every note says whether it is a problem and what to do.

@@ -175,6 +175,7 @@ import {
   capNotes,
   collectAnswers,
 } from './briefing.mjs';
+import { callLogin } from './call-login.mjs';
 import {
   admitRun,
   priorityOf,
@@ -338,14 +339,10 @@ import {
 } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
-  addFindings,
-  findingEntry,
   ghIssueCreate,
   ghRun as ghFindingsRun,
   jiraFor,
   runStep as findingsStep,
-  unreadableNote,
-  workerFindings,
 } from './desk-findings.mjs';
 import {
   auditOutcome,
@@ -386,6 +383,13 @@ import {
   writeTextAtomic,
 } from './dir-lock.mjs';
 import {
+  commentMarkers,
+  disputesOf,
+  markersSince,
+  raisedBy,
+  ruleOn,
+} from './dispute-judge.mjs';
+import {
   considered,
   devDirsIn,
   takeRows,
@@ -419,6 +423,12 @@ import {
   liveEmail,
   loginUnusable,
 } from './fallback-login.mjs';
+import {
+  addFindings,
+  findingEntry,
+  unreadableNote,
+  workerFindings,
+} from './findings-log.mjs';
 import {
   latestPrFindings,
   recordCarry,
@@ -796,6 +806,7 @@ import {
   RESUME_OR_ZERO,
   SPEC_RUN_MS,
   acceptanceSpecsOf,
+  archiveRunsHere,
   bootTime,
   cloudArchiveWait,
   cloudFixRoute,
@@ -1705,7 +1716,68 @@ function logDecisions(t, log, pr) {
   for (const u of unreadable) sayWait('step', `${t.key}: unreadable ${u.what} (${u.why}), nothing logged: ${u.raw}`);
   if (entries.length) appendDecisions(entries, STATE);
   recordFindings(STATE, t.key, log, t.session_id ?? null);
+  recordDisputes(t, log);
 }
+
+// The review findings a review fix try's worker disputed (AUTOPILOT_DISPUTE) since that try spawned go
+// on the ticket's `disputes`, each once however often its log is read, for the judge
+// (dispute-judge.mjs). One that does not read waits on the person, raw.
+function recordDisputes(t, log) {
+  if (t.fix?.kind !== 'review') return;
+  let markers;
+  try { markers = markersSince(readFileSync(log, 'utf8'), t.fix.at); } catch { return; }
+  addDisputes(t, markers, t.fix);
+}
+
+// The disputes markers `markers` hold for review fix try `fix`, added to ticket `t`'s once each.
+function addDisputes(t, markers, fix) {
+  const { disputes, added, unreadable } = disputesOf(markers, fix, t.disputes, PASS_AT);
+  for (const u of unreadable) sayWait('step', `${t.key}: unreadable AUTOPILOT_DISPUTE (${u.why}), nothing recorded: ${u.raw}`);
+  if (!added.length || DRY) return;
+  q('set', t.key, `disputes=${JSON.stringify(disputes)}`);
+  t.disputes = disputes;
+  report.advanced.push(`${t.key}: fix try ${fix.try} disputed ${added.length} review finding(s); a judge rules once a review still lists ${added.length === 1 ? 'it' : 'them'}`);
+}
+
+// The ruling on one disputed review finding (dispute-judge.mjs ruleOn), stamped with the pass's time.
+// The judge reads the ticket's own worktree where it is at the PR's head; otherwise (a cloud ticket, or a
+// worktree gone or moved on) a checkout detached at that head made for it (judgeCheckout) and removed
+// after. One that cannot be made escalates with no judge called, as does a Codex judge config §3
+// codex-review does not grant.
+function judgeDispute(a) {
+  const t = queue().tickets[a.key] ?? {};
+  let reviewer = null;
+  try { reviewer = a.gate ? E.gateReviewers() : reviewRun(); } catch { /* unread: a Claude reviewer */ }
+  const raised = raisedBy(reviewer ?? 'desk-review');
+  let cannot = raised !== 'codex' && E.permission('codex-review') !== 'yes' ? `config §3 codex-review is "${E.permission('codex-review')}", so no Codex judge may read the code` : null;
+  const wt = t.worktree || join(WORKTREES, a.key);
+  const at = runsInCloud(t) || !existsSync(wt) ? null : shOut('git', ['-C', wt, 'rev-parse', 'HEAD']);
+  let cwd = at?.ok && at.out.trim() === a.head ? wt : null;
+  let made = null;
+  if (!cannot && !cwd) {
+    const co = judgeCheckout(a.key, a.head, a.pr);
+    if (co.dir) cwd = made = co.dir; else cannot = co.why;
+  }
+  let timeout = 600;
+  try { timeout = E.codexReview().timeout ?? timeout; } catch { /* the default */ }
+  let r;
+  try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin() }); }
+  finally { if (made) dropJudgeCheckout(made); }
+  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${String(a.finding.text).slice(0, 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
+  return { ...r, at: PASS_AT };
+}
+
+// A checkout of the main clone detached at PR #`pr`'s head `head`, for the judge on ticket `key`'s dispute
+// to read: -> { dir } or { why } it could not be made. The PR's head is fetched where it is not here.
+function judgeCheckout(key, head, pr) {
+  const dir = join(WORKTREES, `judge.${key}`);
+  const short = String(head).slice(0, 12);
+  if (existsSync(dir)) dropJudgeCheckout(dir);
+  if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${head}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/pull/${pr}/head`], { tolerant: true });
+  const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', dir, head]);
+  return add.ok ? { dir } : { why: `no checkout at the PR's head ${short} could be made for the judge to read (${lastLine(add.out)}), so no judge was asked` };
+}
+const dropJudgeCheckout = (dir) => sh('git', ['-C', MAIN, 'worktree', 'remove', '--force', dir], { tolerant: true });
 
 // The value of marker `mark` printed after a worker's last park, read quietly, or null: none since that
 // park, or no log. Each caller reports one that does not read.
@@ -2396,7 +2468,11 @@ function cloudFixPr(t, c, where) {
     report.done.push(`${t.key}: PR #${f.pr} ${ended} while its ${label} was out to cloud session ${where}: done on it again`);
     return null;
   }
-  if (v.headRefOid !== f.head) return { number: v.number ?? f.pr, title: v.title, url: v.url, headRefName: v.headRefName, createdAt: v.createdAt };
+  if (v.headRefOid !== f.head) {
+    // A review try's disputes are in the session's PR comments (cloud-worker.mjs CLOUD_DISPUTE_LINE).
+    if (f.kind === 'review') addDisputes(t, commentMarkers({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at }), f);
+    return { number: v.number ?? f.pr, title: v.title, url: v.url, headRefName: v.headRefName, createdAt: v.createdAt };
+  }
   const given = cloudFixWait(cloudEtaOf(t));
   const reply = cloudFixReply({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at });
   const replied = reply ? `, its last reply at ${reply}` : '';
@@ -5223,8 +5299,12 @@ if (spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) sayCloud
 // session to be among them (pass/shared.mjs cloudArchiveWait), and takes no slot of either kind meanwhile.
 const ARCHIVED = readArchived(STATE);
 const archiveWaitOf = (t) => (cloudFixOf(t) === 'send' ? null : cloudArchiveWait(t, ARCHIVED));
+// Past ARCHIVE_WAIT_LOCAL_MS a held try that may run here takes a local slot instead (DS-1296,
+// pass/shared.mjs archiveRunsHere): it is held, and slotless, only until then.
+const archiveHereOf = (t) => !!archiveWaitOf(t) && archiveRunsHere(t, { now: PASS_AT, cloudFix: cloudFixOf(t), personUse: PERSON.on });
+const archiveHeld = (t) => !!archiveWaitOf(t) && !archiveHereOf(t);
 const spawnableCloud = spawnable.filter((t) => cloudStartable(t) && !archiveWaitOf(t));
-const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveWaitOf(t) && (!cloudStartable(t) || LOCAL_SPARE));
+const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveHeld(t) && (!cloudStartable(t) || LOCAL_SPARE || archiveHereOf(t)));
 // §3b "Cloud sessions at once" (read here, counted below): with this batch's own cloud sessions alone
 // the cloud cannot take every cloud-able ticket, so the rest want local room counted, and the lock that
 // borrowing and a sibling batch's shared cap count it under (cloudOverflow).
@@ -5583,7 +5663,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       sync: (a) => (PR_READS.clear(), refsMoved++, syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
-        slot: baseSyncSlot(BASE, slotOpts()) })),
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) })),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -5846,7 +5926,7 @@ const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLi
 // Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
-const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x) });
+const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || archiveHeld(x) });
 // An expedited ticket's extra slot (pass/eligibility.mjs shareOf) is its own: until it has taken a local
 // slot this pass, every other ticket is held to the slots without it. EXPEDITE_TOOK is set in the loop.
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
@@ -7379,6 +7459,19 @@ const SPAWN_HANDLERS = {
     if (DRY) return live ? 'its session would be recorded abandoned (dry run: nothing recorded)' : 'its session is recorded abandoned (dry run: needs-you\'s archive list not checked)';
     return live ? abandonCloud(s.t, null) : listForArchive(s.t);
   },
+  // A try whose archive wait lapsed runs here (DS-1296): the session it no longer waits on is given its
+  // PR's head now (abandoned_head), so setUpWorktree reads the branch against it and lateCloudPush
+  // reports a push from it, or puts it on watch from the head the local writer starts at.
+  'archive-watch': (a, s) => {
+    const c = s.t.cloud ?? {};
+    if (c.abandoned_head || DRY) return { ok: true };
+    const got = cloudFixHead(s.t.fix.pr);
+    if (!got.head) return { ok: false, why: got.why };
+    const cloud = { ...c, abandoned_head: got.head };
+    q('set', s.t.key, `cloud=${JSON.stringify(cloud)}`);
+    s.t.cloud = cloud;
+    return { ok: true };
+  },
   start: () => {},
 };
 // Where in `spawnable` the loop stopped for want of a slot, or null; and the slots taken and workers
@@ -7387,7 +7480,7 @@ let slotStopAt = null;
 // The local-only tickets the loop has still to read (`ahead`, deferringOrder's, priority's deferred
 // retries included): the local slots a cloud-able ticket leaves them. A fix try sent to its cloud
 // session, or waiting on that session's archive, takes no slot of either kind.
-const slotless = (x) => cloudFixOf(x) === 'send' || !!archiveWaitOf(x);
+const slotless = (x) => cloudFixOf(x) === 'send' || archiveHeld(x);
 const localOnlyAhead = (ahead) => ahead.filter((x) => !cloudStartable(x) && !slotless(x)).length;
 const loopFrom = { attempts, running: localKeys().length };
 // For the why-idle line: the tickets placed in the cloud and held there this pass (its cloud starts full
@@ -7626,7 +7719,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
   if (!recorded) continue;
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
-  // (decideSpawn's archiveWait hold), so the two never both push to it.
+  // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
+  // late push (lateCloudPush below).
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
   // it is what still rules out resuming that round on the next pass (resumeCheck).
   // A worker starting at Stage 0 writes its own handoff briefing; an earlier round's must not stand in for it.
@@ -8749,6 +8843,7 @@ const UNDRAFT_HANDLERS = {
   'child-renames': (a) => childRenames({ head: a.head, base: `origin/${DEFAULT_BRANCH}`, git }),
   events: (a) => draftHold(a.t, a.pr),
   'apply-fix': (a) => applyFix(a.t, a.pr, a.head, a.fix),
+  judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
   'pr-view': (a) => {
     const raw = sh('gh', ['pr', 'view', String(a.pr), '--repo', GH_REPO, '--json', 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -9293,6 +9388,7 @@ const externalSeen = [], externalWaits = [];
       apply: (a) => applyFix(fixTicket(a.key).t, a.pr, a.head, a.call),
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
+      judge: judgeDispute,
     },
   });
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
@@ -10455,7 +10551,7 @@ runPhase({
   report,
 });
 const HOLD = holdOf({
-  spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
+  spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
   lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
   person: PERSON.on ? { floor: PERSON.rows.floor, used: PERSON_USED, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),
@@ -10472,7 +10568,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
     hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
-    archive: eligible.filter((r) => archiveWaitOf(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
+    archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
   });
@@ -10551,7 +10647,7 @@ if (!DRY) {
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveWaitOf(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
+      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
