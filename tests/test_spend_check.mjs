@@ -1,5 +1,5 @@
 // suite: spend-check (the daily drift check of the spend ledger against provider usage)
-// layer: L2
+// layer: L1
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DRIFT_CENTS, digestLines, frozenToday, ledgerFile, readLedger, recordCheck, reserve } from '../desk/bin/desk-spend.mjs';
