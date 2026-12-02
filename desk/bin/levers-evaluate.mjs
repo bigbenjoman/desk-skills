@@ -68,6 +68,7 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold, ASK_TOKEN_STEPS } from './ticket-ledger.mjs';
 import { ledgerTarget } from './queue-ledger.mjs';
 import { quantile } from './quantile.mjs';
+import { TOKEN_KINDS, tokenTotal } from './worker-cost.mjs';
 import { fpMapFile, readFpMap, mapFp, historyMap, writeFpMap, changedCode } from './lever-fp-history.mjs';
 import { readInstalled } from './installed.mjs';
 import { legacyModelValue } from './config-schema.mjs';
@@ -169,8 +170,6 @@ function ownGuardrail(name) {
 const guardMetric = (name) => GUARDRAILS[name]?.metric ?? ownGuardrail(name)?.metric ?? name;
 
 // ---- asks ------------------------------------------------------------------------------------------------
-// The token kinds summed over an ask's steps (ticket-ledger.mjs ASK_TOKEN_STEPS).
-const TOKEN_KINDS = ['input', 'output', 'cache_read', 'cache_write'];
 // The token records an ask needs before its cost is whole: the parked round's once raised, the
 // round's that acted once acted, and its presentation's where a decider or the person's session (or
 // shell) answered it. A push or a digest costs no tokens.
@@ -200,7 +199,7 @@ function askFigures(asks) {
       const st = steps[t.step];
       if (!st || st.usd == null) continue;
       if (t.complete !== true || !Number.isFinite(t.usd) || TOKEN_KINDS.some((k) => !Number.isFinite(t[k]))) { steps[t.step] = { tokens: null, usd: null }; continue; }
-      st.tokens += TOKEN_KINDS.reduce((n, k) => n + t[k], 0);
+      st.tokens += tokenTotal(t);
       st.usd = Math.round((st.usd + t.usd) * 1e6) / 1e6;
     }
     const pushed = (a.presented ?? []).filter((p) => p.via === 'push').length;

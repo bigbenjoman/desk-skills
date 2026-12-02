@@ -318,7 +318,9 @@ t('issue-1894 AC2 one line says why', out.split('cloud sessions: none starts thi
 env = cloudWorld({ 'CL-3': CLOUD('CL-3'), 'CL-4': CLOUD('CL-4') });
 writeFileSync(CLOUD_FAIL, `${dirOf('c')}\n`);
 out = pass(env);
-t('issue-1894 AC2 a failed cloud start on the fallback is tried once, on the fallback only', cloudCalls().join(' '), dirOf('c'));
+// The start goes in Auto (§3b "Cloud sessions start in Auto", on by default), and a refused Auto start is
+// made once more without the mode (#1976): two calls, both on c, none on b.
+t('issue-1894 AC2 a failed cloud start on the fallback is tried on the fallback only', cloudCalls().join(' '), `${dirOf('c')} ${dirOf('c')}`);
 t('issue-1894 AC2 the failed ticket is not parked, and waits for a local worker', `${row('CL-3').state} ${row('CL-3').stage ?? null} ${row('CL-3').start_place?.where} ${row('CL-3').location ?? null}`, 'triaged null local null');
 t('issue-1894 AC2 the failed start is said in one line', /CL-3: cloud worker did not start on fallback login c, where new work runs: .*--cloud cannot be combined with --print.*It runs on this computer on c instead, not in the cloud on the default/.test(out), true);
 t('issue-1894 AC2 the next cloud-able ticket runs on this computer on the fallback', `${row('CL-4').state} ${on('CL-4')} ${row('CL-4').start_place?.where}`, 'running c local');

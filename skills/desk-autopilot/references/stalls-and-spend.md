@@ -227,6 +227,14 @@ The report's cost table shows a cloud worker's session URL and its wall time fro
 PR, and its tokens as "unknown (cloud)" and its cost as "cost unknown (cloud)". Claude Code reports
 no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one. desk-q's
 Costs view (and `--json costs`) lists each queued cloud ticket the same way, with its session URL.
+A ticket's per-ticket row (`phase0-report.mjs --per-ticket`) says where it ran (`location`) and holds
+its tokens by kind (fresh input, output, cache reads, cache writes) with the model that ran most of
+them; a cloud ticket's are null with the reason beside them, never 0, and the pass records the same
+on each cloud session it ends. `desk-q cloud-vs-local [--days <n>]` compares the two per repo over
+the tickets admitted in the window (7 days) that a session or worker ran for: tickets merged, tokens
+per merged ticket, median hours from admission to merge, fix tries per ticket and park rate. A cloud
+ticket leaves no worker log, so without the ticket ledger its park rate counts only the tickets
+parked now, marked `(now only)`.
 Its Timeline and By-day views date a cloud ticket with the local ones and put `cloud ·` before its
 title. Nothing reads a cloud session's state back, so a session that stopped on "Claude Code hit an
 error" looks the same as a quiet one: no PR and no push. Past its start plus the ticket's ETA, with
@@ -270,6 +278,21 @@ cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that 
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
+
+An idle session with nothing pushed is caught sooner (issue-1974). A session that ends its turn
+waiting on a background command pauses, and nothing wakes it when the command ends, so the brief
+tells it to run long commands in the foreground. The pass cannot read a session's state, so in a
+session-run batch at Worker location `cloud`, run each pass as `pass.mjs --json --cloud-idle
+<id>,<id>`, naming each of the batch's cloud sessions that `ListAgents` shows idle, by its session id
+where it shows one, else by its name (`<repo>-ticket-<KEY>`). A name is not matched while an older
+session of that ticket, given up on, waits on the archive list, since it shares the name. One named
+idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after (minutes)" (unset is
+20) past its start, is sent one nudge: carry on, or push and open a draft PR naming the blocker
+(`cloud.nudged_at`, and a pass line says so). Still idle with nothing pushed that long after the
+nudge, its session is recorded abandoned and listed for archiving, as `queue.mjs stop` does, and its
+ticket is parked as a **stuck cloud start** with its session link, which puts it on needs-you;
+`queue.mjs requeue <KEY>` starts it again in a new session. A session not named idle is left alone,
+and the supervisor's passes name none.
 
 **The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
 computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
@@ -324,8 +347,9 @@ with its raw control characters escaped, is kept as `<file>.unreadable` and repl
 the session read its criteria from the ticket; the report names it. Each session's log is a round of its own, so the
 batch report's row adds every session's tokens and cost. A requeue of a ticket whose handoff session
 parked or failed starts again at the stage that handoff named (`queue.mjs set <TICKET>
-handoff_stage=null` first starts it from Stage 0); one that finished, and is sent back for rework,
-starts from Stage 0.
+handoff_stage=null` first starts it from Stage 0), unless the session parked at a later stage: that
+park's stage is where it resumes, the handoff's stage only where that round cannot be resumed, and
+the park's line in needs-you and desk-q names it. One that finished, and is sent back for rework, starts from Stage 0.
 
 **A worker on the `handoff-threshold` lever also hands off partway through a stage on context**
 (with §3b Phase 0 levers unset, workers hand off only at a stage's end). From Stage 3 on, once a worker's

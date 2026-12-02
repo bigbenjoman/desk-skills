@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// The shadow trial of cloud-posted verdicts (issue-1557): before a verdict a cloud session posted
-// replaces desk's local review, the first SHADOW_LIMIT cloud PRs whose verdict the pass takes at their
-// head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) are also reviewed here, at that
-// same head, in the background. Nothing waits on it: the PR goes on as part 3 lets it.
+// The shadow review of cloud-posted verdicts (issue-1557, issue-1981): every cloud PR whose verdict the
+// pass takes at its head (pass/shared.mjs cloudHead, undraft.mjs verdictReadAt `cloud`) is also reviewed
+// here, at that same head, in the background, so it gets the cross-vendor review a local PR gets. Not
+// one whose cloud verdict is cross-vendor already (its marker's vendor=codex-cross), nor any where §3b
+// "Shadow review of cloud PRs" is `off` (shadowOn). The first SHADOW_LIMIT logged make the trial whose
+// summary the pass prints once; the reviews go on past it.
 //
 // Each enrolled PR is an item in <repo state>/shadow-review.json, keyed `<ticket>#<pr>`, holding the
 // cloud review's findings as its posted body lists them. One shadow review runs at a time per repo,
@@ -23,6 +25,10 @@
 // later head of the PR is reviewed locally again (round 2 on), and only a local review at a later head
 // with no P0 or P1 lifts it (a `shadow_hold` event, outcome `lifted`). A clean cloud verdict alone does
 // not. A PR that merges with its missed P0/P1 not held is logged as a missed hold (outcome `missed`).
+// Where the PR merged before its review was logged, the P0s and P1s that review found are filed once as a
+// follow-up in the repo's tracker under its create grant, naming each finding's file:line and linking
+// the merged PR by its full URL; with no grant they go to the person once, as a needs-you item (followUp).
+// The pass lists a held PR as held, never as READY TO MERGE (heldLabel).
 // Once SHADOW_LIMIT PRs are logged the pass prints the summary once: what the local review found that
 // the cloud one missed, by severity, and any missed hold (summaryLines).
 //
@@ -42,7 +48,10 @@ import { ledgerOn } from './queue-ledger.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { reviewFindings } from './fix-tries.mjs';
 
+// The trial's size: its summary is printed once this many PRs are logged. Enrollment is not capped.
 export const SHADOW_LIMIT = 10;
+// §3b "Shadow review of cloud PRs": `on` (unset, or anything but `off`) or `off`.
+export const shadowOn = (value) => String(value ?? '').trim().toLowerCase() !== 'off';
 // Two findings in one file this many lines apart or fewer are the same finding.
 export const LINE_NEAR = 3;
 export const SEVERITIES = ['P0', 'P1', 'P2'];
@@ -158,31 +167,46 @@ const taken = (q, trial) => new Set([
   ...Object.values(q.items).filter(pending).map((i) => itemId(i.ticket, i.pr)),
 ]);
 
-// Whether ticket `ticket`'s PR `pr` is one the trial still takes: not taken already, and fewer than
-// SHADOW_LIMIT PRs taken. `trial` is the record (trialFromLedger), or null to read it from the file.
-// Read without the lock, so the pass asks GitHub for nothing it would not enroll; enroll asks again under it.
+// Whether ticket `ticket`'s PR `pr` is one to review still: not taken already. `trial` is the record
+// (trialFromLedger), or null to read it from the file. Read without the lock, so the pass asks GitHub
+// for nothing it would not enroll; enroll asks again under it.
 export function wanted(file, ticket, pr, trial = null) {
   if (!ticket || pr == null) return false;
   const q = load(file);
   const t = taken(q, trial ?? trialFromCache(q));
-  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr)) && t.size < SHADOW_LIMIT;
+  return !q.items[itemId(ticket, pr)] && !t.has(itemId(ticket, pr));
 }
 
 // Enrolls ticket `ticket`'s cloud PR `pr`, its verdict taken at `head` from the cloud review `body`
 // (the posted desk-review the pass read there), to be reviewed locally at that head against `base`
-// (the PR's base branch, or null where the read had none). -> the item, or null where the trial does
-// not take it (wanted) or the body has no verdict at the head.
+// (the PR's base branch, or null where the read had none). -> the item, or null where it is taken
+// already (wanted), the body has no verdict at the head, or that verdict is cross-vendor already.
 export function enroll(file, { ticket, pr, head, base = null, body, trial = null, now = Date.now() }) {
   const cloud = reviewSide(body, head);
-  if (!cloud || !wanted(file, ticket, pr, trial)) return null;
+  if (!cloud || crossVendor(body) || !wanted(file, ticket, pr, trial)) return null;
   return withFile(file, (q) => {
     const id = itemId(ticket, pr);
     const t = taken(q, trial ?? trialFromCache(q));
-    if (q.items[id] || t.has(id) || t.size >= SHADOW_LIMIT) return null;
+    if (q.items[id] || t.has(id)) return null;
     q.items[id] = { ticket, pr: Number(pr), head, base, key: shadowKey(ticket), state: 'queued', round: 1, queued_at: new Date(now).toISOString(), tries: 0, cloud };
     return { ...q.items[id] };
   });
 }
+
+// Whether a desk-review body's verdict is cross-vendor (codex read the diff cold and refuted across vendors).
+export const crossVendor = (body) => parseVerdict(body)?.vendor === 'codex-cross';
+
+// What the pass prints beside PR `pr` in place of READY TO MERGE, or null where nothing holds it.
+export function heldLabel(items, pr) {
+  for (const i of Object.values(items ?? {})) {
+    if (Number(i.pr) !== Number(pr)) continue;
+    if (pending(i)) return 'held by shadow review (not logged yet)';
+    if (i.hold?.active) return 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
+  }
+  return null;
+}
+// The items of repo `slug`'s shadow-review.json ({} where there is none or it cannot be read).
+export const shadowItems = (slug) => load(shadowFile(slug)).items;
 
 // Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet, or a
 // logged review found a P0/P1 the cloud one missed and no local review at a later head is clean yet.
@@ -197,6 +221,27 @@ export function heldBy(items, pr) {
     }
   }
   return null;
+}
+
+// The review runShadows starts next: the oldest queued, or claimed `starting` by a crashed pass, where
+// none is busy. -> the item, or null
+export function nextDue(items, now = Date.now()) {
+  const list = Object.values(items ?? {});
+  if (list.some((i) => busy(i, now))) return null;
+  return list.filter((i) => i.state === 'queued' || i.state === 'starting').sort((a, b) => Date.parse(a.queued_at) - Date.parse(b.queued_at))[0] ?? null;
+}
+
+// The review that takes a free local slot ahead of a new ticket this pass (DS-1240, spawn-order.mjs
+// shadowFirstSlots): the one runShadows starts next, where it holds its PR's merge (heldBy) and that PR
+// is still open. `prState(pr)` is GitHub's state for it (OPEN, MERGED or CLOSED), or null where it
+// cannot be read: the merge driver holds it all the same, so an unread PR counts as held. A review
+// holding no merge (its PR merged or closed under it) waits for a slot the tickets leave, as before.
+// -> the item, or null
+export function shadowAhead(items, { now = Date.now(), prState = () => null } = {}) {
+  const due = nextDue(items, now);
+  if (!due || !heldBy(items, due.pr)) return null;
+  const st = prState(due.pr);
+  return st === 'MERGED' || st === 'CLOSED' ? null : due;
 }
 
 // How many of the repo's shadow reviews are running, claimed for recording, or part way through
@@ -222,10 +267,39 @@ export function shadowTask({ pr, head, base, repo, out }) {
 export function shadowBrief({ ticket, pr, head, repo }) {
   return [
     `## Local review of PR #${pr}`, '',
-    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. It is one of the first ${SHADOW_LIMIT} cloud PRs reviewed here as well, at the same head, so the two reviews can be compared.`,
+    `PR #${pr} in ${repo} (${ticket}) was reviewed by its cloud session at ${head}. Every cloud PR is reviewed here as well, at the same head, so it gets the cross-vendor review a local PR gets.`,
     'Review it as you would any PR, at that commit, with the review your config names. The cloud review is left out of this briefing on purpose.', '',
   ].join('\n');
 }
+
+// The merged PR's full URL (a Jira-tracked repo cannot read `#<pr>` as a link).
+export const prUrl = (repo, pr) => `https://github.com/${repo}/pull/${Number(pr)}`;
+// What a follow-up for PR `item.pr`, merged at `head` before its shadow review was logged, says of the
+// P0/P1 `findings` that review found: { title, body } for the tracker, and `ask` for needs-you where
+// there is no create grant. Each finding is named by its file:line.
+export function followUpText(item, findings, { repo, head }) {
+  const url = prUrl(repo, item.pr);
+  const at = (f) => f.at ?? '(no file:line)';
+  const first = findings[0];
+  return {
+    title: `Shadow review: ${first.sev} at ${at(first)}${findings.length > 1 ? ` and ${findings.length - 1} more` : ''}, found after PR #${item.pr} merged`,
+    body: [
+      `PR ${url} (${item.ticket}) merged at ${short(head)} before desk's shadow review of its cloud verdict was logged. That local review, at ${short(item.head)}, found ${findings.length} P0/P1 the cloud review missed, now on the base branch:`, '',
+      ...findings.map((f) => `- ${at(f)} (${f.sev})${f.text ? `: ${f.text}` : ''}`), '',
+      `Merged PR: ${url}`,
+    ].join('\n'),
+    ask: `PR ${url} (${item.ticket}) merged before its shadow review was logged, and that review found ${findings.map((f) => `${f.sev} at ${at(f)}`).join(', ')}: file a follow-up to fix it`,
+  };
+}
+
+// runShadows' followUp from the repo's tracker: `grant` is its §3 create row's value (jira-create, or
+// gh-issue-create where GitHub issues are the tracker) and `row` that row's name. Only `yes` files, through
+// `create(title, body)` -> { ok, ref } | { ok: false, why }; at any other value no one is here to answer,
+// so the finding goes to the person through `ask(text)` (asks.mjs addAsk, which keeps one of each text).
+export const followUpVia = ({ grant, row, create, ask }) => (item, { title, body, ask: text }) => {
+  if (grant !== 'yes') { ask(`${text} (config §3 ${row} is "${grant}", so desk did not file it)`); return { ok: true, asked: true }; }
+  return create(title, body);
+};
 
 // The PR comment the pass posts beneath the local review it posts as a hold.
 export function holdNote(item, held) {
@@ -260,8 +334,10 @@ function giveUp(i, why) {
 //   readLedger() -> the trial's record (trialFromLedger), or null with no ledger (the file stands in)
 //   cleanup(item)                          room() -> why no worker may start now, or null
 //   outFile(item) -> where the worker writes its body
+//   followUp(item, { title, body, ask }) -> { ok, ref } once filed in the tracker, { ok, asked: true }
+//     once put on needs-you (no create grant), { ok: false, why } to try again next pass; omitted, none is filed
 //   -> { logged: [item], held: [item], started: [item], failed: [text], summary: [line] | null, line }
-export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile }) {
+export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile, followUp = null }) {
   const file = shadowFile(slug);
   const out = { logged: [], held: [], started: [], failed: [], notes: [], summary: null, line: null };
   if (!existsSync(file)) return out;
@@ -309,7 +385,12 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       if (held.length || (round > 1 && !clean)) {
         const pr = prHead(item.pr);
         const h = { active: true, posted: false, head: item.head, findings: held.map((f) => ({ sev: f.sev, at: f.at })), since: item.hold?.since ?? iso };
-        if (pr?.state === 'MERGED') { hold = { ...h, active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged` }; outcome = { outcome: 'missed', head: pr.head }; }
+        if (pr?.state === 'MERGED') {
+          // Its P0s and P1s go to the tracker as one follow-up (filed below, and on later passes until it is).
+          const followup = held.length ? { state: 'due', head: pr.head, findings: held.map((f) => ({ sev: f.sev, at: f.at, text: f.text })) } : null;
+          hold = { ...h, active: false, missed: true, why: `PR #${item.pr} merged at ${short(pr.head)} before its shadow review was logged`, ...(followup ? { followup } : {}) };
+          outcome = { outcome: 'missed', head: pr.head };
+        }
         else if (pr?.state === 'CLOSED') hold = { ...h, active: false, why: `PR #${item.pr} is closed` };
         else if (!pr) hold = { ...h, why: `PR #${item.pr} could not be read; the review is posted on a later pass` };
         else if (pr.head !== item.head) hold = { ...h, why: `PR #${item.pr} moved to ${short(pr.head)}; that head is reviewed locally next` };
@@ -393,12 +474,44 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
     }
   }
 
+  // Each follow-up due for a PR merged before its review was logged: filed in the tracker, or put on
+  // needs-you, once. Claimed under the lock first, so a sibling batch's pass does not file it as well.
+  if (followUp) {
+    for (const item of Object.values(load(file).items).filter((i) => i.hold?.followup?.state === 'due')) {
+      try {
+        const claim = withFile(file, (q) => {
+          const i = q.items[idOf(item)];
+          const f = i?.hold?.followup;
+          if (f?.state !== 'due' || now - Date.parse(f.filing_at ?? 0) < RECORDING_MS) return null;
+          f.filing_at = iso;
+          return { ...i };
+        });
+        if (!claim) continue;
+        const fu = claim.hold.followup;
+        let r;
+        try { r = followUp(claim, followUpText(claim, fu.findings, { repo, head: fu.head })); } catch (e) { r = { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
+        withFile(file, (q) => {
+          const f = q.items[idOf(item)]?.hold?.followup;
+          if (!f || f.state !== 'due') return;
+          delete f.filing_at;
+          if (r?.ok && r.asked) Object.assign(f, { state: 'asked', at: iso });
+          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso });
+          else f.why = String(r?.why ?? 'the follow-up could not be filed').slice(0, 300);
+          if (f.state !== 'due') delete f.why;
+        });
+        out.notes.push(r?.ok
+          ? `${item.ticket} PR #${item.pr} merged before its shadow review was logged: ${r.asked ? 'its P0/P1 is on needs-you (no create grant)' : `follow-up ${r.ref ? `${r.ref} ` : ''}filed`}`
+          : `${item.ticket} PR #${item.pr} follow-up not filed yet, tried again next pass: ${r?.why ?? 'the follow-up could not be filed'}`);
+      } catch (err) {
+        out.failed.push(`${item.ticket} PR #${item.pr} follow-up not filed this pass: ${String(err?.message ?? err).split('\n')[0]}`);
+      }
+    }
+  }
+
   // The oldest queued review starts where none is busy. It is claimed `starting` under the lock, so a
   // sibling batch's pass on the same repo neither picks it nor starts another while it spawns.
   const next = withFile(file, (q) => {
-    const items = Object.values(q.items);
-    if (items.some((i) => busy(i, now))) return null;
-    const due = items.filter((i) => i.state === 'queued' || i.state === 'starting').sort((a, b) => Date.parse(a.queued_at) - Date.parse(b.queued_at))[0];
+    const due = nextDue(q.items, now);
     if (!due || room()) return null;
     Object.assign(due, { state: 'starting', starting_at: iso });
     return { ...due };
