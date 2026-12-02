@@ -265,12 +265,14 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
 }
 
 // ---- taking a recommended review gap ---------------------------------------------------------------
-// Each gap call the supervisor took, in <state>/taken-gaps.json by item and answer: {ticket, pr, answer,
-// at, applied}. `applied` once needs-you recorded the answer on the PR; until then the answer waits in
-// the ticket's briefing, while the ticket's own worker runs or is about to.
+// Each gap call the supervisor took, in <state>/taken-gaps.json by ticket and PR: {ticket, pr, answer,
+// at, applied, refused}. `applied` once needs-you recorded the answer on the PR; until then the answer
+// waits in the ticket's briefing, while the ticket's own worker runs or is about to. `refused` (needs-you's
+// reason) once recording it was refused. Keyed on the ticket and PR alone, not the gap's wording: a
+// review that words the same gap or its recommendation afresh is the same call, taken once.
 export const takenGapsPath = (state) => join(state, 'taken-gaps.json');
 export const readTakenGaps = (state) => readJson(takenGapsPath(state), {}) ?? {};
-const takenKey = (item, call) => `gap-${h(`${item.id}\0${call.answer}`)}`;
+const takenKey = (item, call) => `gap-${h(`${item.ticket}\0PR ${call.pr}`)}`;
 
 // The call as the decision log keeps it: the recommendation taken over leaving the gap to the person.
 export const gapDecision = (call) => ({
@@ -284,8 +286,10 @@ export const gapDecision = (call) => ({
 // ticket no longer runs records it on the PR.
 // Otherwise it is recorded as the person's answer would be, through `record(ticket, answer)` (needs-you.mjs
 // record <repo> <TICKET> answer, which posts it on the PR, keeps it for the PR's next worker and
-// requeues it), then logged. A call taken once whose gap a later pass still lists is the person's, as
-// is one needs-you refuses: both come back in `hand`. -> {lines, hand: [{item, why}]}.
+// requeues it), then logged. A call taken once whose gap a later pass still lists on that PR, however it
+// is worded, is the person's. So is one needs-you refused: the refusal is kept, so no later tick tries it
+// again (needs-you posts on the PR before what can refuse it). Both come back in `hand`.
+// -> {lines, hand: [{item, why}]}.
 export function takeGaps(state, take, { record, repo = null, now = new Date() }) {
   const reg = readTakenGaps(state);
   const lines = [];
@@ -295,10 +299,14 @@ export function takeGaps(state, take, { record, repo = null, now = new Date() })
     const key = takenKey(item, call);
     const was = reg[key];
     const waiting = ['queued', 'triaged', 'running'].includes(item.state);
+    if (was?.refused) {
+      hand.push({ item, why: `taking its review gap's recommendation ("${was.answer}") on PR #${call.pr} was refused at ${was.refused_at}: ${was.refused}` });
+      continue;
+    }
     if (was?.applied) {
       // Requeued, or its worker on the PR still running: the answer has not been carried out yet.
       if (waiting) continue;
-      hand.push({ item, why: `its review gap's recommendation ("${call.answer}") was taken once already on PR #${call.pr}, and a pass still lists the gap: a call is taken once, so it is the person's` });
+      hand.push({ item, why: `its review gap's recommendation ("${was.answer}") was taken once already on PR #${call.pr}, and a pass still lists a gap on it: a call is taken once, so it is the person's` });
       continue;
     }
     const log = () => appendDecisions([decisionEntry({ decision: gapDecision(call), ticket: item.ticket, run: 'decider', repo, pr: call.pr, source: 'decider', at: now.toISOString() })], state);
@@ -315,15 +323,20 @@ export function takeGaps(state, take, { record, repo = null, now = new Date() })
       lines.push(`decider: took for the person under autopilot-judgement: ${item.ticket} PR #${call.pr} review gap, "${call.answer}"; kept in its briefing for the next worker on the PR, as ${why}, and posted on the PR once no worker runs`);
       continue;
     }
-    const r = record(item.ticket, call.answer);
+    // A call kept while a worker ran is recorded as it was kept, whatever a later review words.
+    const answer = was?.answer ?? call.answer;
+    const r = record(item.ticket, answer);
     if (!r.ok) {
-      hand.push({ item, why: `taking its review gap's recommendation ("${call.answer}") was refused: ${String(r.out ?? '').trim().split('\n').pop() || 'needs-you said nothing'}` });
+      const why = String(r.out ?? '').trim().split('\n').pop() || 'needs-you said nothing';
+      reg[key] = { ticket: item.ticket, pr: call.pr, answer, at: was?.at ?? now.toISOString(), applied: false, refused: why, refused_at: now.toISOString() };
+      wrote = true;
+      hand.push({ item, why: `taking its review gap's recommendation ("${answer}") was refused: ${why}` });
       continue;
     }
-    reg[key] = { ticket: item.ticket, pr: call.pr, answer: call.answer, at: was?.at ?? now.toISOString(), applied: true };
+    reg[key] = { ticket: item.ticket, pr: call.pr, answer, at: was?.at ?? now.toISOString(), applied: true };
     wrote = true;
-    log();
-    lines.push(`decider: took for the person under autopilot-judgement: ${item.ticket} PR #${call.pr} review gap, "${call.answer}" (needs-you record answer: ${String(r.out ?? '').trim().split('\n').pop()})`);
+    if (!was) log();
+    lines.push(`decider: took for the person under autopilot-judgement: ${item.ticket} PR #${call.pr} review gap, "${answer}" (needs-you record answer: ${String(r.out ?? '').trim().split('\n').pop()})`);
   }
   if (wrote) { mkdirSync(state, { recursive: true }); writeFileSync(takenGapsPath(state), `${JSON.stringify(reg, null, 2)}\n`); }
   return { lines, hand };

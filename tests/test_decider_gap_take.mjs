@@ -96,11 +96,32 @@ t('taken once: requeued and not yet worked, nothing more', `${calls.length} ${r.
 r = takeGaps(dir, presort([done], null, { judgement: 'yes' }).take, { record: ok });
 t('taken once: still listed once its worker is done, it is handed to the person', `${calls.length} ${r.hand[0]?.why.includes('was taken once already on PR #2037')}`, '0 true');
 t('taken once: logged no second time', logged(dir).length, 1);
+// A re-review that words the same PR's gap or its recommendation afresh is the same call: not taken again.
+const REWORDED = `PERSON'S CALL · AC3 "only the named routes" — the two routes are still there. Recommended: remove both routes from this ticket, as the narrowing comment says`;
+calls = [];
+r = takeGaps(dir, presort(items([line('D1', 2037, REWORDED)], tk('D1', 'done')), null, { judgement: 'yes' }).take, { record: ok });
+t('F2 a reworded gap on the same PR after a take is handed to the person, not taken again', `${calls.length} ${r.lines.length} ${r.hand[0]?.why.includes(`("${REC}") was taken once already on PR #2037`)}`, '0 0 true');
+t('F2 and logged no second time', logged(dir).length, 1);
+r = takeGaps(dir, presort(items([line('D1', 2037, REWORDED)], tk('D1', 'triaged')), null, { judgement: 'yes' }).take, { record: ok });
+t('F2 while its fix worker is still to run, nothing more', `${calls.length} ${r.hand.length} ${r.lines.length}`, '0 0 0');
+t('F2 another PR on the ticket is its own call', presort(items([line('D1', 2040, REWORDED)], tk('D1', 'done')), null, { judgement: 'yes' }).take.length === 1
+  && takeGaps(dir, presort(items([line('D1', 2040, REWORDED)], tk('D1', 'done')), null, { judgement: 'yes' }).take, { record: ok }).hand.length, 0);
 // A refusal hands it on, logging nothing.
 dir = scratch('gap-take-');
 r = takeGaps(dir, presort([done], null, { judgement: 'yes' }).take, { record: () => ({ ok: false, out: 'acme D1: not posted on PR #2037 (gh: 502), so nothing was recorded.' }) });
 t('a refused record is handed on with its reason', r.hand[0]?.why.endsWith('not posted on PR #2037 (gh: 502), so nothing was recorded.'), true);
 t('and nothing is logged as taken', logged(dir).length, 0);
+// A refusal is kept: needs-you posts on the PR before what can refuse it, so a retry each tick would post again.
+let refusals = 0;
+const refuse = () => { refusals++; return { ok: false, out: 'acme D1: posted on PR #2037, but the requeue was refused: D1 is lane C' }; };
+dir = scratch('gap-take-');
+r = takeGaps(dir, presort([done], null, { judgement: 'yes' }).take, { record: refuse });
+const r2 = takeGaps(dir, presort([done], null, { judgement: 'yes' }).take, { record: refuse });
+t('F1 a refused take is not tried again on the next tick: needs-you runs once', refusals, 1);
+t('F1 the next tick hands it on with the refusal kept', r2.hand[0]?.why.includes('the requeue was refused: D1 is lane C'), true);
+t('F1 the refusal is in the register, not applied', `${Object.values(readTakenGaps(dir))[0]?.applied} ${!!Object.values(readTakenGaps(dir))[0]?.refused}`, 'false true');
+const r3 = takeGaps(dir, presort(items([line('D1', 2037, REWORDED)], tk('D1', 'done')), null, { judgement: 'yes' }).take, { record: refuse });
+t('F1 nor once the gap is reworded', `${refusals} ${r3.hand.length}`, '1 1');
 
 // ---- AC3: a running worker is left alone; the answer waits for the next one ----
 dir = scratch('gap-take-');
@@ -118,6 +139,10 @@ t('AC3 a later tick while it runs does nothing again', `${calls.length} ${r.line
 r = takeGaps(dir, presort(items([line('G', 2037, GAP)], tk('G', 'done')), null, { judgement: 'yes' }).take, { record: ok });
 t('AC3 once the worker is done, the kept answer goes to the next worker on the PR', JSON.stringify(calls), JSON.stringify([['G', REC]]));
 t('AC3 recorded on the PR, and logged no second time', `${Object.values(readTakenGaps(dir))[0]?.applied} ${logged(dir).length}`, 'true 1');
+dir = scratch('gap-take-'); calls = [];
+takeGaps(dir, yes.take, { record: ok, repo: 'acme/widgets' });
+takeGaps(dir, presort(items([line('G', 2037, REWORDED)], tk('G', 'done')), null, { judgement: 'yes' }).take, { record: ok });
+t('F2 an answer kept while its worker ran is recorded as kept, though the gap is reworded since', JSON.stringify(calls), JSON.stringify([['G', REC]]));
 
 // ---- AC4: desk-q lists what desk took for the person ----
 const now = Date.now();
