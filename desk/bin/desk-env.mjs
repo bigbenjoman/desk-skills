@@ -125,7 +125,10 @@
 //                                             item with no service name (UNLISTED), an app directory other command rows
 //                                             name with no Dev server item (NODEV), a §4 Unit tests or Typecheck
 //                                             item starting Jest with no worker cap or turbo run with no
-//                                             --concurrency, with its bounded form (UNBOUND), a §4 Pre-merge steps item
+//                                             --concurrency, with its bounded form (UNBOUND), a §4 Unit tests item
+//                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
+//                                             config that does not read it keeps from Jest, with the file and
+//                                             what to add to it (NOCAP), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
@@ -242,14 +245,15 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
-import { unbounded as unboundedRun } from './run-bounds.mjs';
+import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
+import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf,
 } from './config-schema.mjs';
@@ -361,7 +365,7 @@ export { PERMISSION_KEYS, CONFIG_ROWS };
 export {
   DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
-  CODEX_DEFAULTS, parseCodexReview,
+  CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
 
 // No config file resolves (outside a repo, or setup never ran): nothing was read, so nothing may be
@@ -1328,6 +1332,10 @@ export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(co
 // and only its timeout with it off (codex-exec.mjs review).
 export function codexReview() {
   try { return parseCodexReview(configValues('codex-models')); } catch (e) { if (e instanceof NoRepoConfigError) return parseCodexReview(null); throw e; }
+}
+// §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
+export function codexRiskyPaths() {
+  try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
 }
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
@@ -2464,7 +2472,25 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   const w = suiteWeightIn(parsed, root);
   const weight = w.committed && w.row != null && w.row !== w.committed.value ? { row: w.row, committed: w.committed.value, file: w.committed.file } : null;
   return { missing, stalls, unlisted, invalid: invalidRows(parsed), conflicts: forcedConflicts(parsed), noDev: root ? devServerGaps(parsed, root) : [], unbound: unboundRuns(parsed, root), weight,
-    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null };
+    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [] };
+}
+
+// §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
+// where the variable cannot reach Jest (jest-cap-reach.mjs capReach): -> [{ row, item, why, drop }],
+// one per file to change.
+export function noCapRuns(parsed, root) {
+  const values = driftValues(parsed, 'test-cmd');
+  if (!values || isNone(values)) return [];
+  const out = [];
+  for (const item of values) {
+    const { dir, cmd } = parseCommandItem(item);
+    const ws = cmd.trim().split(/\s+/).filter(Boolean);
+    const cwd = join(root, dir);
+    const r = boundRun(ws, { jest: 4, turbo: 1 }, { cwd });
+    if (!r.env) continue;
+    for (const drop of capReach(r.words, { cwd, root })) out.push({ row: CONFIG_ROWS['test-cmd'].row, item, why: r.why, drop });
+  }
+  return out;
 }
 
 // §4 Unit tests and Typecheck items that start Jest with no worker cap or `turbo run` with no
@@ -2691,7 +2717,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
@@ -2700,6 +2726,7 @@ export function driftLines({ missing, stalls, grants = [], unlisted = [], invali
     ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
+    ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
@@ -2716,6 +2743,15 @@ const tableRows = (text) => tableLines(text).rows.filter((r) => r.declared).map(
 function joinRow(cells) {
   const esc = (c) => { let tick = false; return [...c].map((ch) => { if (ch === '`') tick = !tick; return ch === '|' && !tick ? '\\|' : ch; }).join(''); };
   return `| ${cells.map(esc).join(' | ')} |`;
+}
+// A template row as a table line with `cell` in its setting column.
+const withSetting = (t, cell) => { const cells = t.cells.slice(); cells[settingCol(t.header)] = cell; return joinRow(cells); };
+// The template's §<section> <row> as a table line with `value` set, or null where the template has no such row.
+export function templateRowLine({ section, row, value, template = templatePath() }) {
+  const sec = String(section).replace(/^§/, '').toLowerCase();
+  const id = norm(String(row));
+  const t = tableRows(readFileSync(template, 'utf8')).find((r) => r.section === sec && r.id === id);
+  return t ? withSetting(t, `\`${value}\``) : null;
 }
 
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
@@ -2736,16 +2772,13 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const cRows = tableRows(text);
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
-  const col = settingCol(t.header);
   // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
   if (sec === '3' && t.header[0] === 'key') {
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const cells = t.cells.slice();
-  cells[col] = `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`;
-  const line = joinRow(cells);
+  const line = withSetting(t, `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);

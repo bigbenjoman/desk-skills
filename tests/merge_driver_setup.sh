@@ -90,6 +90,9 @@ if (a[0] === 'pr' && a[1] === 'list') {
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,headRefName,baseRefName') {
   // GitHub's merge time, a PR's "mergedAt" or gh's unset time, its branch and its base, tab-separated.
   out((prs[a[2]]?.mergedAt ?? '0001-01-01T00:00:00Z') + '\t' + (prs[a[2]]?.head ?? '') + '\t' + (prs[a[2]]?.base ?? ''));
+} else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,mergeCommit') {
+  // The epic PR's merge time and commit: a PR's "mergedAt" and "mergeCommit", null where unset.
+  out({ mergedAt: prs[a[2]]?.mergedAt ?? null, mergeCommit: prs[a[2]]?.mergeCommit ? { oid: prs[a[2]].mergeCommit } : null });
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state,headRefOid,mergedBy') {
   // merge-log.mjs's read (ghMerged): a PR's "premergedBy" (someone merged it since the gate, "" naming
   // nobody) reads MERGED at its "premergedHead" (else its sha); otherwise its own state. The merger is
@@ -105,7 +108,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const p = prs[a[2]];
   out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
-    statusCheckRollup: p.checks.map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, workflowName: 'ci', startedAt,
+    // A conclusion of QUEUED is a check run not yet started: status QUEUED, no conclusion.
+    statusCheckRollup: p.checks.map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: conclusion === 'QUEUED' ? 'QUEUED' : 'COMPLETED', conclusion: conclusion === 'QUEUED' ? null : conclusion, workflowName: 'ci', startedAt,
       detailsUrl: run ? 'https://github.com/acme/widgets/actions/runs/' + run + '/job/' + (job ?? run) : undefined })) });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads

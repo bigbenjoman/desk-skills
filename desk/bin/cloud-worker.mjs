@@ -401,23 +401,33 @@ export function firstRunPrompt(out) {
 // `env` is the login's (logins.mjs loginEnv): its CLAUDE_CONFIG_DIR picks the account the session
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
-// captured output ends at (firstRunPrompt), when it shows one.
+// captured output ends at (firstRunPrompt), when it shows one. `mode` is passed as `--permission-mode`;
+// a start the CLI refuses with it (a non-zero exit) is made once more without it, marked
+// `modeRefused: true` unless that one is refused too, which returns the first refusal.
 //   -> parseCloudStart's result
-export function startCloud(prompt, { claude = 'claude', name = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+export function startCloud(prompt, { claude = 'claude', name = null, mode = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+  const [got, refused] = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
+  if (!mode || !refused) return got;
+  const [again, refusedAgain] = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
+  return refusedAgain ? got : { ...again, modeRefused: true };
+}
+
+// -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero]
+function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd }) {
   const args = platform === 'darwin' || platform.endsWith('bsd')
-    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : [])]
-    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}`, '/dev/null'];
+    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...(mode ? ['--permission-mode', mode] : [])]
+    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}${mode ? ' --permission-mode "$DESK_CLOUD_MODE"' : ''}`, '/dev/null'];
   const r = spawnSync('script', args, {
     encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}),
-    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '' },
+    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '', DESK_CLOUD_MODE: mode ?? '' },
   });
   if (r.error?.code === 'ETIMEDOUT') {
     const waits = firstRunPrompt(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-    return { error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) };
+    return [{ error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) }, false];
   }
-  if (r.error) return { error: r.error.message };
+  if (r.error) return [{ error: r.error.message }, false];
   const got = parseCloudStart(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-  return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;
+  return got.error && r.status ? [{ error: `${got.error} (exit ${r.status})` }, true] : [got, false];
 }
 
 // The PR a cloud session opened, from `gh pr list --json number,title,url,headRefName,createdAt,state`
@@ -435,6 +445,12 @@ export function findCloudPr(prs, { key, branch, since }) {
 
 // A cloud session's display name: one per ticket, as a local worker's (spawn-worker.sh).
 export const cloudName = (ghRepo, key) => `${String(ghRepo ?? '').split('/').pop()}-ticket-${key}`;
+
+// The permission mode a cloud session starts in (startCloud's `mode`), from config §3b "Cloud sessions
+// start in Auto": `auto`, or null (the CLI's default mode) where the row is `off`. Unset, or anything
+// but `off`, is on.
+export const CLOUD_AUTO_MODE = 'auto';
+export const cloudStartMode = (raw) => (String(raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase() === 'off' ? null : CLOUD_AUTO_MODE);
 
 // A ticket whose `cloud` record is a session that ran for it: one placed in the cloud, one the pass
 // moved to this computer after that session went idle (cloud.moved_local_at, pass.mjs cloudUnfinished),
@@ -794,7 +810,9 @@ export const cloudWall = (cloud) => {
 
 // ---- finished cloud sessions, to end or archive ----------------------------------------------------
 // The CLI has no archive command (`claude stop` and `rm` act on local background sessions only), so the
-// pass ends a done ticket's session with a closing follow-up (endCloud) and records it in `ended`, with
+// pass ends a done ticket's session (endCloud): `claude archive` where the CLI lists one, else nothing is
+// sent, as a session whose PR has merged or closed has nothing left to do and a message would only run
+// it again, on whatever login it started on (issue-1965). Either way it is recorded in `ended`, with
 // its branch's head then, so a push after it is seen (cloudPushedAfter). needs-you asks the person to
 // archive a session only where that went wrong (cloudArchiveAsks), and its done records them (`sessions`)
 // in one file for the repo, in the standing batch's state folder, which archiving a named batch never
@@ -822,7 +840,8 @@ function update(stateDir, change) {
   try {
     let f = {};
     if (existsSync(file)) {
-      try { f = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file} cannot be read (${e.message}); fix or remove it first`); }
+      // `unreadable`: no retry clears it, so a caller can say it as the person's step (pass.mjs).
+      try { f = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw Object.assign(new Error(`${file} cannot be read (${e.message}); fix or remove it first`), { unreadable: true }); }
     }
     f.sessions = Array.isArray(f.sessions) ? f.sessions : [];
     f.pending = Array.isArray(f.pending) ? f.pending : [];
@@ -893,8 +912,6 @@ export function recordEnded(stateDir, rows, now = Date.now()) {
   });
 }
 
-// The closing follow-up a done ticket's session is sent, so it pushes nothing more to its branch.
-export const CLOUD_END_MSG = 'The ticket is finished: stop, make no more commits or pushes';
 // How long after it was ended a session's branch is watched for a push.
 export const CLOUD_END_WATCH_MS = 7 * 24 * 3_600_000;
 
@@ -907,13 +924,12 @@ export function claudeHelp({ claude = 'claude', timeout = 30_000, env = process.
   return r.error || r.status ? '' : String(r.stdout ?? '');
 }
 
-// Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else the
-// closing follow-up (CLOUD_END_MSG). -> { ok: true, via } or { error, via }, `via` 'archive' | 'follow-up'
+// Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else nothing:
+// no message is sent to a finished session (issue-1965), which is left idle and watched for a push.
+//   -> { ok: true, via } or { error, via }, `via` 'archive' | 'none'; records from before issue-1965
+//      may say 'follow-up', the closing message sent then
 export function endCloud(session, { archive = false, claude = 'claude', timeout = 60_000, env = process.env } = {}) {
-  if (!archive) {
-    const sent = sendCloud(session, CLOUD_END_MSG, { claude, timeout, env });
-    return sent.error ? { error: sent.error, via: 'follow-up' } : { ok: true, via: 'follow-up' };
-  }
+  if (!archive) return { ok: true, via: 'none' };
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded', via: 'archive' };
   const r = spawnSync(claude, ['archive', session], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message, via: 'archive' };
@@ -1008,6 +1024,9 @@ export function madeHere(reflog) {
 // then the writer's. One commit it did not make there is the abandoned session's, merged in or not.
 export const writerMade = (commits, made) => commits.length > 0 && commits.every((c) => made.has(c));
 
+// What desk did to a session an `ended` record (readEnded's) is for, as "after desk <it>".
+export const endedAs = (e) => (e?.via === 'abandoned' ? 'recorded it abandoned' : e?.via === 'none' ? 'read it finished' : 'ended it');
+
 // Which finished sessions (finishedCloud rows) needs-you asks the person to archive, each with why:
 // one whose end failed, one that pushed after it was ended, and one recorded abandoned rather than
 // done, which no pass ends. A done one not yet ended waits for the pass, which reports why it could not.
@@ -1016,7 +1035,7 @@ export function cloudArchiveAsks(rows, ended) {
   return rows.flatMap((d) => {
     const e = ended.get(d.session);
     if (e?.error) return [{ ...d, why: e.via === 'archive' ? `desk could not archive it: ${e.error}` : `desk's closing follow-up failed: ${e.error}` }];
-    if (e?.pushed_at) return [{ ...d, why: `it pushed to ${e.branch} after desk ${e.via === 'abandoned' ? 'recorded it abandoned' : 'ended it'}` }];
+    if (e?.pushed_at) return [{ ...d, why: `it pushed to ${e.branch} after desk ${endedAs(e)}` }];
     // One recorded abandoned and watched while its new writer works (via 'abandoned', no push seen) is
     // asked about as an abandoned one with no record is.
     return (!e || e.via === 'abandoned') && !d.done ? [{ ...d, why: null }] : [];

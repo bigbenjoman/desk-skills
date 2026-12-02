@@ -30,7 +30,7 @@
 //   { type: 'close-issues', key }           close the GitHub issues its web links name (linked-issues.mjs)
 //   { type: 'ask', key, text }               put text on needs-you as one item (asks.mjs), and say so
 //   { type: 'out', line }                    a line of the pass's output
-import { set, say, sameState as same } from './shared.mjs';
+import { set, say, waitOn, sameState as same } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 
 export const doneMark = (key, pr) => `(${key}/desk-autopilot merged PR #${pr})`;
@@ -45,7 +45,7 @@ export function* decideTrackerDone(s) {
     if (!s.tracker.has(t.key) || pr == null) { yield set(t.key, 'tracker_done=none'); continue; }
     if (!s.done || isNone(s.done) || /^TODO/i.test(s.done)) {
       yield set(t.key, 'tracker_done=none');
-      yield say(t.key, 'waiting', `${t.key}: PR #${pr} merged, but config §4 Done state is not set, so the ticket is not moved: run /desk-setup`);
+      yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged, but config §4 Done state is not set, so the ticket is not moved: run /desk-setup`);
       continue;
     }
     const st = yield { type: 'status', key: t.key };
@@ -86,7 +86,7 @@ export function* decideTrackerDone(s) {
         yield set(t.key, `tracker_done=${s.now}`);
         const back = yield { type: 'status', key: t.key };
         if (!back?.ok || !same(back.status, s.done)) {
-          yield say(t.key, 'waiting', `${t.key}: PR #${pr} merged and its move to ${s.done} was sent, but it reads ${back?.status || 'unreadable'}: check it by hand`);
+          yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged and its move to ${s.done} was sent, but it reads ${back?.status || 'unreadable'}: check it by hand`);
           continue;
         }
         yield line(`${t.key} PR #${pr} merged → tracker: moved it from ${st.status} to ${s.done}${commented ? ', and commented the PR and merge commit' : ''} (§3 ${s.closeRow})`);
