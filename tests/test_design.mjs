@@ -6,10 +6,10 @@
 // Claude Design link with no saved copy. Scratch git repos only.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, CLOUD_FETCHES_DESK_REFS } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -435,6 +435,100 @@ git(pRoot, 'fetch', '-q', 'origin');
 t('AC3 propose: once the base holds that version, nothing to do', propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS }).state, 'saved');
 t('AC3: a later ticket on the canvas reads the committed copy', checkTicket({ key: 'KAN-750', text: `## Design\n${XURL} · docs/design/KAN-727/\n` }, { root: pRoot, dir: DIR, ref: 'origin/main', state: IST }).length, 0);
 t('propose: no snapshot record is refused', throws(() => propose(join(T, 'downloads'), { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS })).startsWith('2:no snapshot at'), true);
+
+// ---- DS-1290 publish and fetch: designs on refs/desk/designs/<FOLDER>, against a local bare remote ----
+// Each clone has a .gitattributes that would rewrite line endings, and the font has a CR LF and a NUL
+// in it, so a byte-identical copy proves no filter touched it.
+const files = (d) => readdirSync(d, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(d.length + 1)).sort();
+const sameBytes = (a, b) => { const fa = files(a); const fb = files(b); return fa.join() === fb.join() && fa.every((f) => readFileSync(join(a, f)).equals(readFileSync(join(b, f)))); };
+const dOrigin = join(T, 'design-refs.git');
+execFileSync('git', ['init', '-q', '--bare', '-b', 'main', dOrigin]);
+const clone = (name) => { const d = join(T, name); execFileSync('git', ['clone', '-q', dOrigin, d], { stdio: 'ignore' }); return d; };
+const dA = clone('design-a');
+put(join(dA, '.gitattributes'), '* text=auto eol=crlf\n'); put(join(dA, 'README.md'), 'x\n');
+git(dA, 'add', '-A'); git(dA, 'commit', '-q', '-m', 'init'); git(dA, 'push', '-q', 'origin', 'main');
+const dSnap = snapshot(join(T, 'design-snap'));
+writeFileSync(join(dSnap, 'project/fonts/Inter.woff2'), Buffer.from([0x46, 0x0d, 0x0a, 0x00, 0xff, 0x0a]));
+put(join(dSnap, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1', dir: 'DS-1300', tickets: [{ key: 'DS-1300', boards: [] }] }));
+const built = (snap, name) => { const r = repo(`built-${name}`); save(snap, { root: r, dir: DIR, tickets: [], epic: 'DS-1300', now: '2026-12-02T00:00:00.000Z' }); return join(r, DIR, 'DS-1300'); };
+const NOW = '2026-12-02T00:00:00.000Z';
+const P = { root: dA, dir: DIR, ref: 'origin/main', visibility: 'private', fallback: false, now: NOW };
+const sourceOf = (r, ref) => JSON.parse(git(r, 'show', `${ref}:source.json`));
+const lsRemote = (pat) => git(dA, 'ls-remote', 'origin', pat).trim().split('\n').filter(Boolean).map((l) => l.split('\t')[1]);
+const p1 = publish(dSnap, P);
+t('DS-1290 AC1 publish: pushes refs/desk/designs/<FOLDER>', `${p1.state} ${p1.ref} ${lsRemote('refs/desk/designs/*').join(' ')}`, 'published refs/desk/designs/DS-1300 refs/desk/designs/DS-1300');
+t('DS-1290 AC1 publish: no branch is created', lsRemote('refs/heads/*').join(' '), 'refs/heads/main');
+const unpackedA = join(T, 'design-a-tree');
+unpackTree(dA, p1.ref, unpackedA);
+t('DS-1290 AC1 publish: the ref\'s tree is the folder exactly as save built it', sameBytes(unpackedA, built(dSnap, 'v1')), true);
+t('DS-1290 AC1 publish: the checkout is untouched', `${git(dA, 'status', '--porcelain').trim()}|${existsSync(join(dA, DIR))}`, '|false');
+t('DS-1290 publish: the same design again pushes nothing', publish(dSnap, P).state, 'unchanged');
+put(join(dSnap, 'source.json'), JSON.stringify({ ...json(join(dSnap, 'source.json')), version: '2' }));
+put(join(dSnap, 'project/admin-390.dc.html'), read(join(dSnap, 'project/admin-390.dc.html')).replace('v7', 'v8'));
+const p2 = publish(dSnap, P);
+t('DS-1290 AC2 re-save: the new commit\'s parent is the version before', `${p2.state} ${p2.parent === p1.sha} ${git(dA, 'rev-parse', `${p2.sha}^`).trim() === p1.sha}`, 'published true true');
+t('DS-1290 AC2 re-save: origin\'s ref is the new commit', git(dA, 'ls-remote', 'origin', p1.ref).split('\t')[0] === p2.sha, true);
+t('DS-1290 AC2 re-save: the record carries on from the version before', `${sourceOf(dA, p2.ref).version} ${sourceOf(dA, p2.ref).tickets.map((x) => x.key).join(' ')}`, '2 DS-1300');
+// AC3: a fresh clone downloads no design ref until asked, then unpacks a byte-identical folder.
+const dB = clone('design-b');
+t('DS-1290 a fresh clone fetches no design refs', git(dB, 'for-each-ref', 'refs/desk/').trim(), '');
+t('DS-1290 AC3 fetch: the refs come down from origin', fetchDesignRefs(dB).ok, true);
+const u = unpackDesign(dB, DIR, 'DS-1300');
+t('DS-1290 AC3 fetch: unpacked into the design directory', `${u.state} ${u.path} ${u.version}`, 'fetched docs/design/DS-1300/ 2');
+t('DS-1290 AC3 fetch: byte-identical to the folder save built', sameBytes(join(dB, DIR, 'DS-1300'), built(dSnap, 'v2')), true);
+t('DS-1290 fetch: a design never published is refused', throws(() => unpackDesign(dB, DIR, 'DS-9999')).startsWith('4:no design DS-9999'), true);
+// A saved folder in the checkout publishes as it is.
+const dSaved = save(dSnap, { root: dB, dir: DIR, tickets: [], epic: 'DS-1300', now: NOW });
+t('DS-1290 publish: a saved folder unchanged since the ref pushes nothing', publish(join(dB, dSaved.path), { ...P, root: dB }).state, 'unchanged');
+put(join(dB, DIR, 'DS-1300/notes.txt'), 'added by hand\n');
+const p3 = publish(join(dB, DIR, 'DS-1300'), { ...P, root: dB });
+t('DS-1290 publish: a saved folder is pushed as it is', `${p3.state} ${p3.parent === p2.sha} ${git(dB, 'show', `${p3.ref}:notes.txt`)}`, 'published true added by hand\n');
+t('DS-1290 publish: a path deeper in the design directory is refused', throws(() => publish(join(dB, DIR, 'DS-1300/project'), { ...P, root: dB })).startsWith('2:'), true);
+const other = join(T, 'design-other');
+put(join(other, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/other', version: '1', dir: 'DS-1300' }));
+put(join(other, 'project/index.html'), '<h1>other</h1>');
+t('DS-1290 publish: a folder whose ref holds another artifact is refused', throws(() => publish(other, P)).includes('already holds https://claude.ai/design/p/refs1'), true);
+// AC4: a base that still tracks the folder and has no ref for it is read as before.
+const tracked = { key: 'KAN-751', text: `## Design\n${XURL} · docs/design/KAN-727/\n` };
+const pRefs = publishedDesigns(pRoot, DIR);
+t('DS-1290 AC4 readers: no ref, so the tracked copy is found as before', `${pRefs.offline} ${checkTicket(tracked, { root: pRoot, dir: DIR, ref: 'origin/main', refs: pRefs }).length}`, 'false 0');
+t('DS-1290 AC4 copies: the tracked copy', copiesOf(tracked.text, { root: pRoot, dir: DIR, ref: 'origin/main', refs: pRefs }).map((c) => c.copy).join(), 'docs/design/KAN-727/');
+// The readers count a published design as saved, and copies reads the folder it unpacks to.
+const onRefs = { key: 'DS-1301', text: '## Design\nhttps://claude.ai/design/p/refs1 · docs/design/DS-1300/\n' };
+const cRefs = publishedDesigns(clone('design-c'), DIR);
+t('DS-1290 readers: a published design is saved', checkTicket(onRefs, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).length, 0);
+t('DS-1290 readers: without the refs it is not', checkTicket(onRefs, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main' }).map((f) => f.severity).join(), 'blocking');
+t('DS-1290 copies: a published design is read from its folder, naming the ref', copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'docs/design/DS-1300/ refs/desk/designs/DS-1300');
+t('DS-1290 designFact: a published design is readable', designFact(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', state: `${st}-none`, key: 'DS-1301', refs: cRefs }).canvases.map((c) => c.saved).join(), 'docs/design/DS-1300/');
+// AC5: with origin unreachable, the readers fall back on this machine's copies and say so.
+git(dB, 'remote', 'set-url', 'origin', join(T, 'no-such-origin.git'));
+const offline = publishedDesigns(dB, DIR);
+t('DS-1290 AC5 offline: the fetch fails and says so', `${offline.offline} ${!!offline.error}`, 'true true');
+const offFound = checkTicket(onRefs, { root: dB, dir: DIR, ref: 'origin/main', refs: offline });
+t('DS-1290 AC5 offline: the design ref as last fetched still counts', offFound.map((f) => f.severity).join(), 'advisory');
+t('DS-1290 AC5 offline: the reader says it fell back', offFound[0]?.message.startsWith('design: could not fetch the design refs from origin') && offFound[0]?.message.includes('the local snapshot'), true);
+const offSnap = checkTicket({ key: 'KAN-752', text: `## Design\n${XURL}\n` }, { root: dB, dir: DIR, ref: 'origin/main', state: IST, refs: offline });
+t('DS-1290 AC5 offline: a snapshot-only design is read from the local snapshot, saying so', `${offSnap.map((f) => f.severity).join()} ${offSnap.some((f) => f.message.includes(`snapshotted at ${join(IST, 'designs/KAN-727')}`))}`, 'advisory,advisory true');
+t('DS-1290 AC5 offline: publish fails with exit 3, keeping the design', throws(() => publish(dSnap, { ...P, root: dB })).startsWith('3:could not reach origin'), true);
+t('DS-1290 no origin at all is not offline', publishedDesigns(repo('design-no-origin'), DIR).offline, false);
+// AC6: where cloud sessions cannot fetch refs/desk/*, the same commit also goes to a branch.
+t('DS-1290 AC6 the smoke-test result is a boolean constant', typeof CLOUD_FETCHES_DESK_REFS, 'boolean');
+const p4 = publish(dSnap, { ...P, fallback: true });
+t('DS-1290 AC6 fallback: the design is pushed to desk-designs/<FOLDER> too', `${p4.branch} ${lsRemote('refs/heads/*').join(' ')}`, 'desk-designs/DS-1300 refs/heads/desk-designs/DS-1300 refs/heads/main');
+t('DS-1290 AC6 fallback: the branch and the ref are the same commit', git(dA, 'ls-remote', 'origin', 'refs/heads/desk-designs/DS-1300').split('\t')[0] === git(dA, 'ls-remote', 'origin', p4.ref).split('\t')[0], true);
+t('DS-1290 AC6 fallback: the default follows the constant', publish(dSnap, { ...P, fallback: undefined }).branch === (CLOUD_FETCHES_DESK_REFS ? null : 'desk-designs/DS-1300'), true);
+git(dA, 'push', '-q', 'origin', `:${p4.ref}`);
+const dD = clone('design-d');
+t('DS-1290 AC6 fallback: a clone reads the branch into the design refs, with the ref gone', `${fetchDesignRefs(dD, { fallback: true }).ok} ${designsOnRefs(dD, DIR).map((d) => `${d.name}@${d.version}`).join()}`, 'true DS-1300@2');
+// AC7: a public repo pushes nothing and keeps the design in the local snapshot.
+const before = lsRemote('refs/*').join(' ');
+const pub = publish(dSnap, { ...P, visibility: 'public' });
+t('DS-1290 AC7 public: nothing is pushed, the design stays in its snapshot', `${pub.state} ${pub.path === dSnap} ${lsRemote('refs/*').join(' ') === before} ${existsSync(join(dSnap, 'source.json'))}`, 'public true true true');
+t('DS-1290 AC7 visibility unread: nothing is pushed either', `${publish(dSnap, { ...P, visibility: null }).state} ${lsRemote('refs/*').join(' ') === before}`, 'unknown true');
+// A folder the branch still tracks is not unpacked over.
+put(join(dD, DIR, 'DS-1300/source.json'), '{}'); git(dD, 'add', '-A'); git(dD, 'commit', '-q', '-m', 'tracked');
+git(dD, 'update-ref', 'refs/desk/designs/DS-1300', p4.sha);
+t('DS-1290 fetch: a folder this branch tracks is left alone', `${unpackDesign(dD, DIR, 'DS-1300').state} ${read(join(dD, DIR, 'DS-1300/source.json'))}`, 'tracked {}');
 
 // ---- the command line, reading config §2 Design canvases directory ----
 const r6 = repo('r6');

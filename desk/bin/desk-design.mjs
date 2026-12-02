@@ -24,6 +24,14 @@
 //       commits the snapshot into <design dir>/ on docs/design-<EPIC or KEY>, a branch off the batch's
 //       base in its own worktree, for the PR that puts it in the repo; nothing when the base already
 //       holds that version
+//   node desk-design.mjs publish <snapshot dir | saved dir>
+//       pushes the design, as save builds it, to refs/desk/designs/<EPIC or KEY> on origin: one commit
+//       per save, its parent the version before. No branch, no PR, nothing when the ref already holds
+//       it. In a public repo it pushes nothing and the design stays in the local snapshot; exit 3 when
+//       the repo's visibility cannot be read
+//   node desk-design.mjs fetch [<FOLDER> ...]
+//       unpacks each published design (every one without a folder) into <design dir>/<FOLDER>/ of
+//       this checkout, which git ignores; exit 3 when origin cannot be reached
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -56,7 +64,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -1055,6 +1064,165 @@ export function propose(src, { root, dir, ref, worktrees }) {
   return { state: 'committed', branch, worktree: wt, path: r.path, ref, pushed, sha: git(wt, 'rev-parse', 'HEAD'), remote: r.remote };
 }
 
+// ---- the design ref store (refs/desk/designs/<FOLDER> on origin) ----------------------------------
+
+// Designs live on refs no ordinary clone or fetch downloads, one ref per saved folder, one commit per
+// save. A worktree unpacks them into the design directory, which git ignores.
+export const DESIGN_REFS = 'refs/desk/designs/';
+export const FALLBACK_BRANCHES = 'desk-designs/';
+// DS-1289's smoke test: whether a `claude --cloud` session can fetch refs/desk/*. Where it cannot,
+// publish also pushes each design to a desk-designs/<FOLDER> branch, and the readers fetch those
+// into the same local refs. Set from the result recorded on the DS-1287 epic.
+export const CLOUD_FETCHES_DESK_REFS = true;
+
+const NET_TIMEOUT = 60_000;
+const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
+  encoding, input: input == null ? undefined : Buffer.from(input), timeout, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 30, env: env ? { ...process.env, ...env } : process.env,
+});
+const gitOut = (root, args, o) => gitRaw(root, args, o).trim();
+const gitErr = (e) => String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
+const withTempIndex = (fn) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'desk-design-index-'));
+  try { return fn({ GIT_INDEX_FILE: join(tmp, 'index') }); } finally { rmSync(tmp, { recursive: true, force: true }); }
+};
+
+// The tree of <folder>'s files, written into <root>'s object store byte for byte: no line-ending or
+// attribute filter, and nothing left out for being git-ignored, as the design directory is.
+export function treeOf(root, folder) {
+  const files = walkFiles(folder).sort();
+  if (!files.length) fail(`nothing to publish: ${folder} holds no files`);
+  const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
+  const lines = files.map((f, i) => `${statSync(join(folder, f)).mode & 0o111 ? '100755' : '100644'} ${shas[i]}\t${f.split(sep).join('/')}`);
+  return withTempIndex((env) => {
+    gitRaw(root, ['update-index', '--add', '--index-info'], { env, input: `${lines.join('\n')}\n` });
+    return gitOut(root, ['write-tree'], { env });
+  });
+}
+
+// Writes the tree at <rev> into <dest> byte for byte, replacing whatever was there.
+export function unpackTree(root, rev, dest) {
+  const entries = gitRaw(root, ['ls-tree', '-r', '-z', rev]).split('\0').filter(Boolean).map((l) => {
+    const [head, path] = l.split('\t'); const [mode, type, sha] = head.split(' ');
+    return { mode, type, sha, path };
+  }).filter((e) => e.type === 'blob');
+  const out = entries.length ? gitRaw(root, ['cat-file', '--batch'], { input: `${entries.map((e) => e.sha).join('\n')}\n`, encoding: 'buffer' }) : Buffer.alloc(0);
+  rmSync(dest, { recursive: true, force: true });
+  mkdirSync(dest, { recursive: true });
+  let at = 0;
+  for (const e of entries) {
+    const nl = out.indexOf(0x0a, at);
+    const size = Number(out.subarray(at, nl).toString().split(' ')[2]);
+    const p = normalize(join(dest, e.path));
+    if (!p.startsWith(dest + sep)) fail(`refusing to unpack ${e.path}: it leaves ${dest}`);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, out.subarray(nl + 1, nl + 1 + size));
+    if (e.mode === '100755') chmodSync(p, 0o755);
+    at = nl + 1 + size + 1;
+  }
+  return entries.length;
+}
+
+// The source.json a ref's tree holds, or null.
+const sourceAt = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
+const hasRemote = (root, remote) => { try { gitRaw(root, ['remote', 'get-url', remote]); return true; } catch { return false; } };
+
+// Brings origin's design refs into this clone's refs/desk/designs/*, pruning any origin deleted.
+// Where cloud sessions cannot fetch refs/desk/*, publish pushes every design to a desk-designs/*
+// branch as well, and those are what is fetched, into the same local refs.
+// {ok, remote: false when there is no <remote>, error}.
+export function fetchDesignRefs(root, { remote = 'origin', fallback = !CLOUD_FETCHES_DESK_REFS } = {}) {
+  if (!hasRemote(root, remote)) return { ok: false, remote: false, error: `no ${remote} remote` };
+  const spec = fallback ? `+refs/heads/${FALLBACK_BRANCHES}*:${DESIGN_REFS}*` : `+${DESIGN_REFS}*:${DESIGN_REFS}*`;
+  try { gitRaw(root, ['fetch', '-q', '--prune', '--no-tags', remote, spec], { timeout: NET_TIMEOUT }); return { ok: true, remote: true, error: null }; }
+  catch (e) { return { ok: false, remote: true, error: gitErr(e) }; }
+}
+
+// The designs this clone holds on refs/desk/designs/*: [{name, ref, path, url, version}], `path`
+// where it unpacks under <dir>.
+export function designsOnRefs(root, dir) {
+  let refs = [];
+  try { refs = gitOut(root, ['for-each-ref', '--format=%(refname)', DESIGN_REFS]).split('\n').filter(Boolean); } catch { return []; }
+  return refs.map((ref) => {
+    const name = ref.slice(DESIGN_REFS.length); const s = sourceAt(root, ref);
+    return { name, ref, path: `${join(dir, name)}/`, url: s?.url, version: s?.version };
+  }).filter((d) => d.url && safeId(d.name));
+}
+
+// What the readers check a ticket against: origin's design refs fetched first (unless `fetch` is
+// false), then read from this clone. `offline` is true when origin could not be reached, so the
+// readers fall back on what this machine holds (its refs as last fetched, and the snapshot) and say so.
+export function publishedDesigns(root, dir, { fetch = true, remote = 'origin', fallback } = {}) {
+  const f = fetch ? fetchDesignRefs(root, { remote, fallback }) : { ok: true, remote: true, error: null };
+  return { designs: designsOnRefs(root, dir), offline: !f.ok && f.remote, error: f.ok ? null : f.error };
+}
+
+const offlineNote = (refs) => `design: could not fetch the design refs from origin (${refs.error}), so this read what this machine holds: the design refs as last fetched and the local snapshot`;
+
+// Publishes a design to refs/desk/designs/<name> on <remote>: <src> is a snapshot, which is saved as
+// save builds it (over the version before, so its record carries on), or a folder save already built
+// under <root>/<dir>/, pushed as it is. The new commit's parent is the ref's last one. Nothing is
+// pushed when the ref already holds that tree, and nothing at all unless <visibility> says the repo
+// is private (or internal): anyone can fetch a public repo's refs, so its designs stay in the local
+// snapshot. With `fallback` the same commit also goes to the desk-designs/<name> branch.
+export function publish(src, { root, dir, ref, remote = 'origin', visibility, fallback = !CLOUD_FETCHES_DESK_REFS, now }) {
+  const meta = readJson(join(src, 'source.json'));
+  if (!meta?.url) fail(`no design at ${src}: record it first (desk-design write, import or save)`);
+  if (visibility !== 'private' && visibility !== 'internal') return { state: visibility === 'public' ? 'public' : 'unknown', path: src };
+  const home = join(root, dir);
+  const abs = resolve(src);
+  const saved = abs.startsWith(home + sep) ? relative(home, abs).split(sep) : null;
+  if (saved && saved.length !== 1) fail(`${src} is inside ${dir}/ but is not a saved design folder: publish ${join(dir, saved[0])}`);
+  let tracked = null;
+  if (!saved && ref) { try { tracked = savedAt(root, dir, ref).find((c) => canonicalUrl(c.url) === canonicalUrl(meta.url)) ?? null; } catch { /* a base that does not resolve tracks none */ } }
+  const name = saved ? saved[0] : tracked ? basename(tracked.path.replace(/\/$/, '')) : (meta.dir ?? meta.tickets?.[0]?.key);
+  if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
+  const refName = `${DESIGN_REFS}${name}`;
+  let parent = null;
+  try { parent = gitOut(root, ['ls-remote', remote, refName], { timeout: NET_TIMEOUT }).split(/\s/)[0] || null; }
+  catch (e) { fail(`could not reach ${remote} to publish ${name} (${gitErr(e)}): the design stays in ${src}`, 3); }
+  if (parent) gitRaw(root, ['fetch', '-q', '--no-tags', remote, `+${refName}:${refName}`], { timeout: NET_TIMEOUT });
+  const prev = parent ? sourceAt(root, parent) : null;
+  if (prev?.url && canonicalUrl(prev.url) !== canonicalUrl(meta.url)) fail(`${refName} already holds ${prev.url}: give this design another folder (--epic when it is saved)`);
+
+  let tree; let version = meta.version; let remoteUrls = [];
+  if (saved) tree = treeOf(root, abs);
+  else {
+    const tmp = mkdtempSync(join(tmpdir(), 'desk-design-publish-'));
+    try {
+      if (parent) unpackTree(root, parent, join(tmp, dir, name));
+      const r = save(abs, { root: tmp, dir, tickets: [], epic: name, ...(now ? { now } : {}) });
+      version = r.source.version; remoteUrls = r.remote;
+      tree = treeOf(root, join(tmp, dir, name));
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
+  const branch = fallback ? `${FALLBACK_BRANCHES}${name}` : null;
+  const pushTo = (sha) => {
+    gitRaw(root, ['push', '-q', remote, `${sha}:${refName}`], { timeout: NET_TIMEOUT });
+    if (branch) gitRaw(root, ['push', '-q', remote, `${sha}:refs/heads/${branch}`], { timeout: NET_TIMEOUT });
+    gitRaw(root, ['update-ref', refName, sha]);
+  };
+  if (parent && gitOut(root, ['rev-parse', `${parent}^{tree}`]) === tree) {
+    if (branch) pushTo(parent);
+    return { state: 'unchanged', name, ref: refName, sha: parent, parent: null, branch, version, remote: remoteUrls };
+  }
+  const sha = gitOut(root, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `design: ${name}, version ${version}\n\n${meta.url}`]);
+  try { pushTo(sha); } catch (e) { fail(`could not push ${refName} to ${remote} (${gitErr(e)}): the design stays in ${src}`, 3); }
+  return { state: 'published', name, ref: refName, sha, parent, branch, version, remote: remoteUrls };
+}
+
+// Unpacks a published design from this clone's refs/desk/designs/<name> into <root>/<dir>/<name>/,
+// byte for byte. A folder this branch still tracks is left alone: unpacking over it would change
+// tracked files.
+export function unpackDesign(root, dir, name) {
+  if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
+  const refName = `${DESIGN_REFS}${name}`;
+  try { gitRaw(root, ['rev-parse', '--verify', '--quiet', `${refName}^{commit}`]); } catch { fail(`no design ${name}: ${refName} is not published, or not fetched`, 4); }
+  const rel = join(dir, name);
+  if (gitOut(root, ['ls-files', '--', `${rel}/`])) return { state: 'tracked', path: `${rel}/`, ref: refName };
+  const files = unpackTree(root, refName, join(root, rel));
+  return { state: 'fetched', path: `${rel}/`, ref: refName, files, version: sourceAt(root, refName)?.version ?? null };
+}
+
 // Whether the Design section says ticket <key> uses no board from the artifact at <url>: "no board for
 // this ticket", "no board on this canvas for <key>", "this ticket uses no board". The phrase names the
 // whole ticket, so "no board for the empty state" or "for this ticket's empty state" beside a named
@@ -1076,10 +1244,10 @@ export function usesNoBoard(section, url, key) {
 // <state>; with no <dir> (the repo saves none) only a snapshot is. An artifact ticket <key> uses no
 // board from (usesNoBoard) is left out: nothing in it needs reading. `artifacts` is the same for each
 // claude.ai artifact the ticket links outside its Design section (linkedArtifacts).
-export function designFact(text, { root, dir, ref, state, key }) {
+export function designFact(text, { root, dir, ref, state, key, refs }) {
   const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
   const section = designSection(plain);
-  const saved = dir ? savedAt(root, dir, ref) : [];
+  const saved = dir ? [...(refs?.designs ?? []), ...savedAt(root, dir, ref)] : [];
   const readable = (url) => ({ url, saved: saved.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? null, snapshot: snapshotOf(state, url) });
   return {
     ref,
@@ -1090,16 +1258,23 @@ export function designFact(text, { root, dir, ref, state, key }) {
 }
 
 // Where a worker reads each claude.ai artifact the ticket links, its Design section's and the rest:
-// [{url, copy}], `copy` the folder committed in this checkout or on <ref>, else its snapshot under
-// <state>, else null (no copy: nothing a worker can read).
-export function copiesOf(text, { root, dir, ref, state }) {
+// [{url, copy, ref}], `copy` the folder a design ref (<refs>, from publishedDesigns) unpacks to, with
+// `ref` naming it, else the folder in this checkout, else the one committed on <ref>, else its
+// snapshot under <state>, else null (no copy: nothing a worker can read).
+export function copiesOf(text, { root, dir, ref, state, refs }) {
   const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
   let onRef = [];
   try { onRef = dir ? savedAt(root, dir, ref) : []; } catch { /* a ref that does not resolve holds none */ }
-  return [...claudeDesignLinks(designSection(plain)), ...linkedArtifacts(plain)].map((url) => ({
-    url,
-    copy: (dir ? findSaved(root, dir, url)?.path : null) ?? onRef.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? (state ? snapshotOf(state, url) : null),
-  }));
+  const published = dir ? refs?.designs ?? [] : [];
+  return [...claudeDesignLinks(designSection(plain)), ...linkedArtifacts(plain)].map((url) => {
+    const pub = published.find((d) => canonicalUrl(d.url) === canonicalUrl(url));
+    const here = dir && !pub ? findSaved(root, dir, url)?.path : null;
+    return {
+      url,
+      copy: pub?.path ?? here ?? onRef.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? (state ? snapshotOf(state, url) : null),
+      ref: pub?.ref ?? null,
+    };
+  });
 }
 
 // Findings for one ticket: {severity: 'blocking'|'advisory', message}. `issue` is desk-jira's
@@ -1110,7 +1285,7 @@ export function copiesOf(text, { root, dir, ref, state }) {
 // neither (a single page) says so, and is advisory too. With neither a saved copy nor a snapshot
 // the link's kind is unknown, so it blocks, unless the section says the ticket uses no board from it
 // (usesNoBoard): then nothing needs saving, and it is advisory.
-export function checkTicket(issue, { root, dir, ref = baseRef(root), state }) {
+export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs }) {
   const key = issue.key;
   // A Jira description is wiki markup, where desk-jira's markdown conversion escapes `-` and `_` in
   // a code span ({{…/p/1a2b\-3c4d}}); unescaped, the link and the repo path read as written.
@@ -1124,6 +1299,9 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state }) {
   let onBase = [];
   // A base that does not resolve has nothing saved on it; the finding names the ref it read.
   if (links.length || others.length) { try { onBase = savedAt(root, dir, ref); } catch { /* no such ref */ } }
+  // A published design counts as saved; a folder the base still tracks is found as before.
+  onBase = [...(refs?.designs ?? []), ...onBase];
+  if ((links.length || others.length) && refs?.offline) findings.push({ severity: 'advisory', message: offlineNote(refs) });
   for (const url of links) {
     const saved = onBase.find((c) => canonicalUrl(c.url) === canonicalUrl(url));
     if (!saved) {
@@ -1287,6 +1465,32 @@ if (isMain) {
         console.log(`committed: ${r.path} on ${r.branch} in ${r.worktree} (${r.sha.slice(0, 7)}, base ${base}${r.pushed ? ', updating the branch already on origin' : ''})`);
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
+    } else if (cmd === 'publish') {
+      if (!target) fail('usage: desk-design publish <snapshot dir | saved dir>');
+      const root = toplevel(); const repo = E.ghRepo();
+      const settings = E.ghRepoSettings(repo);
+      const visibility = settings?.visibility ?? (settings?.private === true ? 'private' : settings?.private === false ? 'public' : null);
+      const r = publish(resolve(target), { root, dir: designDir(), ref: baseRef(root), visibility: visibility && String(visibility).toLowerCase() });
+      if (r.state === 'public') console.log(`kept local: ${r.path}: the design stays on this machine because ${repo} is public, and anyone can fetch a public repo's refs`);
+      else if (r.state === 'unknown') { console.log(`kept local: ${r.path}: could not read whether ${repo} is private (gh signed out, or offline), so nothing was pushed; run it again once gh can read the repo`); process.exit(3); }
+      else {
+        if (r.state === 'unchanged') console.log(`unchanged: ${r.ref} on origin already holds version ${r.version} (${r.sha.slice(0, 7)})`);
+        else console.log(`published: ${r.ref} on origin (${r.sha.slice(0, 7)}, version ${r.version}${r.parent ? `, after ${r.parent.slice(0, 7)}` : ', its first version'})`);
+        if (r.branch) console.log(`branch: ${r.branch} on origin too, as cloud sessions cannot fetch refs/desk/*`);
+        for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
+      }
+    } else if (cmd === 'fetch') {
+      const root = toplevel(); const dir = designDir();
+      const f = fetchDesignRefs(root);
+      if (!f.ok) { console.log(`offline: could not fetch the design refs from origin (${f.error}); the designs this clone already holds are unchanged`); process.exit(3); }
+      const names = [target, ...rest].filter(Boolean);
+      const all = names.length ? names : designsOnRefs(root, dir).map((d) => d.name);
+      if (!all.length) console.log('none: origin has no published designs');
+      for (const name of all) {
+        const u = unpackDesign(root, dir, name);
+        if (u.state === 'tracked') console.log(`skipped: ${u.path} is tracked on this branch, so it is read from there`);
+        else console.log(`fetched: ${u.path} (${u.files} files, version ${u.version}, from ${u.ref})`);
+      }
     } else if (cmd === 'status') {
       const version = opt(rest, '--version');
       if (!target || !version) fail('usage: desk-design status <saved dir | artifact URL> --version <v>');
@@ -1296,7 +1500,8 @@ if (isMain) {
       else { console.log(`newer: saved version ${s.saved}, the artifact is at ${version}; re-save it with desk-design save`); process.exit(3); }
     } else if (cmd === 'check') {
       if (!target) fail('usage: desk-design check <KEY | ticket file> [--key <K>]');
-      const findings = checkTicket(loadIssue(target, opt(rest, '--key')), { root: toplevel(), dir: designDir(), state: E.stateDir() });
+      const root = toplevel(); const dir = designDir();
+      const findings = checkTicket(loadIssue(target, opt(rest, '--key')), { root, dir, state: E.stateDir(), refs: publishedDesigns(root, dir) });
       for (const f of findings) console.log(`${f.severity}: ${f.message}`);
       if (!findings.length) console.log('ok: no unsaved Claude Design canvas');
       process.exit(findings.some((f) => f.severity === 'blocking') ? 1 : 0);
@@ -1310,8 +1515,14 @@ if (isMain) {
       // A repo that saves no canvases still has snapshots to read.
       const root = toplevel(); let dir = null;
       try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
-      const copies =copiesOf(issue.text ?? issue.fields?.description, { root, dir, ref: baseRef(root), state: E.stateDir() });
-      for (const c of copies) console.log(`${c.url}\t${c.copy ?? '-'}`);
+      const refs = dir ? publishedDesigns(root, dir) : null;
+      if (refs?.offline) console.error(offlineNote(refs));
+      const copies = copiesOf(issue.text ?? issue.fields?.description, { root, dir, ref: baseRef(root), state: E.stateDir(), refs });
+      // A published design is read from the folder it unpacks to, refreshed to the ref's version.
+      for (const c of copies) {
+        if (c.ref) unpackDesign(root, dir, c.ref.slice(DESIGN_REFS.length));
+        console.log(`${c.url}\t${c.copy ?? '-'}`);
+      }
       process.exit(copies.some((c) => !c.copy) ? 1 : 0);
     } else if (cmd === 'render') {
       if (!target) fail('usage: desk-design render <saved dir>');
@@ -1340,7 +1551,7 @@ if (isMain) {
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|status|check|snapshots|copies|render|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|copies|render|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);
