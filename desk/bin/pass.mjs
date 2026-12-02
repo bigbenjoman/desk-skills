@@ -3517,6 +3517,14 @@ function finishPush(t) {
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
   return true;
 }
+// `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one,
+// through desk-env createLabelled; a label left off, and why, is a report line.
+// -> shOut's answer for the create that stands.
+function labelledCreate(create, waiver, key, opened) {
+  const { made, note } = E.createLabelled((a) => shOut('gh', a), create, waiver, opened);
+  if (note) report.recovered.push(`${key}: ${note}`);
+  return made;
+}
 // A worker's committed branch pushed and opened as a draft PR into the default branch, recorded done on it
 // (doneOnPr, plus `fields`): finishPush's and pushRepairFix's one path. `refuse()` is a reason of the
 // caller's own not to, read after the §3 rows; `title` falls back to the branch's last commit subject.
@@ -3541,12 +3549,17 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
     return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
   }
   if (!push.ok) return { why: `git push origin ${t.branch} was refused (${lastLine(push.out)})` };
-  const subject = title || sh('git', ['-C', wt, 'log', '-1', '--format=%s', t.branch], { tolerant: true }) || `fix: ${t.key}`;
+  // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
+  // carrying §4 Ticketless PR label, so a PR-title gate wanting a key or that waiver passes unattended.
+  const waiver = E.ticketlessLabelFor(t.key);
+  const given = title || sh('git', ['-C', wt, 'log', '-1', '--format=%s', t.branch], { tolerant: true }) || `fix: ${t.key}`;
+  const subject = E.ticketKind(t.key).kind === 'tracker' ? given : E.ticketlessTitle(given);
   const bodyFile = join(STATE, 'pr-bodies', `${t.key}.md`);
   mkdirSync(join(STATE, 'pr-bodies'), { recursive: true });
   // A GitHub-issue ticket's PR closes its issue at merge (§4 Tracker none).
   writeFileSync(bodyFile, `${E.ticketPrBody(body, t.key)}\n`);
-  const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile]);
+  const create = ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile];
+  const made = labelledCreate(create, waiver, t.key, () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
   if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})` };
   keepSlot(slot, n);
@@ -5498,7 +5511,7 @@ function openPromotion(path, carry, title) {
   const notOpened = (why) => {
     record({ pr: null, why });
     sayWait('step', `${label}: not opened — ${why}. ${asEpic ? `Every child has merged into ${BASE}, and nothing lands on ${SOURCE} until it is open` : 'The batch carries on without it'}: open it by hand ` +
-      `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${title}"), then record it: queue.mjs set-batch promotion.pr=<number>`);
+      `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' })}"${!epic && E.ticketlessLabelFor('')?.label ? ` --label ${E.ticketlessLabelFor('').label}` : ''}), then record it: queue.mjs set-batch promotion.pr=<number>`);
   };
   const prUrl = (n) => `https://github.com/${GH_REPO}/pull/${n}`;
   const existing = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number'], { tolerant: true });
@@ -5531,7 +5544,10 @@ function openPromotion(path, carry, title) {
     '',
     `It stays draft while the batch runs. Each time ${SLICE.size} children have merged into \`${BASE}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${SOURCE}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
   ].join('\n');
-  const made = shOut('gh', ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', title, '--body', body]);
+  // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft).
+  const made = labelledCreate(['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' }), '--body', body],
+    E.ticketlessLabelFor(epic ?? ''), label,
+    () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const url = /https?:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
   if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
   const n = Number(/\/pull\/(\d+)/.exec(url)[1]);
@@ -9150,6 +9166,26 @@ function refreshBranch(t, n, head, c) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
+// The backstop for a PR desk opened with no ticket key that is red on a PR-title gate wanting a key (the
+// stuck call's `waiver`, fix-tries.mjs missingKeyClears): its worker left §4 Ticketless PR label off, or
+// gh's label step failed after the PR opened. Under §3 pr-edit yes the pass adds the label itself, once per
+// head; adding it fires the PR's `labeled` event, which re-runs a gate that offers a waiver label. A
+// ticketed key, the row none, pr-edit short of yes, a failed edit, or a head the label was already
+// added at, is stuck as before. -> true when the label was added (or would be, in a dry run).
+function addWaiverLabel(t, n, head, checks) {
+  const w = E.ticketlessLabelFor(t.key);
+  if (!w?.label) return false;
+  if (t.waiver_label?.pr === n && t.waiver_label.head === head) return false;
+  const named = checks.map((x) => `"${x}"`).join(', ');
+  if (DRY) { out.push(`fix tries (dry run): would add §4 Ticketless PR label ${w.label} to PR #${n} (${t.key}), red on ${named} for want of a ticket key`); return true; }
+  const r = shOut('gh', ['pr', 'edit', String(n), '--repo', GH_REPO, '--add-label', w.label]);
+  if (!r.ok) { report.recovered.push(`${t.key}: PR #${n} is red on ${named} for want of a ticket key, and adding §4 Ticketless PR label ${w.label} failed (${lastLine(r.out)})`); return false; }
+  const rec = { pr: n, head, label: w.label, at: PASS_AT };
+  q('set', t.key, `waiver_label=${JSON.stringify(rec)}`);
+  t.waiver_label = rec;
+  report.recovered.push(`${t.key}: PR #${n} was red on ${named} for want of a ticket key: added §4 Ticketless PR label ${w.label} under §3 pr-edit, whose labeled event re-runs the gate`);
+  return true;
+}
 function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
   // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
   const c = adoptedCall(n, c0, E.adoptedTicketless(t));
@@ -9186,6 +9222,7 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     return;
   }
   if (c.call === 'stuck') {
+    if (c.waiver?.length && addWaiverLabel(t, n, head, c.waiver)) return;
     sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
