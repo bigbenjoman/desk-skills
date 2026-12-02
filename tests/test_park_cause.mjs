@@ -62,7 +62,11 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
     ['The Resend API key is missing, please add the key?', 'secrets'], ['The Google OAuth client secret is missing: can you add it?', 'secrets'],
     ['The SendGrid API key is missing from the project settings: can you add it?', 'secrets'], ['The Azure tenant token has expired: can you re-issue it?', 'sign-in'],
     ['For the customer portal, the Stripe API key is missing: can you add it?', 'secrets'], ['The Slack user token has expired: can you re-issue it?', 'sign-in'],
-    ['The deploy token in the repo settings is missing: can you add it?', 'secrets'], ['The API key for the test user is missing: can you add it?', 'secrets']]) {
+    ['The deploy token in the repo settings is missing: can you add it?', 'secrets'], ['The API key for the test user is missing: can you add it?', 'secrets'],
+    // A client or tenant owning the credential, and where it lives, name the worker's own (round 9's F2).
+    ['The OAuth client\'s secret is missing: can you add it?', 'secrets'], ['The Azure tenant\'s token has expired: can you re-issue it?', 'sign-in'],
+    ['The SendGrid API key is missing from the Vercel settings page: can you add it?', 'secrets'],
+    ['The customer portal\'s Stripe API key is missing: can you add it?', 'secrets']]) {
     t(`a lacked credential the person is asked to supply is a human capability: ${q}`, j(made(q)), j(['missing decision', HUMAN_CAPABILITY, lacks]));
   }
   // However the worker asks, a question naming its own side (a tool, its push, its env, an env var) is its capability.
@@ -88,7 +92,11 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
     'When a customer\'s API key is missing, generate one automatically or show an error?', 'The user\'s token has expired: refresh it silently or log them out?',
     'Merchants\' webhook secret missing on legacy plans: create a new one or block checkout?', 'When the session has expired, re-authenticate silently or show the login page?',
     'New users have no API key: generate one at sign-up?', 'The API key field is missing from the settings page: can you add it?',
-    'When a user\'s token has expired, could you refresh it silently?']) {
+    'When a user\'s token has expired, could you refresh it silently?',
+    // A product user as a clause's subject or before a comma owns the lack (round 9's F1).
+    'When a user returns after a week, their session has expired: could you refresh it silently?',
+    'If a customer is missing an API key, can you generate one?', 'When the user is not signed in, can you re-authenticate them silently?',
+    'For customers, the API key is missing: can you add it?']) {
     t(`a product question holding refusal or lack words is a product decision: ${q}`, j(made(q)), j(['missing decision', 'product decision', null]));
   }
   t('a product question with a Not reached tail is no human capability', made('Show the pricing page to visitors not logged in? Not reached: the PR, the Jira comment.')[1] === HUMAN_CAPABILITY, false);

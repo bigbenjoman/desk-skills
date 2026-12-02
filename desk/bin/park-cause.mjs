@@ -89,11 +89,18 @@ const SUPPLY = new RegExp(String.raw`^[^.:;,!?\n—–]*?(?:${BOUNDARY})\s*(?:(?
 // A lack that is the product's: a user of the product owning it ("When a user's token has expired",
 // "for customers", "users without an API key"), or the thing lacked a screen's part ("The API key field
 // is missing from the settings page"). Only in those positions: "OAuth client secret", "the Azure
-// tenant token" or "missing from the project settings" name the worker's own credential.
-const PEOPLE = String.raw`(?:user|customer|visitor|guest|member|merchant|client|tenant|subscriber)`;
+// tenant's token" or "missing from the Vercel settings page" name the worker's own credential, so a
+// client or tenant is never a product user here, and where a credential lives is never a screen part.
+const PEOPLE = String.raw`(?:user|customer|visitor|guest|member|merchant|subscriber)`;
 const PRODUCTS = new RegExp(String.raw`\b${PEOPLE}(?:'s|’s|s'|s’)(?=\s)|\b(?:for|of) (?:the |our |a |all |new )?${PEOPLE}s?\b|\b${PEOPLE}s? (?:without|with no|have no|has no|lacking)\b` +
-  String.raw`|${SECRET}\s+(?:fields?|inputs?|buttons?|columns?|tabs?|sections?|links?|labels?|banners?|modals?|dialogs?|forms?)\b` +
-  String.raw`|\bfrom the (?:[\w-]+ ){0,2}(?:page|screen|tab|form|modal|dialog)\b`, 'i');
+  String.raw`|${SECRET}\s+(?:fields?|inputs?|buttons?|columns?|tabs?|sections?|links?|labels?|banners?|modals?|dialogs?|forms?)\b`, 'i');
+// A product user as a clause's subject ("When a user returns after a week, …", "If a customer is
+// missing an API key, …", "users cannot pay") or before a comma ("For customers, the API key is
+// missing"), read across the sentence's commas. Never a user word naming a credential ("the Slack user
+// token", "the API key for the test user") or a noun's modifier ("The customer portal's key").
+const OWNER = new RegExp(String.raw`(?:(?:^|,)\s*|\b(?:when|if|once|after|before|while|unless|until|whenever|because|since)\s+)` +
+  String.raw`(?:(?:the|a|an|our|each|every|any|all|some|new|existing)\s+)?${PEOPLE}s?\b(?!['’]|\s+(?:[\w-]+\s+)?(?:keys?|tokens?|secrets?|credentials?|passwords?|ids?|portals?)\b)` +
+  String.raw`|\b${PEOPLE}s?\s*,`, 'i');
 const lackThenSupply = (q) => LACKED.some(([re, , level]) => {
   if (level !== 'lack') return false;
   const m = re.exec(q);
@@ -102,8 +109,9 @@ const lackThenSupply = (q) => LACKED.some(([re, , level]) => {
   const s = SUPPLY.exec(q.slice(end));
   if (!s) return false;
   const before = q.slice(0, m.index);
-  const from = Math.max(...[...'.:;,!?\n'].map((c) => before.lastIndexOf(c))) + 1;
-  return !PRODUCTS.test(q.slice(from, end + s[0].length));
+  const cut = (chars) => Math.max(...[...chars].map((c) => before.lastIndexOf(c))) + 1;
+  const upto = end + s[0].length;
+  return !PRODUCTS.test(q.slice(cut('.:;,!?\n'), upto)) && !OWNER.test(q.slice(cut('.:;!?\n'), upto));
 });
 // A park's own words end at its tail of steps not reached.
 const NOT_REACHED = /\s*\bNot reached:[\s\S]*$/i;
