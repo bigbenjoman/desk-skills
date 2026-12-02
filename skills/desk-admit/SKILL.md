@@ -205,15 +205,15 @@ no design link is not the user's where the ticket's comments answer it: read the
   (`No UI. Triage found nothing renders: it changes …`) as the Design section.
 
 **Admit has already written what it could.** For a GitHub issue where config §3 `gh-issue-edit` is
-`yes`, and for a ticket in a ticket file, it numbers Given/When/Then criteria written with no AC
-labels (moving them under the criteria heading), writes the criteria triage drafted and `No UI.` itself,
-with `None.` under a missing Out of scope and §4 Unit tests (`desk-env cmds test-cmd`) under a missing
-Verification, prints the `ISSUE EDIT` (or `TICKET FILE EDIT`) block marked `posted`, lints the
-ticket again and places it on that: nothing is left to do for it. Where `gh-issue-edit` is not
-`yes`, a `desk drafted … but wrote nothing` line follows the block marked `awaiting approval`: at
-`ask`, show that block, ask, and on yes run the `gh issue edit … --body-file …` it names, then run
-step 1 again; at `no`, hand the person the sections to paste. On Jira, write `None.` under a missing
-Out of scope and the test command under a missing Verification with the rest below.
+`yes`, and a ticket file, it numbers Given/When/Then criteria written with no AC labels (moving them
+under the criteria heading), writes the criteria triage drafted and `No UI.` itself, with `None.`
+under a missing Out of scope and §4 Unit tests (`desk-env cmds test-cmd`) under a missing
+Verification, prints the `ISSUE EDIT` (or `TICKET FILE EDIT`) block marked `posted`, lints the ticket
+again and places it on that. On Jira under §3 `jira-edit` `yes` it does so for `No UI.` and an unset
+Size (triage's, in §4 Size field), never criteria, printing the `JIRA EDIT` block and its read-back.
+At any other grant a `desk drafted … but wrote nothing` line follows the block marked `awaiting
+approval`: at `ask`, show it, ask, and on yes run the edit it names, then step 1 again; at `no`, hand
+the person the sections. Any other Jira finding goes in as below.
 
 Write each settled finding into the description through `desk-jira` (§3 `jira-edit`; with no
 tracker, a GitHub issue through `gh issue edit` under §3 `gh-issue-edit`, since triage reads the
