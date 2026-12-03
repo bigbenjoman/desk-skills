@@ -76,6 +76,9 @@
 //   needs-you.mjs move <repo> <TICKET> <batch>        record's move alone: the one action the decider is
 //                                                     allowed, so its allow rule names no other
 //   needs-you.mjs left [<repo>]                       how many items desk-q still counts, and where passes stopped
+//   needs-you.mjs queued [<repo>]                     the items queued for an interactive session (browser
+//                                                     reads, design snapshots) no session has taken; nothing
+//                                                     with none. What a session ending lists (desk-handoff.py)
 //   needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>"
 //                     --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible]
 //                     [--until <TICKET>[,<TICKET>...]]
@@ -180,6 +183,7 @@ import {
 } from './base-red.mjs';
 import {
   EXIT,
+  browserRead,
   capacityText,
   designParkUrls,
   epicBatch,
@@ -523,6 +527,10 @@ const parkText = (r, t) => String(t.park?.question ?? openQuestion(r.stateDir, t
 const parkNeed = (q) => one(parkWords(q));
 // Each action's reason is plain words too: no lane letters, grant ids or queue verbs.
 const SESSION_WHY = "it needs a plan or design agreed with you first, which a worker can't do, so it needs you";
+// An item queued for the next interactive session (its `queued`), never pushed: a browser read a worker
+// parked, or the artifacts item's design snapshots.
+const QUEUED_READ = 'browser-read';
+const QUEUED_WORDS = 'queued for your next interactive session, a browser read no worker can do';
 // Why a session park is one: a step no worker is ever allowed, or its lane.
 const sessionWhy = (q) => { const s = neverStep(q); return s ? `a worker can't ${s === '.claude/ write' ? 'write under .claude/' : `run ${s} commands`}, so it needs you` : SESSION_WHY; };
 // Once the person has done a lane C or D park's step, resume hands it back to a worker that starts at
@@ -1306,7 +1314,7 @@ function artifactsItem(g) {
   const n = keys.length;
   const urls = [...new Set(g.parked.flatMap((p) => p.urls))];
   const each = urls.map((u) => `${u} (${andList(g.parked.filter((p) => p.urls.includes(u)).map((p) => p.t.key))})`);
-  return { kind: ARTIFACTS, repoLevel: true, parked: g.parked,
+  return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
     need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
     actions: [['done', `once ${urls.length === 1 ? 'it is' : 'they are'} saved, done sends each ticket whose artifacts all have a copy back to a worker`], ['not-now']] };
 }
@@ -2729,9 +2737,16 @@ function itemOf(r, x, reads = null, finds = reads) {
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check'], ['reject'], ['not-now']] };
     if (sp === 'specs') return { kind: 'spine', need, note, actions: [['reject', 'its acceptance specs failed the spec check, so it goes back with what to fix'], ['not-now']] };
     if (t.park?.session_step) return { kind: 'session', need: `you approved a step no worker can run: ${one(t.park.session_step.step)}`, note, actions: withDrop(r, t, [['open', STEP_WHY], STEP_DONE, STEP_ANSWER, ['not-now']]) };
-    if (sessionPark(parkText(r, t))) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', sessionWhy(parkText(r, t))], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
-    if (needsSession(t)) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', SESSION_WHY], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
+    // A session park that is a browser read or design snapshot (a lane D canvas not yet saved) is queued
+    // as well, since the digest and pushes skip it.
+    const queued = browserRead(parkText(r, t)) ? { queued: QUEUED_READ, need: `${QUEUED_WORDS}: ${need}` } : {};
+    if (sessionPark(parkText(r, t))) return { kind: 'session', need, note, ...queued, actions: withDrop(r, t, [['open', sessionWhy(parkText(r, t))], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
+    if (needsSession(t)) return { kind: 'session', need, note, ...queued, actions: withDrop(r, t, [['open', SESSION_WHY], ...handBack(r, t), SESSION_DONE, ['not-now']]) };
     if (triagePark(t)) return { kind: 'session', need, note, actions: withDrop(r, t, [['open', "it needs splitting or its ticket links fixing, which a worker can't do, so it needs you"], SESSION_DONE, ['not-now']]) };
+    // A browser read waits here for the next interactive session to take, and is never pushed (digest
+    // openQuestions, question-arms duePushes); a design snapshot's is grouped as the artifacts item (collect).
+    if (browserRead(parkText(r, t))) return { kind: 'parked', queued: QUEUED_READ, need: `${QUEUED_WORDS}: ${need}`, note,
+      actions: [...withDrop(r, t, [['resume', 'do the browser read in this session, then resume with what it showed, and a worker finishes it'], ['not-now']]), ...moveAction(r)] };
     const { taken, overrides } = readDecisions(r.stateDir);
     const overridden = new Set(overrides.map((o) => o.override_of));
     const offer = taken.filter((d) => d.ticket === t.key && !d.lever && !overridden.has(d.id)).slice(-DECISIONS_SHOWN).reverse()
@@ -3854,6 +3869,18 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
   return lines.join('\n');
 }
 
+// The items queued for an interactive session (an item's `queued`) that no session has taken, as a
+// session ending leaves them (hooks/desk-handoff.py, on SessionEnd): a heading line and one line each, or
+// '' with none. A park a session claimed is that session's, so collect lists it nowhere, and one put off
+// with not-now waits for its inputs to change.
+export function queuedText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
+  const left = collect({ word, now, repos, reads: null, ciRed: null }).items.filter((i) => i.queued);
+  if (!left.length) return '';
+  const n = left.length;
+  return [`desk: ${n === 1 ? '1 item' : `${n} items`} queued for an interactive session ${n === 1 ? 'was' : 'were'} not taken in this one, so ${n === 1 ? 'it waits' : 'they wait'} for the next; /desk-needs-you lists ${n === 1 ? 'it' : 'them'}:`,
+    ...left.map((i) => `- ${i.r.word} ${i.t.key}: ${i.need}`)].join('\n');
+}
+
 // Records an action a session hands the person on the repo `word` names: { ok, line }.
 // `until`: the tickets it waits on (--until), so a pass drops it once they are all merged or done.
 // `blocked`, `why`, `recommendation` and `ifSilent` are its contract (needs-you-contract.mjs), each one
@@ -3968,6 +3995,7 @@ export function run(argv, { reads } = {}) {
       else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ word, ...at }))].join('\n'));
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
+    else if (cmd === 'queued' && rest.length <= 1) { const q = queuedText({ word: rest[0] ?? null }); if (q) lines.push(q); }
     else if (cmd === 'record' && rest.length >= 3) {
       // --by decider: the decider recording a review gap's recommendation it took for the person.
       const byAt = rest.indexOf('--by');
@@ -3998,7 +4026,7 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, session: rest[by + 1] });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n`);
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }

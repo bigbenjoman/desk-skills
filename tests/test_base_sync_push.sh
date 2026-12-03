@@ -67,14 +67,15 @@ stopped(){
 logins default b; stopped m1conflict conflict; pass
 check "DS-1057 a conflict try gone at b's limit, the default with room, ends rather than waiting on b" \
   '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [[ "$out" == *"try 1 of 2 on feat/x exited at the 5-hour usage limit until "*" on login b, which new work has moved off, so it ends; it spends no try"* ]] && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"base-feat-x on the 5-hour usage limit until "* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
-# AC10, for a review try: login b at its limit, the default login with room. The try waits on b, then
-# resumes there.
+# DS-1127 AC3, for an epic PR review try: login b at its limit, the default login with room. Waiting on b
+# would hold the base until b's reset, so the try ends as a merge try does, spending none (base-fix.mjs
+# prTryCall starts the next at the same head), and its session is never resumed on b.
 logins default b; stopped m1review review; pass
-check "DS-620 AC10 review: it waits on its own login, with no session started on another" \
-  '[ ! -s "$T/spawns" ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [ "$(jq -r ".base_fix.tries[0].outcome" "$DESK_QUEUE")" = null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "* ]] && [[ "$out" == *"on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"no other login takes new work"* ]]'
+check "DS-1127 AC3 review: a review try gone at b's limit, the default with room, ends rather than waiting on b" \
+  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [[ "$out" == *"base epic PR review: try 1 of 2 on feat/x exited at the 5-hour usage limit until "*" on login b, which new work has moved off, so it ends; it spends no try"* ]] && [[ "$out" != *"base-feat-x on the 5-hour usage limit until "* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
 : > "$LIM"; limit_event "$(( $(date +%s) - 60 ))"; age_log; pass
-check "DS-620 AC10 review: once b's limit lifts it resumes its own session there, as the same try" \
-  'grep -q "^base-feat-x $C/wt/base-feat-x login=$LB .*RESUME session=sid-old" "$T/spawns" && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ]'
+check "DS-1127 AC3 review: once b's limit lifts, the ended try's session is not resumed there" \
+  '! grep -q "RESUME session=sid-old" "$T/spawns" && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != sid-old ]'
 for kind in conflict review; do
   # One login: it is held and resumed exactly as before.
   logins default; stopped "m5$kind" "$kind" "$LD"; pass
