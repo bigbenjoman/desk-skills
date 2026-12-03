@@ -117,7 +117,27 @@ const none = load(block({ candidates: [cand({ harness: 'x' })], rules: [] }));
 const noneR = run(none, snap(none), jev('high', 0.9));
 t('AC2 no eligible candidate: both arms say so', `${noneR.control.route}/${noneR.control.reason} ${noneR.jev.route}/${noneR.jev.reason}`, 'null/none_eligible null/none_eligible');
 t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy, { ...S, routes: {} })[0].excluded[0], 'not_in_snapshot');
-t('readStanding: a Claude route is read with no probe, unread', readStanding(cand(), NOW).allowance, 'unread');
+{
+  // A Claude or Codex route's allowance from its default login's newest local reading, injected here.
+  const SOON = NOW / 1000 + 3600, GONE = NOW / 1000 - 60;
+  const claude = (r) => ({ readings: { claude: () => r, codex: () => null } });
+  const codex = (r) => ({ readings: { claude: () => null, codex: () => r } });
+  const CODEX = cand({ provider: 'codex', model: 'gpt-6.1-sol' });
+  const empty = { five_hour: null, seven_day: null, at: null, none: [] };
+  t('readStanding: a Claude route with no local reading is unread', JSON.stringify(readStanding(cand(), NOW, claude(empty))), '{"allowance":"unread"}');
+  t('readStanding: a Claude route whose window has room is ok', readStanding(cand(), NOW, claude({ ...empty, seven_day: { utilization: 0.4, resetsAt: SOON } })).allowance, 'ok');
+  const fullClaude = readStanding(cand(), NOW, claude({ ...empty, five_hour: { utilization: 1, resetsAt: SOON }, seven_day: { utilization: 0.5, resetsAt: SOON } }));
+  t('readStanding: a Claude route with a full window is exhausted, saying which', `${fullClaude.allowance} ${fullClaude.why}`, `exhausted the five_hour window is at 100% until ${new Date(SOON * 1000).toISOString()}`);
+  t('readStanding: a full Claude window past its reset is ok', readStanding(cand(), NOW, claude({ ...empty, five_hour: { utilization: 1, resetsAt: GONE } })).allowance, 'ok');
+  t('readStanding: a Codex route with no local reading is unread', readStanding(CODEX, NOW, codex(null)).allowance, 'unread');
+  t('readStanding: a Codex route whose login is limited is exhausted', readStanding(CODEX, NOW, codex({ reading: { ...empty, five_hour: { used: 80, resetsAt: SOON, limited: true } }, until: SOON })).allowance, 'exhausted');
+  t('readStanding: a Codex route with room is ok', readStanding(CODEX, NOW, codex({ reading: { ...empty, seven_day: { used: 20, resetsAt: SOON, limited: false } }, until: null })).allowance, 'ok');
+  // Through the snapshot to either arm: one spent login excludes both Claude routes, so neither arm has one.
+  const spent = load(block({ rules: [] }));
+  const spentSnap = takeSnapshot(spent, { now: NOW, readings: { claude: () => ({ ...empty, seven_day: { utilization: 1, resetsAt: SOON } }) } });
+  const spentR = run(spent, spentSnap, jev('high', 0.9));
+  t('AC2 a Claude route whose local reading is full is excluded by either arm', `${spentR.eligibility[0].excluded.join()} ${spentR.control.route} ${spentR.jev.route}`, `allowance_exhausted null null`);
+}
 t('readStanding: an endpoint route with no bench row is unpassed', readStanding(cand({ provider: 'opencode-go', model: 'glm-5' }), NOW, { rows: [] }).bench, 'unpassed');
 {
   // A passed bench row, a key file in place and the model's ledger: room, spent, or unreadable.

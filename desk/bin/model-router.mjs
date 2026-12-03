@@ -30,10 +30,13 @@ import { readQueue, readTriage } from './batch-state.mjs';
 import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, stateDir } from './desk-env.mjs';
+import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
 import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
-import { usageDir } from './usage-pace.mjs';
+import { codexReading } from './codex-login.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import { readSubscriptions, toolDefault } from './logins.mjs';
+import { fullWindow, newestReading, probeLog, usageDir } from './usage-pace.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 
 // Each classifier skip: a refusal to disclose (`skip`, the Jev arm has no candidate) or a failure to
@@ -117,15 +120,40 @@ export function loadPolicy(dir = usageDir()) {
 }
 
 // ---- the eligibility snapshot -------------------------------------------------------------------
-// A candidate's standing read now from local files, with no probe, through the gate the pass draws
-// endpoint models by (bench-gate.mjs endpointGate, with worker-endpoint.mjs's key-file check): an
-// endpoint model's bench row, key file and allowance ledger. A Claude or Codex route is unread.
-//   opts: rows (the bench results, read when absent), results, providers, and the gate's plansOf,
-//   ledger, settings and env
+// A Claude or Codex route's allowance from its default login's newest local reading, with no probe: a
+// Claude login's from its recent worker logs and the usage probe's output (usage-pace.mjs newestReading),
+// a Codex login's from its own session logs (codex-login.mjs codexReading). A window at its limit before
+// its reset makes it exhausted (for Codex, one its log marks limited too); a reading with no window at
+// its limit is ok; no reading at all is unread.
+//   opts: claude, codex: `(now) -> reading`, Claude's in newestReading's shape, Codex's codexReading's
+const claudeReading = (now) => newestReading({ files: [probeLog()], now });
+function codexDefaultReading(now) {
+  const login = toolDefault(readSubscriptions(subscriptionsPath()), 'codex') ?? codexLogins()[0] ?? null;
+  return login?.dir ? codexReading(login, now) : null;
+}
+const resetAt = (s) => new Date(s * 1000).toISOString();
+const someWindow = (r) => !!(r && (r.five_hour || r.seven_day));
+export function subscriptionStanding(c, at, { claude = claudeReading, codex = codexDefaultReading } = {}) {
+  if (c.provider === 'codex') {
+    const r = codex(at);
+    if (!someWindow(r?.reading)) return { allowance: 'unread' };
+    return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}` } : { allowance: 'ok' };
+  }
+  const reading = claude(at);
+  if (!someWindow(reading)) return { allowance: 'unread' };
+  const full = fullWindow(reading, at);
+  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}` } : { allowance: 'ok' };
+}
+
+// A candidate's standing read now from local files, with no probe. An endpoint model's through the gate
+// the pass draws endpoint models by (bench-gate.mjs endpointGate, with worker-endpoint.mjs's key-file
+// check): its bench row, key file and allowance ledger. A Claude or Codex route's by subscriptionStanding.
+//   opts: rows (the bench results, read when absent), results, providers, readings ({ claude, codex }:
+//   each `(now) -> reading`, for subscriptionStanding), and the gate's plansOf, ledger, settings and env
 //   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable', bench?: 'passed' | 'unpassed', why? }
-export function readStanding(c, at, { rows = null, results, providers, ...opts } = {}) {
+export function readStanding(c, at, { rows = null, results, providers, readings, ...opts } = {}) {
   const lever = leverOf(c);
-  if (!isEndpointModel(lever)) return { allowance: 'unread' };
+  if (!isEndpointModel(lever)) return subscriptionStanding(c, at, readings);
   const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
   const hold = endpointGate({ rows, results, endpointWhy, ...opts, now: at })(lever);
   if (!hold) return { allowance: 'ok', bench: 'passed' };
@@ -154,8 +182,9 @@ const windowOf = (c) => contextWindow(c.provider === 'claude' ? c.model : `${c.p
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
 // tools_insufficient, context_unknown, context_insufficient, handling_disallowed, allowance_exhausted.
-// An eligible Claude or Codex route carries the caveat allowance_unread: its login's allowance is read
-// only by a probe, which this does not run.
+// A Claude or Codex route whose default login has a window at its limit is allowance_exhausted, read from
+// that login's newest local reading. An eligible one with no local reading at all carries the caveat
+// allowance_unread: only a probe, which this does not run, would read it.
 export function eligibility(policy, snapshot) {
   const at = Date.parse(snapshot.at);
   const q = policy.requirements;
