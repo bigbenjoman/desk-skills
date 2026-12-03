@@ -1867,9 +1867,13 @@ while true; do
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. Without DESK_EXITS_DIR
-  # it is the batch state folder with its batches/<name> cut off, as repoStateOf does. A pause here reads
-  # no PR either, so it keeps the offline-runner record as it stands too.
-  runner_dir=${DESK_EXITS_DIR:+$(dirname "$DESK_EXITS_DIR")}; runner_dir=${runner_dir:-${DESK_STATE%/batches/*}}
+  # it is the state folder with only a trailing batches/<name> cut off, as repoStateOf does. A pause here
+  # reads no PR either, so it keeps the offline-runner record as it stands too.
+  if [ -n "${DESK_EXITS_DIR:-}" ]; then runner_dir=$(dirname "$DESK_EXITS_DIR")
+  else
+    runner_dir=${DESK_STATE%/}; runner_up=${runner_dir%/*}
+    if [ "${runner_up##*/}" = batches ]; then runner_dir=${runner_up%/*}; fi
+  fi
   runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$runner_dir/runner.json" 2>/dev/null)
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
