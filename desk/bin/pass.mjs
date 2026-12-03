@@ -461,6 +461,7 @@ import {
   stuckLessHeld,
   unrunFields,
   withFinish,
+  withVerdictHead,
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
@@ -8159,7 +8160,13 @@ const LEDGER_AT = ledgerTarget(QUEUE_FILE);
 // A desk-format verdict read at PR pr's head `head`, with where it was reviewed (`cloud` or `local`,
 // undraft.mjs verdictReadAt), recorded once per PR and head in the ticket ledger (verdict_read).
 function recordVerdict(key, pr, head, location) {
-  if (!LEDGER_ON || !key || pr == null || !head || !location) return;
+  if (!key || pr == null || !head || !location) return;
+  // Kept on the ticket too, ledger or none, so a review try is never sent to a head with one (reviewTry).
+  // Kept on the ticket too, ledger or none, so no review try is sent to a head with one (fix-tries.mjs reviewTry).
+  const t = DRY ? null : queue().tickets?.[key];
+  const heads = t ? withVerdictHead(t, pr, head) : null;
+  if (heads) q('set', key, `verdict_heads=${JSON.stringify(heads)}`);
+  if (!LEDGER_ON) return;
   try {
     ledgerAppend(LEDGER_AT.repoDir, [{ id: `verdict_read:${key}:${pr}:${head}`, type: 'verdict_read', batch: LEDGER_AT.batch, key, data: { pr: Number(pr), head_sha: head, location } }],
       // Never the first event to name a batch: it waits for a pass after the seed (verdictHeld).
@@ -9367,6 +9374,8 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
   // Held on a check red on the base that no worker repairs: fixing the base, or reverting, is the person's.
   if (c.call === 'held') { sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${c.why}`); return; }
   if (c.call === 'refresh') { refreshBranch(t, n, head, c); return; }
+  // A head with a review verdict recorded gets no review try: that verdict stands.
+  if (c.call === 'reuse') { out.push(`fix tries: PR #${n} (${t.key}): ${c.why}`); return; }
   if (c.call === 'wait') { out.push(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`); return; }
   if (c.call === 'rerun') {
     if (DRY) out.push(`${c.ready ? 'fix tries' : 'undraft'} (dry run): would re-run ${[...c.gate.failedRuns.map((r) => `run ${r}`), ...(c.gate.failedJobs ?? []).map((j) => `job ${j.jobId} of run ${j.runId}`)].join(', ')} on PR #${n} (${t.key}): ${c.why}`);

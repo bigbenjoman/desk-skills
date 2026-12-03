@@ -2011,14 +2011,20 @@ export const feedbackReply = (f, head) => `${REPLY_LEAD} ${f.try} of ${f.of} at 
 // still needs read at the head; the review posted says what it carried from that one.
 // `mergeOnly`: merges from the base are all that moved the head since its last clean verdict
 // (undraft.mjs mergedOnly), so the try says it is free: it is a review try, whatever the fix tries made.
+// A head with a review verdict recorded (verdictAt) is reviewed no more: the answer is `reuse`, with no try.
+// An adopted PR gets ADOPTED_REVIEW_TRIES at a head, and its try reads CI and runs the saved checks before
+// any model review (adoptedFirstBrief).
 export const REVIEW_TRIES_PER_HEAD = 2;
+export const ADOPTED_REVIEW_TRIES = 1;
 export const MERGE_ONLY = 'head moved by a merge from main only';
 const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
 export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null, mergeOnly = false }) {
   if (!head) return null;
+  if (verdictAt(t, pr, head)) return { call: 'reuse', why: verdictReused(pr, head) };
   const done = t.fix_tries ?? [];
   const here = done.filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded).length;
-  if (here >= REVIEW_TRIES_PER_HEAD) {
+  const of = t.adopted ? ADOPTED_REVIEW_TRIES : REVIEW_TRIES_PER_HEAD;
+  if (here >= of) {
     return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
@@ -2026,8 +2032,30 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const free = mergeOnly ? ` (free of the fix tries: ${MERGE_ONLY.replace('main', base ?? 'its base')})` : '';
   // The findings the review fix tries froze, so the review runs their saved checks before any model reads it.
   const target = fixTarget(t);
-  return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
-    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}) } };
+  return { call: 'requeue', fix: { try: here + 1, of, pr, head, kind: 'rereview',
+    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}), ...(t.adopted ? { adopted: true } : {}) } };
+}
+
+// The review verdicts the pass read at a PR's heads, kept on the ticket (`verdict_heads`, written by the pass
+// as it reads one) and in the ticket ledger's fold (`verdicts`, verdict_read).
+export const VERDICT_HEADS_KEPT = 10;
+export const verdictAt = (t, pr, head) => !!head && pr != null
+  && ((t?.verdict_heads ?? []).some((v) => String(v.pr) === String(pr) && v.head === head)
+    || (t?.verdicts ?? []).some((v) => String(v.pr) === String(pr) && v.head_sha === head));
+// t's verdict_heads with PR pr's verdict at `head` added, the latest VERDICT_HEADS_KEPT kept; null where it is there already.
+export const withVerdictHead = (t, pr, head) => (verdictAt(t, pr, head) ? null
+  : [...(t?.verdict_heads ?? []), { pr: Number(pr), head }].slice(-VERDICT_HEADS_KEPT));
+const verdictReused = (pr, head) => `a review verdict is recorded at PR #${pr}'s head ${String(head).slice(0, 12)}, so no review runs there again: that verdict is reused`;
+// Why queue.mjs requeue refuses t's review-only try (a rereview fix not finished), or null: a verdict is
+// recorded at its head, or the PR is adopted and a review-only try already ran at that head. The try
+// being requeued is not in fix_tries yet when the pass sends it, so any there at its head ran before.
+export function reviewOnlyRefusal(t) {
+  const f = t?.fix;
+  if (!f || f.finished || f.kind !== 'rereview' || !f.head) return null;
+  if (verdictAt(t, f.pr, f.head)) return verdictReused(f.pr, f.head);
+  const ran = (t.fix_tries ?? []).some((x) => x.head === f.head && x.kind === 'rereview' && !x.refunded && !x.withdrawn);
+  if (t.adopted && ran) return `adopted PR #${f.pr} already had its review-only try at its head ${String(f.head).slice(0, 12)}, and an adopted PR gets ${ADOPTED_REVIEW_TRIES} per head`;
+  return null;
 }
 
 // A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where
@@ -2617,6 +2645,7 @@ export function fixBrief(t, review = null) {
         : `Your PR #${f.pr} is a draft on this branch, and the pass reads no review verdict at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`,
       `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass.`, '',
       ...targetedBrief(ownReview(review) ? null : f.targeted),
+      ...adoptedFirstBrief(f, ownReview(review)),
       ...savedChecksBrief(f.target, ownReview(review)),
       `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. ${f.try < f.of ? 'A PR with no verdict readable at its head after it gets one more review try there.' : 'A PR with no verdict readable at its head after it goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
   }
@@ -2832,6 +2861,18 @@ function savedChecksBrief(x, other) {
     '- Requirement gaps are read as any round reads them.', ''];
 }
 
+// An adopted PR's review-only try (reviewTry's `adopted`): CI at the head, then the saved checks, before any
+// model review, and no model review at all once either fails: what failed is the try's record.
+function adoptedFirstBrief(f, other) {
+  if (!f?.adopted) return [];
+  const saved = f.target?.findings?.length && !other;
+  return ['### CI and saved checks first: an adopted PR', '',
+    `PR #${f.pr} was adopted, and this is its one review-only try at this head: it is not tried again here. Before any finder or refuter runs, read its CI at the head (\`gh pr checks ${f.pr}\`)${saved ? ', then run the saved checks below' : ''}.`, '',
+    `- A CI check failing or still running at the head: stop there. Run no model review and post no review; end with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=ci not green: <each such check and its state>.`,
+    ...(saved ? ['- A saved check that still fails: run no finder or refuter. Post the review with only those findings, each CONFIRMED with its `check` and `"checked": true`, so the verdict at the head records them for a fix worker, and say which in your AUTOPILOT_DONE line.'] : []),
+    `- All green${saved ? ' and every saved check passing' : ''}: review the head as the rest of this section says.`, ''];
+}
+
 const findingKinds = (findings) => (findings?.some((x) => x.sev === 'P2') ? 'P2' : 'P0 and P1');
 // How a review fix try disputes a finding it is sure is wrong (dispute-judge.mjs), `how` saying where it
 // puts the marker: a worker prints it, a cloud session posts it in a PR comment (cloud-worker.mjs fixAsks).
@@ -2868,7 +2909,7 @@ function fixTaskText(t, review = null) {
   if (f.kind === 'rereview') {
     return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
       `Your task is review try ${f.try} of ${f.of} on PR #${f.pr}, already open on your branch: the "Review try" section of your briefing says why. ` +
-      `${cap(reviewStep(review, 'its head', f.targeted && !ownReview(review) ?', in its targeted round on only what the briefing\'s "Targeted" section names,' : ''))}, and change no code. ` +
+      `${f.adopted ? 'Read its CI at the head and run its saved checks first, and run no model review once either fails, as the briefing\'s "CI and saved checks first" section says; otherwise ' : ''}${(f.adopted ? (s) => s : cap)(reviewStep(review, 'its head', f.targeted && !ownReview(review) ?', in its targeted round on only what the briefing\'s "Targeted" section names,' : ''))}, and change no code. ` +
       `Open no new PR, leave the PR ${f.ready ? 'out of' : 'in'} draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status>.`;
   }
   if (f.kind === 'protected') {
