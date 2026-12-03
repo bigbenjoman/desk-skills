@@ -60,13 +60,14 @@ export function splitCheck(root, splits = SPLITS) {
     const dir = join(root, 'skills', c.skill), refs = join(dir, 'references');
     const core = readFileSync(join(dir, 'SKILL.md'), 'utf8');
     const refFiles = readdirSync(refs).filter((f) => f.endsWith('.md')).sort();
-    const files = ['SKILL.md', ...c.files(core, refFiles)];
+    // A split of a reference file (the worker contract) went into reference files only.
+    const files = [...(c.fixture ? [] : ['SKILL.md']), ...c.files(core, refFiles)];
     const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8'));
-    const before = readFileSync(join(root, `tests/fixtures/${c.skill}-before-split.md`), 'utf8');
+    const before = readFileSync(join(root, `tests/fixtures/${c.fixture ?? `${c.skill}-before-split.md`}`), 'utf8');
     const t = (name, got, want) => {
       if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`skills/${c.skill}: ${name}: ${JSON.stringify(got)} (want ${JSON.stringify(want)}; the rest of the split's checks are in tests/${c.suite})`);
     };
-    checkSplit({ t, label: c.label, before, files, read, headings: c.headings, minRows: c.minRows, rewritten: c.rewritten });
+    checkSplit({ t, label: c.label, before, files, read, headings: c.headings, minRows: c.minRows, rewritten: c.rewritten, depth: c.depth, shared: c.shared });
   }
   return out;
 }

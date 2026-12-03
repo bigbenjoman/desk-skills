@@ -4,10 +4,11 @@
 // checks stay in its suite, tests/test_<skill>_split.mjs (desk-cleanup and desk-clearance share
 // test_cleanup_clearance_split.mjs).
 //
-// A case is { skill, suite, label, headings, minRows, rewritten, files(core, refs) }: `files` gets the
-// core's text and the file names under references/ and returns the files the split's text went into.
-// `rewritten` names, by text only it holds, a heading, table row or paragraph a later ticket rewrote
-// (`split_check.mjs`'s `rewritten`).
+// A case is { skill, suite, label, headings, minRows, rewritten, files(core, refs), depth?, shared?,
+// fixture? }: `files` gets the core's text and the file names under references/ and returns the files
+// the split's text went into, besides SKILL.md. A case with a `fixture` (its old file under
+// tests/fixtures/, else <skill>-before-split.md) split a reference file, so SKILL.md is not one of them. `rewritten` names, by text only it holds, a heading, table row or paragraph a later
+// ticket rewrote (`split_check.mjs`'s `rewritten`); `depth` and `shared` are checkSplit's.
 const allRefs = (core, refs) => refs;
 // The [step, file] rows of the core's step table (desk-cleanup's and desk-clearance's), and the
 // reference files they name, for a skill whose other reference files predate the split.
@@ -34,7 +35,8 @@ export const SPLITS = [
     ],
   },
   {
-    skill: 'desk-autopilot', suite: 'test_desk_autopilot_split.mjs', label: 'AC4', headings: 46, minRows: 100, files: allRefs,
+    // 46 headings to ###, and one ####.
+    skill: 'desk-autopilot', suite: 'test_desk_autopilot_split.mjs', label: 'AC4', headings: 47, depth: 4, minRows: 100, files: allRefs,
     rewritten: [
       ['#985', 'never as a numbered list in the report. One question per', 1], // a question in the pass loop goes to needs-you, never a carousel that blocks the loop
       ['#758', 'Run a third `Monitor` on the host figure', 1], // the watch reads the guest's harm signals, not Windows free memory
@@ -171,6 +173,157 @@ export const SPLITS = [
       ['handoff-1m-45', '- **Handoff at context % on a 1M window.** Propose `20`', 1], // proposes 45 on a 1M window too
       ['DS-1135', '**Then run `desk-env drift` and show its report', 1], // drift --rows, and its GRANT lines
       ['DS-1135', '`STALLS` or `DONTASK` line is offered as a change', 1], // a GRANT line is offered too
+    ],
+  },
+  {
+    skill: 'desk-jira', suite: 'test_desk_jira_split.mjs', label: 'AC2', headings: 12, minRows: 41, files: allRefs,
+    rewritten: [
+      ['DS-460', 'your copy predates 2.0: re-run `install.sh`', 1], // every installed copy is past 2.0
+      ['DS-824', 'park: no acceptance criteria; an open decision', 1], // preformatted criteria and a Figma URL anywhere count
+      ['DS-875', 'Read the `CONFIG` file. `EXISTS=no` means stop', 1], // read by section through desk-env show, never whole
+    ],
+  },
+  {
+    // The old file's bare "Then:" is in the core, and also ends a Phase 7 paragraph.
+    skill: 'desk-review', suite: 'test_desk_review_split.mjs', label: 'AC2', headings: 22, minRows: 51, shared: ['Then:'],
+    files: (core, refs) => refs.filter((f) => /^phase-.*\.md$/.test(f)),
+    rewritten: [
+      ['DS-176', 'desk-review-codex-brief.txt', 3], // the codex brief's path is per run
+      ['DS-176', 'desk-review-results.json', 3], // and so is the results file's
+      ...[ // the fix range, and carrying P2s, start at round 2
+        'from round 3, the SHA the previous round reviewed',
+        '**From round 3, the fix range instead**',
+        '### Round 3 and above: the fix range',
+        'By round 3 the branch has been read whole twice',
+        'never origin/<base>...HEAD from round 3',
+        'verdict.mjs refuses a round-3 results file',
+        '**From round 3 a P2 can be carried**',
+        'and from round 3 a fourth, the carried line',
+        '`carried: true` for a P2 carried from round 3',
+        '`since`: from round 3 only',
+        'lines (four from round 3)',
+        'From round 3 a fourth line follows the heading',
+        'except P2s carried from round 3',
+      ].map((s) => ['DS-368', s, 1]),
+      ['DS-369', 'first three lines are computed', 1], // the method line follows the heading
+      ['DS-513', 'code_claim: yes | no', 1], // a gap says whether code or only the person can settle it
+      ['DS-513', 'REQUIREMENT GAPS (2, 1 unverified)', 1], // and the report shows one the person settles
+      // each §3b and §4 row a worker reads is named with its desk-env call
+      ...[
+        'Read the `CONFIG` file. `EXISTS=no` means stop', '§4 Tracker, Ticket key pattern, Other work id patterns',
+        "Every other missing row follows the config's rule 7", '§4 Project subagents sync is set, run it once', 'or §4 Merge holds |',
+        'told to invoke the skill §4 Review domain experts names', '§3b Subagents that may run without asking still applies',
+        'Match §4 Ticket key pattern against', '| §4 Other work id patterns |', 'If one of §4 Required checks reads this verdict',
+      ].map((s) => ['DS-405', s, 1]),
+      ['DS-398', 'It exits 3: there is none', 1], // desk-env model prints `none` and exits 0
+      ['DS-427', '```bash codex exec --sandbox read-only ', 3], // each codex command skips the trusted-directory check
+      ['DS-456', 'Use when reviewing a branch, a PR or the open PR queue in this repo before a human', 1], // the description says when, not how
+      ['DS-456', 'Fix it with `! codex login`, or say', 1], // the preflight question leads with its recommended option
+      ['DS-584', 'She reads the ticket and the diff, not their output.', 1], // and the calls already taken on it
+      ['DS-834', 'with two exceptions**, both for claims', 1], // a finder also traces a server-set value
+      ['DS-833', 'different counts (above). `--paginate` is not optional', 1], // the landed check allows the accepted re-verdict
+      ['DS-845', '"refuted_by": "codex", "deferred": false } ] }', 1], // the results example shows both refuter vendors
+      // trimmed so the core holds the generated refuted_by region under its cap
+      ...['and never one remembered from an earlier run', 'is the expected result for most changes and is not a failure',
+        'goes in place of `~/.agents/skills` where it is set'].map((s) => ['DS-886', s, 1]),
+      ['DS-888', '`git status --porcelain` must print nothing. The finders', 1], // Phase 0 runs desk-env tree-status
+      // the lever-off refutation runs through codex-exec.mjs review, which takes `--cd` after `review` and no other codex flag
+      ['DS-857', 'after `--sandbox read-only`, so codex reads the PR', 1],
+      ['DS-857', '**No `-c`, `--config`, `-m` or `-p`.**', 1],
+      // a desk script is reached through <desk bin>: CLAUDE_PLUGIN_ROOT's, else ~/.claude's (tests/test_plugin_root_paths.mjs)
+      ['issue-1559', 'node ~/.claude/desk/bin/review-post.mjs <n>', 1],
+      // trimmed so the core holds the plugin root line under its cap (references/plugin.md has the rest)
+      ['issue-1561', 'heading from the results file, tested by', 1],
+    ],
+  },
+  {
+    skill: 'desk-ticket', suite: 'test_desk_ticket_split.mjs', label: 'AC3', headings: 15, minRows: 41,
+    files: (core, refs) => [...refs.filter((f) => /^stage-.*\.md$/.test(f)), 'design-canvas.md'],
+    rewritten: [
+      ['#746', 'Read the `CONFIG` file it prints, before anything else.', 1], // read through desk-env show: the rows, not the prose or the §3c ledger
+      ['#748', "when the ticket's Design section says anything other than `No UI`", 1], // the planned change decides; the section is a hint
+      // round 2 reads the fix range and carries P2s, so the round-3 wording of these was rewritten
+      ['DS-368', 'The third round reads only the fix range, the commits since round 2', 1],
+      ['DS-368', '"Round 3 found only P2s, so I\'ll ask whether to fix them"', 1],
+      ['DS-368', 'The branch has been read whole twice by round 3', 1],
+      ['DS-368', '**A P0 or P1 still open**', 1],
+      ['DS-368', '**Only P2s**: mark each', 1],
+      ['DS-368', 'the P2s round 3 carried to the PR body', 1],
+      ['DS-368', 'A round 3 that reads `origin/<default>...HEAD`', 1],
+      ['DS-368', 'or a P2 before round 3', 1],
+      // each §3b and §4 row a worker reads is named with its desk-env call
+      ...[
+        'e.g. "§4 Typecheck"', 'a key matching §4 Ticket key pattern (Tracker', 'an id matching §4 Other work id patterns (any tracker)',
+        'A new worktree then runs §4 Project subagents sync', 'Transition to §4 In-progress state (Jira only)', '| 4 | Verify |', '| 4b | Self-review |',
+        'Transition to §4 Review state (skip if it is `none`) by reading', 'linked into a worktree by §4 Project subagents sync', '(the cap is config §3b',
+        'Memory ceiling for parallel work', '§4 E2E tests and §4 Local database', 'house bar (§4 What review here consistently asks for) in',
+        'verdict off §4 Clean review verdict', '§4 Repo merge settings allow auto-merge, right after', 'A PR that touches a glob in §4 Merge',
+        'move the ticket to §4 Done state via', "**Green is the config's one definition**", 'Where §4 Vercel is set and', '§4 Env files from the main checkout',
+        'Env files go in before §4 Install', 'any way other than the §4 Done state', '**Any shared-state mutation stops first**', 'new ticket in <§4 Jira project>',
+        'without having run §4 Project subagents sync: they are all', 'while the ticket sits in §4 Review state', 'is the ticket still in §4 In-progress state',
+        'Assuming the §3b dev-server port is yours',
+      ].map((s) => ['DS-405', s, 1]),
+      ['DS-427', '```bash codex exec --sandbox read-only ', 1], // the probe skips the trusted-directory check
+      ['DS-912', 'the Testing-bullet standard and the before/after image table. Ends with', 1], // desk-pr also owns the preview-build lease
+      ['DS-888', '`git status --porcelain` after every round; a dirty tree is an aborted round', 1], // the round-end check runs desk-env tree-status
+      ['DS-875', 'Where the review refutes its findings with `codex` (a cross-vendor pass), whether codex answers is', 1], // names the row's desk-env read
+      // a session is named for its role, <repo>-ticket-<TICKET>, not <TICKET>-<type>
+      ...['Sessions want naming for the ticket', '<TICKET>-<type> ABC-448-bug', '`<type>` is the literal Jira issue type', '`/rename ABC-612-bug`',
+        "If the ticket type isn't obvious yet"].map((s) => ['#1308', s, 1]),
+      ['#1771', '| 0 | Triage | Read the ticket fully', 1], // Stage 0 checks for existing coverage before the lane
+    ],
+  },
+  {
+    // desk-autopilot's worker contract, split into a core and a file per stage. It had no tables.
+    skill: 'desk-autopilot', fixture: 'worker-contract-before-split.md', suite: 'test_worker_contract.mjs', label: 'AC4 worker contract', headings: 14, minRows: 0,
+    files: (core, refs) => ['autopilot-worker-contract.md', ...refs.filter((f) => /^worker-contract-stage-.*\.md$/.test(f)), 'worker-contract-task.md'],
+    rewritten: [
+      ['DS-368', 'P0, P1 or P2 on rounds 1 and 2', 1], // round 2 reads the fix range and carries P2s
+      ['DS-368', 'round 3 reads **only the fix range**', 1],
+      ['DS-368', '**Round 3, only P2s**', 1],
+      ['DS-368', 'it exists only from round 3', 1],
+      // each §3b and §4 row a worker reads is named with its desk-env call
+      ...[
+        'a tracker key (§4 Ticket key pattern)', 'The config file itself is readable', 'with §4 Command prefix in front unless', '§4 Priorities only you set.**',
+        'With §4 Tracker `none` there are none', '§4 Review state (skip if it is `none`) works', 'with no preview deployments, §4 Staging)',
+        'The cap is config §3b', 'Spawn gate (available memory)"; by default', 'where §4 Pre-push checks is set', 'runs §4 Related tests through',
+        'in place of §4 Typecheck and Lint', '§4 Required checks (and Advisory checks) for what CI', '**Structural tests a new or changed entry point trips.**',
+        '**Your database variables.**', 'Run §4 Local review command on your branch', 'runs §4 Project subagents sync and hard-fails',
+        'reading as §4 Clean review verdict', '§4 Local database says how', 'it opens the PR and leaves the ticket', '§4 Codegen (e.g.',
+        '**The package manager**: only', 'for a service §4 Local services names', 'a review from §4 Local review command, carrying',
+      ].map((s) => ['DS-405', s, 1]),
+      ['DS-398', 'takes the read subcommands only', 1], // `git -C <worktree>` takes the local writes too
+      ['DS-398', '`ps`, `pgrep`. **Not** `sed`', 1], // echo, printf and true join the reading tools
+      ['DS-427', '```bash codex exec --sandbox read-only ', 1], // the probe skips the trusted-directory check
+      ['DS-458', 'wording calls park as before.', 1], // the rule as it stands, not against an earlier behaviour
+      ['DS-458', 'Nobody is reading live, so drop the running commentary.', 1], // print a stage line, suppress nothing
+      ['DS-511', 'check headroom, keep the cap, proceed', 1], // a refused with-lock.sh drops to the lower cap
+      ['AA-184', '**Screenshot capture**, only where §3', 1], // the route covers any screenshot or image script
+      ['DS-576', '```bash gh pr review <n> --repo <repo> --comment --body-file <report> ```', 1], // review-post.mjs posts it
+      ['DS-576', '**Use the plain form above: never a `GH_TOKEN=… gh pr review …` prefix.**', 1], // as §4 Review account
+      ['DS-564', '**A fix that grows parks**', 1], // under autopilot-judgement it is a scope call taken
+      ['DS-564', 'the orchestrator routes it.', 1], // a gap a sibling ticket owns goes to ask-or-take
+      // cut or shortened to fit the busy-lock rule in the Stage 4 file's cap; batch-notes-header keeps the why
+      ['DS-587', 'A parallel test runner (Jest, Vitest and most others) sizes itself', 1],
+      ['DS-587', 'For an item at the root (`<DIR>` `.`), `with-lock.sh test <CMD> …` works as well.', 1],
+      ['DS-587', 'A brief spike is fine: sustained time up there is what hurts.', 1],
+      // a park is its park file, with a gated write's exact text as `approve`, and never a message
+      ['DS-839', '1. **Print the question**', 1],
+      ['DS-839', '`SendMessage` the orchestrator with `notify_when_idle: true`', 1],
+      ['DS-839', '3. If you are re-invoked, read the answer file', 1],
+      ['DS-839', '4. Otherwise **end your turn**.', 1],
+      ['DS-839', 'target, fields, the exact body), then `AUTOPILOT_PARK`.', 1],
+      ['DS-839', 'record, `{"question": "<one line>"}`) and', 1],
+      // shortened to fit the core's cap: the payload also goes in the park file as `approve` (Stage 8 file)
+      ['#775', '(the exact Jira text, the PR body, the diff, whatever needs approving)', 1],
+      ['#775', 'read-only to you apart from your park and image files', 1],
+      // shortened to fit the push-nothing region in the Stage 4 file's cap; the briefing's batch notes assign the port
+      ['DS-889', 'kill a server you did not start, it is likely another session\'s.', 1],
+      ['DS-889', 'it posts at a head nothing has reviewed.', 1], // the verdict rule shortened; desk-review phase-7-post.md holds it whole
+      // shortened to fit the Stage 3 file's cap: a hung call now ends at its timeout, and desk-review's Phase 4 holds UNREFUTED
+      ['DS-857', 'heartbeating into your log so the orchestrator cannot see the stall', 1],
+      // its last sentence repeated the paragraph's first; cut to fit the DESK_FINDING pointer in the core's cap
+      ['issue-1592', 'so echoing one from Bash records', 1],
     ],
   },
 ];

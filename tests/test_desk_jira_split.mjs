@@ -9,7 +9,6 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAP, UNSPLIT } from './skill_size.mjs';
-import { checkRewritten, rewrittenBy } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -57,35 +56,8 @@ for (const f of moved) {
   }
 }
 
-// AC2: each heading of the old file is in exactly one file.
-t('AC2 the old file has its 12 headings', oldHeadings.length, 12);
-for (const h of oldHeadings) t(`AC2 "${h}" is in exactly one file`, files.filter((f) => lines(f).includes(h)).length, 1);
-
-// AC2: each table row is in one file. A header or separator row may repeat, so only body rows must
-// be in exactly one.
-const rows = before.split('\n').filter((l) => /^\|/.test(l));
-const header = new Set(before.split('\n').flatMap((l, i, a) => (/^\|/.test(l) && /^\|[-| ]+\|$/.test(a[i + 1] || '') ? [l] : [])));
-const body = rows.filter((r) => !header.has(r) && !/^\|[-| ]+\|$/.test(r));
-t(`AC2 the old file's table rows are read (${body.length} body rows)`, body.length > 40, true);
-for (const r of rows) {
-  const n = files.filter((f) => lines(f).includes(r)).length;
-  if (body.includes(r)) t(`AC2 row "${r.slice(0, 60)}" is in exactly one file`, n, 1);
-  else t(`AC2 header "${r.slice(0, 40)}" is in a file`, n >= 1, true);
-}
-
-// AC2: and no rule is dropped. Every paragraph and list item of the old file is in one of the new
-// files word for word (whitespace aside): the split moves text, it does not reword it. A paragraph a
-// later ticket rewrote is named by text only it holds (`split_check.mjs`'s `rewritten`).
-const REWRITTEN = [
-  ['DS-460', 'your copy predates 2.0: re-run `install.sh`', 1], // every installed copy is past 2.0
-  ['DS-824', 'park: no acceptance criteria; an open decision', 1], // preformatted criteria and a Figma URL anywhere count
-  ['DS-875', 'Read the `CONFIG` file. `EXISTS=no` means stop', 1], // read by section through desk-env show, never whole
-];
-checkRewritten({ t, label: 'AC2', rewritten: REWRITTEN, items: paras });
-const after = norm(files.map(read).join('\n\n'));
-const dropped = paras.filter((p) => !rewrittenBy(REWRITTEN, p) && !after.includes(p));
-t(`AC2 every paragraph of the old file survives the split (${paras.length} read)`, dropped.length, 0);
-for (const p of dropped) console.log(`     dropped: ${p.slice(0, 120)}`);
+// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word:
+// the static stage's check (tests/split_cases.mjs).
 
 // AC4: a citation of a desk-jira section by name still finds it. The name is a heading or a bold
 // lead in exactly one desk-jira file, and a section outside the core is one the core's step table

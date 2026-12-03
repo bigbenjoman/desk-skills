@@ -37,10 +37,7 @@ t('AC1 and the file before the split would have failed it', within(before), fals
 t('AC1 desk-autopilot is still on UNSPLIT while its core is over 20 KB', UNSPLIT.includes('desk-autopilot'), Buffer.byteLength(core) > CORE_CAP);
 
 // AC4: each heading, table row and paragraph of the old file is in exactly one file, word for word:
-// the static stage's check (tests/split_cases.mjs). A #### heading, which that check does not count,
-// is checked here.
-const deep = before.split('\n').filter((l) => /^#### /.test(l));
-for (const h of deep) t(`AC4 "${h}" is in exactly one file`, files.filter((f) => lines(f).includes(h)).length, 1);
+// the static stage's check (tests/split_cases.mjs), which counts its #### heading too.
 
 // The core's reference table: when to read, the sections in *italics*, and the one file.
 const table = [...core.matchAll(/^\| ([^|]+) \| ([^|]+) \| `references\/([\w.-]+\.md)` \|$/gm)]

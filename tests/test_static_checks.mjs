@@ -5,13 +5,14 @@
 // then its command line on a broken tree (exit 1 and the CI message), then the CI step that runs it
 // before any shard. The real tree is the stage's to check, not this suite's: a shard never reports it.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAUSES } from '../desk/bin/pass/causes.mjs';
 import { parseWorkflow, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { baselineEntries, check } from './prose_check.mjs';
 import { scratch } from './scratch.mjs';
+import { SPLITS } from './split_cases.mjs';
 import {
   IMPORT_FILES,
   MIN_NAMED,
@@ -76,6 +77,32 @@ t('so does a paragraph left in two files', splitCheck(P, cases).map((p) => p.spl
 t('a paragraph a later ticket rewrote is exempt where the case lists it', splitCheck(P, [{ ...cases[0], rewritten: [['DS-1', 'Para one.', 1]] }]), []);
 t('and the case must say how many of the old file it rewrote',
   splitCheck(P, [{ ...cases[0], rewritten: [['DS-1', 'Para one.', 2]] }]).map((p) => p.split(':')[1]), [' AC2 DS-1 rewrote 2 of the old file']);
+// A paragraph that is also the end of another (desk-review's bare "Then:") is exempt where the case
+// names it as shared, and only then.
+put(P, 'tests/fixtures/desk-x-before-split.md', '# X\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nThen:\n\nPara two. Then:\n');
+put(P, 'skills/desk-x/SKILL.md', '# X\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nThen:\n');
+put(P, 'skills/desk-x/references/a.md', 'Para two. Then:\n');
+t('a paragraph inside another fails as in two files', splitCheck(P, cases).map((p) => p.split(':')[1]), [' AC2 and each is in exactly one file']);
+t('and passes where the case lists it as shared', splitCheck(P, [{ ...cases[0], shared: ['Then:'] }]), []);
+// A #### heading is counted, and must be in exactly one file, where the case sets depth 4.
+put(P, 'tests/fixtures/desk-x-before-split.md', '# X\n\n#### Deep\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nPara two.\n');
+put(P, 'skills/desk-x/SKILL.md', '# X\n\n#### Deep\n\n| a | b |\n|---|---|\n| 1 | 2 |\n');
+put(P, 'skills/desk-x/references/a.md', '#### Deep\n\nPara two.\n');
+t('a #### heading left in two files is not caught at the default depth', splitCheck(P, cases), []);
+t('at depth 4 it fails', splitCheck(P, [{ ...cases[0], headings: 2, depth: 4 }]).map((p) => p.split(':')[1]), [' AC2 "#### Deep" is in exactly one file']);
+put(P, 'skills/desk-x/references/a.md', 'Para two.\n');
+t('and in one file it passes', splitCheck(P, [{ ...cases[0], headings: 2, depth: 4 }]), []);
+// A split of a reference file names its own fixture, and SKILL.md is not one of its files.
+put(P, 'tests/fixtures/desk-x-contract-before-split.md', '# C\n\nRule one.\n');
+put(P, 'skills/desk-x/references/c.md', '# C\n\nRule one.\n');
+const contract = { ...cases[0], fixture: 'desk-x-contract-before-split.md', minRows: 0, files: () => ['c.md'] };
+t('a reference file split passes on its own fixture', splitCheck(P, [contract]), []);
+put(P, 'skills/desk-x/SKILL.md', '# C\n\nRule one.\n');
+t('and a copy left in SKILL.md is not read as one of its files', splitCheck(P, [contract]), []);
+// Every frozen split fixture has its case, so no split's survival check is left to a shard.
+const fixtures = readdirSync(join(R, 'tests/fixtures')).filter((f) => f.endsWith('-before-split.md')).sort();
+t(`AC3 every split fixture has a case in tests/split_cases.mjs (${fixtures.length})`,
+  fixtures.filter((f) => !SPLITS.some((c) => (c.fixture ?? `${c.skill}-before-split.md`) === f)), []);
 
 // ---- prose: a reference the code lacks, against the baseline -----------------------------------
 const Q = join(R, 'tests/fixtures/prose-code/queue-sub.md');
