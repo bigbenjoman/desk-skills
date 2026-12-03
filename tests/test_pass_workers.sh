@@ -984,6 +984,8 @@ for k in P-1 P-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 a preflight refused at the limit leaves its ticket as it was, not failed" '[ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 spawn_failed)" = null ] && ! echo "$out" | grep -q "P-1: preflight failed"'
 check "DS-344 AC2 nothing else is preflighted or spawned that pass, and the batch is held on the limit" '[ "$(cat "$T/preflights")" = P-1 ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
+check "DS-1259 AC1 an attempt refused at the limit records the route its preflight ran on" \
+  '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"default\",null]" ]'
 : > "$T/preflights"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 while the probe is refused, the next pass preflights nothing" '[ ! -s "$T/preflights" ] && [ "$(field P-1 state)" = "\"triaged\"" ]'
