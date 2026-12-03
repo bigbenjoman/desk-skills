@@ -1,0 +1,202 @@
+// suite: gh-calls (the GitHub call log's gh wrapper and its report)
+// layer: L2
+// covers: desk/bin/gh-calls.mjs desk/bin/gh-shim/gh desk/bin/gh-shim/env.sh desk/bin/desk-gh.mjs
+// The wrapper runs a stub gh by absolute path and adds one line per call to the log; the report counts
+// the top callers for an hour, REST and GraphQL apart, then by role and token identity. Scratch
+// directory only.
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SHIM_DIR, apiOf, callerIn, callerOf, commandOf, ghCallPath, identityOf, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
+import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
+import { localDay } from '../desk/bin/machine.mjs';
+import { scratch } from './scratch.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SHIM = join(ROOT, 'desk', 'bin', 'gh-shim', 'gh');
+const DESK_GH = join(ROOT, 'desk', 'bin', 'desk-gh.mjs');
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const T = scratch('gh-calls-');
+const STUB = join(T, 'stub');
+mkdirSync(STUB);
+// The stub gh prints its arguments; `api -i` answers as gh does on a 304, a status line and exit 1;
+// STUB_PIPE ends it by SIGPIPE, as a gh writing to a closed pipe ends.
+writeFileSync(join(STUB, 'gh'), `#!/bin/sh
+if [ -n "$STUB_PIPE" ]; then kill -PIPE $$; fi
+if [ "$1" = api ] && [ "$3" = -i ]; then printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: "x"\\r\\n\\r\\n'; exit 1; fi
+echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
+`);
+chmodSync(join(STUB, 'gh'), 0o755);
+const LOG = join(T, 'log');
+// A PATH holding only the tools the wrapper uses, so no gh the machine has can stand in for the stub.
+const TOOLS = join(T, 'tools');
+mkdirSync(TOOLS);
+for (const tool of ['node', 'dirname', 'git', 'ps']) {
+  const at = tool === 'node' ? process.execPath : spawnSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+  if (at) symlinkSync(at, join(TOOLS, tool));
+}
+const BASE_PATH = TOOLS;
+const profile = (value) => { const p = join(T, `machine-${value}.md`); writeFileSync(p, `# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`gh-call-log\` | \`${value}\` | test |\n`); return p; };
+const ON = profile('on');
+const OFF = profile('off');
+// gh's own login, as gh keeps it; the token must never reach the log.
+const GH_CONFIG = join(T, 'gh-config');
+mkdirSync(GH_CONFIG);
+writeFileSync(join(GH_CONFIG, 'hosts.yml'), 'github.com:\n    users:\n        octo:\n            oauth_token: gho_SECRET\n    git_protocol: https\n    user: octo\n    oauth_token: gho_SECRET\n');
+// Every call goes through a named parent script, as a pass or the merge driver runs gh, so the caller is
+// found by walking the process table, never handed in.
+const PARENT = join(T, 'fake-pass.mjs');
+writeFileSync(PARENT, `import { spawnSync } from 'node:child_process';
+import { constants } from 'node:os';
+const r = spawnSync('/bin/bash', process.argv.slice(2), { stdio: 'inherit' });
+process.exit(r.status ?? 128 + constants.signals[r.signal]);
+`);
+const run = (args, env = {}) => spawnSync(process.execPath, [PARENT, SHIM, ...args], { encoding: 'utf8', cwd: T,
+  env: { HOME: T, PATH: `${SHIM_DIR}:${STUB}:${BASE_PATH}`, DESK_GH_LOG_DIR: LOG, DESK_MACHINE: ON, GH_CONFIG_DIR: GH_CONFIG, ...env } });
+const lines = () => readdirSync(LOG).flatMap((f) => readFileSync(join(LOG, f), 'utf8').trim().split('\n')).map((l) => JSON.parse(l));
+
+// AC1: the real gh runs with its arguments, output and exit code, and one line is logged.
+let r = run(['pr', 'view', '12', '--repo', 'acme/widgets', '--json', 'state']);
+t('AC1 gh output passes through', [r.status, r.stdout, r.stderr], [0, 'stub: pr view 12 --repo acme/widgets --json state\n', 'stub err\n']);
+let L = lines();
+t('AC1 one line is logged', L.length, 1);
+t('AC1 the line has time, repo, caller, command and API', [typeof L[0].at, L[0].repo, L[0].caller, L[0].cmd, L[0].api, L[0].exit, L[0].counted],
+  ['string', 'acme/widgets', 'fake-pass.mjs', 'pr view', 'graphql', 0, true]);
+r = run(['api', 'repos/acme/widgets/commits?per_page=5'], { STUB_EXIT: '4' });
+L = lines();
+t('AC1 the exit code is gh\'s own', r.status, 4);
+t('AC1 a REST api path is logged as REST, without its query', [L[1].cmd, L[1].api, L[1].repo, L[1].exit], ['api repos/acme/widgets/commits', 'rest', 'acme/widgets', 4]);
+run(['api', 'graphql', '-f', 'query={ repository(owner: "a", name: "b") { id } }']);
+t('AC1 a graphql call is GraphQL, its repo read from the query', [lines()[2].api, lines()[2].repo], ['graphql', 'a/b']);
+t('AC1 the file is named for the local day', readdirSync(LOG).every((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)), true);
+
+// AC2: a 304 is marked as not counting against the limit.
+r = run(['api', 'repos/acme/widgets/commits/abc', '-i', '-H', 'If-None-Match: "x"']);
+L = lines();
+t('AC2 the 304 output and exit pass through', [r.status, /^HTTP\/2.0 304/.test(r.stdout)], [1, true]);
+t('AC2 a 304 is logged as not counted', [L[3].status, L[3].counted], [304, false]);
+
+// AC8: the line carries the role and whose token was used, never the token.
+t('AC8 no role set reads as interactive; gh\'s own login is named', [L[0].role, L[0].identity], ['interactive', 'login octo']);
+run(['run', 'list'], { DESK_GH_ROLE: 'worker' });
+run(['run', 'list'], { DESK_GH_ROLE: 'background', GH_TOKEN: 'ghs_INSTALLATION' });
+run(['run', 'list'], { DESK_GH_ROLE: 'mirror', DESK_GH_IDENTITY: 'app installation 42' });
+L = lines();
+t('AC8 the role and identity of each call', L.slice(4).map((x) => [x.role, x.identity]),
+  [['worker', 'login octo'], ['background', 'app installation'], ['mirror', 'app installation 42']]);
+t('AC8 no token is written to the log', readdirSync(LOG).some((f) => /SECRET|INSTALLATION/.test(readFileSync(join(LOG, f), 'utf8'))), false);
+const tok = (v) => identityOf({ HOME: T, GITHUB_TOKEN: v });
+t('AC8 a token in GITHUB_TOKEN is named by its variable and a fingerprint, never itself',
+  [/^token in GITHUB_TOKEN [0-9a-f]{8}$/.test(tok('gho_x')), tok('gho_x').includes('gho_x'), tok('gho_x') === tok('gho_x'), tok('gho_x') === tok('gho_y')], [true, false, true, false]);
+t('AC8 no token and no gh login reads unknown', identityOf({ HOME: join(T, 'nowhere') }), 'unknown');
+
+// AC4: a log that cannot be written leaves the call alone.
+const BLOCKED = join(T, 'blocked');
+writeFileSync(BLOCKED, 'a file where the log folder would be');
+r = run(['run', 'list'], { DESK_GH_LOG_DIR: join(BLOCKED, 'log'), STUB_EXIT: '3' });
+t('AC4 an unwritable log: gh output and exit code unchanged', [r.status, r.stdout, r.stderr], [3, 'stub: run list\n', 'stub err\n']);
+
+// A gh ended by SIGPIPE ends the wrapper with the shell's status for it, its line logged.
+const before = lines().length;
+r = run(['pr', 'list'], { STUB_PIPE: '1' });
+t('a gh ended by SIGPIPE: exit 141, no unsettled await', [r.status, /unsettled/i.test(r.stderr)], [141, false]);
+t('a gh ended by SIGPIPE is logged', lines().at(-1)?.exit, 'signal SIGPIPE');
+
+// AC5: no real gh is a loud failure naming gh.
+r = run(['pr', 'list'], { PATH: `${SHIM_DIR}:${BASE_PATH}` });
+t('AC5 no real gh: exit 127 naming the missing gh', [r.status, /the real gh was not found/.test(r.stderr)], [127, true]);
+r = run(['pr', 'list'], { DESK_REAL_GH: join(T, 'nope') });
+t('AC5 DESK_REAL_GH not executable: named', [r.status, r.stderr.includes(join(T, 'nope'))], [127, true]);
+
+// AC6: off in the machine profile, PATH has no wrapper folder, so the real gh runs directly; and a
+// process started while it was on stops logging once it is set off.
+const off = () => ({ value: 'off' }), on = () => ({ value: 'on' });
+t('AC6 on puts the wrapper first', ghCallPath('/opt/homebrew/bin:/usr/bin', on), `${SHIM_DIR}:/opt/homebrew/bin:/usr/bin`);
+t('AC6 on twice adds it once', ghCallPath(ghCallPath('/usr/bin', on), on), `${SHIM_DIR}:/usr/bin`);
+t('AC6 off removes any release\'s wrapper folder', ghCallPath(`/x/releases/abc/bin/gh-shim:/usr/bin:${SHIM_DIR}`, off), '/usr/bin');
+t('AC6 an unreadable profile leaves PATH alone', ghCallPath('/usr/bin', () => { throw new Error('bad'); }), '/usr/bin');
+const n = lines().length;
+r = run(['pr', 'list'], { DESK_MACHINE: OFF, STUB_EXIT: '2' });
+t('AC6 set off while the wrapper is on PATH: gh runs as ever, nothing logged', [r.status, r.stdout, lines().length], [2, 'stub: pr list\n', n]);
+const row = behaviourOf('gh-call-log');
+t('AC6 the behaviour is a machine row, off unless set on', [row?.where, row?.default], ['machine', 'off']);
+t('AC6 the registry still reads', registryProblems(BEHAVIOURS), []);
+
+// AC7: a gh outside desk is untouched: a PATH desk did not set resolves the person's own gh, desk/bin
+// holds no gh, and the wrapper lives only in its own folder, committed executable.
+const own = spawnSync('/bin/bash', ['-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
+t('AC7 a shell desk did not start resolves its own gh', own, join(STUB, 'gh'));
+t('AC7 desk/bin itself holds no gh', existsSync(join(ROOT, 'desk', 'bin', 'gh')), false);
+const mode = spawnSync('git', ['ls-files', '-s', 'desk/bin/gh-shim/gh'], { cwd: ROOT, encoding: 'utf8' }).stdout;
+t('AC7 the wrapper is committed executable', mode.startsWith('100755'), true);
+
+// The worker's env file puts the wrapper back first after a profile reordered PATH.
+const envr = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
+t('the worker env file puts the wrapper first', envr.stdout.startsWith(`${SHIM_DIR}:/opt/homebrew/bin:`), true);
+const envn = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+t('the worker env file without DESK_GH_SHIM changes nothing', envn.stdout, '/usr/bin:/bin');
+
+// What a line says.
+t('commandOf: porcelain', commandOf(['pr', 'view', '12', '--json', 'x']), 'pr view');
+t('commandOf: --repo before the command', commandOf(['-R', 'a/b', 'run', 'rerun', '78']), 'run rerun');
+t('commandOf: api with flags first', commandOf(['api', '-H', 'Accept: x', '--paginate', 'repos/a/b/pulls']), 'api repos/a/b/pulls');
+t('apiOf', ['pr list', 'issue view', 'run view', 'api graphql', 'api user', 'auth token', 'auth status', '--version', 'label list', 'label create', 'release list']
+  .map((c) => apiOf(c.split(' '))), ['graphql', 'graphql', 'rest', 'graphql', 'rest', 'none', 'rest', 'none', 'graphql', 'rest', 'rest']);
+t('repoOf: --repo=', repoOf(['pr', 'list', '--repo=a/b'], {}, T, () => null), 'a/b');
+t('repoOf: GH_REPO', repoOf(['pr', 'list'], { GH_REPO: 'c/d' }, T, () => null), 'c/d');
+t('repoOf: the repo the process works in', repoOf(['pr', 'list'], {}, T, () => 'e/f'), 'e/f');
+t('callerIn: node script', callerIn('/usr/local/bin/node /h/.claude/desk/releases/x/bin/pass.mjs --json'), 'pass.mjs');
+t('callerIn: bash script', callerIn('bash /h/.claude/desk/bin/merge-driver.sh --batch b'), 'merge-driver.sh');
+t('callerIn: a script under a folder with a space', callerIn('node /Users/Jane Doe/.claude/desk/bin/pass.mjs'), 'pass.mjs');
+t('callerIn: a shell running a command defers', callerIn('/bin/zsh -c eval gh pr view'), null);
+t('callerIn: a tool call\'s shell, sourcing its snapshot, defers', callerIn('/bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval gh pr view'), null);
+t('callerIn: a login shell defers', callerIn('-zsh'), null);
+t('callerIn: node -e defers', callerIn('node -e console.log(1)'), null);
+t('callerIn: a program', callerIn('claude -p hello --model x'), 'claude');
+t('callerIn: node running the Claude Code CLI', callerIn('node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -p x'), 'claude');
+const table = [{ pid: 50, ppid: 40, args: '/bin/zsh -c gh pr view' }, { pid: 40, ppid: 30, args: 'node /h/bin/pass.mjs' }, { pid: 30, ppid: 1, args: 'launchd' }];
+t('callerOf: the nearest ancestor naming a script', callerOf(50, () => table), 'pass.mjs');
+t('callerOf: a process table it cannot read', callerOf(50, () => { throw new Error('ps'); }), 'unknown');
+t('record: no API call is not counted', record({ args: ['auth', 'token'], exit: 0, caller: 'x', env: { HOME: T } }).counted, false);
+
+// AC3, AC9: the report's top 10 callers for an hour, REST and GraphQL apart, then by role and identity.
+const RL = join(T, 'report');
+mkdirSync(RL);
+const hour = windowOf('2026-12-02T14');
+const at = (min) => new Date(hour.from.getTime() + min * 60000).toISOString();
+const recs = [];
+for (let i = 0; i < 12; i++) for (let k = 0; k <= i; k++) recs.push({ at: at(k % 60), caller: `c${i}.mjs`, role: i < 6 ? 'worker' : 'background', identity: 'login octo', api: 'rest', counted: true });
+recs.push({ at: at(5), caller: 'c11.mjs', role: 'background', identity: 'login octo', api: 'rest', counted: false, status: 304 });
+recs.push({ at: at(7), caller: 'review-post.mjs', role: 'worker', identity: 'app installation', api: 'graphql', counted: true });
+recs.push({ at: at(-5), caller: 'before.mjs', api: 'rest', counted: true });
+recs.push({ at: at(61), caller: 'after.mjs', api: 'rest', counted: true });
+recs.push({ at: at(9), caller: 'x', api: 'none', counted: false });
+const byDay = new Map();
+for (const x of recs) { const k = localDay(new Date(x.at)); byDay.set(k, `${byDay.get(k) ?? ''}${JSON.stringify(x)}\n`); }
+for (const [k, v] of byDay) writeFileSync(join(RL, `${k}.jsonl`), `${v}not json\n`);
+const got = readCalls(RL, hour.from, hour.to);
+t('AC3 only the hour\'s lines are read', got.some((x) => /before|after/.test(x.caller)), false);
+const rep = reportLines(got, hour);
+const restAt = rep.findIndex((l) => l.startsWith('REST:'));
+const gqlAt = rep.findIndex((l) => l.startsWith('GraphQL:'));
+t('AC3 REST heading counts calls and the 304s', rep[restAt], 'REST: 79 calls, 1 answered 304 and not counted');
+t('AC3 REST lists the top 10 callers by count, highest first', rep.slice(restAt + 1, restAt + 11).map((l) => l.trim().split(/\s+/)[1]),
+  ['c11.mjs', 'c10.mjs', 'c9.mjs', 'c8.mjs', 'c7.mjs', 'c6.mjs', 'c5.mjs', 'c4.mjs', 'c3.mjs', 'c2.mjs']);
+t('AC3 a caller\'s 304s are named', rep[restAt + 1].trim(), '13  c11.mjs  (1 not counted)');
+t('AC3 the callers past 10 are counted', rep[restAt + 11].trim(), '… and 2 more callers');
+t('AC3 GraphQL is its own list', [rep[gqlAt], rep[gqlAt + 1].trim()], ['GraphQL: 1 call', '1  review-post.mjs']);
+const roleAt = rep.indexOf('By role:');
+const idAt = rep.indexOf('By token identity:');
+t('AC9 calls by role, REST and GraphQL', rep.slice(roleAt + 1, roleAt + 3).map((l) => l.trim()), ['58  background  (58 REST, 0 GraphQL)', '22  worker  (21 REST, 1 GraphQL)']);
+t('AC9 calls by token identity', rep.slice(idAt + 1, idAt + 3).map((l) => l.trim()), ['79  login octo  (79 REST, 0 GraphQL)', '1  app installation  (0 REST, 1 GraphQL)']);
+t('AC3 windowOf refuses an hour it cannot read', (() => { try { windowOf('14:00'); return 'read'; } catch { return 'refused'; } })(), 'refused');
+const cli = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02T14'], { encoding: 'utf8', env: { ...process.env, DESK_GH_LOG_DIR: RL } });
+t('AC3 desk-gh calls prints the report', [cli.status, cli.stdout.includes('REST: 79 calls'), cli.stdout.includes('GraphQL: 1 call'), cli.stdout.includes('By role:')], [0, true, true, true]);
+t('AC3 desk-gh calls refuses a bad flag', spawnSync(process.execPath, [DESK_GH, 'calls', '--bogus'], { encoding: 'utf8' }).status, 2);
+t('shimmedPath keeps other entries in order', shimmedPath('/a:/b/gh-shim:/c', false), '/a:/c');
+
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);
