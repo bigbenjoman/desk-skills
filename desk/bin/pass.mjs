@@ -8347,7 +8347,7 @@ function readPrStatus(n) {
   if (!v?.state) return null;
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
-  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
   const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
   // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
   const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
@@ -10050,7 +10050,8 @@ if (!merger.driver && undrafted.length) {
     if (g.state !== 'pass') {
       // Green but for an extra check: said, naming it, so nobody merges it on the required checks alone.
       const extraWaits = g.reasons.filter((r) => r.startsWith('merge extra check '));
-      if (extraWaits.length && evaluateGate(s.checks, { ...gateCfg, extra: [] }).state === 'pass') {
+      const extraOnly = new Set(gateCfg.extra.filter((n) => !gateCfg.required.includes(n)));
+      if (extraWaits.length && evaluateGate(s.checks.filter((c) => !extraOnly.has(c.name)), { ...gateCfg, extra: [] }).state === 'pass') {
         sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to you to merge`);
       }
       continue;
