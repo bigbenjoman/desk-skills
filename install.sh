@@ -852,11 +852,13 @@ if [ -d "$SRC/desk/bin" ]; then
   fi
   # end retired local CI runner
   install_release "$runner_kept"
-  # desk-env on PATH: the skills run `desk-env where` to find the current repo's config.
+  # desk-env on PATH: the skills run `desk-env where` to find the current repo's config. A rollback
+  # (--rollback, release-watch) can make current a release from before desk-env-cli.mjs, without
+  # rewriting this shim, so it runs desk-env.mjs there.
   mkdir -p "$HOME/.local/bin"
   ENV_SHIM="$(mktemp)"
-  printf '#!/usr/bin/env bash\n# Installed by desk-skills install.sh: the per-repo config resolver.\nexec node "%s" "$@"\n' \
-    "$DESKDIR/bin/desk-env-cli.mjs" > "$ENV_SHIM"
+  printf '#!/usr/bin/env bash\n# Installed by desk-skills install.sh: the per-repo config resolver.\ncli="%s"; [ -f "$cli" ] || cli="%s"\nexec node "$cli" "$@"\n' \
+    "$DESKDIR/bin/desk-env-cli.mjs" "$DESKDIR/bin/desk-env.mjs" > "$ENV_SHIM"
   install_file "$ENV_SHIM" "$HOME/.local/bin/desk-env"; rm -f "$ENV_SHIM"
   chmod +x "$HOME/.local/bin/desk-env"
   ok "desk-env -> ~/.local/bin (desk-env where: which repo config applies here)"

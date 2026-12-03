@@ -101,8 +101,6 @@ const isFoundation = (p) => FOUNDATION.some((r) => r.test(p));
 // desk-env's command line: a suite reaching it claims it, but not what it imports (desk-env.mjs, and so
 // near every module), as for a foundational file. Unlike one, a change to it runs only its claimers.
 const CLI = 'desk/bin/desk-env-cli.mjs';
-// A foundational script -> what it launches: a suite reaching desk-env.sh (not followed) runs the CLI.
-const LAUNCHED = new Map([['desk/bin/desk-env.sh', [CLI]]]);
 // Foundational modules whose change, when it only adds exports, reaches only the suites using them.
 const EXPORTS_ONLY = new Set(['desk/bin/desk-env.mjs', 'desk/bin/config-schema.mjs']);
 const SCHEMA = 'desk/bin/config-schema.mjs';
@@ -145,6 +143,8 @@ function groupEnd(text, close, wrap) {
 }
 const asExpression = (p) => `(${p}\n)`;
 // A regex matching any of these identifiers as a whole word.
+// A command name or config id as a whole word, a hyphen being part of one.
+const dashWordsRe = (ws) => new RegExp(`(?<![\\w-])(?:${ws.join('|')})(?![\\w-])`);
 const wordsRe = (ids) => new RegExp(`(?<![\\w$])(?:${ids.map((n) => n.replace(/\$/g, '\\$')).join('|')})(?![\\w$])`);
 // A static import statement (not an `import()` call).
 const isImport = (c) => /^import\s*[{*'"\w]/.test(c) && !/^import\s*\(/.test(c);
@@ -708,7 +708,8 @@ export function buildMap(files, read) {
         const f = todo.pop();
         if (seen.has(f)) continue;
         seen.add(f);
-        for (const q of LAUNCHED.get(f) ?? []) if (!seen.has(q) && nodeSet.has(q)) todo.push(q);
+        // A suite reaching desk-env.sh (foundational, so not followed) runs the CLI it launches.
+        if (f === 'desk/bin/desk-env.sh' && !seen.has(CLI) && nodeSet.has(CLI)) todo.push(CLI);
         if (isCode(f) && !isFoundation(f) && f !== CLI) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
       }
     };
@@ -745,8 +746,7 @@ export function buildMap(files, read) {
     // word outside its comments may run it. A foundational shell script (desk-env.sh) that does only
     // inside shell functions passes it on to every file naming one of those functions.
     if (r.commands.length) {
-      const word = (ws) => new RegExp(`(?<![\\w-])(?:${ws.join('|')})(?![\\w-])`);
-      const cmd = word(r.commands);
+      const cmd = dashWordsRe(r.commands);
       // desk-env-cli.mjs is run as `desk-env <command>`, as desk-env.mjs's command line was.
       const base = mod.slice(mod.lastIndexOf('/') + 1).replace(/\.mjs$/, '').replace(/-cli$/, '');
       const callers = (re, need, from) => {
@@ -757,11 +757,11 @@ export function buildMap(files, read) {
           const hit = (!need || code.includes(need)) && code.match(re);
           if (!hit) continue;
           if (isSuite(f)) { if (!ALWAYS.includes(f.slice(6))) got.add(f.slice(6)); continue; }
-          if (!FOUNDATION.some((x) => x.test(f))) { for (const s of claims.get(f) ?? []) got.add(s); continue; }
+          if (!isFoundation(f)) { for (const s of claims.get(f) ?? []) got.add(s); continue; }
           const fns = from ? null : shellWrappers(f, code, re);
           const why = from ? `${f}, shared by every suite, runs ${hit[0]} from ${from}` : `${f}, shared by every suite, may run \`${base} ${hit[0]}\``;
           if (!fns?.length) return why;
-          const w = callers(word(fns), null, f);
+          const w = callers(dashWordsRe(fns), null, f);
           if (w) return w;
         }
         return null;
@@ -793,7 +793,7 @@ export function buildMap(files, read) {
         const u = users(f, r.exported.filter((n) => importedNames(code, mod).has(n)), new Set([...seen, f]), named);
         if (u.full && !u.atLoad) return u;
         for (const s of u.suites ?? []) got.add(s);
-      } else if (FOUNDATION.some((x) => x.test(f))) return { full: `${f}, shared by every suite, uses ${hit}` };
+      } else if (isFoundation(f)) return { full: `${f}, shared by every suite, uses ${hit}` };
       else for (const s of claims.get(f) ?? []) got.add(s);
     }
     return { suites: got };
@@ -801,23 +801,28 @@ export function buildMap(files, read) {
   // The suites a change to these ROWS entries of config-schema.mjs (changedEntries()) reaches: those
   // claiming the module directly (a suite checking every row), those naming an id, those reaching
   // desk-env.mjs's code naming one (users()), and those claiming another script naming one outside its
-  // comments (desk-env-cli.mjs among them). -> { suites } (a Set), or { full: why } where users() is full
-  // or another foundational file names one.
+  // comments (desk-env-cli.mjs among them), and those reading the whole registry (CONFIG_ROWS or
+  // PERMISSION_KEYS, through whichever module). -> { suites } (a Set), or { full: why } where users() is
+  // full or another foundational file names one: a hyphenated id, or a one-word id (`name`) quoted, since
+  // unquoted that is an ordinary word in a script.
   const entryUsers = (ids) => {
     const got = new Set(direct.get(SCHEMA) ?? []);
     if (!ids.length) return { suites: got };
-    const re = new RegExp(`(?<![\\w-])(?:${ids.join('|')})(?![\\w-])`);
-    for (const s of suites) if (!ALWAYS.includes(s.slice(6)) && re.test(textOf(s))) got.add(s.slice(6));
+    const re = dashWordsRe(ids);
+    for (const s of suites) if (!ALWAYS.includes(s.slice(6)) && (re.test(textOf(s)) || /\b(?:CONFIG_ROWS|PERMISSION_KEYS)\b/.test(textOf(s)))) got.add(s.slice(6));
     for (const f of nodes) {
       if (f === SCHEMA || !isCode(f)) continue;
-      const hit = uncommented(f, textOf(f)).match(re)?.[0];
+      const code = uncommented(f, textOf(f));
+      const hit = code.match(re)?.[0];
       if (!hit) continue;
       if (f === 'desk/bin/desk-env.mjs') {
         const u = users(f, ids);
         if (u.full) return u;
         for (const s of u.suites) got.add(s);
-      } else if (isFoundation(f)) return { full: `${f}, shared by every suite, names ${hit}` };
-      else for (const s of claims.get(f) ?? []) got.add(s);
+      } else if (isFoundation(f)) {
+        const named = ids.find((id) => (id.includes('-') ? dashWordsRe([id]) : new RegExp(`(['"\`])${id}\\1`)).test(code));
+        if (named) return { full: `${f}, shared by every suite, names ${named}` };
+      } else for (const s of claims.get(f) ?? []) got.add(s);
     }
     return { suites: got };
   };
@@ -934,7 +939,7 @@ export function buildMap(files, read) {
     }
     if (r.main) for (const f of nodes) {
       if (f === mod || !isCode(f) || !isMod(loads(f, unimported(textOf(f))), mod)) continue;
-      if (FOUNDATION.some((x) => x.test(f))) return { full: `${f}, shared by every suite, runs ${mod}` };
+      if (isFoundation(f)) return { full: `${f}, shared by every suite, runs ${mod}` };
       for (const s of claims.get(f) ?? []) got.add(s);
     }
     // A suite naming the module, or listing it in its covers file.
@@ -1038,7 +1043,7 @@ export function decide(changes, map, { l3Direct = false, byName = false, before 
     }
     // Any other module bar a foundational one: narrowed where narrow() can follow the names, else every
     // suite claiming it.
-    if (byName && BY_NAME.test(path) && !FOUNDATION.some((r) => r.test(path)) && names) {
+    if (byName && BY_NAME.test(path) && !isFoundation(path) && names) {
       const u = names.full ? names : map.narrow(path, names.names);
       if (!u.full) {
         for (const s of u.suites) (l3.has(s) && !map.direct?.get(path)?.has(s) ? left : pick).add(s);
@@ -1095,7 +1100,9 @@ export function loads(path, text, { importsOnly = false } = {}) {
   const t = String(text);
   const out = [];
   if (/\.(mjs|cjs|js|py)$/.test(path)) {
-    const code = uncommented(path, t);
+    // A forwarder for callers that still run the module as a command (`if (<run as a command>)
+    // import('./x.mjs');`, desk-env.mjs's) runs in no process that imports it, so it loads nothing.
+    const code = uncommented(path, t).replace(/^if \(([^\n]*)\) import\((['"])\.\/[\w.-]+\2\);$/gm, (s, cond) => (launchTest(cond) ? '' : s));
     if (!/\.py$/.test(path)) out.push(...jsImports(code));
     const joins = [...code.matchAll(/\b(?:join|resolve)\(([^()]*)\)/g)].map((m) => quoted(m[1])).filter((q) => q.length);
     // A claims: imports suite's names are test data, but a path it builds up out of its own directory
@@ -1187,7 +1194,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   if (args.includes('--unclaimed')) {
     const files = git(root, ['ls-files']).split('\n').filter(Boolean);
-    for (const f of files) if (!isSuite(f) && !map.claims.get(f)?.size && !FOUNDATION.some((r) => r.test(f)) && !rootConfig(f)) console.log(f);
+    for (const f of files) if (!isSuite(f) && !map.claims.get(f)?.size && !isFoundation(f) && !rootConfig(f)) console.log(f);
     process.exit(0);
   }
   let changes;

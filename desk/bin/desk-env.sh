@@ -9,7 +9,6 @@
 # Identity-shaped values (GitHub handle, Jira name, repo root) have no default and fail loudly.
 
 DESK_ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DESK_ENV_MJS="$DESK_ENV_DIR/desk-env.mjs"
 # The command line every `node … <command>` below runs; desk-env.mjs is the module it imports.
 DESK_ENV_CLI="$DESK_ENV_DIR/desk-env-cli.mjs"
 

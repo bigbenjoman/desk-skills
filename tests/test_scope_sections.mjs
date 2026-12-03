@@ -254,7 +254,8 @@ t('DS-976 AC3 a removed config-schema.mjs export runs everything', cscope(S(sche
     'desk/bin/config-schema.mjs': base,
     'desk/bin/desk-env.mjs': "import { ROWS } from './config-schema.mjs';\nexport const alphaValue = () => value('alpha');\nexport const y = 1;\n",
     'desk/bin/other.sh': '#!/usr/bin/env bash\ndesk-env get beta',
-    'tests/run.sh': '#!/usr/bin/env bash\necho gamma',
+    'tests/run.sh': "#!/usr/bin/env bash\necho \"$(desk-env get 'gamma')\"\nfor name in a; do :; done",
+    'tests/test_registry.mjs': "// suite: registry\nimport { CONFIG_ROWS } from '../desk/bin/desk-env.mjs';",
     'tests/test_lint.sh': '# suite: lint\n# covers: **',
     'tests/test_schema.mjs': "// suite: schema\nimport { ROWS } from '../desk/bin/config-schema.mjs';",
     'tests/test_alpha.mjs': "// suite: first\nimport { alphaValue } from '../desk/bin/desk-env.mjs';",
@@ -263,11 +264,11 @@ t('DS-976 AC3 a removed config-schema.mjs export runs everything', cscope(S(sche
   };
   const em = buildMap(Object.keys(et), (p) => et[p]);
   const es = (entries) => { const d = decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries }], em); return `${d.scope}: ${d.scope === 'full' ? d.reason : d.suites.join(' ')}`; };
-  t('DS-1337 AC1 an entry desk-env.mjs code uses runs the suites reaching that code', es(['alpha']), 'some: test_alpha.mjs test_lint.sh test_schema.mjs');
-  t('DS-1337 AC1 an entry a script names runs the suites claiming the script', es(['beta']), 'some: test_lint.sh test_other.sh test_schema.mjs');
+  t('DS-1337 AC1 an entry desk-env.mjs code uses runs the suites reaching that code, and those reading every row', es(['alpha']), 'some: test_alpha.mjs test_lint.sh test_registry.mjs test_schema.mjs');
+  t('DS-1337 AC1 an entry a script names runs the suites claiming the script', es(['beta']), 'some: test_lint.sh test_other.sh test_registry.mjs test_schema.mjs');
   t('DS-1337 AC1 a comment-only change runs the suites claiming the module directly', es([]), 'some: test_lint.sh test_schema.mjs');
   t('DS-1337 AC1 an entry a foundational file names is still full', es(['gamma']), 'full: desk/bin/config-schema.mjs is shared by every suite, and its changed ROWS entries (gamma) reach: tests/run.sh, shared by every suite, names gamma');
-  t('DS-1337 AC1 the reason names the entries', decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries: ['beta'] }], em).reason.endsWith('narrowed on the changed names in desk/bin/config-schema.mjs ROWS: beta'), true);
+  t('DS-1337 AC1 a one-word id a foundational file has only as an ordinary word is not full', es(['name']), 'some: test_lint.sh test_registry.mjs test_schema.mjs');  t('DS-1337 AC1 the reason names the entries', decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries: ['beta'] }], em).reason.endsWith('narrowed on the changed names in desk/bin/config-schema.mjs ROWS: beta'), true);
 }
 const env = 'import { x } from "./y.mjs";\n\nexport const one = 1;\n\nexport function two(a) {\n  return a;\n}\n';
 t('DS-818 addedExports: new exports, in any place, with comments', addedExports(env, 'import { x } from "./y.mjs";\n\nexport const one = 1;\n// three\nexport const three = (a) => a;\n\nexport function two(a) {\n  return a;\n}\n/** four */\nexport async function four() {}\nexport const FIVE = [\'a\'];\n'), ['three', 'four', 'FIVE']);
@@ -473,6 +474,7 @@ t('DS-999 AC1 machineValue\'s edit is full: PATHS, built on load, names repoRoot
 const CLI = 'desk/bin/desk-env-cli.mjs';
 const cliReal = readFileSync(join(R, CLI), 'utf8');
 const cliRunners = real.suites.map((s) => s.file).filter((s) => ALWAYS.includes(s) || real.claims.get(CLI)?.has(s));
+t('DS-1337 AC1 a renamed row on this repo runs test_config_row_refs.mjs, which reads every row', decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries: ['jira-cloudid'] }], real).suites?.includes('test_config_row_refs.mjs'), true);
 t('DS-1337 AC2 desk-env.mjs has no command line of its own', [/^if \(isMain\)/m.test(envReal), /^ {2}switch \(cmd\) \{$/m.test(cliReal)], [false, true]);
 const cliLine = '        for (const w of M.sizingWarnings(M.rewrittenSizing(profile, proposal), hw)) console.log(`\\nwarning: ${w}`);\n';
 t('DS-1337 AC2 the fixture line is in the command line', cliReal.includes(cliLine), true);

@@ -19,7 +19,7 @@ REAL_NODE="$(node -p process.execPath)"
 printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$T/node.log" "$REAL_NODE" > "$T/stub/node"
 chmod +x "$T/stub/node"
 export PATH="$T/stub:$PATH"
-runs(){ grep -c 'desk-env-cli\.mjs'"$T/node.log" 2>/dev/null || true; }
+runs(){ grep -c 'desk-env-cli\.mjs' "$T/node.log" 2>/dev/null || true; }
 
 git init -q -b main "$T/repo"; cd "$T/repo" || exit 1
 config(){ # config <ci-rerun> <done state>

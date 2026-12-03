@@ -75,7 +75,7 @@ git -C "$R" checkout -q -- lib/b.sh
 
 git -C "$R" rm -q lib/b.sh
 related
-check "an uncommitted deletion runs every suite" '[ $rc -eq 0 ] && ran a && ran b && [[ "$out" == *"scope full against origin/main (lib/b.sh was deleted), so every suite runs"* ]]'
+check "an uncommitted deletion runs the suites that claimed the file, not every suite" '[ $rc -eq 0 ] && ran a && ran b && ! ran c && [[ "$out" == *"scope some against origin/main: test_a.sh test_b.sh test_lint.sh"* ]]'
 git -C "$R" reset -q --hard HEAD
 
 # DS-818 AC1: as many at once as run.sh's default (here its test-cap of 3), or DESK_TEST_JOBS.
