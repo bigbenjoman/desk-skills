@@ -1,4 +1,5 @@
-// suite: codex login (desk-codex calls run on the Codex default and never move to another login)
+// suite: codex login (desk-codex calls run on the repo's reviewer pin, else the Codex default, keep the
+// one their review started on, and never move to another login)
 // layer: L2
 // covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs
 // A scratch HOME with ~/.codex and folders under ~/.codex-logins, each with its own rollout log in the
@@ -52,16 +53,20 @@ const env = () => {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k) || ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY'].includes(k)) delete e[k];
   return { ...e, HOME: H, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: CFG, DESK_AUTOPILOT_STATE: join(T, 'state'),
-    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS };
+    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets' };
 };
 const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : null);
 const count = (f) => (read(f) ?? '').split('\n').filter(Boolean).length;
 const codex = (...args) => {
   for (const f of ['calls', 'statuses', 'codex-home']) rmSync(join(T, f), { force: true });
   const r = spawnSync('node', [SCRIPT, ...args], { env: env(), encoding: 'utf8', timeout: 30000 });
-  const on = r.stderr.match(/on Codex login (\S+)/)?.[1] ?? null;
-  return { status: r.status, out: r.stdout, err: r.stderr, on, home: read('codex-home'), calls: count('calls'), statuses: count('statuses') };
+  const on = r.stderr.match(/on Codex login ([^\s,]+)/)?.[1] ?? null;
+  const sub = r.stderr.match(/on subscription (.+)$/m)?.[1] ?? null;
+  const until = r.stderr.match(/waits until (\S+)$/m)?.[1] ?? null;
+  return { status: r.status, out: r.stdout, err: r.stderr, on, sub, until, home: read('codex-home'), calls: count('calls'), statuses: count('statuses') };
 };
+// A new review: the subscription the last review's probe recorded is forgotten.
+const newReview = () => rmSync(join(T, 'state', 'codex-review'), { recursive: true, force: true });
 
 const now = Date.now();
 const inHours = (h) => Math.floor((now + h * 3600 * 1000) / 1000);
@@ -80,6 +85,11 @@ const reading = (name, primary, secondary = null, reached = null) => {
 };
 const subs = (...rows) => writeFileSync(SUBS, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|',
   ...rows.map(([name, rule]) => `| codex | ${name} | ${dir(name)} | ${rule} |`)].join('\n') + '\n');
+// The same, with a Repos table: each [slug, reviews pin] (- for the default).
+const pinned = (pins, ...rows) => {
+  subs(...rows);
+  writeFileSync(SUBS, `${readFileSync(SUBS, 'utf8')}\n| Repo | Coding | Reviews |\n|---|---|---|\n${pins.map(([slug, pin]) => `| ${slug} | - | ${pin} |`).join('\n')}\n`);
+};
 const record = join(T, 'state', 'codex-probe.json');
 
 // AC4: one Codex login and no subscriptions file: codex runs on ~/.codex as it always has, with no
@@ -90,6 +100,8 @@ t('AC4 one login: the call runs, on the caller\'s environment', [r.status, r.cal
 t('AC4 one login: no sign-in check and no login named', [r.statuses, r.on], [0, null]);
 r = codex('probe');
 t('AC4 one login: the probe records no login', [r.status, JSON.parse(readFileSync(record, 'utf8')).login], [0, undefined]);
+t('DS-1278 AC6 one login and no subscriptions file: the call still names its subscription', r.sub, '#2 Codex Pro');
+newReview();
 // What a sole login at its limit gives today: codex runs and fails with its own error.
 writeFileSync(join(DEFAULT, 'at-limit'), '');
 const sole = codex('refuter', 'x');
@@ -114,10 +126,10 @@ r = codex('refuter', 'x');
 t('sole login off, its folder gone: exit 75 and codex is not run', [r.status, r.calls], [75, 0]);
 subs(['gone', 'default']);
 r = codex('refuter', 'x');
-t('the default\'s folder gone: exit 75, and the call does not move to ~/.codex', [r.status, r.calls, /the Codex default, gone, is not signed in/.test(r.err)], [75, 0, true]);
+t('the default\'s folder gone: the review waits (exit 76), and the call does not move to ~/.codex', [r.status, r.calls, /the review waits: the Codex default, gone, is not signed in/.test(r.err)], [76, 0, true]);
 subs(['default', 'off'], ['gone', 'in rotation']);
 r = codex('refuter', 'x');
-t('the one login found is off, another row in rotation has no folder: exit 75 and codex is not run', [r.status, r.calls], [75, 0]);
+t('the one login found is off, another row in rotation has no folder: the review waits and codex is not run', [r.status, r.calls], [76, 0]);
 writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | default | ${join(H, '.claude')} | default |\n`);
 r = codex('refuter', 'x');
 t('a file listing only Claude logins: the sole Codex login runs on the caller\'s environment as before', [r.status, r.calls, r.home], [0, 1, 'unset']);
@@ -133,6 +145,35 @@ reading('codex-3', five(5), week(5));
 subs(['codex-2', 'default'], ['codex-3', 'unused']);
 r = codex('refuter', 'x');
 t('AC1 the call runs on the default\'s folder, with CODEX_HOME set for it', [r.status, r.calls, r.home, r.on], [0, 1, dir('codex-2'), 'codex-2']);
+t('DS-1278 AC6 the call names its subscription by number, kind and plan', r.sub, '#1 Codex Pro');
+// DS-1278 AC1: the reviews default reviews a repo with no reviewer pin, another repo's pin aside.
+newReview();
+pinned([['other__repo', 'codex codex-3']], ['codex-2', 'default'], ['codex-3', 'unused']);
+r = codex('probe');
+t('DS-1278 AC1 no reviewer pin: the review runs on the reviews default', [r.status, r.on, r.sub], [0, 'codex-2', '#1 Codex Pro']);
+// DS-1278 AC2: the repo's reviewer pin decides, whatever the default.
+newReview();
+pinned([['acme__widgets', 'codex codex-3'], ['other__repo', '-']], ['codex-2', 'default'], ['codex-3', 'unused']);
+r = codex('refuter', 'x');
+t('DS-1278 AC2 a reviewer pin: the call runs on the pinned subscription', [r.status, r.home, r.on, r.sub], [0, dir('codex-3'), 'codex-3', '#2 Codex Pro']);
+r = codex('probe');
+t('DS-1278 AC2 and so does the probe', [r.status, r.on], [0, 'codex-3']);
+newReview();
+pinned([['acme__widgets', 'codex gone']], ['codex-2', 'default']);
+r = codex('refuter', 'x');
+t('DS-1278 a pin naming no subscription: exit 75, and the call does not move to the default', [r.status, r.calls, /acme__widgets's reviewer pin, codex gone, names no subscription/.test(r.err)], [75, 0, true]);
+pinned([['acme__widgets', 'claude default']], ['codex-2', 'default']);
+r = codex('refuter', 'x');
+t('DS-1278 a pin on a kind desk cannot review on yet: exit 75 and codex is not run', [r.status, r.calls, /desk cannot review on Claude yet/.test(r.err)], [75, 0, true]);
+// DS-1278 AC5: the pinned subscription at its limit: the review waits, and is not reviewed on the default.
+newReview();
+pinned([['acme__widgets', 'codex codex-3']], ['codex-2', 'default'], ['codex-3', 'unused']);
+reading('codex-3', five(100, 3), week(40));
+r = codex('refuter', 'x');
+t('DS-1278 AC5 the pinned subscription at its limit: exit 76, no call runs, on no other login', [r.status, r.calls, r.on], [76, 0, null]);
+t('DS-1278 AC5 it says the review waits, for which subscription, and until its reset', [/the review waits: acme__widgets's reviewer pin, #2 codex codex-3, is at its limit until/.test(r.err), r.until], [true, new Date(inHours(3) * 1000).toISOString()]);
+reading('codex-3', five(5), week(5));
+newReview();
 subs(['default', 'default'], ['codex-2', 'unused'], ['codex-3', 'unused']);
 r = codex('finder', 'x');
 t('AC1 a default of ~/.codex runs with no CODEX_HOME, and is named', [r.status, r.home, r.on], [0, 'unset', 'default']);
@@ -140,33 +181,41 @@ subs(['codex-2', 'in rotation'], ['codex-3', 'in rotation']);
 r = codex('refuter', 'x');
 t('AC1 a file in the older rules: the call runs on the default logins list shows, its first in rotation', [r.status, r.home, r.on], [0, dir('codex-2'), 'codex-2']);
 
-// AC2: codex-2, the default, at its weekly limit and codex-3 with room: the call stays on codex-2 and
-// fails as a sole login at its limit does.
+// AC2, DS-1278 AC5: codex-2, the default, at its weekly limit and codex-3 with room: the review waits
+// for codex-2, and no call runs on codex-3.
 subs(['codex-2', 'default'], ['codex-3', 'unused']);
 reading('codex-2', five(40), week(100, 20), 'secondary');
-writeFileSync(join(dir('codex-2'), 'at-limit'), '');
 r = codex('refuter', 'x');
-t('AC2 the default at its limit: the call runs on it, not on codex-3', [r.calls, r.home, r.on], [1, dir('codex-2'), 'codex-2']);
-t('AC2 and the seat\'s result is a sole login\'s at its limit', [r.status, /usage limit/.test(r.err), r.out], [sole.status, true, sole.out]);
+t('AC2 the default at its limit: the review waits (exit 76), with no call on it or on codex-3', [r.status, r.calls, r.on], [76, 0, null]);
+t('AC2 it names the default and the reset it waits for', [/the review waits: the Codex default, codex-2, is at its limit until/.test(r.err), r.until], [true, new Date(inHours(20) * 1000).toISOString()]);
 rmSync(record, { force: true });
 r = codex('probe');
-t('AC2 the probe runs on the default at its limit too, and fails', [r.status, r.calls, r.on], [1, 1, 'codex-2']);
-rmSync(join(dir('codex-2'), 'at-limit'));
+t('AC2 the probe waits too, and stands on no earlier pass', [r.status, r.calls, r.out], [76, 0, '']);
+reading('codex-2', five(40), week(70));
 
-// AC3: codex-3 made the default with desk-env logins default: the next call runs on codex-3.
+// DS-1278 AC3: a review that started on codex-2 keeps it when codex-3 becomes the default.
+newReview();
+r = codex('probe');
+t('DS-1278 AC3 the review starts on the default, codex-2', [r.status, r.on], [0, 'codex-2']);
 const made = spawnSync('node', [join(root, 'desk', 'bin', 'desk-env.mjs'), 'logins', 'default', 'codex', 'codex-3'], { env: env(), cwd: T, encoding: 'utf8' });
 t('AC3 desk-env logins default codex codex-3 succeeds', made.status, 0);
 r = codex('refuter', 'x');
-t('AC3 the next call runs on codex-3', [r.status, r.home, r.on], [0, dir('codex-3'), 'codex-3']);
+t('DS-1278 AC3 its refuter stays on codex-2', [r.status, r.home, r.on, r.sub], [0, dir('codex-2'), 'codex-2', '#1 Codex Pro']);
+r = codex('finder', 'x');
+t('DS-1278 AC3 and so does its finder', [r.status, r.on], [0, 'codex-2']);
+// DS-1278 AC4: the next review's probe starts on the new default, and its calls follow.
 writeFileSync(record, JSON.stringify({ ok: true, at: new Date().toISOString(), login: 'codex-2' }));
 r = codex('probe');
 t('AC3 the probe runs on codex-3 and records it, a pass on codex-2 not standing',[r.status, r.calls, r.on, JSON.parse(readFileSync(record, 'utf8')).login], [0, 1, 'codex-3', 'codex-3']);
+r = codex('refuter', 'x');
+t('DS-1278 AC4 the next review runs on the new default, codex-3', [r.status, r.home, r.on, r.sub], [0, dir('codex-3'), 'codex-3', '#2 Codex Pro']);
 t('a pass under an hour old on the default stands', codex('probe').calls, 0);
 
-// A default that is signed out or off runs no call, and the call does not move to another login.
+// A subscription that is signed out runs no call, the review waits for it, and the call does not move
+// to another login.
 writeFileSync(join(dir('codex-3'), 'signed-out'), '');
 r = codex('refuter', 'x');
-t('a signed-out default: exit 75, codex is not run, and the reason names it', [r.status, r.calls, /the Codex default, codex-3, is not signed in/.test(r.err)], [75, 0, true]);
+t('a signed-out subscription: the review waits (exit 76), codex is not run, and the reason names it', [r.status, r.calls, /the review waits: .*codex-3, is not signed in/.test(r.err), r.until], [76, 0, true, null]);
 rmSync(join(dir('codex-3'), 'signed-out'));
 subs(['codex-2', 'off'], ['codex-3', 'off']);
 r = codex('refuter', 'x');

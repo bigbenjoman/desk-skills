@@ -17,16 +17,24 @@
 // `desk-codex: timed out after <n>s` on stderr, exit 124: the review records that seat as died.
 // A worker can pass no codex flag through this: only a role, --cd and the prompt.
 //
-// With a subscriptions file, each call and probe runs on this computer's Codex default
-// (codex-login.mjs), with CODEX_HOME set for it, and says `desk-codex: on Codex login <name>` on
-// stderr for the review record; a default of ~/.codex with no other Codex folder runs as it always has. A default at its limit is not swapped for another login: codex fails
-// there as a sole login's call does. With the default off or not signed in no call runs: it says why,
-// exit 75, and the review records the seat as died.
+// With a subscriptions file, each probe runs on the repo's reviews subscription: its reviewer pin in
+// the file's Repos table, else this computer's reviews default, the Codex default (codex-login.mjs),
+// with CODEX_HOME set for it. The probe records that subscription for the checkout it runs from, and
+// the review's finder and refuter calls keep it, so a review that started on #4 finishes on #4 when
+// the default changes; the next review's probe resolves it afresh. Each call says
+// `desk-codex: on Codex login <name>` and `desk-codex: on subscription #<n> Codex <plan>` on stderr for
+// the review record; a default of ~/.codex with no other Codex folder runs as it always has. A
+// subscription at its limit or signed out is never swapped for another: no call runs, it says why and,
+// at a limit, `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
+// subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
+// records the seat as died.
 //
-// Exit: 0 answered · codex's own non-zero exit · 124 timed out · 75 no Codex login can take it · 2 usage
-// · 3 lever off or §3 refuses.
+// Exit: 0 answered · codex's own non-zero exit · 124 timed out · 75 no Codex login can take it · 76 the
+// review waits for its subscription · 2 usage · 3 lever off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
 import { cdAndPrompt, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
@@ -56,11 +64,35 @@ function finderFor(cd, base) {
 
 const describe = () => `finder ${cfg.finder.model} at ${cfg.finder.effort} · refuter ${cfg.refuter.model} at ${cfg.refuter.effort} · timeout ${cfg.timeout}s`;
 
-// The login this call runs on, picked once per call. Settings needs none.
+// The subscription a review runs on, recorded at its probe for the checkout it runs from, so its finder
+// and refuters stay there when the reviews default changes mid-review; the next review's probe resolves
+// it afresh. Kept in the state directory beside the probe record, one file per checkout.
+const checkout = () => {
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : process.cwd();
+};
+const heldPath = () => { try { return join(E.stateDir(), 'codex-review', `${createHash('sha1').update(checkout()).digest('hex').slice(0, 16)}.json`); } catch { return null; } };
+const repo = () => { try { return E.repoSlug(); } catch { return null; } };
+const readHeld = (slug) => { try { const h = JSON.parse(readFileSync(heldPath(), 'utf8')); return h.slug === slug ? h : null; } catch { return null; } };
+const writeHeld = (slug, sub) => {
+  const p = heldPath();
+  if (!p || !sub) return;
+  try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ slug, kind: sub.tool, name: sub.name, n: sub.n, at: new Date().toISOString() })}\n`); } catch { /* unrecorded: each call resolves it */ }
+};
+
+// The login this call runs on, picked once per call: a probe resolves the repo's reviews subscription
+// and records it, a finder or refuter keeps the one its review's probe recorded. Settings needs none.
 let pick = { login: null, env: process.env, dead: null };
-const choose = () => {
-  try { pick = codexCallLogin(); } catch (e) { pick = { dead: `the Codex logins could not be read (${e.message})` }; }
+const choose = (role) => {
+  const slug = repo();
+  try { pick = codexCallLogin({ slug, held: role === 'probe' ? null : readHeld(slug) }); } catch (e) { pick = { dead: `the Codex logins could not be read (${e.message})` }; }
   if (pick.dead) { say(`${pick.dead}, so no codex call ran`); process.exit(75); }
+  if (role === 'probe') writeHeld(slug, pick.sub);
+  if (pick.wait) {
+    say(`the review waits: ${pick.wait.why}, and desk reviews it on no other subscription, so no codex call ran`);
+    if (pick.wait.until) say(`waits until ${new Date(pick.wait.until * 1000).toISOString()}`);
+    process.exit(76);
+  }
 };
 const onLogin = () => pick.login?.name ?? null;
 
@@ -79,6 +111,7 @@ const writeRecord = (ok) => {
 function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role]) {
   const { model, effort } = at;
   if (onLogin()) say(`on Codex login ${onLogin()}`);
+  if (pick.label) say(`on subscription ${pick.label}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
   readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout }).then((r) => {
     const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${model} at ${effort}`, refuse });
@@ -95,21 +128,22 @@ if (role === 'settings') {
   console.log(`finder=${at.model}:${at.effort} refuter=${cfg.refuter.model}:${cfg.refuter.effort} timeout=${cfg.timeout}${riskyNote(at)}`);
 } else if (role === 'probe') {
   if (rest.length) usage();
-  choose();
+  choose(role);
   const r = readRecord();
   const age = r?.ok === true && (r.login ?? null) === onLogin() ? Date.now() - Date.parse(r.at) : NaN;
   if (age >= 0 && age < PROBE_FRESH_MS) {
     console.log('CODEX_OK');
     say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
+    if (pick.label) say(`on subscription ${pick.label}`);
   } else run('probe', PROBE_PROMPT);
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
-  choose();
+  choose(role);
   run(role, prompt, cd, at);
 } else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
-  choose();
+  choose(role);
   run(role, prompt, cd);
 } else usage();

@@ -67,6 +67,12 @@ t('DS-470 AC1 one login reads singular', heading(base({ codex: { login: 'login-2
 t('DS-470 AC1 the counts are untouched', marker(onLogins), marker(base()))
 t('DS-470 a found login named after its folder is accepted', heading(base({ codex: { login: 'default, work@example.com' } })).endsWith('· on Codex logins default, work@example.com'), true)
 for (const login of ['', 'a\nb', 'a, ', ' a', 7]) t(`DS-470 a login that is not a name is refused: ${JSON.stringify(login)}`, refused(base({ codex: { login } })), 'codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
+const bySub = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2', subscription: '#4 Codex Pro' } })
+t('DS-1278 AC6 the verdict names the subscription that reviewed it by number and plan', heading(bySub).endsWith('· on Codex login login-2 · reviewed by subscription #4 Codex Pro'), true)
+t('DS-1278 AC6 and so does the PR body line', methodLine(bySub).includes('· reviewed by subscription #4 Codex Pro'), true)
+t('DS-1278 AC6 a plan not recorded is accepted as desk-codex prints it', refused(base({ codex: { subscription: '#4 Codex (plan unknown)' } })), 'accepted')
+t('DS-1278 AC6 the counts are untouched', marker(bySub), marker(base()))
+for (const subscription of ['', 'Codex Pro', '#4 Codex', '#4 Codex Pro\n', '#x Codex Pro', 4]) t(`DS-1278 a subscription not as desk-codex prints it is refused: ${JSON.stringify(subscription)}`, refused(base({ codex: { subscription } })), 'codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
 
 // ---- refutation outcomes and the vendor
 t('rejected finding: clean', reads(base({ findings: [f({ result: 'REJECTED' })] })), true)

@@ -149,6 +149,9 @@ const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
 // With more than one Codex login, the logins the calls ran on, as `desk-codex: on Codex login <name>` names them.
 // A found login is named after its folder, so a name is any text on one line with no edge spaces.
 const codexLogins = (s) => typeof s === 'string' && s.split(', ').every((n) => n && n === n.trim() && !/[\u0000-\u001f]/.test(n))
+// The subscription the review's codex calls ran on, as `desk-codex: on subscription <label>` names it:
+// its number, kind and plan (`#4 Codex Pro`, or `#4 Codex (plan unknown)`).
+const SUBSCRIPTION = /^#\d+ (Claude|Codex|OpenCode Go) [^\s\u0000-\u001f][^\u0000-\u001f]*[^\s\u0000-\u001f]$/
 const ACCEPTED = ['gap', 'by', 'at', 'url']
 // The record of an acceptance: a comment or a review on a pull request, linked by its anchor.
 const ACCEPT_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-\d+|pullrequestreview-\d+|discussion_r\d+)$/
@@ -287,10 +290,11 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription'], 'codex')
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
     if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
+    if ('subscription' in r.codex && !SUBSCRIPTION.test(String(r.codex.subscription))) no('codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -570,7 +574,8 @@ const how = (t) => `${t.vendor === 'codex-cross'
 const codexRuns = (t) => {
   const risky = (role) => (role === 'finder' && t.codex.risky && t.codex.risky !== 'no' ? ` for risky path ${t.codex.risky}` : '')
   const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
-  const on = t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : ''
+  const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
+    + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
   return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
 }
 

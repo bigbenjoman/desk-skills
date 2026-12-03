@@ -3020,7 +3020,7 @@ function pinSlug() {
 // The bench's OpenCode Go key file (bench-providers.json's opencode-go key_file, relative to that file),
 // or null. Read here, not through bench-endpoint.mjs: it imports this module, so importing it from the
 // subscription command never settles.
-function benchGoKeyFile() {
+export function benchGoKeyFile() {
   const p = join(usageDirPath(), 'bench-providers.json');
   try {
     const f = JSON.parse(readFileSync(p, 'utf8'))?.providers?.['opencode-go']?.key_file;
