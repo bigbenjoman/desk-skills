@@ -61,6 +61,7 @@ t('a script launched by a path built from a directory is claimed through its lau
 t('a bare name in a spawn is not a launch', claims('desk/bin/lone.mjs'), []);
 t('claims: imports: names in its text claim nothing, its imports do', [claims('desk/bin/lib.sh').includes('test_data.mjs'), claims('bin/tool').includes('test_data.mjs'), claims('desk/bin/lock.mjs').includes('test_data.mjs')], [false, false, true]);
 t('desk-env.mjs is claimed, but nothing is followed through it', [claims('desk/bin/desk-env.mjs'), claims('desk/bin/lone.mjs')], [['test_drive.sh', 'test_pass.mjs'], []]);
+const M = (...paths) => paths.map((path) => ({ status: 'M', path }));
 {
   // DS-1337 AC2: desk-env's command line is claimed by the suites running it, by path or through
   // desk-env.sh, which launches it; what it imports is not followed, and a change to it runs only them.
@@ -81,8 +82,7 @@ t('a named skill directory claims everything under it', [claims('skills/desk-a/r
 t('the always-run suites claim nothing', [...map.claims.values()].some((s) => s.has('test_lint.sh')), false);
 t('shell scripts by extension or shebang', [...map.shells].sort(), ['bin/tool', 'desk/bin/drive.sh', 'desk/bin/lib.sh', 'install.sh', 'tests/run.sh', 'tests/test_drive.sh', 'tests/test_lint.sh']);
 
-const M = (...paths) => paths.map((path) => ({ status: 'M', path }));
-const scope = (ch) => { const d = decide(ch, map); return `${d.scope}: ${d.scope === 'full' ? d.reason : d.suites.join(' ')}`; };
+const scope =(ch) => { const d = decide(ch, map); return `${d.scope}: ${d.scope === 'full' ? d.reason : d.suites.join(' ')}`; };
 t('nothing changed', scope([]), 'none: ' + ALWAYS.join(' '));
 t('a script runs its suites and the always set', scope(M('desk/bin/lib.sh')), 'some: test_drive.sh test_lint.sh');
 // The suites checking every test file against the rules for them run on any change under tests/, a
@@ -479,7 +479,8 @@ t('DS-1337 AC2 the fixture line is in the command line', cliReal.includes(cliLin
 for (const [how, d] of [['with byName', byName(N(CLI, cliReal.replace(cliLine, ''), cliReal))], ['in CI', decide(M(CLI), real)]]) {
   t(`DS-1337 AC2 an edit to the command line runs only the suites running it, ${how}`, [d.scope, d.suites.filter((s) => !cliRunners.includes(s)), d.suites.length < real.suites.length], ['some', [], true]);
 }
-t('DS-1337 AC2 the suites running it include one launching it through desk-env.sh and one running it by path', ['test_desk_env_sh.sh', 'test_test_scope.mjs'].map((s) => cliRunners.includes(s)), [true, true]);t('DS-999 AC2 so is an edited top-level call, a class, or a constant a call sets on load', [
+t('DS-1337 AC2 the suites running it include one launching it through desk-env.sh and one running it by path', ['test_desk_env_sh.sh', 'test_test_scope.mjs'].map((s) => cliRunners.includes(s)), [true, true]);
+t('DS-999 AC2 so is an edited top-level call, a class, or a constant a call sets on load', [
   changedNames('export const a = 1;\nsetup();\n', 'export const a = 1;\nsetup(2);\n').full,
   changedNames('export class A {}\n', 'export class A { x() {} }\n').full,
   changedNames('export const P = read(1);\n', 'export const P = read(2);\n').full,

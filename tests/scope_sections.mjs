@@ -28,7 +28,8 @@
 // Test helpers, stubs and fixtures under tests/, and the root's documents and scripts (install.sh,
 // desk-config.md), are claimed the same way as any other file.
 // A suite with a `// claims: imports` (`# claims: imports`) line uses repo file names as test data
-// (the scoping suites themselves): its text names nothing, and only its import statements are followed.
+// (the scoping suites themselves): its text names nothing, and only its import statements, and a path it
+// builds up out of tests/ (`join(HERE, '..', 'desk', 'bin', 'x.mjs')`, a script it launches), are followed.
 //
 // The decision:
 //   full  - a foundational file (tests/run.sh and the environment it gives suites, this script and the
@@ -334,11 +335,12 @@ export function changedEntries(before, after) {
   return [...new Set([...ta.keys(), ...tb.keys()])].filter((id) => ta.get(id) !== tb.get(id));
 }
 
-// A command line: an `if (` statement whose body switches on `cmd` with `case '<command>':` labels.
+// A command line: an `if (` or `try {` statement whose body switches on `cmd` with `case '<command>':`
+// labels (desk-env-cli.mjs's is a `try`).
 // -> { cases: [{ cmds, body }], shared: the rest of the statement (what runs for every command, and
 // `default:`) }, labels with no body of their own grouped with the case they fall through to; or null.
 function cliCases(c) {
-  if (!/^if\s*\(/.test(c)) return null;
+  if (!/^(?:if\s*\(|try\s*\{)/.test(c)) return null;
   const lines = c.split('\n');
   const sw = lines.findIndex((l) => /^\s+switch \(cmd\) \{$/.test(l));
   const indent = lines[sw + 1]?.match(/^(\s+)case '/)?.[1];
@@ -737,7 +739,7 @@ export function buildMap(files, read) {
   // (importedNames()), and code that runs only when the module is run as a command is left to the caller.
   const users = (mod, ids, seen = new Set([mod]), named = false) => {
     const r = reach(textOf(mod), ids, { mainGuard: named });
-    if (r.code) return { full: `${mod} runs one at load: ${r.code}` };
+    if (r.code) return { full: `${mod} runs one at load: ${r.code}`, atLoad: true };
     const got = new Set();
     // A command the change reaches: every suite or script that names the module and the command as a
     // word outside its comments may run it. A foundational shell script (desk-env.sh) that does only
@@ -745,10 +747,12 @@ export function buildMap(files, read) {
     if (r.commands.length) {
       const word = (ws) => new RegExp(`(?<![\\w-])(?:${ws.join('|')})(?![\\w-])`);
       const cmd = word(r.commands);
-      const base = mod.slice(mod.lastIndexOf('/') + 1).replace(/\.mjs$/, '');
+      // desk-env-cli.mjs is run as `desk-env <command>`, as desk-env.mjs's command line was.
+      const base = mod.slice(mod.lastIndexOf('/') + 1).replace(/\.mjs$/, '').replace(/-cli$/, '');
       const callers = (re, need, from) => {
         for (const f of files) {
-          if (f === mod || f === from || !(isSuite(f) || isCode(f))) continue;
+          // `seen` holds the modules this one was reached from (desk-env.mjs, for its command line).
+          if (f === mod || f === from || seen.has(f) || !(isSuite(f) || isCode(f))) continue;
           const code = uncommented(f, textOf(f));
           const hit = (!need || code.includes(need)) && code.match(re);
           if (!hit) continue;
@@ -781,6 +785,14 @@ export function buildMap(files, read) {
         const u = users(f, local, seen);
         if (u.full) return u;
         for (const s of u.suites) got.add(s);
+      } else if (f === CLI) {
+        // desk-env's command line: the suites running it, and those naming `desk-env` and a command
+        // whose case reaches one (one only an import-only suite runs, as test_test_scope.mjs does). Its
+        // code shared by every command reaching one runs it for every command: the suites running it.
+        for (const s of claims.get(f) ?? []) got.add(s);
+        const u = users(f, r.exported.filter((n) => importedNames(code, mod).has(n)), new Set([...seen, f]), named);
+        if (u.full && !u.atLoad) return u;
+        for (const s of u.suites ?? []) got.add(s);
       } else if (FOUNDATION.some((x) => x.test(f))) return { full: `${f}, shared by every suite, uses ${hit}` };
       else for (const s of claims.get(f) ?? []) got.add(s);
     }
@@ -1085,8 +1097,11 @@ export function loads(path, text, { importsOnly = false } = {}) {
   if (/\.(mjs|cjs|js|py)$/.test(path)) {
     const code = uncommented(path, t);
     if (!/\.py$/.test(path)) out.push(...jsImports(code));
-    if (importsOnly) return out.join('\n');
-    for (const m of code.matchAll(/\b(?:join|resolve)\(([^()]*)\)/g)) { const q = quoted(m[1]); if (q.length) out.push(q.join('/')); }
+    const joins = [...code.matchAll(/\b(?:join|resolve)\(([^()]*)\)/g)].map((m) => quoted(m[1])).filter((q) => q.length);
+    // A claims: imports suite's names are test data, but a path it builds up out of its own directory
+    // (`join(HERE, '..', 'desk', 'bin', 'x.mjs')`) is the repo file it launches.
+    if (importsOnly) return [...out, ...joins.filter((q) => q[0] === '..' && q.length > 1).map((q) => q.join('/'))].join('\n');
+    for (const q of joins) out.push(q.join('/'));
     for (const m of code.matchAll(/new URL\(\s*(['"`])([^'"`]+)\1\s*,\s*import\.meta\.url/g)) out.push(m[2]);
     return out.join('\n');
   }
