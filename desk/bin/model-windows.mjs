@@ -1,6 +1,6 @@
 // A model's context window, from model-windows.json: a Claude model's family and version give 200k or
-// 1M (as desk-handoff.py's default_1m reads them), and an endpoint model (`<provider>/<model>`) has the
-// window the file's context_tokens records for it, or none.
+// 1M (as desk-handoff.py's default_1m reads them), and any other model has the window the file's
+// context_tokens records for it under `<provider>/<model>` (a Codex model as `codex/<model>`), or none.
 import { readFileSync } from 'node:fs';
 
 const FILE = JSON.parse(readFileSync(new URL('./model-windows.json', import.meta.url), 'utf8'));

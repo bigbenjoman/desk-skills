@@ -119,7 +119,7 @@ export function requestBody(state) {
   return JSON.stringify({ model: MODEL, state: JSON.stringify(ordered), questions: QUESTIONS });
 }
 
-const unit = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+export const unit = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
 const MODEL_ID = /^jev-[0-9][A-Za-z0-9.-]{0,40}$/;
 
 // A response body's answers, validated.  -> the assessment's fields | null when anything is malformed
@@ -144,8 +144,8 @@ export function decode(text) {
   };
 }
 
-const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
-const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
+export const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
+export const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
 // `router` is the recommendation policy, which model-router.mjs reads and checks on its own.
 const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router'];
 const APPROVAL = ['provider', 'origin', 'projection_version', 'approved_at', 'revoked_at'];

@@ -18,30 +18,23 @@
 // Candidates are in the control's order. A rule's conditions all hold for it to match, `min` and `max`
 // inclusive; rules are tried in order and the first whose route is eligible wins. The threshold gates
 // complexity's confidence, the one answer that carries one; with a threshold set, a missing confidence
-// is below it. An unknown field, a wrong type, a bad date, a repeated route or a rule preferring a route
-// no candidate names makes the whole policy invalid, never a default.
+// is below it. An unknown field, a wrong type, a bad date (evidence verified at or after it expires
+// included), a repeated route or a rule preferring a route no candidate names makes the whole policy
+// invalid, never a default.
 //
 // A route id is `<provider>/<model>@<harness>:<effort>`, each part free of `/`, `@` and `:`.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readQueue, readTriage } from './batch-state.mjs';
-import { allowanceWhy, benchStanding, isEndpointModel, readResults } from './bench-gate.mjs';
+import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
+import { stable } from './desk-ci.mjs';
 import { SAFE_ID, queueFile, stateDir } from './desk-env.mjs';
-import { SKIP, assess, settingsPath } from './model-router-classify.mjs';
+import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
 import { usageDir } from './usage-pace.mjs';
-import { endpointAccount, workerEndpoint } from './worker-endpoint.mjs';
-
-// Why a candidate is excluded, each checked in this order and all reported.
-export const EXCLUDE = Object.freeze(['not_in_snapshot', 'evidence_missing', 'evidence_expired', 'bench_unpassed', 'endpoint_unusable',
-  'harness_unsupported', 'tools_insufficient', 'context_unknown', 'context_insufficient', 'handling_disallowed', 'allowance_exhausted']);
-// What an eligible candidate carries without being excluded: a Claude or Codex login's allowance is read
-// only by a probe, which this does not run.
-export const CAVEAT = Object.freeze(['allowance_unread']);
-export const JEV_SKIP = Object.freeze(['disclosure_denied', 'out_of_scope']);
-export const JEV_FALLBACK = Object.freeze(['classification_unavailable', 'below_threshold']);
+import { workerEndpoint } from './worker-endpoint.mjs';
 
 // Each classifier skip: a refusal to disclose (`skip`, the Jev arm has no candidate) or a failure to
 // classify (`fallback`, the Jev arm takes the configured route).
@@ -52,7 +45,7 @@ export const SKIP_ROUTE = Object.freeze({
 });
 if (SKIP.some((s) => !Object.hasOwn(SKIP_ROUTE, s))) throw new Error('model-router: a classifier skip has no route in SKIP_ROUTE');
 
-const COMPLEXITY = ['low', 'medium', 'high'];
+const COMPLEXITY = Object.keys(QUESTIONS.complexity.criteria);
 const PART = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/;
 const ROUTE = /^([^/@:]+)\/([^/@:]+)@([^/@:]+):([^/@:]+)$/;
 
@@ -66,18 +59,12 @@ export function parseRoute(id) {
 // The worker-model lever value a route runs: a bare model on Claude or Codex, `<provider>/<model>` elsewhere.
 export const leverOf = (r) => (metered(r.provider) ? r.model : `${r.provider}/${r.model}`);
 
-// JSON with every object's keys sorted, so equal content hashes equally.
-const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
-  : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
-    : JSON.stringify(v));
-const digest = (v) => createHash('sha256').update(canonical(v)).digest('hex').slice(0, 16);
+// Equal content, keys sorted, hashes equally.
+const digest = (v) => createHash('sha256').update(stable(v)).digest('hex').slice(0, 16);
 
 // ---- the policy ---------------------------------------------------------------------------------
-const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
-const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
 const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 const tokens = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string' && PART.test(s)) && new Set(a).size === a.length;
-const unit = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
 const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
 
 function checkCandidate(c) {
@@ -86,7 +73,9 @@ function checkCandidate(c) {
   if (!tokens(c.tools)) return null;
   const parts = { provider: c.provider, model: c.model, harness: c.harness, effort: c.effort };
   if (armVendor({ model: leverOf(parts) }) !== c.provider) return null;
-  if (c.evidence !== undefined && !(has(c.evidence, ['verified_at', 'expires_at']) && isoTime(c.evidence.verified_at) && isoTime(c.evidence.expires_at))) return null;
+  const e = c.evidence;
+  if (e !== undefined && !(has(e, ['verified_at', 'expires_at']) && isoTime(e.verified_at) && isoTime(e.expires_at)
+    && Date.parse(e.verified_at) < Date.parse(e.expires_at))) return null;
   return { ...c, route: routeId(parts) };
 }
 
@@ -128,36 +117,45 @@ export function loadPolicy(dir = usageDir()) {
 }
 
 // ---- the eligibility snapshot -------------------------------------------------------------------
-// A candidate's standing read now from local files, with no probe: an endpoint model's key file, bench
-// row and allowance ledger (worker-endpoint.mjs, bench-gate.mjs); a Claude or Codex route is unread.
-//   opts: rows (the bench results, read when absent), and worker-endpoint's providers, plansOf, ledger,
-//   settings and env
+// A candidate's standing read now from local files, with no probe, through the gate the pass draws
+// endpoint models by (bench-gate.mjs endpointGate, with worker-endpoint.mjs's key-file check): an
+// endpoint model's bench row, key file and allowance ledger. A Claude or Codex route is unread.
+//   opts: rows (the bench results, read when absent), results, providers, and the gate's plansOf,
+//   ledger, settings and env
 //   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable', bench?: 'passed' | 'unpassed', why? }
-export function readStanding(c, at, { rows = null, results, ...opts } = {}) {
+export function readStanding(c, at, { rows = null, results, providers, ...opts } = {}) {
   const lever = leverOf(c);
   if (!isEndpointModel(lever)) return { allowance: 'unread' };
-  rows ??= readResults(results);
-  const st = benchStanding(lever, rows);
-  if (!st.passed) return { allowance: 'unread', bench: 'unpassed', why: st.why };
-  const ep = workerEndpoint(lever, opts);
-  if (ep.why) return { allowance: 'unusable', bench: 'passed', why: ep.why };
-  const a = endpointAccount(lever, { rows, ...opts });
-  if (a.why) return { allowance: 'unusable', bench: 'passed', why: a.why };
-  const full = allowanceWhy(lever, a.standing, { ...opts, now: at });
-  return full ? { allowance: 'exhausted', bench: 'passed', why: full } : { allowance: 'ok', bench: 'passed' };
+  const endpointWhy = (v) => workerEndpoint(v, { providers }).why ?? null;
+  const hold = endpointGate({ rows, results, endpointWhy, ...opts, now: at })(lever);
+  if (!hold) return { allowance: 'ok', bench: 'passed' };
+  if (hold.kind === 'bench') return { allowance: 'unread', bench: 'unpassed', why: hold.why };
+  return { allowance: hold.kind === 'allowance' && !hold.unreadable ? 'exhausted' : 'unusable', bench: 'passed', why: hold.why };
 }
 
-// One timestamped reading of every candidate's standing, which both arms judge eligibility against.
+// One timestamped reading of every candidate's standing, which both arms judge eligibility against. A
+// standing that cannot be read (a key file that will not open, say) leaves that route unusable, never
+// the snapshot unmade.
 //   -> { id, at, policy_digest, routes: { <route id>: <standing> } }
 //   opts: now, standing (readStanding), and readStanding's own options
 export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(), standing = readStanding, ...opts } = {}) {
   const at = new Date(now).toISOString();
   const rows = opts.rows ?? (policy.candidates.some((c) => isEndpointModel(leverOf(c))) ? readResults(opts.results) : []);
-  const routes = Object.fromEntries(policy.candidates.map((c) => [c.route, standing(c, now, { ...opts, rows })]));
+  const read = (c) => { try { return standing(c, now, { ...opts, rows }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
+  const routes = Object.fromEntries(policy.candidates.map((c) => [c.route, read(c)]));
   return { id: digest({ policy_digest: policyDigest, at, routes }), at, policy_digest: policyDigest, routes };
 }
 
-// Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time.
+// A route's window: a Claude model's from its family and version, any other model's as model-windows.json
+// records it under `<provider>/<model>`.
+const windowOf = (c) => contextWindow(c.provider === 'claude' ? c.model : `${c.provider}/${c.model}`);
+
+// Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time. The
+// reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
+// the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
+// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, allowance_exhausted.
+// An eligible Claude or Codex route carries the caveat allowance_unread: its login's allowance is read
+// only by a probe, which this does not run.
 export function eligibility(policy, snapshot) {
   const at = Date.parse(snapshot.at);
   const q = policy.requirements;
@@ -166,12 +164,13 @@ export function eligibility(policy, snapshot) {
     const why = [];
     if (!s) why.push('not_in_snapshot');
     if (!c.evidence) why.push('evidence_missing');
+    else if (Date.parse(c.evidence.verified_at) > at) why.push('evidence_unverified');
     else if (Date.parse(c.evidence.expires_at) <= at) why.push('evidence_expired');
     if (s?.bench === 'unpassed') why.push('bench_unpassed');
     if (s?.allowance === 'unusable') why.push('endpoint_unusable');
     if (!q.harnesses.includes(c.harness)) why.push('harness_unsupported');
     if (!q.tools.every((t) => c.tools.includes(t))) why.push('tools_insufficient');
-    const window = contextWindow(leverOf(c));
+    const window = windowOf(c);
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
     if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
@@ -251,6 +250,9 @@ if (isMain()) {
   const loaded = loadPolicy();
   if (loaded.invalid) { console.error(`model-router: no usable policy in ${settingsPath()}: ${loaded.invalid}`); process.exit(1); }
   const queue = existsSync(queueFile()) ? readQueue(queueFile()) : { tickets: {} };
-  const assessment = await assess(readTriage(stateDir(), key), { ticket: queue.tickets?.[key] });
+  // A classifier that fails (its reservation lock or ledger unwritable) leaves the Jev arm on the fallback,
+  // never the control unprinted.
+  let assessment = null;
+  try { assessment = await assess(readTriage(stateDir(), key), { ticket: queue.tickets?.[key] }); } catch (e) { console.error(`model-router: no assessment: ${e.message}`); }
   console.log(JSON.stringify(recommend({ policy: loaded, snapshot: takeSnapshot(loaded), assessment, fallback, work: 'build', ticket: key })));
 }

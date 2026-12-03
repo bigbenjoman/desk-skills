@@ -3,10 +3,12 @@
 // covers: desk/bin/model-router.mjs desk/bin/model-windows.mjs desk/bin/model-windows.json
 // Hand-written policies, snapshots and assessments go through the two arms: ties, route identity,
 // confidence below the threshold, each eligibility failure, a changed snapshot and a deliberate
-// disagreement. Standing is injected, so no bench file, ledger or endpoint is read; nothing is sent.
-import { mkdirSync, writeFileSync } from 'node:fs';
+// disagreement. Standing is injected, but for readStanding's own cases, which read a scratch key file,
+// plan table and ledger; nothing is sent.
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
-  CAVEAT, EXCLUDE, SKIP_ROUTE, checkPolicy, eligibility, leverOf, loadPolicy, parseRoute, readStanding, recommend, routeId, takeSnapshot,
+  SKIP_ROUTE, checkPolicy, eligibility, leverOf, loadPolicy, parseRoute, readStanding, recommend, routeId, takeSnapshot,
 } from '../desk/bin/model-router.mjs';
 import { SKIP, authorise, settingsPath } from '../desk/bin/model-router-classify.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, contextWindow } from '../desk/bin/model-windows.mjs';
@@ -53,6 +55,8 @@ for (const [name, b, want] of [
   ['a candidate whose provider is not its model\'s vendor', block({ candidates: [cand({ provider: 'codex' })] }), 'candidates'],
   ['a model part holding a slash', block({ candidates: [cand({ model: 'opencode-go/glm-5', provider: 'opencode-go' })] }), 'candidates'],
   ['an evidence date that does not parse', block({ candidates: [cand({ evidence: { verified_at: 'soon', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
+  ['evidence verified at the moment it expires', block({ candidates: [cand({ evidence: { verified_at: EVIDENCE.expires_at, expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
+  ['evidence verified after it expires', block({ candidates: [cand({ evidence: { verified_at: '2026-12-11T00:00:00.000Z', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
   ['a repeated route', block({ candidates: [cand(), cand()], rules: [] }), 'candidate_repeated'],
   ['a rule preferring a route no candidate names', block({ rules: [{ id: 'r', when: { complexity: ['low'] }, prefer: 'claude/x@claude-code:low' }] }), 'rules'],
   ['a rule with no conditions', block({ rules: [{ id: 'r', when: {}, prefer: OPUS }] }), 'rules'],
@@ -104,13 +108,37 @@ t('AC2 exhausted allowance', reasons({}, () => ({ allowance: 'exhausted', bench:
 t('AC2 disallowed provider handling', reasons({ data_handling: 'trains-on-input' }).excluded.join(), 'handling_disallowed');
 t('AC2 a bench that has not passed', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'unread', bench: 'unpassed', why: 'no bench report' })).excluded.join(), 'bench_unpassed,context_unknown');
 t('AC2 every failing check is reported, in order', reasons({ evidence: undefined, harness: 'x', tools: [] }).excluded.join(), 'evidence_missing,harness_unsupported,tools_insufficient');
-t('AC2 every exclusion code is in the frozen list', ['not_in_snapshot', 'endpoint_unusable'].every((r) => EXCLUDE.includes(r)) && CAVEAT.includes('allowance_unread'), true);
+t('AC2 an endpoint whose key or allowance cannot be read is unusable', reasons({}, () => ({ allowance: 'unusable', bench: 'passed', why: 'no key' })).excluded.join(), 'endpoint_unusable');
+t('AC2 evidence verified after the snapshot is unverified', reasons({ evidence: { verified_at: '2026-12-04T00:00:00.000Z', expires_at: EVIDENCE.expires_at } }).excluded.join(), 'evidence_unverified');
+t('AC2 a Codex route\'s window is looked up as codex/<model>, so with none recorded it is unknown', reasons({ provider: 'codex', model: 'gpt-6.1-sol' }).excluded.join(), 'context_unknown');
+const thrown = takeSnapshot(load(block({ rules: [] })), { now: NOW, standing: () => { throw new Error('key file unreadable'); } });
+t('AC2 a standing that throws leaves the route unusable and the snapshot made', `${thrown.routes[OPUS].allowance} ${thrown.routes[OPUS].why} ${typeof thrown.id}`, 'unusable key file unreadable string');
 const none = load(block({ candidates: [cand({ harness: 'x' })], rules: [] }));
 const noneR = run(none, snap(none), jev('high', 0.9));
 t('AC2 no eligible candidate: both arms say so', `${noneR.control.route}/${noneR.control.reason} ${noneR.jev.route}/${noneR.jev.reason}`, 'null/none_eligible null/none_eligible');
 t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy, { ...S, routes: {} })[0].excluded[0], 'not_in_snapshot');
 t('readStanding: a Claude route is read with no probe, unread', readStanding(cand(), NOW).allowance, 'unread');
 t('readStanding: an endpoint route with no bench row is unpassed', readStanding(cand({ provider: 'opencode-go', model: 'glm-5' }), NOW, { rows: [] }).bench, 'unpassed');
+{
+  // A passed bench row, a key file in place and the model's ledger: room, spent, or unreadable.
+  const EP = 'opencode-go/kimi-k3.1-pro';
+  const ep = scratch('model-router-ep-');
+  mkdirSync(join(ep, 'keys'), { recursive: true });
+  writeFileSync(join(ep, 'keys', 'go.key'), 'sk-test\n');
+  chmodSync(join(ep, 'keys', 'go.key'), 0o600);
+  const providers = join(ep, 'providers.json');
+  writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: 'http://127.0.0.1:9/go', key_file: 'keys/go.key' } } }));
+  const plans = join(ep, 'plans.json');
+  writeFileSync(plans, JSON.stringify({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+    windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: EP }] }] }));
+  const arm = (a, model, x) => ({ arm: a, model, ran: ['t1', 't2'], accepted: 2, rejected: 0, failed: 0, gbp_per_task: 1, ...x });
+  const rows = [{ at: '2026-12-02T00:00:00.000Z', report: '/bench/report.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go-kimi', EP)] }];
+  const ledger = (name, entry) => { const p = join(ep, name); writeFileSync(p, entry ? `${JSON.stringify({ id: 'r1', account: `opencode-go:${EP}`, model: EP, at: new Date(NOW).toISOString(), ended: new Date(NOW).toISOString(), ...entry })}\n` : ''); return p; };
+  const read = (l, settings = { cap: 50, reserve: 10 }) => readStanding({ provider: 'opencode-go', model: 'kimi-k3.1-pro' }, NOW, { rows, providers, ledger: l, settings });
+  t('readStanding: a passed endpoint with room in its allowance is ok', JSON.stringify(read(ledger('empty.jsonl'))), '{"allowance":"ok","bench":"passed"}');
+  t('readStanding: a spent allowance is exhausted', read(ledger('spent.jsonl', { allowance: 0.3 }), { cap: 0.4, reserve: 10 }).allowance, 'exhausted');
+  t('readStanding: an allowance that cannot be read (a run with none recorded) is unusable, never exhausted', read(ledger('unknown.jsonl', { why: 'no usage in the response' })).allowance, 'unusable');
+}
 
 // --- AC3: unavailable classification and the threshold ---------------------------------------------
 for (const [name, a, want] of [
