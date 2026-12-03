@@ -49,7 +49,7 @@ question for the person) is never relaxed. Two passes after the release with sti
 or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
 and a line in the check-in digest; the same rule is not pushed again in that stall.
 
-**A worker hung past twice its progress deadline is restarted once per head** (`pass/deadlines.mjs`,
+**A worker hung past twice its progress deadline is restarted once per head** (`desk/bin/pass/deadlines.mjs`,
 config §3b "Restart a hung worker"). One that has written nothing but waiting, with no progress and
 no test run inside its deadline, for twice its deadline is, at `on`, stopped, parked as wedged and
 requeued from the stage it hung at (Stage 0 if it hung before Stage 3), with a line in the check-in
