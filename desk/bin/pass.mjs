@@ -493,6 +493,7 @@ import {
   stateFailing,
   untriggeredChecks,
 } from './gate.mjs';
+import { ghCallPath } from './gh-calls.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
@@ -1264,6 +1265,9 @@ let MAIN; let WORKTREES;
 // Before anything reads the default branch: a batch base (queue.mjs set-batch base=…) becomes
 // DESK_DEFAULT_BRANCH here, and setup-worktree, spawn-worker and the worker all inherit it.
 try { E.applyBatchBase(); MAIN = E.repoRoot(); WORKTREES = E.worktreesDir(); } catch (e) { refuse(e.message); }
+// Every gh this pass and what it starts (workers, the merge driver) run goes through the GitHub call
+// log's wrapper, unless the machine profile turns it off (gh-calls.mjs).
+process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
 // Scripts this pass starts come from its own release; commands it shows a person name the live bin.
 const BIN = E.runBin();
 const SHOWN_BIN = E.binDir();
