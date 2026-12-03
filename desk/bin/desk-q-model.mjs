@@ -3155,8 +3155,8 @@ const defaultOutNote = (s, now) => ({ tag: '▲ usage', sgr: WARN, text: [...def
 // the account check's (`desk-env logins check`), which the screen runs in the background: `checked` maps
 // `<tool> <folder>` to each login it lists, and a found folder it leaves out is signed out. Until a check
 // has run, every login reads as signed in.
-// Every column is left-aligned. Under its full width SUBSCRIPTION narrows first, then MODEL; a row still
-// too wide is cut with … as it is drawn, so none wraps.
+// Every column is left-aligned. Under its full width (125 columns) MODEL narrows first, then
+// SUBSCRIPTION; a row still too wide is cut with … as it is drawn, so none wraps.
 const U_NO = 3, U_NAME = 25, U_PLAN = 14, U_MODEL = 15, U_ROLE = 10, U_5H = 12, U_7D = 15, U_MONTH = 12, U_WORKERS = 7;
 const U_NAME_MIN = 14, U_MODEL_MIN = 9;
 const U_WINDOWS = U_5H + U_7D + U_MONTH + U_WORKERS;
@@ -3164,8 +3164,8 @@ const U_WINDOWS = U_5H + U_7D + U_MONTH + U_WORKERS;
 function usageCols(width) {
   const full = 2 + U_NO + U_NAME + U_PLAN + U_MODEL + 2 * U_ROLE + U_WINDOWS;
   const over = width == null ? 0 : Math.max(0, full - width);
-  const name = U_NAME - Math.min(over, U_NAME - U_NAME_MIN);
-  return { name, model: U_MODEL - Math.min(over - (U_NAME - name), U_MODEL - U_MODEL_MIN) };
+  const model = U_MODEL - Math.min(over, U_MODEL - U_MODEL_MIN);
+  return { model, name: U_NAME - Math.min(over - (U_MODEL - model), U_NAME - U_NAME_MIN) };
 }
 // A reading's long window: the monthly one where it carries that in place of the seven-day one.
 const longWindow = (r) => (r?.monthly != null && r?.seven_day == null ? 'monthly' : 'seven_day');
