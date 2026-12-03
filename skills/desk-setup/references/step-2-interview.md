@@ -86,6 +86,8 @@ user's own §3 grants in this repo.
 | `staging-write` | only `ask + backup + independent review` or `no` are offered; `no` when §4 Staging is `none` |
 | `db-per-ticket`, `db-clone-staging`, `tests-shared-db` with §4 Local database `none` | write `no`; say there is no local database to act on |
 | `local-reindex` or `worker-local-services` with §4 Local services `none` | write `no`; say so |
+| `sentry-read` or `investigator-run` with §4 Sentry org `none` | write `no`; say there is no Sentry to read |
+| `investigator-run` is `yes` but `sentry-read` is not | an investigator cannot read the issue it is started for; ask again |
 
 **State what is not on offer**, so the absence reads as a decision: sending or scheduling a Slack
 message; merging past required checks or plain `--force`; touching someone else's PR; deciding

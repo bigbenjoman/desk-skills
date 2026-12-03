@@ -4,10 +4,13 @@
 // feature batch per epic, each on its own branch, beside the standing batch.
 //   node batch.mjs start <EPIC> <branch>   a batch named <EPIC> in batches/<EPIC>/, its epic and base set,
 //                                          not handed to the supervisor; refused on a base no §4
-//                                          Required check's workflow runs on (gate.mjs admissionRefusal)
+//                                          Required check's workflow runs on (gate.mjs admissionRefusal);
+//                                          --no-epic sets no epic: a batch named after its branch for
+//                                          tickets admitted onto it one by one (intake.mjs admit --base)
 //   node batch.mjs discard <EPIC>          removes a batch no ticket has started in and the supervisor does
 //                                          not run: its queue and state folders, and its branch from origin
-//                                          when that holds no commit the default branch lacks;
+//                                          when that holds no commit the default branch lacks (never the
+//                                          branch of a batch with no epic, which was there before it);
 //                                          --keep-triage keeps its state's triage/ records; on a slot
 //                                          holding only those, removes them
 //   node batch.mjs archive <EPIC>          the supervisor's archive check, once, now
@@ -65,7 +68,7 @@ function queueCmd(epic, args) {
 
 // -> lines saying what was made. The base's other rules (a valid name, never a production branch, on
 // origin) are queue.mjs set-batch base='s; it clears the default branch rather than refusing it.
-function start(epic, branch, slug = E.repoSlug()) {
+function start(epic, branch, { noEpic = false } = {}, slug = E.repoSlug()) {
   checkName(epic);
   if (!branch) refuse(`no batch started for ${epic}: no branch was given`);
   if (branch === defaultBranch()) refuse(`no batch started for ${epic}: ${branch} is the default branch, and a feature batch runs on the epic's own branch`);
@@ -86,7 +89,7 @@ function start(epic, branch, slug = E.repoSlug()) {
   if (never) refuse(`no batch started for ${epic}: ${never}`);
   const failed = queueCmd(epic, ['init', epic]);
   if (failed) throw new Error(`queue.mjs init ${epic} failed: ${failed}`);
-  const why = queueCmd(epic, ['set-batch', `epic=${epic}`, `base=${branch}`, `started_at=${new Date().toISOString()}`]);
+  const why = queueCmd(epic, ['set-batch', ...(noEpic ? [] : [`epic=${epic}`]), `base=${branch}`, `started_at=${new Date().toISOString()}`]);
   if (why) {
     rmSync(dirname(own.queue), { recursive: true, force: true });
     rmSync(own.state, { recursive: true, force: true });
@@ -120,7 +123,9 @@ function discard(epic, { keepTriage = false } = {}, slug = E.repoSlug()) {
   if (kept) for (const f of readdirSync(b.state)) { if (f !== 'triage') rmSync(join(b.state, f), { recursive: true, force: true }); }
   else rmSync(b.state, { recursive: true, force: true });
   const lines = [`batch ${epic} discarded: removed ${dirname(b.queue)} and ${kept ? `everything in ${b.state} but its triage records, which its next start reuses` : b.state}`];
-  if (q.base) lines.push(branchFate(q.base));
+  // A batch with no epic (start --no-epic) was started on a branch that was already there: the person's,
+  // which other PRs may target, so it is never deleted with the batch.
+  if (q.base) lines.push(q.epic ? branchFate(q.base) : `${q.base} left on origin: batch ${epic} names no epic, so the branch was there before it`);
   return lines;
 }
 
@@ -228,6 +233,8 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // is not idle while one is owed (batch-state.mjs batchIdle), so a pass adds them, and they are stamped
   // above on a later tick.
   const owedSteps = last || empty ? rows.filter(postMergeUnmade) : [];
+  // And one whose Done move the merge driver held: only this batch's pass makes it (pass/done-when.mjs).
+  const owedDone = last || empty ? rows.filter((t) => t.done_when === 'due') : [];
   const stamped = [];
   for (const t of follows.filter((x) => !x.promoted_at)) {
     const r = mark(b, t.key, `promoted_at=${promotedAt(q, t) ?? mergedAt(p) ?? now.toISOString()}`);
@@ -288,6 +295,7 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // Every ticket left behind has moved or been parked by now, so a batch kept for follow-on steps runs
   // nothing more.
   if (follows.length || owedSteps.length) return { ...none, lines: [...lines, ...(moved.length ? [`archive: batch ${b.name} ${movedText}and waits on follow-on steps`] : [])] };
+  if (owedDone.length) return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits on its pass to move ${owedDone.map((t) => t.key).join(', ')} to Done`] };
   // A preview database a worker made (preview-db.mjs) is deleted only by this batch's pass, from the
   // record in its state folder: archiving would move the record where no pass reads it, and the
   // database branch and its preview override would be left. The batch is not idle while one is left,
@@ -367,7 +375,10 @@ if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   try {
     let lines;
-    if (cmd === 'start' && rest.length === 2) lines = start(rest[0], rest[1]);
+    if (cmd === 'start' && rest.filter((a) => a !== '--no-epic').length === 2) {
+      const [epic, branch] = rest.filter((a) => a !== '--no-epic');
+      lines = start(epic, branch, { noEpic: rest.includes('--no-epic') });
+    }
     else if (cmd === 'discard' && rest.filter((a) => a !== '--keep-triage').length === 1) lines = discard(rest.find((a) => a !== '--keep-triage'), { keepTriage: rest.includes('--keep-triage') });
     else if (cmd === 'archive' && rest.length === 1) {
       checkName(rest[0]);
@@ -376,7 +387,7 @@ if (isMain) {
       const a = archiveCheck(b);
       lines = a.archived ? a.log : a.lines.length ? a.lines : [`batch ${rest[0]} is not archived: its promotion PR is not merged or closed and its base is not an empty one ${EMPTY_BASE_DAYS} days old, or a ticket still runs or waits to run`];
     } else {
-      console.error('usage: batch.mjs start <EPIC> <branch> | discard <EPIC> [--keep-triage] | archive <EPIC>');
+      console.error('usage: batch.mjs start <EPIC> <branch> [--no-epic] | discard <EPIC> [--keep-triage] | archive <EPIC>');
       process.exit(EXIT.SHOW_PERSON);
     }
     console.log(lines.join('\n'));

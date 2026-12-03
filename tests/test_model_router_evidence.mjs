@@ -1,0 +1,125 @@
+// suite: model router launch evidence (one versioned line per start attempt, read beside the worker's init)
+// layer: L2
+// covers: desk/bin/model-router-evidence.mjs
+// Synthetic state directories: a triage record holding ticket text and paths, launch attempts ended at each
+// outcome, worker logs with and without an init event, a runs.jsonl start from before the evidence, and a
+// sink that cannot be written. The pass's own calls are covered in test_pass_spawns.sh.
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { EVIDENCE_VERSION, MAX_LINE_BYTES, append, evidencePath, launchAttempt, launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
+import { PROJECTION_VERSION } from '../desk/bin/model-router-classify.mjs';
+import { scratch } from './scratch.mjs';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'model-router-evidence.mjs');
+let fails = 0;
+const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
+
+const S = scratch('mre-');
+mkdirSync(join(S, 'triage'), { recursive: true });
+mkdirSync(join(S, 'logs'), { recursive: true });
+const SECRET = ['Refund the damaged widget order', 'apps/billing/refund.ts', 'Which tenant owns the ledger?', '/Users/someone/.config/desk/go.key'];
+writeFileSync(join(S, 'triage', 'EV-1.json'), JSON.stringify({ ticket: 'EV-1', type: 'Story', summary: SECRET[0], size: 'M',
+  files_in_scope: [SECRET[1], 'tests/refund.test.ts'], existing_coverage: [], unknowns: [SECRET[2]], inputs_hash: '5e0759695b73a3a6' }));
+writeFileSync(join(S, 'triage', 'EV-2.json'), JSON.stringify({ ticket: 'EV-2', type: 'Bug', summary: SECRET[0] }));
+let clock = 1_000;
+const now = () => clock;
+const ev = (key) => launchLines(S, key);
+
+// ---- AC1: a fresh local build's attempt -------------------------------------------------------------
+const a = launchAttempt(S, { key: 'EV-1' }, { kind: 'fresh', configured: '', drawn: 'sonnet', now });
+clock += 2_500;
+t('AC1 an attempt is recorded once it ends', a.end('spawned', { preflight: 'sonnet', pre: {}, session: 'sess-1' }), true);
+t('AC1 and only once', a.end('spawned', { preflight: 'sonnet', pre: {}, session: 'sess-1' }), false);
+const [l1] = ev('EV-1');
+t('AC1 the line is versioned and names the attempt, ticket, session and case revision',
+  [l1.type, l1.v, l1.attempt === a.attempt, l1.ticket, l1.session, l1.case_revision, l1.kind], ['launch', EVIDENCE_VERSION, true, 'EV-1', 'sess-1', '5e0759695b73a3a6', 'fresh']);
+t('AC1 it records the configured, drawn and preflight-selected routes ("" is the CLI default)', l1.routes, { configured: 'default', drawn: 'sonnet', preflight: 'sonnet' });
+t('AC1 the outcome and elapsed time, and no fallback where none was observed', [l1.outcome, l1.elapsed_ms, l1.fallback], ['spawned', 2500, null]);
+
+// Forced fallback: the CLI rejected the drawn model, so the preflight selected the row's.
+const b = launchAttempt(S, { key: 'EV-1' }, { kind: 'fresh', configured: '', drawn: 'sonnet', now });
+b.end('spawned', { preflight: '', pre: { fellBack: 'sonnet' }, session: 'sess-2' });
+// An endpoint refusal: its reason in words names a path, so only its code is kept.
+const c = launchAttempt(S, { key: 'EV-1' }, { kind: 'fresh', configured: 'opus', drawn: 'opencode-go/kimi-k3.1-pro', now });
+c.end('preflight_failed', { preflight: 'opus', pre: { fellBack: 'opencode-go/kimi-k3.1-pro', fellBackWhy: `there is no providers file at ${SECRET[3]}` } });
+// Stopped before any preflight ran: its preflight route is not known.
+launchAttempt(S, { key: 'EV-1' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now }).end('usage_limit');
+const [, l2, l3, l4] = ev('EV-1');
+t('AC1 a forced fallback records the drawn route, the one preflight selected and why as a code', [l2.routes.drawn, l2.routes.preflight, l2.fallback], ['sonnet', 'default', 'model_rejected']);
+t('AC1 an endpoint refusal is a code too, and a failed preflight is an outcome', [l3.fallback, l3.outcome, l3.session], ['endpoint_refused', 'preflight_failed', null]);
+t('AC1 an attempt stopped before its preflight has no preflight route', [l4.outcome, l4.routes.preflight], ['usage_limit', null]);
+t('AC1 each attempt has its own id', new Set(ev('EV-1').map((l) => l.attempt)).size, 4);
+
+// ---- AC5: only the bounded projection ---------------------------------------------------------------
+t('AC5 a start with a known triage revision carries the pilot projection and its version',
+  l1.pilot, { projection_version: PROJECTION_VERSION, projection: { issue_type: 'story', size_band: 'M', planned_files: '2', coverage: 'none recorded', open_questions: '1' } });
+const raw = readFileSync(evidencePath(S, 'EV-1'), 'utf8');
+t('AC5 no ticket text, file path or key file reaches the evidence', SECRET.filter((s) => raw.includes(s)), []);
+t('AC5 a line over the line bound is not written', [append(S, 'EV-9', { type: 'launch', v: EVIDENCE_VERSION, attempt: 'a', pad: 'x'.repeat(MAX_LINE_BYTES) }), existsSync(evidencePath(S, 'EV-9'))], [false, false]);
+launchAttempt(S, { key: 'EV-2' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'sess-9' });
+launchAttempt(S, { key: 'EV-3' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'sess-10' });
+t('AC5 with no revision (an old triage record, or none) there is neither revision nor projection',
+  [ev('EV-2')[0].case_revision, ev('EV-2')[0].pilot, ev('EV-3')[0].case_revision, ev('EV-3')[0].pilot], [null, null, null, null]);
+launchAttempt(S, { key: 'EV-2' }, { kind: 'fresh', configured: '../../etc/passwd', drawn: '/abs/model', now }).end('spawned', { preflight: 'x'.repeat(200) });
+t('AC5 a model value shaped like a path, or unbounded, is recorded as unknown', ev('EV-2')[1].routes, { configured: 'unknown', drawn: 'unknown', preflight: 'unknown' });
+
+// ---- AC2: the effective route comes from a confirmed init only --------------------------------------
+const init = (sid, model) => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, model, tools: [] })}\n`;
+writeFileSync(join(S, 'logs', 'EV-1.log.round1.gz'), gzipSync(init('sess-1', 'claude-sonnet-5-5')));
+writeFileSync(join(S, 'logs', 'EV-1.log'), `{"type":"desk_preflight"}\n${init('someone-else', 'claude-haiku-5-5')}`);
+let e = launchEvidence(S, 'EV-1');
+t('AC2 a session whose worker init names its model: that model is effective, confirmed (a gzipped round read too)',
+  [e.launches[0].effective, e.launches[0].init, e.launches[0].preflight], ['claude-sonnet-5-5', 'confirmed', 'sonnet']);
+t('AC2 a spawned session with no init of its own (failed init): effective unknown, never its preflight route',
+  [e.launches[1].outcome, e.launches[1].preflight, e.launches[1].effective, e.launches[1].init], ['spawned', 'default', 'unknown', 'unknown']);
+t('AC2 an attempt that never started a session: effective unknown, its attempted routes kept apart',
+  [e.launches[2].drawn, e.launches[2].preflight, e.launches[2].effective], ['opencode-go/kimi-k3.1-pro', 'opus', 'unknown']);
+
+// ---- AC3: historical and ineligible starts ----------------------------------------------------------
+mkdirSync(join(S, 'workers'), { recursive: true });
+writeFileSync(join(S, 'workers', 'EV-1.runs.jsonl'), [
+  { at: '2026-11-01T00:00:00Z', ticket: 'EV-1', session: 'old-1', stage: '0/9', model: 'sonnet' },
+  { at: '2026-12-03T00:00:00Z', ticket: 'EV-1', session: 'sess-1', stage: '0/9', model: 'sonnet' },
+].map((r) => JSON.stringify(r)).join('\n'));
+writeFileSync(join(S, 'logs', 'EV-1.log.round2'), init('old-1', 'claude-opus-5-5'));
+e = launchEvidence(S, 'EV-1');
+t('AC3 a start with only a runs.jsonl line is historical, not a fresh local build, whatever its stage', e.historical.map((h) => [h.session, h.fresh_local]), [['old-1', 'unknown']]);
+t('AC3 its routes are not reconstructed from the start line or settings; only its confirmed init is read',
+  [e.historical[0].configured, e.historical[0].drawn, e.historical[0].preflight, e.historical[0].effective], ['unknown', 'unknown', 'unknown', 'claude-opus-5-5']);
+launchAttempt(S, { key: 'EV-1' }, { kind: 'fix', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'fix-1' });
+launchAttempt(S, { key: 'EV-1' }, { kind: 'resumed', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'res-1' });
+e = launchEvidence(S, 'EV-1');
+t('AC3 a fix try and a round resumed at a later stage are recorded, and are not fresh local builds',
+  e.launches.slice(-2).map((l) => [l.kind, l.fresh_local]), [['fix', false], ['resumed', false]]);
+t('AC3 only the fresh attempts read as fresh local builds', e.launches.filter((l) => l.fresh_local).length, 4);
+launchAttempt(S, { key: 'EV-1' }, { kind: 'restarted', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'rst-1' });
+t('AC3 a Stage 0 restart with a PR or session behind it is recorded as such, not as a fresh local build',
+  launchEvidence(S, 'EV-1').launches.slice(-1).map((l) => [l.kind, l.fresh_local]), [['restarted', false]]);
+const cli = spawnSync(process.execPath, [CLI, 'EV-1'], { env: { ...process.env, DESK_AUTOPILOT_STATE: S }, encoding: 'utf8' });
+t('AC2 run by hand it prints the ticket\'s evidence as read', [cli.status, JSON.parse(cli.stdout || '{}').launches?.[0]?.effective], [0, 'claude-sonnet-5-5']);
+t('and refuses a key that is not one', spawnSync(process.execPath, [CLI, '../x'], { encoding: 'utf8' }).status, 2);
+writeFileSync(join(S, 'workers', 'EV-4.launch.jsonl'), `${JSON.stringify({ type: 'launch', v: 99, attempt: 'x', kind: 'fresh' })}\nnot json\n`);
+t('AC3 a line of another version, or not JSON, is not read', launchEvidence(S, 'EV-4'), { launches: [], historical: [] });
+
+// ---- AC4: capture off, and a sink that cannot be written --------------------------------------------
+process.env.DESK_LAUNCH_EVIDENCE = 'off';
+t('AC4 with capture off nothing is written', [launchAttempt(S, { key: 'EV-5' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned'), existsSync(evidencePath(S, 'EV-5'))], [false, false]);
+delete process.env.DESK_LAUNCH_EVIDENCE;
+t('AC4 with recording turned off by its caller (a dry run) nothing is written',
+  [launchAttempt(S, { key: 'EV-5' }, { kind: 'fresh', configured: '', drawn: '', now, on: false }).end('spawned'), existsSync(evidencePath(S, 'EV-5'))], [false, false]);
+const U = scratch('mre-ro-');
+writeFileSync(join(U, 'workers'), 'a file where the directory should be');
+t('AC4 a sink that cannot be written records nothing and does not throw', launchAttempt(U, { key: 'EV-6' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned'), false);
+const R = scratch('mre-ro2-');
+mkdirSync(join(R, 'workers'));
+chmodSync(join(R, 'workers'), 0o500);
+t('AC4 nor does a read-only one', launchAttempt(R, { key: 'EV-7' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned'), false);
+chmodSync(join(R, 'workers'), 0o700);
+writeFileSync(evidencePath(S, 'EV-8'), 'x'.repeat((1 << 20) - 10));
+t('AC4 a file at its size bound takes no more', launchAttempt(S, { key: 'EV-8' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned'), false);
+
+console.log(fails ? `\n${fails} failure(s)` : '\nall ok');
+process.exit(fails ? 1 : 0);

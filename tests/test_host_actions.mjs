@@ -205,5 +205,35 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('its condition reads as the handler finishing', describeCond(parked.park.clears_when), 'host action fixture-echo finished');
 }
 
+// DS-1144 AC5: a handler's secret resolves only as it runs, from the reference its definition names, and
+// never shows in what it printed, its log, its record or its saved output.
+{
+  const dir = scratch('host-secret-');
+  const SECRET = ['s3cr3t', 'Value', '9f8e7d6c'].join('-');
+  writeFileSync(join(code, 'leak.mjs'), "const v = process.env.GW_KEY ?? ''; console.log(JSON.stringify({ v })); console.log(Buffer.from(v).toString('base64')); console.error(`got ${v}`); process.exit(Number(process.argv[2]));\n");
+  const calls = [];
+  const resolveSecret = (id) => { calls.push(id); return id === 'desk/gateway' ? { value: SECRET } : { error: 'ResourceNotFoundException' }; };
+  const leak = (id, ref, extra = {}) => ({ id, capability: 'capped-call', bins: ['node'], params: { code: { type: 'integer', min: 0, max: 3 } }, secrets: { GW_KEY: ref },
+    run: (p) => ({ bin: 'node', args: [join(code, 'leak.mjs'), String(p.code)] }), ...extra });
+  const sreg = createRegistry([leak('fixture-secret', 'resolve:secretsmanager:desk/gateway'), leak('fixture-missing', 'resolve:secretsmanager:desk/missing')]);
+  const opts = { enabled: ['fixture-secret', 'fixture-missing'], dir, registry: sreg, deskCode: code, resolveSecret };
+  admitRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 0 } }, opts);
+  handleRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 9 } }, opts);
+  t('DS-1144 AC5 nothing is resolved while a request is only checked, or when it is refused', j(calls), '[]');
+  const ok = handleRequest({ key: 'HA-S', head: 'hs1', handler: 'fixture-secret', params: { code: 0 } }, opts);
+  t('DS-1144 AC5 the secret resolves as the handler runs, into its environment', `${ok.ok} ${j(calls)} ${JSON.parse(ok.out.split('\n')[0]).v}`, 'true ["desk/gateway"] [secret desk/gateway]');
+  t('DS-1144 AC5 its value, base64 form included, is not in what it printed', ok.out.includes(SECRET) || ok.out.includes(Buffer.from(SECRET).toString('base64')), false);
+  const bad = handleRequest({ key: 'HA-S', head: 'hs2', handler: 'fixture-secret', params: { code: 2 } }, opts);
+  t('DS-1144 AC5 a failed run\'s error names the secret by id, never its value', bad.error, 'handler fixture-secret exited 2: got [secret desk/gateway]');
+  const files = [logFile(dir), join(dir, 'HA-S-hs1-fixture-secret.json'), join(dir, 'HA-S-hs2-fixture-secret.json'), ok.outFile];
+  t('DS-1144 AC5 nor is it in the run log, the records or the saved output', files.some((f) => readFileSync(f, 'utf8').includes(SECRET)), false);
+  const missing = handleRequest({ key: 'HA-S', head: 'hs3', handler: 'fixture-missing', params: { code: 0 } }, opts);
+  t('DS-1144 AC5 a secret that does not resolve runs nothing, naming its id', `${missing.ok} ${missing.error} ${missing.outFile}`, 'false handler fixture-missing could not resolve secret desk/missing: ResourceNotFoundException null');
+  const fromRun = { ...echo, id: 'fixture-ref-run', run: () => ({ bin: 'node', args: [join(code, 'echo.mjs')], env: { GW_KEY: 'resolve:secretsmanager:desk/gateway' } }) };
+  t('DS-1144 AC5 a run returning a reference itself is refused: only the definition names a secret', spawnRefusal(fromRun, fromRun.run(), code), 'handler fixture-ref-run returned a secret reference from its run; a secret is named only in its definition\'s secrets');
+  t('DS-1144 AC5 and a definition with a reference that is not resolve:secretsmanager:<id> is refused',
+    (() => { try { createRegistry([leak('fixture-bad-ref', 'resolve:vault:x')]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-bad-ref secret "GW_KEY" is not NAME: resolve:secretsmanager:<id>');
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

@@ -6,10 +6,10 @@
 // Claude Design link with no saved copy. Scratch git repos only.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -433,6 +433,10 @@ t('AC3 propose: again with nothing new commits nothing', propose(imp.path, { roo
 git(proposed.worktree, 'push', '-q', 'origin', 'docs/design-KAN-727:main');
 git(pRoot, 'fetch', '-q', 'origin');
 t('AC3 propose: once the base holds that version, nothing to do', propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS }).state, 'saved');
+{
+  const pCli = spawnSync('node', [BIN, 'propose', imp.path, '--shared', 'no'], { cwd: pRoot, env: { ...baseEnv, DESK_WORKTREES_DIR: WTS }, encoding: 'utf8' });
+  t('AC3 sharing: cli propose --shared no: the no-branch save names how to share the artifact too', `${pCli.status} ${pCli.stdout.includes('no PR needed')} ${pCli.stdout.includes(`\nunshared: ${imp.source.url} is not shared`)} ${pCli.stderr.trim()}`, '0 true true ');
+}
 t('AC3: a later ticket on the canvas reads the committed copy', checkTicket({ key: 'KAN-750', text: `## Design\n${XURL} · docs/design/KAN-727/\n` }, { root: pRoot, dir: DIR, ref: 'origin/main', state: IST }).length, 0);
 t('propose: no snapshot record is refused', throws(() => propose(join(T, 'downloads'), { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS })).startsWith('2:no snapshot at'), true);
 
@@ -811,6 +815,102 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   } finally {
     await deckBrowser.close();
   }
+}
+
+// attach puts a ticket's board screens on its Jira ticket, replacing an earlier attach's, against the
+// attachments a recorded Jira issue read returns (tests/fixtures/jira-attachments.json).
+{
+  const ISSUE = read(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'jira-attachments.json'));
+  const ad = join(T, 'attach-saved');
+  const images = [['Admin 390', 'admin-390', 390], ['Admin 390', 'admin-390', 1280], ['Admin 1280', 'admin-1280', 390], ['Admin 1280', 'admin-1280', 1280]]
+    .map(([board, screen, width]) => ({ board, screen, width, file: `screens/${screen}@${width}.png`, drawn: screen === `admin-${width}` }));
+  for (const s of images) put(join(ad, s.file), `PNG ${s.screen} ${s.width}`);
+  put(join(ad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1', boards: ['Admin 390'] }, { key: 'ABC-2' }], boards: [], screens: { version: '7', images } }));
+  const fake = () => {
+    const calls = [];
+    return { calls, jira: (args) => {
+      calls.push(args[0] === 'attach' ? [...args.slice(0, 2), ...args.slice(2).map((f) => `${f.split('/').pop()}=${read(f)}`)] : args);
+      return args[0] === 'get' ? ISSUE : '';
+    } };
+  };
+  const f1 = fake();
+  const r1 = attachScreens(ad, { key: 'ABC-1', perm: 'yes', jira: f1.jira });
+  t('AC1 attach: each of the ticket\'s boards goes on the ticket as one screen at the width it was drawn for, named by its folder and board', f1.calls.find((c) => c[0] === 'attach')?.join(' '),
+    'attach ABC-1 design-attach-saved@admin-390@390.png=PNG admin-390 390');
+  t('AC2 attach: an earlier attach\'s screens are deleted once the new ones are on; another folder\'s screens and a file someone else attached are kept', f1.calls.slice(1).map((c) => c.join(' ')).join(' | '),
+    'attach ABC-1 design-attach-saved@admin-390@390.png=PNG admin-390 390 | rest DELETE api/3/attachment/10037 | rest DELETE api/3/attachment/10038');
+  t('AC2 attach: says what it replaced', `${r1.state} ${r1.replaced.join(',')}`, 'attached design-attach-saved@admin-390@390.png,design-attach-saved@old-board@768.png');
+  {
+    const bad = join(T, 'attach-escape');
+    put(join(bad, 'secret.png'), 'not a screen');
+    put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/../secret.png' }] } }));
+    const f = fake();
+    t('attach: a recorded screen outside screens/ is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
+    mkdirSync(join(bad, 'screens'), { recursive: true });
+    symlinkSync(join(bad, 'secret.png'), join(bad, 'screens', 'b@390.png'));
+    put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/b@390.png' }] } }));
+    t('attach: a screen that is a symlink is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
+  }
+  t('AC1 attach: a ticket naming no boards attaches one screen of every board', (() => { const f = fake(); attachScreens(ad, { key: 'ABC-2', perm: 'yes', jira: f.jira }); return f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '); })(),
+    'design-attach-saved@admin-390@390.png design-attach-saved@admin-1280@1280.png');
+  {
+    const wide = join(T, 'attach-undrawn');
+    const imgs = [390, 1280].map((width) => ({ board: 'Home', screen: 'home', width, file: `screens/home@${width}.png`, drawn: false }));
+    for (const s of imgs) put(join(wide, s.file), `PNG ${s.width}`);
+    put(join(wide, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: imgs } }));
+    const f = fake();
+    attachScreens(wide, { key: 'ABC-1', perm: 'yes', jira: f.jira });
+    t('AC1 attach: a board with no drawn width recorded goes on as its widest screen', f.calls.find((c) => c[0] === 'attach').slice(2).join(' '), 'design-attach-undrawn@home@1280.png=PNG 1280');
+  }
+  {
+    // Two boards named "Home", drawn at 390 and at 1280: render slugs them home and home-2, and the
+    // ticket names both by their shared name, so each goes on at its own drawn width.
+    const twin = join(T, 'attach-twin');
+    const imgs = [['home', 390], ['home', 390, 1280], ['home-2', 1280], ['home-2', 1280, 390]]
+      .map(([screen, drawnAt, width = drawnAt]) => ({ board: 'Home', screen, width, file: `screens/${screen}@${width}.png`, drawn: width === drawnAt }));
+    for (const s of imgs) put(join(twin, s.file), `PNG ${s.screen} ${s.width}`);
+    put(join(twin, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1', boards: ['Home'] }], boards: [], screens: { version: '7', images: imgs } }));
+    const f = fake();
+    attachScreens(twin, { key: 'ABC-1', perm: 'yes', jira: f.jira });
+    t('AC1 attach: two boards sharing a name each go on, at the width each was drawn for', f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '),
+      'design-attach-twin@home@390.png design-attach-twin@home-2@1280.png');
+  }
+  for (const perm of ['ask', 'no']) {
+    const f = fake();
+    t(`AC4 attach: config §3 jira-edit ${perm} attaches nothing and reads nothing from Jira`, `${attachScreens(ad, { key: 'ABC-1', perm, jira: f.jira }).state} ${f.calls.length}`, 'refused 0');
+  }
+  t('attach: a ticket not on the saved design is refused', throws(() => attachScreens(ad, { key: 'ABC-9', perm: 'yes', jira: fake().jira })).startsWith('2:ABC-9 is not a ticket of this saved design'), true);
+  const unrendered = join(T, 'attach-unrendered'); put(join(unrendered, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [] }));
+  t('attach: nothing rendered attaches nothing', attachScreens(unrendered, { key: 'ABC-1', perm: 'yes', jira: fake().jira }).state, 'none');
+
+  // The command line, against a desk-jira that logs what it is asked and answers with the recording.
+  const bin = join(T, 'fake-jira-bin'); const log = join(T, 'fake-jira.log');
+  put(join(bin, 'desk-jira'), `#!/bin/sh\necho "$*" >> "${log}"\ncase "$1" in get) cat "${join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'jira-attachments.json')}" ;; attach) shift 2; for f in "$@"; do [ -f "$f" ] || exit 9; done ;; esac\n`);
+  execFileSync('chmod', ['+x', join(bin, 'desk-jira')]);
+  const permCfg = (v) => { const f = join(T, `attach-${v}.md`); put(f, `## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`jira-edit\` | Edit tickets | \`yes\` | \`${v}\` |\n`); return f; };
+  const attachCli = (v) => spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: permCfg(v) }, encoding: 'utf8' });
+  const yes = attachCli('yes');
+  t('AC1 cli attach: exit 0, naming each screen attached and each one replaced', `${yes.status} ${yes.stdout.trim().split('\n').join(' | ')}`,
+    '0 attached: design-attach-saved@admin-390@390.png to ABC-1 | replaced: design-attach-saved@admin-390@390.png | replaced: design-attach-saved@old-board@768.png');
+  t('AC1 cli attach: the staged files existed when desk-jira sent them', read(log).trim().split('\n').length, 4);
+  const no = attachCli('ask');
+  t('AC4 cli attach: jira-edit ask attaches nothing and says why', `${no.status} ${no.stdout.startsWith('not attached: config §3 jira-edit is "ask", so no screens go on ABC-1')}`, '0 true');
+  t('AC4 cli attach: desk-jira is not called', read(log).trim().split('\n').length, 4);
+  const noCfg = spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: join(T, 'attach-no-such-config.md') }, encoding: 'utf8' });
+  t('AC4 cli attach: with no config it attaches nothing and says the config is missing', `${noCfg.status} ${noCfg.stdout.startsWith('not attached: there is no desk config for this repo')} ${read(log).trim().split('\n').length}`, '0 true 4');
+}
+
+// save says when the artifact is not shared with the organisation, from the sharing the skill read.
+{
+  t('AC3 sharing: not shared names how to share it', sharingLine('no', URL1), `unshared: ${URL1} is not shared with your organisation, so another developer cannot open it: open it on claude.ai, choose Share, and give your organisation access`);
+  t('AC3 sharing: unknown asks for a check', sharingLine('unknown', URL1).startsWith(`check: could not tell whether ${URL1} is shared with your organisation`), true);
+  t('AC3 sharing: shared says nothing', sharingLine('yes', URL1), null);
+  const r = repo('r-shared');
+  const shCli = (...a) => spawnSync('node', [BIN, 'save', s1, '--key', 'DS-80', '--url', URL1, '--version', '7', ...a], { cwd: r, env, encoding: 'utf8' });
+  const unshared = shCli('--shared', 'no');
+  t('AC3 cli save --shared no: saves, then names how to share it', `${unshared.status} ${unshared.stdout.includes(`\nunshared: ${URL1} is not shared`)}`, '0 true');
+  t('AC3 cli save --shared yes: no sharing line', /^(unshared|check):/m.test(shCli('--shared', 'yes').stdout), false);
+  t('cli save --shared: any other value is a usage error', shCli('--shared', 'maybe').status, 2);
 }
 
 // An admit refused on a value a linked design frame shows is read by the session's design connector
