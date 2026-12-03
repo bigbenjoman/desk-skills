@@ -298,7 +298,7 @@ export const OWN_USE = "the bench's own use only: Go publishes no meter";
 const usd = (n) => `$${n > 0 && n < 0.01 ? n.toPrecision(2) : n.toFixed(2)}`;
 const lower = (s) => String(s ?? '').toLowerCase();
 // A live worker's open line carries `seen`, when its spend so far was read (worker-endpoint.mjs).
-const endedAt = (e) => Date.parse(e.ended ?? e.seen ?? e.at);
+export const endedAt = (e) => Date.parse(e.ended ?? e.seen ?? e.at);
 
 // The model's monthly limit in USD: the longest window in unit `usd` on the plan table row serving the
 // arm (`plans` as bench-report.mjs's loadPlans returns it).  -> { limit } | { why }
@@ -342,7 +342,7 @@ export function goUse(entries, account, limit, at = Date.now()) {
   return { windows, unknown };
 }
 
-const unknownWhy = (e) => `run ${e.id}${e.task ? ` (task ${e.task}, arm ${e.arm})` : ''} has no allowance recorded: ${e.why ?? 'it never finished'}`;
+export const unknownWhy = (e) => `run ${e.id}${e.task ? ` (task ${e.task}, arm ${e.arm})` : ''} has no allowance recorded: ${e.why ?? 'it never finished'}`;
 
 // Whether a run on this model may start: each window under the cap and over the reserve.  -> null | why
 export function goGate({ account, use, settings }) {
