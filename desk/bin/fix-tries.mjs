@@ -2011,14 +2011,21 @@ export const feedbackReply = (f, head) => `${REPLY_LEAD} ${f.try} of ${f.of} at 
 // still needs read at the head; the review posted says what it carried from that one.
 // `mergeOnly`: merges from the base are all that moved the head since its last clean verdict
 // (undraft.mjs mergedOnly), so the try says it is free: it is a review try, whatever the fix tries made.
+// A head with a review verdict posted at it (verdictAt) is reviewed no more: that verdict stands, and
+// what still holds the PR is the person's (`stuck`), with no try.
+// An adopted PR gets ADOPTED_REVIEW_TRIES at a head, and its try reads CI and runs the saved checks before
+// any model review (adoptedFirstBrief).
 export const REVIEW_TRIES_PER_HEAD = 2;
+export const ADOPTED_REVIEW_TRIES = 1;
 export const MERGE_ONLY = 'head moved by a merge from main only';
 const reviewTries = (n) => `${n} review ${n === 1 ? 'try' : 'tries'}`;
 export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, targeted = null, mergeOnly = false }) {
   if (!head) return null;
+  if (verdictAt(t, pr, head)) return { call: 'stuck', why: `${verdictStands(pr, head)}, yet ${why}` };
   const done = t.fix_tries ?? [];
-  const here = done.filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded).length;
-  if (here >= REVIEW_TRIES_PER_HEAD) {
+  const here = reviewTriesAt(done, head).length;
+  const of = t.adopted ? ADOPTED_REVIEW_TRIES : REVIEW_TRIES_PER_HEAD;
+  if (here >= of) {
     return { call: 'stuck', why: `no review verdict readable at its head after ${reviewTries(here)} at it: ${why}${t.fix?.head === head ? lastSaid(t, 'rereview') : ''}` };
   }
   const last = done.at(-1)?.head;
@@ -2026,8 +2033,33 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const free = mergeOnly ? ` (free of the fix tries: ${MERGE_ONLY.replace('main', base ?? 'its base')})` : '';
   // The findings the review fix tries froze, so the review runs their saved checks before any model reads it.
   const target = fixTarget(t);
-  return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
-    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}) } };
+  return { call: 'requeue', fix: { try: here + 1, of, pr, head, kind: 'rereview',
+    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}), ...(t.adopted ? { adopted: true } : {}) } };
+}
+
+// The review-only tries made at `head`: none given back unrun (refunded or withdrawn).
+const reviewTriesAt = (done, head) => (done ?? []).filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded && !x.withdrawn);
+
+// The review verdicts posted at a PR's heads that the pass read, kept on the ticket (`verdict_heads`): one
+// carried from an older head is not one posted at this head, and is not kept (pass.mjs recordVerdict).
+export const VERDICT_HEADS_KEPT = 10;
+export const verdictAt = (t, pr, head) => !!head && pr != null
+  && (t?.verdict_heads ?? []).some((v) => String(v.pr) === String(pr) && v.head === head);
+// t's verdict_heads with PR pr's verdict at `head` added, the latest VERDICT_HEADS_KEPT kept; null where it is there already.
+export const withVerdictHead = (t, pr, head) => (verdictAt(t, pr, head) ? null
+  : [...(t?.verdict_heads ?? []), { pr: Number(pr), head }].slice(-VERDICT_HEADS_KEPT));
+const verdictStands = (pr, head) => `a review verdict is posted at PR #${pr}'s head ${String(head).slice(0, 12)}, and a head is reviewed once, so no review runs there again`;
+// Why queue.mjs requeue refuses t's review-only try (a rereview fix not finished), or null: a verdict is
+// posted at its head, or the PR is adopted and another review-only try already ran at that head. The
+// try's own entry, which the pass writes once its first requeue succeeds, is not another: a paused or
+// failed worker's try is requeued again as the same try.
+export function reviewOnlyRefusal(t) {
+  const f = t?.fix;
+  if (!f || f.finished || f.kind !== 'rereview' || !f.head) return null;
+  if (verdictAt(t, f.pr, f.head)) return verdictStands(f.pr, f.head);
+  const others = reviewTriesAt(t.fix_tries, f.head).filter((x) => !(f.at && x.at === f.at && !x.finished));
+  if (t.adopted && others.length >= ADOPTED_REVIEW_TRIES) return `adopted PR #${f.pr} already had its review-only try at its head ${String(f.head).slice(0, 12)}, and an adopted PR gets ${ADOPTED_REVIEW_TRIES} per head`;
+  return null;
 }
 
 // A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where
@@ -2617,6 +2649,7 @@ export function fixBrief(t, review = null) {
         : `Your PR #${f.pr} is a draft on this branch, and the pass reads no review verdict at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`,
       `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass.`, '',
       ...targetedBrief(ownReview(review) ? null : f.targeted),
+      ...adoptedFirstBrief(f, ownReview(review)),
       ...savedChecksBrief(f.target, ownReview(review)),
       `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. ${f.try < f.of ? 'A PR with no verdict readable at its head after it gets one more review try there.' : 'A PR with no verdict readable at its head after it goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
   }
@@ -2820,16 +2853,33 @@ export const checkText = (f) => {
 // a finding whose check passes is closed unread, and the model reads only the semantic ones still open
 // and the range since try 1. Nothing for a try with no target, or one whose review is not desk-review,
 // which has no checks line to save and no results file to mark.
+const verifySteps = (x, before) => [`Earlier review fix tries froze these findings, each with the check that proves it fixed or marked semantic. Save this JSON as \`desk-fix-target.json\` at your worktree root (it is scratch: \`git clean -f desk-fix-target.json\` before you finish), and from that root run \`node ~/.claude/desk/bin/fix-tries.mjs --verify desk-fix-target.json --regressions-only\` before ${before} is called. It settles each text assertion and runs no command: run each test or command check it lists yourself, as it says:`, '',
+  '```json', JSON.stringify(x), '```', ''];
 function savedChecksBrief(x, other) {
   if (!x?.findings?.length || other) return [];
   return ['### Saved checks run first, before any model review', '',
-    `Earlier review fix tries froze these findings, each with the check that proves it fixed or marked semantic. Save this JSON as \`desk-fix-target.json\` at your worktree root (it is scratch: \`git clean -f desk-fix-target.json\` before you finish), and from that root run \`node ~/.claude/desk/bin/fix-tries.mjs --verify desk-fix-target.json --regressions-only\` before any finder or refuter is called. It settles each text assertion and runs no command: run each test or command check it lists yourself, as it says:`, '',
-    '```json', JSON.stringify(x), '```', '',
+    ...verifySteps(x, 'any finder or refuter'),
     'Then review the head with desk-review as it says, and no wider:', '',
     '- A finding whose check passed is closed: no finder or refuter reads it, and it is not in your results file.',
     '- A finding whose check still fails is open with no model call: list it in your results file CONFIRMED, with its `check`, `"checked": true` and no `refuted_by`, under the correctness seat.',
     `- The finders read only the semantic findings still open, to judge whether each still stands, and ${x.from ? `the range \`${String(x.from)}..HEAD\` (your round's \`since\` is \`${x.from}\`, unless desk-review's fix-range rules say the range does not hold: a partial verdict before it, a rebase or a base merge, when the round reads the whole branch)` : 'the branch'} for regressions the fixes brought in. A new finding gets a check or is marked semantic, as any round's does.`,
     '- Requirement gaps are read as any round reads them.', ''];
+}
+
+// An adopted PR's review-only try (reviewTry's `adopted`): CI at the head, then the saved checks, before any
+// model review, and no model review at all once either fails: what failed is the try's record. The checks
+// that read the PR's reviews (reviewGates) wait on the review this try posts, so they never stop it. Under a
+// review other than desk-review, which takes no saved checks into its results, the checks run here.
+function adoptedFirstBrief(f, other) {
+  if (!f?.adopted) return [];
+  const saved = !!f.target?.findings?.length;
+  return ['### CI and saved checks first: an adopted PR', '',
+    `PR #${f.pr} was adopted, and this is its one review-only try at this head: it is not tried again here. Before any model review runs, read its CI at the head (\`gh pr checks ${f.pr}\`)${saved ? `, then run the saved checks ${other ? 'as below' : 'in the next section'}` : ''}.`, '',
+    `- A CI check failing or still running at the head: stop there. Run no model review and post no review; end with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=ci not green: <each such check and its state>. A check that reads the PR's reviews rather than its code (\`${VERDICT_CHECK}\`, and each §4 State check \`desk-env list state-checks\` prints) is not one: it waits on the review this try posts.`,
+    ...(saved && other ? ['', ...verifySteps(f.target, 'your review command'),
+      `- A saved check that still fails: run no review command and post no review; end with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=saved checks failing: <each such finding>.`] : []),
+    ...(saved && !other ? ['- A saved check that still fails: run no finder or refuter. Post the review with only those findings, each CONFIRMED with its `check` and `"checked": true`, so the verdict at the head records them for a fix worker, and say which in your AUTOPILOT_DONE line.'] : []),
+    `- All green${saved ? ' and every saved check passing' : ''}: review the head as the rest of this section says.`, ''];
 }
 
 const findingKinds = (findings) => (findings?.some((x) => x.sev === 'P2') ? 'P2' : 'P0 and P1');
@@ -2868,7 +2918,7 @@ function fixTaskText(t, review = null) {
   if (f.kind === 'rereview') {
     return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
       `Your task is review try ${f.try} of ${f.of} on PR #${f.pr}, already open on your branch: the "Review try" section of your briefing says why. ` +
-      `${cap(reviewStep(review, 'its head', f.targeted && !ownReview(review) ?', in its targeted round on only what the briefing\'s "Targeted" section names,' : ''))}, and change no code. ` +
+      `${f.adopted ? `Read its CI at the head${f.target?.findings?.length ? ' and run its saved checks' : ''} first, and run no model review once ${f.target?.findings?.length ? 'either fails' : 'it is not green'}, as the briefing's "CI and saved checks first" section says; otherwise ` : ''}${(f.adopted ? (s) => s : cap)(reviewStep(review, 'its head', f.targeted && !ownReview(review) ?', in its targeted round on only what the briefing\'s "Targeted" section names,' : ''))}, and change no code. ` +
       `Open no new PR, leave the PR ${f.ready ? 'out of' : 'in'} draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status>.`;
   }
   if (f.kind === 'protected') {
