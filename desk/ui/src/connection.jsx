@@ -41,7 +41,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     app: { updated: false, failed: null } });
   const [state, setState] = useState(cur.current);
   const live = useRef(false);
-  const t = useRef({ tick: null, again: null, toast: null, stream: null, checking: null });
+  const t = useRef({ tick: null, due: false, again: null, toast: null, stream: null, checking: null });
   // The app build and installed commit this page loaded with, from the first /api/meta it read.
   const base = useRef(null);
   const set = (patch) => {
@@ -51,7 +51,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
   };
 
   const closeStream = () => { t.current.stream?.close(); t.current.stream = null; };
-  const stopTicking = () => { clearInterval(t.current.tick); clearTimeout(t.current.again); t.current.tick = null; t.current.again = null; };
+  const stopTicking = () => { clearInterval(t.current.tick); clearTimeout(t.current.again); t.current.tick = null; t.current.again = null; t.current.due = false; };
   const toast = (text) => {
     clearTimeout(t.current.toast);
     set({ toast: text });
@@ -70,14 +70,21 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     // The unreachable card unmounts the screens: what they keep is written first, so the page Desk.app
     // reloads once the server is back, or the screen mounted again, takes it.
     if (view === 'unreachable') saveKept();
-    set((s) => ({ view, attempt: s.attempt + 1, left: RETRY_S, snapshot: s.snapshot ?? copy, toast: null }));
     if (!live.current) return;
+    // The countdown starts once this attempt is drawn (the effect below), so its first second is never
+    // spent rendering the card that shows it.
+    t.current.due = true;
+    set((s) => ({ view, attempt: s.attempt + 1, left: RETRY_S, snapshot: s.snapshot ?? copy, toast: null }));
+  }
+  useEffect(() => {
+    if (!t.current.due || !live.current) return;
+    t.current.due = false;
     t.current.tick = setInterval(() => {
       const left = cur.current.left - 1;
       set({ left: Math.max(0, left) });
       if (left <= 0) check();
     }, tickMs);
-  }
+  }, [state.attempt]);
 
   async function look() {
     stopTicking();
