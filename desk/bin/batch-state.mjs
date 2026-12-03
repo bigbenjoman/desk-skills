@@ -1105,8 +1105,10 @@ export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
 export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !blockersOf(t).includes(q.epic));
 // A child is through once done and merged into the base, or done with no PR (nothing to merge).
 export const childDone = (t) => t.state === 'done' && (!!t.merged_at || t.result?.pr == null);
-// A ticket with no work left in its batch: done, with no PR still open as the queue records it.
-export const ticketFinished = (t) => childDone(t) || ['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state);
+// A ticket with no work left in its batch: done, with no PR still open as the queue records it. merged_at
+// keeps a first merge through a rework, so it counts only for a ticket not gone round again since.
+export const ticketFinished = (t) => t?.state === 'done'
+  && (t.result?.pr == null || ['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state) || (!!t.merged_at && !reworked(t)));
 // A blocker is through, so nothing held behind it waits on it: done, with its merge recorded (merged_at)
 // or its PR merged. `prState(n)` is the PR's state where the caller read it from GitHub, and null counts
 // as not merged; without it, the last pass's pr_status is read and a PR it has not read counts as
