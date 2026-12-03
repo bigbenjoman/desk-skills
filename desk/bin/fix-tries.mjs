@@ -1875,10 +1875,36 @@ export function verdictTry(t, s, ctx) {
     const names = [...new Set(red.map((f) => `"${f.name}"`))].join(', ');
     return asReady(reviewTry(t, { pr: s.pr, head: s.head, why: `its ${names} check is red, and a rerun reads the same verdict`, base: ctx.base, mergeOnly: !!ctx.mergeOnly?.() }));
   }
+  // Held only by a review gate that never reported at the head, with no desk-review verdict there
+  // (ctx.verdict(): review-threads.mjs readVerdict): the review is owed, which a review worker posts.
+  const absent = absentReviewGates(s, ctx);
+  if (absent.length) {
+    if (ctx.settled) return null;
+    const v = ctx.verdict?.();
+    if (!v || v.clean || v.settle || v.person) return null;
+    const names = absent.map((n) => `"${n}"`).join(', ');
+    return asReady(reviewTry(t, { pr: s.pr, head: s.head, why: `its required ${names} ${absent.length === 1 ? 'check has' : 'checks have'} not reported at its head, and no desk-review verdict is there: ${v.why}`, base: ctx.base, mergeOnly: !!ctx.mergeOnly?.() }));
+  }
   // The driver reaches its hold only on a head it would otherwise merge: green, or red only on a waiver.
   const failing = [...new Set(gate.failing.map((f) => f.name))];
   if (gate.state !== 'pass' && !(failing.length && ctx.waived?.(failing))) return null;
   return driverReviewTry(t, s, ctx);
+}
+
+// The required checks a PR's gate is absent on, where each is a §4 State check of kind verdict
+// or approval (a review gate) and nothing else holds the gate: no check failing or running, and none
+// the pass found its workflow never runs on the base, or runs only once the base is synced or the PR
+// reopened (pr_status untriggered, behind, reopen). [] otherwise. A bare or external state check is
+// left out: a desk review clears neither.
+// s: its pr_status; o: { required, advisory, stateChecks }.
+export function absentReviewGates(s, { required = [], advisory = [], stateChecks = [] } = {}) {
+  const gate = evaluateGate(s?.checks ?? [], { required: required ?? [], advisory: advisory ?? [] });
+  if (gate.state !== 'absent' || gate.failing.length || gate.pending.length) return [];
+  const seen = new Set(latestPerCheck(s.checks ?? []).map((c) => c.name));
+  const missing = [...new Set((required ?? []).filter((n) => !seen.has(n)))];
+  const gates = new Set((stateChecks ?? []).filter((x) => x.kind === 'verdict' || x.kind === 'approval').map((x) => x.name));
+  const elsewhere = new Set([s.untriggered, s.behind, s.reopen].flatMap((m) => Object.keys(m ?? {})));
+  return missing.length && missing.every((n) => gates.has(n) && !elsewhere.has(n)) ? missing : [];
 }
 
 // A review body's counts written as text (`p0=0 p1=0 p2=0`, `P1: 0`): { p0, p1, … } as numbers.

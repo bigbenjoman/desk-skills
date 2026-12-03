@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, supersededRun, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -173,6 +173,26 @@ t('issue-1966 AC1 a re-run attempt of an older run does not outrank a newer run'
 t('issue-1966 AC1 the run created last is kept, not the attempt that ran last', latestPerCheck(normaliseRollup(rerunOld)).filter((c) => c.name === req[1]).map((c) => `${c.runId} ${c.conclusion}`).join(), '46498092772 success');
 t('issue-1966 within one run the later attempt wins', latestPerCheck(normaliseRollup([run('b', 'FAILURE', 5, '2026-11-30T09:00:00Z'), run('b', 'SUCCESS', 5, '2026-11-30T11:00:00Z')])).map((c) => c.conclusion).join(), 'success');
 t('same name, other workflow kept', latestPerCheck(normaliseRollup([run('build', 'SUCCESS', 1, '2026-10-09T05:00:00Z', 'A'), run('build', 'FAILURE', 2, '2026-10-09T05:01:00Z', 'B')])).length, 2);
+// DS-1321: two Review Gate runs from an Actions outage still listed as queued at the head, while a
+// newer run of the same check passed there: the newest completed run stands, and the PR is green.
+const outage = [run(req[0], 'SUCCESS', 46930000000, '2026-12-02T19:40:00Z'), run(req[1], 'SUCCESS', 46930000000, '2026-12-02T19:40:00Z'),
+  { name: req[1], status: 'QUEUED', conclusion: null, workflowName: 'Validate PRs', detailsUrl: 'https://github.com/o/r/actions/runs/46925083473/job/1' },
+  { name: req[1], status: 'IN_PROGRESS', conclusion: null, workflowName: 'Validate PRs', startedAt: '2026-12-02T17:00:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/46927959282/job/2' }];
+const outageRuns = [{ databaseId: 46925083473, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' },
+  { databaseId: 46927959282, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'in_progress' },
+  { databaseId: 46930000000, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'completed', conclusion: 'success' }];
+t('DS-1321 AC1 an older run still queued or in progress gives way to the newest completed run: green', G(outage, { runs: outageRuns }).state, 'pass');
+t('DS-1321 AC1 nothing is pending or running for the superseded runs', `${G(outage, { runs: outageRuns }).pending.length} ${G(outage, { runs: outageRuns }).running.length}`, '0 0');
+t('DS-1321 a newer run still queued holds the PR', G(outage, { runs: [...outageRuns, { databaseId: 46940000000, name: 'Validate PRs', workflowName: 'Validate PRs', status: 'queued' }] }).state, 'pending');
+t('DS-1321 an older run of another workflow still in flight holds the PR', G(outage, { runs: [...outageRuns, { databaseId: 46920000000, name: 'Deploy', workflowName: 'Deploy', status: 'waiting' }] }).state, 'pending');
+t('DS-1321 an older run is superseded only by a completed one, whatever status it is listed in',
+  ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => supersededRun({ databaseId: 1, workflowName: 'W', status: s }, [{ databaseId: 2, workflowName: 'W', status: 'completed' }])).join(), 'true,true,true,true,true');
+t('DS-1321 a newer run not yet completed supersedes nothing', supersededRun({ databaseId: 1, workflowName: 'W', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', status: 'in_progress' }]), false);
+t('DS-1321 a newer run of another event (a review, its jobs skipped) supersedes nothing: the PR waits for its own run',
+  G([run(req[0], 'SUCCESS', 50, '2026-12-02T19:40:00Z'), { ...run(req[1], 'SKIPPED', 51, '2026-12-02T19:41:00Z') }],
+    { runs: [{ databaseId: 50, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, { databaseId: 51, workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'skipped' }] }).state, 'pending');
+t('DS-1321 a newer run of the same event supersedes', supersededRun({ databaseId: 1, workflowName: 'W', event: 'pull_request', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', event: 'pull_request', status: 'completed' }]), true);
+t('DS-1321 a run with no id is never superseded', supersededRun({ name: 'CI', status: 'queued' }, [{ databaseId: 2, name: 'CI', status: 'completed' }]), false);
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
 // production, and on pushes to main.
