@@ -159,7 +159,6 @@ import {
   resolvePlan,
   resolveRepo,
   run,
-  runningOn,
   sameAccountAs,
   scopeWord,
   segLine,
@@ -175,7 +174,6 @@ import {
   target,
   ticketParts,
   timelineParts,
-  unusable,
   usageLines,
   usageOf,
   usageParts,
@@ -191,6 +189,9 @@ import {
 } from './installed.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
+  CODES_ON,
+  KIND_LABEL,
+  REVIEWS_ON,
   defaultLogin,
   dropNewFolder,
   login as makeLogin,
@@ -543,7 +544,7 @@ export function interactive({
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? 'd make default · ' : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? 'c use for coding · r use for reviews · ' : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -943,24 +944,30 @@ export function interactive({
     if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { drop = null; return false; }
     return true;
   }
-  // d: the selected login becomes its tool's default at once, the old default unused. The repos that
-  // follow the default move with it from their next worker; the old default's running workers finish there.
-  function makeDefault(x) {
-    const l = x.login, label = loginLabel(l), codex = l.tool === 'codex';
-    const was = x.use?.def;
-    if (x.use?.isDefault) { msg = `${label} is already the ${codex ? 'Codex ' : ''}default.`; return; }
-    if (unusable(x)) { msg = `${label} isn't signed in yet, so it can't be the default. Sign it in first.`; return; }
-    const follow = !codex && screen?.following?.length
-      ? ` ${andList(screen.following)} ${screen.following.length === 1 ? 'follows it from its' : 'follow it from their'} next worker.` : '';
-    const n = !codex && was ? runningOn(repos, was) : 0;
-    const finish = n ? `${n} running worker${n === 1 ? ' finishes' : 's finish'} on ${loginLabel(was)}. ` : '';
-    const said = `✓ ${label} is now the ${codex ? 'Codex ' : ''}default.${follow}\n  ${finish}u undoes.`;
-    saveLogin(['default', l.tool, l.name], said, was && { args: ['default', was.tool, was.name], said: `${loginLabel(was)} is the ${codex ? 'Codex ' : ''}default again.` });
+  // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
+  // default), the old one unused. The repos that follow the default move with it from their next worker;
+  // the old default's running workers finish there. A kind desk can't do that work on yet, a subscription
+  // desk won't use, or the default itself is refused with why, and nothing is written.
+  function useFor(role, x) {
+    const s = x.sub, coding = role === 'coding';
+    const Role = coding ? 'Coding' : 'Reviews';
+    if (coding ? s.codes : s.reviews) { msg = `${Role} already ${coding ? 'uses' : 'use'} ${s.name}.`; return; }
+    if (!(coding ? CODES_ON : REVIEWS_ON).includes(s.tool)) { msg = `${s.name} can't be chosen for ${role}: desk can't ${coding ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet.`; return; }
+    if (s.no) { msg = `${s.name} can't be chosen for ${role}: desk won't use it until it is signed in again.${x.fix ? ' y copies the command that signs it in.' : ''}`; return; }
+    const was = screen?.defaults?.[role] ?? null;
+    const finishing = was ? `; ${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : '';
+    const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}. ${s.running} worker${s.running === 1 ? '' : 's'} started on it${finishing}. u undoes.`;
+    // A found folder the file does not list has no number yet, so it goes through its tool's default.
+    const args = s.n != null ? ['default', role, String(s.n)] : null;
+    const back = was && { args: was.n != null ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.n != null ? subscriptionWith : loginsWith,
+      said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
+    if (args) saveLogin(args, said, back, subscriptionWith);
+    else saveLogin(['default', x.login.tool, x.login.name], said, back);
   }
   // x: the login removed from this computer's subscriptions, unless it is the default or a repo runs on it.
   function removeKey(x) {
     const l = x.login, label = loginLabel(l);
-    if (x.use?.isDefault) { msg = `${label} is the default. Make another subscription the default with d first.`; return; }
+    if (x.use?.isDefault) { msg = `${label} is the ${l.tool === 'codex' ? 'reviews' : 'coding'} default. Choose another for ${l.tool === 'codex' ? 'reviews with r' : 'coding with c'} first.`; return; }
     const on = x.use?.pinned ?? [];
     if (on.length) { msg = `${label} runs ${andList(on)}. Move ${andList(on)} to another subscription first.`; return; }
     const back = l.rule ? { args: ['set', l.tool, l.name, l.rule === 'off' ? 'off' : 'unused'], said: `${label} is back, ${l.rule === 'off' ? 'off' : 'unused'}.` } : null;
@@ -987,7 +994,7 @@ export function interactive({
       catch (e) { msg = `Could not copy the sign-in command (${describeCrash(e)}). Run it in another terminal: ${shell}`; }
       return;
     }
-    if (k === 'd') makeDefault(x);
+    if (k === 'c' || k === 'r') useFor(k === 'c' ? 'coding' : 'reviews', x);
     if (k === 'x') removeKey(x);
   }
 
@@ -1279,7 +1286,7 @@ export function interactive({
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
       // sign-in command to copy, so a new selection there is a new screen.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
-    } else if (usageTab() && ['d', 'x', 'u', 'y'].includes(str)) usageKey(str, rows[sel]);
+    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
