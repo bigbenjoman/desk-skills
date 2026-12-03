@@ -1159,7 +1159,7 @@ function triageLogs(stateDir, q, now) {
       const fresh = now - st.mtimeMs < TRIAGE_LIVE_MS;
       let text = '';
       try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
-      const l = usageLimit(text).last;
+      const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
       const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
       return [{ key: k, fresh, end }];
     });
@@ -4657,7 +4657,7 @@ export function archiveSession(r, t, now = Date.now()) {
   const session = cloudArchiveWait(t, archived);
   // Past the pass's bound it waits on a local slot instead (pass/shared.mjs archiveRunsHere, DS-1296),
   // the person-use mode read as the pass reads it (personMode).
-  return session && archiveRunsHere(t, { now, cloudFix: route, personUse: !!personMode(r) }) ? null : session;
+  return session && archiveRunsHere(t, /** @type {{ now: number, cloudFix: any, personUse: boolean }} */ ({ now, cloudFix: route, personUse: !!personMode(r) })) ? null : session;
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
