@@ -887,6 +887,8 @@ export const ROWS = Object.freeze([
   v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
   v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
+  v('promotion-cmd', '4', 'Promotion command', 'command', './scripts/promote.sh {sha} {target}'),
+  v('promotion-standing-item', '4', 'Promotion: standing item', 'on-off', 'off', behaviour('promotion-standing-item')),
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),

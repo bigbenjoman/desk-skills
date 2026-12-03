@@ -932,6 +932,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'production|4|Production', // DS-1165: post-merge reads it
     'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
+    'promotion-cmd|4|Promotion command', // DS-1164
+    'promotion-standing-item|4|Promotion: standing item', // DS-1164
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592

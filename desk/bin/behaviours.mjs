@@ -37,6 +37,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
+  { name: 'promotion-standing-item', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'one standing production promotion item per repo while main is ahead and green, whose go runs §4 Promotion command for exactly the SHA it showed' },
   { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: false,
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,

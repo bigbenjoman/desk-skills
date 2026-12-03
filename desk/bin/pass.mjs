@@ -912,7 +912,10 @@ import {
   takePreviewSlot,
 } from './preview-slot.mjs';
 import {
+  STANDING_ROW,
   promotionRef,
+  standingOn,
+  standingPromotion,
   urgentPromotion,
 } from './promotion.mjs';
 import {
@@ -10266,9 +10269,11 @@ try {
   });
   askLines.push(...recordAsks(QUEUE_FILE, steps, { on: !DRY && ledgerOn(), by: 'pass' }));
 }
-// A merged fix for a production breakage asks to promote at once, not at the day's last check-in.
+// A merged fix for a production breakage asks to promote at once, not at the day's last check-in. With
+// the standing item on, that item already offers the fix once main is green, so no second ask is raised.
 const PROMOTION_REF = promotionRef(E.configValue('promotion-ref')).ref;
-if (!DRY && PROMOTION_REF) {
+const STANDING_ON = standingOn(E.configValue(STANDING_ROW));
+if (!DRY && PROMOTION_REF && !STANDING_ON) {
   const merged = Object.values(qEnd.tickets).map((t) => (t.state === 'done' ? t.result?.pr : null)).filter((n) => n != null && prState(n) === 'MERGED');
   try {
     const u = urgentPromotion({
@@ -10277,6 +10282,13 @@ if (!DRY && PROMOTION_REF) {
     });
     if (u) push.push(u.push);
   } catch (e) { lines.push(`promotion: the production-broken check could not run: ${e.message}`); }
+}
+// The standing promotion item is the repo's, so only its standing batch reads it.
+if (!DRY && PROMOTION_REF && !E.batchName() && STANDING_ON) {
+  try {
+    const s = standingPromotion({ inputs: { slug: SLUG, root: E.repoRoot(), ghRepo: GH_REPO, def: REPO_DEFAULT, ref: PROMOTION_REF }, state: STATE });
+    if (s.line) lines.push(s.line);
+  } catch (e) { lines.push(`promotion: the standing item could not be read: ${e.message}`); }
 }
 if (CHECKIN.ok && !DRY) {
   const d = await checkin({ times: CHECKIN.times, self: SLUG, list: digestRepos({ self: { slug: SLUG, batch: E.batchName(), state: STATE, queue: QUEUE_FILE, self: true } }) });
