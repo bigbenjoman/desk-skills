@@ -61,9 +61,9 @@ ${NO_SENTRY:-| Field | Value |
 EOF
 }
 
-# Sentry: a project's id from $T/sentry/<slug>.id, the issue list from $T/sentry/issues.json, and an
-# HTTP failure while $T/sentry.fails exists (its text is the body). Each URL is logged in $T/curl.calls,
-# and the config curl reads on stdin in $T/curl.stdin.
+# Sentry: the issue list from $T/sentry/issues.json, and an HTTP failure while $T/sentry.fails exists
+# (its text is the body). Each URL is logged in $T/curl.calls, and the config curl reads on stdin in
+# $T/curl.stdin.
 cat > "$T/fakes/curl" <<EOF
 #!/bin/sh
 cat > "$T/curl.stdin"
@@ -72,12 +72,10 @@ echo "\$*" >> "$T/curl.argv"
 echo "\$url" >> "$T/curl.calls"
 if [ -f "$T/sentry.fails" ]; then cat "$T/sentry.fails"; echo "curl: (22) The requested URL returned error: 429" >&2; exit 22; fi
 case "\$url" in
-  https://sentry.io/api/0/projects/acme/*) s="\${url#https://sentry.io/api/0/projects/acme/}"; s="\${s%/}"; printf '{"id":"%s","slug":"%s"}\n' "\$(cat "$T/sentry/\$s.id")" "\$s" ;;
   https://sentry.io/api/0/organizations/acme/issues/*) cat "$T/sentry/issues.json" ;;
   *) echo '{"detail":"not found"}'; exit 22 ;;
 esac
 EOF
-echo 11 > "$T/sentry/web.id"; echo 12 > "$T/sentry/api.id"
 cp "$B/sentry-watch.mjs" "$B/supervisor.mjs" "$T/bin/"
 # The investigator: logs the issue id it was given, then runs while $T/hold exists.
 cat > "$T/bin/investigator.mjs" <<EOF
@@ -123,9 +121,9 @@ check 'sentry-read ask: no Sentry call and nothing said' '[ "$(count "$T/curl.ca
 # ---- AC1, AC3: a poll lists the rule's issues; one over the rule starts an investigator ------------
 reset; config; issues 1:50:5
 out=$(watch --json)
-check 'AC1 the projects are looked up by slug' 'grep -q "projects/acme/web/" "$T/curl.calls" && grep -q "projects/acme/api/" "$T/curl.calls"'
-check 'AC1 the issue list asks for the projects, environment, rule and newest first' \
-  'grep "organizations/acme/issues/" "$T/curl.calls" | grep "project=11&project=12&environment=production" | grep "query=is%3Aunresolved%20level%3Aerror" | grep -q "statsPeriod=24h&sort=new"'
+check 'AC1 one call: no project lookup, which an event:read token could not make' '[ "$(count "$T/curl.calls")" = 1 ] && ! grep -q "projects/" "$T/curl.calls"'
+check 'AC1 the issue list asks for the projects by slug, environment, rule and newest first' \
+  'grep "organizations/acme/issues/" "$T/curl.calls" | grep "project=web&project=api&environment=production" | grep "query=is%3Aunresolved%20level%3Aerror" | grep -q "statsPeriod=24h&sort=new"'
 check 'the token reaches curl on stdin, never its argv' 'grep -q "Bearer $TOKEN" "$T/curl.stdin" && ! grep -q "$TOKEN" "$T/curl.argv"'
 check 'AC1 the new issue is recorded by its Sentry id' '[ "$(outcome 1)" = investigated ]'
 investigated 1
@@ -140,7 +138,6 @@ check 'a poll within 5 minutes of the last makes no call' '[ "$(count "$T/curl.c
 out=$(watch --force)
 sleep 0.3
 check 'AC4 an issue already investigated: nothing new' '[ "$(count "$T/investigated")" = 1 ] && [ "$out" = "sentry: nothing new" ]'
-check 'the project ids are kept: a later poll asks only for the issues' '[ "$(grep -c projects/ "$T/curl.calls")" = 0 ]'
 
 # ---- AC2: under the rule, checked again until it crosses or 24 hours pass --------------------------
 issues 1:50:5 2:3:1
@@ -194,9 +191,18 @@ check 'AC5 no investigator starts for it' '[ "$(count "$T/investigated")" = 2 ]'
 handed(){ (cd "$T/repo" && node --input-type=module -e "import { handedBySentry } from '$T/bin/sentry-watch.mjs'; console.log(JSON.stringify(handedBySentry('$T/state')))"); }
 dig=$(handed)
 check 'AC5 the digest lists it with its link' '[ "$(jq -r ".[0].ticket" <<<"$dig")" = WEB-9 ] && [[ "$(jq -r ".[0].text" <<<"$dig")" == *"https://acme.sentry.io/issues/9/"* ]]'
-out=$(cd "$T/repo" && node "$T/bin/sentry-watch.mjs" clear WEB-9)
+mkdir -p "$T/sroot/acme__other"; echo '{}' > "$T/sroot/acme__other/sentry.json"
+R=$(node --input-type=module -e "import { repos } from '$B/digest.mjs'; console.log(repos({ home: '$T/nohome', root: '$T/sroot' }).map((r) => r.slug).join(','));")
+check 'AC5 the shared digest finds a repo whose only news is the watcher'"'"'s' '[ "$R" = acme__other ]'
+# A poll holding the lock (a live pid in it): clear waits for it rather than writing under it.
+sleep 30 & holder=$!
+printf '{"pid":%s}' "$holder" > "$T/state/sentry-watch.lock"
+(cd "$T/repo" && node "$T/bin/sentry-watch.mjs" clear WEB-9 > "$T/clear.out" 2>&1) & clearing=$!
+sleep 1
+check 'clear does not write while a poll holds the lock' '[ "$(outcome 9)" = capped ]'
+kill "$holder" 2>/dev/null; rm -f "$T/state/sentry-watch.lock"; wait "$clearing"
 dig=$(handed)
-check 'clear takes it off the digest, and it stays recorded' '[ "$(outcome 9)" = cleared ] && [ "$dig" = "[]" ]'
+check 'clear takes it off the digest once the poll is done, and it stays recorded' '[ "$(outcome 9)" = cleared ] && [ "$dig" = "[]" ] && grep -q "WEB-9 taken off the digest" "$T/clear.out"'
 
 # ---- AC7: investigator-run short of yes --------------------------------------------------------------
 reset; INV_RUN=ask config; issues 10:50:5
@@ -231,6 +237,8 @@ check 'AC8 a tick whose poll fails: the supervisor log names the error' 'grep -q
 rm -f "$T/sentry.fails"
 (cd "$T/repo" && node "$T/bin/supervisor.mjs" tick --foreground > /dev/null 2>&1)
 check 'AC1 a tick polls and logs the issue it handed on' 'grep -q "sentry: WEB-13 handed to the digest: §3 investigator-run is no" "$T/state/supervisor.log"'
+# A poll is due again, so only the sentry-read gate keeps this tick off Sentry.
+jq --arg at "$(node -e 'console.log(new Date(Date.now() - 10 * 60e3).toISOString())')" '.last_poll = $at' "$T/state/sentry.json" > "$T/s.json" && mv "$T/s.json" "$T/state/sentry.json"
 : > "$T/curl.calls"
 SENTRY_READ=no INV_RUN=no config
 (cd "$T/repo" && node "$T/bin/supervisor.mjs" tick --foreground > /dev/null 2>&1)

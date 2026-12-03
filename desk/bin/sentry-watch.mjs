@@ -28,31 +28,30 @@ import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { alive, tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { localDay } from './machine.mjs';
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const POLL_EVERY_MS = 5 * 60 * 1000;
-export const BELOW_FOR_MS = 24 * 60 * 60 * 1000;
+const POLL_EVERY_MS = 5 * 60 * 1000;
+const BELOW_FOR_MS = 24 * 60 * 60 * 1000;
 // Sentry's largest page of issues; one page is read a poll, newest first.
-export const PAGE = 100;
+const PAGE = 100;
 const CALL_TIMEOUT_MS = 60 * 1000;
-export const INVESTIGATOR = 'investigator.mjs';
+const INVESTIGATOR = 'investigator.mjs';
 // Outcomes a later poll looks at again; every other one is settled.
 const OPEN = new Set(['below', 'waiting']);
 const HANDED = new Set(['handed', 'capped']);
 
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
 const enc = encodeURIComponent;
-const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // ---- the register ------------------------------------------------------------------------------
-// {last_poll, projects: {slug: id}, issues: {ID: {at, outcome, issue: {short_id, title, permalink,
-//  count, users, first_seen}, checked_at, handed_at, why, started_at, pid, log, ended_at}}}
-export const sentryPath = (state) => join(state, 'sentry.json');
-export function readSentry(state) {
+// {last_poll, issues: {ID: {at, outcome, issue: {short_id, title, permalink, count, users,
+//  first_seen}, checked_at, handed_at, why, started_at, pid, log, ended_at}}}
+const sentryPath = (state) => join(state, 'sentry.json');
+function readSentry(state) {
   const r = readJson(sentryPath(state), null);
-  return { last_poll: r?.last_poll ?? null, projects: r?.projects ?? {}, issues: r?.issues ?? {} };
+  return { last_poll: r?.last_poll ?? null, issues: r?.issues ?? {} };
 }
 const writeSentry = (state, r) => writeTextAtomic(sentryPath(state), `${JSON.stringify(r, null, 2)}\n`);
 
@@ -64,7 +63,7 @@ export const handedBySentry = (state) => Object.entries(readSentry(state).issues
 // ---- Sentry ------------------------------------------------------------------------------------
 // One GET through `desk-env sentry api`, which checks §3 sentry-read and keeps the token off argv.
 // -> { json } or { error }
-export function sentryApi(path) {
+function sentryApi(path) {
   const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'sentry', 'api', path],
     { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CALL_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) {
@@ -81,7 +80,7 @@ const factsOf = (i) => ({
 
 // ---- the investigator --------------------------------------------------------------------------
 // Started detached, so it outlives this poll. -> { pid, log } or { error }
-export function startInvestigator(state, id) {
+function startInvestigator(state, id) {
   const bin = join(HERE, INVESTIGATOR);
   if (!existsSync(bin)) return { error: `no investigator is installed (${bin}), so none started` };
   const dir = join(state, 'investigators');
@@ -99,18 +98,18 @@ export function startInvestigator(state, id) {
 }
 
 // The short id of the issue whose investigator is still running, or null; one found ended is marked so.
-function runningInvestigator(reg, at, isAlive) {
+function runningInvestigator(reg, at) {
   let running = null;
   for (const e of Object.values(reg.issues)) {
     if (e.outcome !== 'investigated' || !e.pid || e.ended_at) continue;
-    if (isAlive(e.pid)) running ??= e.issue?.short_id ?? String(e.pid);
+    if (alive(e.pid)) running ??= e.issue?.short_id ?? String(e.pid);
     else e.ended_at = at;
   }
   return running;
 }
 
 // ---- one poll ----------------------------------------------------------------------------------
-export function runWatch({ state = E.stateDir(), force = false, now = new Date(), api = sentryApi, start = startInvestigator, isAlive = alive } = {}) {
+function runWatch({ state = E.stateDir(), force = false, now = new Date() } = {}) {
   if (E.permission('sentry-read') !== 'yes') return { ran: false, lines: [] };
   mkdirSync(state, { recursive: true });
   const lockFile = join(state, 'sentry-watch.lock');
@@ -126,26 +125,16 @@ export function runWatch({ state = E.stateDir(), force = false, now = new Date()
       const why = [...s.problems, ...(s.rule ? [] : ['§3b "Sentry anomaly rule" is unset, none or not `<query>; events >= <n>; users >= <n>`'])];
       return { ran: false, lines: [`sentry: not polled, though §3 sentry-read is yes: ${why.join('; ')}`] };
     }
-    return poll(state, reg, s, now, { api, start, isAlive });
+    return poll(state, reg, s, now);
   } finally { unlockFile(lockFile); }
 }
 
-function poll(state, reg, s, now, { api, start, isAlive }) {
+function poll(state, reg, s, now) {
   const failed = (why) => ({ ran: true, failed: true, lines: [`sentry: poll failed, nothing recorded, the next tick tries again: ${why}`] });
-  const ids = [];
-  for (const slug of s.projects) {
-    if (!reg.projects[slug]) {
-      const r = api(`projects/${enc(s.org)}/${enc(slug)}/`);
-      if (r.error) return failed(r.error);
-      const id = String(r.json?.id ?? '');
-      if (!/^\d+$/.test(id)) return failed(`Sentry gave no id for project ${slug}`);
-      reg.projects[slug] = id;
-    }
-    ids.push(reg.projects[slug]);
-  }
-  const query = [...ids.map((id) => `project=${id}`), `environment=${enc(s.environment)}`, `query=${enc(s.rule.query)}`,
+  // The issue list takes project slugs, so the token needs only event:read (a project lookup would need project:read).
+  const query = [...s.projects.map((slug) => `project=${enc(slug)}`), `environment=${enc(s.environment)}`, `query=${enc(s.rule.query)}`,
     'statsPeriod=24h', 'sort=new', `limit=${PAGE}`].join('&');
-  const r = api(`organizations/${enc(s.org)}/issues/?${query}`);
+  const r = sentryApi(`organizations/${enc(s.org)}/issues/?${query}`);
   if (r.error) return failed(r.error);
   if (!Array.isArray(r.json)) return failed('Sentry\'s answer is not a list of issues');
 
@@ -156,7 +145,7 @@ function poll(state, reg, s, now, { api, start, isAlive }) {
   // page no longer lists them; then this page's, as Sentry ordered them.
   const waiting = Object.entries(reg.issues).filter(([, e]) => e.outcome === 'waiting').sort(([, a], [, b]) => String(a.at).localeCompare(String(b.at)));
   const order = [...waiting.map(([id, e]) => [id, found.get(id) ?? e.issue]), ...[...found].filter(([id]) => reg.issues[id]?.outcome !== 'waiting')];
-  let running = runningInvestigator(reg, at, isAlive);
+  let running = runningInvestigator(reg, at);
   const today = localDay(now);
   let startedToday = Object.values(reg.issues).filter((e) => e.started_at && localDay(new Date(e.started_at)) === today).length;
   const grant = E.permission('investigator-run');
@@ -187,7 +176,7 @@ function poll(state, reg, s, now, { api, start, isAlive }) {
       reg.issues[id] = { at: first, outcome: 'waiting', issue: f };
       continue;
     }
-    const st = start(state, id);
+    const st = startInvestigator(state, id);
     if (st.error) { hand('handed', st.error); continue; }
     reg.issues[id] = { at: first, outcome: 'investigated', started_at: at, pid: st.pid, log: st.log, issue: f };
     running = f.short_id;
@@ -204,13 +193,26 @@ function poll(state, reg, s, now, { api, start, isAlive }) {
 }
 
 // Take a handed or capped issue off the digest; it stays in the register, so it is not started later.
-export function clear(id, state = E.stateDir()) {
-  const reg = readSentry(state);
-  const key = reg.issues[id] ? id : Object.keys(reg.issues).find((k) => reg.issues[k].issue?.short_id === id);
-  if (!key || !HANDED.has(reg.issues[key].outcome)) return false;
-  reg.issues[key] = { ...reg.issues[key], outcome: 'cleared', cleared_at: new Date().toISOString() };
-  writeSentry(state, reg);
-  return true;
+// Under the poll's lock, waiting out a running poll, so neither write loses the other's.
+// -> 'cleared', 'not handed', or 'busy' (a poll held the lock past CLEAR_WAIT_MS)
+const CLEAR_WAIT_MS = 2 * CALL_TIMEOUT_MS;
+function clear(id, state = E.stateDir()) {
+  const lockFile = join(state, 'sentry-watch.lock');
+  const until = Date.now() + CLEAR_WAIT_MS;
+  let got = tryLockFile(lockFile);
+  while (got !== true && Date.now() < until) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    got = tryLockFile(lockFile);
+  }
+  if (got !== true) return 'busy';
+  try {
+    const reg = readSentry(state);
+    const key = reg.issues[id] ? id : Object.keys(reg.issues).find((k) => reg.issues[k].issue?.short_id === id);
+    if (!key || !HANDED.has(reg.issues[key].outcome)) return 'not handed';
+    reg.issues[key] = { ...reg.issues[key], outcome: 'cleared', cleared_at: new Date().toISOString() };
+    writeSentry(state, reg);
+    return 'cleared';
+  } finally { unlockFile(lockFile); }
 }
 
 const isMain = (() => {
@@ -228,7 +230,10 @@ if (isMain) {
     else console.log(r.lines.length ? r.lines.join('\n') : r.ran ? 'sentry: nothing new' : 'sentry: not polled (§3 sentry-read is not yes, or not due)');
     if (r.failed) process.exitCode = 1;
   } else if (cmd === 'clear' && rest.length === 1 && E.SAFE_ID.test(rest[0])) {
-    console.log(clear(rest[0]) ? `sentry: ${rest[0]} taken off the digest` : `sentry: ${rest[0]} is not handed on in the register`);
+    const r = clear(rest[0]);
+    if (r === 'cleared') console.log(`sentry: ${rest[0]} taken off the digest`);
+    else if (r === 'not handed') console.log(`sentry: ${rest[0]} is not handed on in the register`);
+    else { console.error(`sentry: a poll is still running, so ${rest[0]} was not cleared; try again`); process.exitCode = 1; }
   } else {
     console.error('usage: sentry-watch.mjs run [--json] [--force] | sentry-watch.mjs clear <issue id>');
     process.exit(2);

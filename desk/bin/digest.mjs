@@ -204,8 +204,8 @@ export function repos({ home = E.deskHome(), root = stateRoot(), self = null } =
     for (const batch of [null, ...new Set([...namedBatches(join(qdir, slug)), ...namedBatches(join(root, slug))])]) {
       const tail = batch ? [E.BATCHES_DIR, batch] : [];
       const r = { slug, batch, state: join(root, slug, ...tail), queue: join(qdir, slug, ...tail, 'queue.json'), ...(self?.slug === slug ? { self: true } : {}) };
-      // A batch whose only news is what standing intake handed on has no queue or decision log yet.
-      if (existsSync(r.queue) || ['decisions.jsonl', 'intake.json'].some((f) => existsSync(join(r.state, f)))) add(r);
+      // A batch whose only news is what standing intake or the Sentry watcher handed on has no queue or decision log yet.
+      if (existsSync(r.queue) || ['decisions.jsonl', 'intake.json', 'sentry.json'].some((f) => existsSync(join(r.state, f)))) add(r);
     }
   }
   return [...found.values()].sort((a, b) => a.slug.localeCompare(b.slug) || (a.batch ?? '').localeCompare(b.batch ?? ''));
