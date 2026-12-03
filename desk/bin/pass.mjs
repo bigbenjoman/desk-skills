@@ -492,6 +492,7 @@ import {
   staleTriggers,
   stateFailing,
   untriggeredChecks,
+  workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import {
@@ -8036,9 +8037,11 @@ function readPrStatus(n) {
     checks, at: new Date().toISOString(),
   };
 }
-// The workflows at a ref (a head sha or a branch), read once a pass.
+// The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
+// (gate.mjs workflowsCache).
 const workflowsAt = (ref) => cached(`workflows:${ref}`, () => readWorkflows({
   repo: GH_REPO, ref, run: (args) => { const r = shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; },
+  cache: workflowsCache(E.cacheDir),
 }));
 // The required checks a PR's workflows, read at its head, never run on its base (gate.mjs
 // untriggeredChecks), split by whether the base's copy or the default branch's runs them (staleTriggers).
