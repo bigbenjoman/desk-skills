@@ -84,8 +84,9 @@ const head = (l) => l?.slice(5, 79) ?? null;
 const has = (f, s) => f.some((l) => l.includes(s));
 const squash = (ls) => ls.join(' ').replace(/\s+/g, ' ').trim();
 // The panel's numbered step, its wrapped lines joined: from the line "  <n>  " to the next blank or numbered one.
+// The panel is under the table, whose rows start with their numbers too, so the last such line is the step.
 const stepText = (f, n) => {
-  const at = f.findIndex((l) => l.startsWith(`  ${n}  `));
+  const at = f.findLastIndex((l) => l.startsWith(`  ${n}  `));
   if (at < 0) return null;
   const end = f.findIndex((l, i) => i > at && (!l.trim() || /^ {2}\d {2}/.test(l)));
   return squash(f.slice(at, end < 0 ? undefined : end));
