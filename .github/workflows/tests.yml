@@ -36,6 +36,7 @@ jobs:
     outputs:
       matrix: ${{ steps.shards.outputs.matrix }}
       shells: ${{ steps.scope.outputs.shells }}
+      bash32: ${{ steps.bash32.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,6 +75,14 @@ jobs:
         id: shards
         env:
           SUITES: ${{ steps.scope.outputs.suites }}
+        run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
+      # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless the change
+      # touches a shell script (every one on a push to main).
+      - name: Plan the bash 3.2 shards
+        id: bash32
+        if: steps.scope.outputs.bash32 != ''
+        env:
+          SUITES: ${{ steps.scope.outputs.bash32 }}
         run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
 
   # The stock macOS bash (3.2.57) in Docker: `bash -n`, and a scan for bash 4+ features that parse
@@ -168,11 +177,67 @@ jobs:
           overwrite: true
           retention-days: 3
 
+  # The chosen shell suites run under bash 3.2.57 (.github/actions/bash32), so a script using a bash 4+
+  # feature at run time fails its suite here as it would on a Mac. Skipped when the plan lists none: a
+  # change that touches no shell script. CPU budgets are the Linux shards' to enforce.
+  bash32_shard:
+    name: bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }}
+    needs: plan
+    if: needs.plan.outputs.bash32 != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.bash32) }}
+    env:
+      DESK_REQUIRE_SHELLCHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: 3.x
+      - name: Ensure jq
+        run: |
+          command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y jq; }
+          jq --version
+      - uses: ./.github/actions/bash32
+      - name: Run the suites under bash 3.2
+        env:
+          SHARD: ${{ matrix.shard }}
+          OF: ${{ matrix.of }}
+          SUITES: ${{ matrix.suites }}
+          HOOK: 'false'
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/result"
+          # 3 suites at once on the 4 vCPU runner
+          bash tests/ci_shard.sh 3 2>&1 | tee "$RUNNER_TEMP/run.log"
+          rc=${PIPESTATUS[0]}
+          failed=$(grep -m 1 '^failed suites:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
+          flaked=$(grep -m 1 '^flaked:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
+          printf 'rc=%s\nfailed=%s\nflaked=%s\n' "$rc" "${failed# }" "${flaked# }" > "$RUNNER_TEMP/result/bash32-$SHARD.txt"
+          exit "$rc"
+      - name: Save the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bash32-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 3
+
   # The check branch protection and auto-release read. It runs whatever happened above, so a failed,
   # cancelled or skipped shard turns it red rather than leaving it skipped.
   tests:
     name: tests
-    needs: [plan, bash32, shard]
+    needs: [plan, bash32, shard, bash32_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -184,7 +249,7 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          pattern: shard-*
+          pattern: '*shard-*'
           path: results
           merge-multiple: true
       - name: Every shard passed
@@ -193,21 +258,34 @@ jobs:
           BASH32: ${{ needs.bash32.result }}
           SHARDS: ${{ needs.shard.result }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
+          BASH32_SHARDS: ${{ needs.bash32_shard.result }}
+          BASH32_MATRIX: ${{ needs.plan.outputs.bash32 }}
         run: |
           bad=0
           [ "$PLAN" = success ] || { echo "plan: $PLAN"; bad=1; }
           [ "$BASH32" = success ] || { echo "bash 3.2 check: $BASH32"; bad=1; }
-          of=$(printf '%s' "$MATRIX" | jq -r '.include | length' 2>/dev/null)
-          for n in $(printf '%s' "$MATRIX" | jq -r '.include[].shard' 2>/dev/null); do
-            f="results/shard-$n.txt"
-            if [ ! -f "$f" ]; then echo "shard $n/$of did not finish: cancelled, timed out or stopped before its suites ran"; bad=1; continue; fi
-            rc=$(sed -n 's/^rc=//p' "$f"); failed=$(sed -n 's/^failed=//p' "$f"); flaked=$(sed -n 's/^flaked=//p' "$f")
-            if [ "$rc" = 0 ]; then echo "shard $n/$of passed"; else echo "shard $n/$of failed: ${failed:-exit $rc}"; bad=1; fi
-            [ -z "$flaked" ] || echo "shard $n/$of flaked (failed, then passed its retry): $flaked"
-            slow=$(sed -n 's/^slow=//p' "$f")
-            [ -z "$slow" ] || echo "shard $n/$of over CPU budget (<suite>=<CPU seconds>/<budget>): $slow"
-          done
+          # Each shard of matrix $2 by its result file results/$3-<n>.txt, named "$1 <n>/<of>".
+          shards() {
+            of=$(printf '%s' "$2" | jq -r '.include | length' 2>/dev/null)
+            for n in $(printf '%s' "$2" | jq -r '.include[].shard' 2>/dev/null); do
+              f="results/$3-$n.txt"
+              if [ ! -f "$f" ]; then echo "$1 $n/$of did not finish: cancelled, timed out or stopped before its suites ran"; bad=1; continue; fi
+              rc=$(sed -n 's/^rc=//p' "$f"); failed=$(sed -n 's/^failed=//p' "$f"); flaked=$(sed -n 's/^flaked=//p' "$f")
+              if [ "$rc" = 0 ]; then echo "$1 $n/$of passed"; else echo "$1 $n/$of failed: ${failed:-exit $rc}"; bad=1; fi
+              [ -z "$flaked" ] || echo "$1 $n/$of flaked (failed, then passed its retry): $flaked"
+              slow=$(sed -n 's/^slow=//p' "$f")
+              [ -z "$slow" ] || echo "$1 $n/$of over CPU budget (<suite>=<CPU seconds>/<budget>): $slow"
+            done
+          }
+          shards shard "$MATRIX" shard
           [ "$SHARDS" = success ] || { echo "shards: $SHARDS"; bad=1; }
+          if [ -n "$BASH32_MATRIX" ]; then
+            shards "bash 3.2 shard" "$BASH32_MATRIX" bash32
+            [ "$BASH32_SHARDS" = success ] || { echo "bash 3.2 shards: $BASH32_SHARDS"; bad=1; }
+          else
+            echo "bash 3.2 shards: skipped, the change touches no shell script"
+            [ "$BASH32_SHARDS" = skipped ] || { echo "bash 3.2 shards: $BASH32_SHARDS, with none planned"; bad=1; }
+          fi
           exit "$bad"
 
   # A push to main records its suites' durations, which later runs plan from, and opens or comments the

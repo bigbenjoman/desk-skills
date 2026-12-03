@@ -248,7 +248,7 @@ ci_run(){ RT="$T/ci$2"; mkdir -p "$RT/job"; ln -s "$RT/result" "$RT/job/results"
   export RUNS="$T/ciruns$2" FLAG="$T/ciflag$2"; : > "$RUNS"; rm -f "$FLAG"
   ( cd "$T/repo" && RUNNER_TEMP=$RT SHARD=1 OF=1 SUITES=$1 HOOK=false DESK_SUITE_BUDGETS=${3:-} bash -e -c "$shard_body" ) >/dev/null 2>&1; src=$?
   res=$(cat "$RT/result/shard-1.txt" 2>/dev/null)
-  out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' bash -e -c "$tests_body" 2>&1); trc=$?; }
+  out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=skipped BASH32_MATRIX= bash -e -c "$tests_body" 2>&1); trc=$?; }
 ci_run "test_flaky.sh test_pass.sh" 1
 check "DS-926 AC4 a shard whose suite flaked writes it into its result file, and the tests job passes and names it" \
   '[ $src -eq 0 ] && printf "%s\n" "$res" | grep -qx "flaked=test_flaky.sh" && printf "%s\n" "$res" | grep -qx "rc=0" && [ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "shard 1/1 passed" && printf "%s\n" "$out" | grep -qx "shard 1/1 flaked (failed, then passed its retry): test_flaky.sh"'
@@ -260,6 +260,18 @@ check "DS-927 AC1 the shard step leaves its suites' durations beside its result 
 ci_run "test_over.sh test_pass.sh" 3 warn
 check "DS-927 AC8 a shard on main with a suite over budget passes, writes it as slow=, and the tests job passes and names it" \
   '[ $src -eq 0 ] && printf "%s\n" "$res" | grep -qxE "slow=test_over\.sh=[0-9]+\.[0-9]{3}/0" && [ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qE "^shard 1/1 over CPU budget \(<suite>=<CPU seconds>/<budget>\): test_over\.sh="'
+# The bash 3.2 shards' result files, read by the same step: a failed one names its suites, and none
+# planned passes only with the job skipped.
+tests_b32(){ out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=$1 BASH32_MATRIX=$2 bash -e -c "$tests_body" 2>&1); trc=$?; }
+printf 'rc=1\nfailed=test_b4.sh\nflaked=\n' > "$RT/result/bash32-1.txt"
+tests_b32 failure '{"include":[{"shard":1},{"shard":2}]}'
+check "DS-1312 AC1 a failed bash 3.2 shard fails the tests job naming its suite, and one with no result file is named" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shard 1/2 failed: test_b4.sh" && printf "%s\n" "$out" | grep -q "^bash 3.2 shard 2/2 did not finish" && printf "%s\n" "$out" | grep -qx "shard 1/1 passed"'
+tests_b32 skipped ''
+check "DS-1312 AC2 no bash 3.2 shards planned: the tests job passes with the job skipped, and says so" \
+  '[ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shards: skipped, the change touches no shell script"'
+tests_b32 success ''
+check "DS-1312 AC2 bash 3.2 shards that ran with none planned fail the tests job" '[ $trc -ne 0 ]'
 # AC7: the same under bash 3.2.
 case "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" in
   3) [ "$(/bin/bash -c 'echo "$BASH_VERSION"')" = "$BASH_VERSION" ] || checks /bin/bash ;;
