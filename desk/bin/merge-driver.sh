@@ -1067,8 +1067,10 @@ EOF_CHECKS
   head=$(gh pr view "$n" --repo "$REPO" --json headRefOid 2>/dev/null | jq -r '.headRefOid // empty')
   if [ "$head" != "$sha" ]; then log "#$n head is ${head:-unreadable}, not ${sha:0:9} where its check ran — not merging"; return 1; fi
 }
-# held_green <key> <n> <sha> <gate state> [<hold>]: a PR held for a person records its head while it is
-# green there (hold_green), for the pass's one push per head; any other state clears it. A ticket's goes
+# held_green <key> <n> <sha> <gate state> [<hold>]: a PR held for a person records its head once it is
+# green there (hold_green), for the pass's one push per head. A check rerunning or red at that same head
+# keeps the record, so the push stays sent and green again pushes nothing new; another head, or a PR no
+# longer held for a person (`none`), clears it. A ticket's goes
 # on the ticket, the epic PR's on the queue's promotion, and a PR no ticket owns, which has no note,
 # under ticketless_hold_green by number with its hold (`merge hold: <first hold>`); a Dependabot PR's
 # the same way under dependabot_hold_green, which dependabot_prs empties of PRs no longer open.
@@ -1085,7 +1087,7 @@ held_green(){
     rec=$(jq -nc --argjson n "$2" --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg hold "${5:-}" '{pr: $n, head: $h, at: $at} + (if $hold == "" then {} else {hold: $hold} end)')
     if [ -n "$field" ]; then node "$Q" set-batch "$field=$rec" >/dev/null 2>&1 || true
     else node "$Q" set "$1" "hold_green=$rec" >/dev/null 2>&1 || true; fi
-  elif [ -n "$was" ]; then
+  elif [ -n "$was" ] && { [ "$4" = none ] || [ "$was" != "$3" ]; }; then
     if [ -n "$field" ]; then node "$Q" set-batch "$field=null" >/dev/null 2>&1 || true
     else node "$Q" set "$1" hold_green=null >/dev/null 2>&1 || true; fi
   fi

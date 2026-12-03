@@ -157,10 +157,19 @@ check "DS-1157: its record still leads with the check hold'\''s step, and names 
 check "DS-1157 AC4: and, green, its head is recorded once for the push" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ]'
 rloop config-routine.md T-95; rloop config-routine.md T-95
 check "DS-1157 AC2: a hold carrying command text runs nothing and holds the PR for a person" '[ ! -e "$T/command.ran" ] && [ "$(merged)" = 191 ] && echo "$out" | grep -q "#195 HELD by §4 Merge holds — a person merges it, after its step: run it first — ops/\*\*"'
-# A held PR that goes red at the same head no longer records itself green.
+# A held PR that goes red at the same head keeps its record, so green there again is no second push.
+at93=$(qf T-93 .hold_green.at)
 jq '.["193"].checks = [["test", "FAILURE", 1931]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 rloop config-routine.md T-93
-check "DS-1157 AC4: a held PR that is not green clears its push record" '[ "$(qf T-93 .hold_green)" = null ]'
+check "DS-1157 AC4: a held PR red at the head it was pushed for keeps its push record" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ]'
+jq '.["193"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rloop config-routine.md T-93
+check "DS-1157 AC4: green again at that head, the record is the one already pushed, not a new one" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ]'
+# A new head that is not green is a different change: its record goes.
+jq '.["193"].sha = "d939999999999999999999999999999999999999" | .["193"].checks = [["test", "FAILURE", 1932]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rloop config-routine.md T-93
+check "DS-1157 AC4: a held PR not green at a new head clears its push record" '[ "$(qf T-93 .hold_green)" = null ]'
+jq --arg s "$SHA93" '.["193"].sha = $s | .["193"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 # The row is read when the PR is about to merge, not from the config as the driver started.
 jq --arg s "$SHA92" '. + { "194": { head: "fix/T-94", base: "main", sha: $s, state: "open", draft: false, files: ["db/up.sql"], checks: [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add T-94 Bug A; q set T-94 branch=fix/T-94 state=done result.pr=194
