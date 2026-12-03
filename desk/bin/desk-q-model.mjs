@@ -3392,11 +3392,11 @@ const subWorkers = (w) => (w == null || (!w.local && !w.cloud) ? ['', null] : wo
 // The login a second folder on one account repeats (the check's `sameAs`), or null: a not set up folder
 // for another reason is not one.
 const sameAccountAs = (check) => (check?.state === 'not set up' ? check.sameAs ?? null : null);
-// A login desk won't use has one cell across both windows, saying why: with accounts pinned, not signed
-// in or on another account (which it names); without, signed out; either way, not set up.
+// A login desk won't use has one cell across its windows and WORKERS, saying why: signed out, on another
+// account (which it names), or not set up.
 function unusable(x) {
   const s = x.check?.state;
-  if (s === 'signed out') return x.multi ? '◆ not signed in: desk won\'t use it' : '◆ signed out: desk won\'t use it';
+  if (s === 'signed out') return '◆ signed out: desk won\'t use it';
   if (s === 'wrong account') return `◆ on ${x.check.liveEmail}: desk won't use it`;
   return s === 'not set up' ? '◆ not set up: desk won\'t use it' : null;
 }
@@ -3611,7 +3611,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   if (adding) return { head, rows, foot: ['', ...(adding.tool === 'claude' ? addAccountPanel(adding, w) : addPanel(adding, w))], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
-    ? leadLines('  ', [['If you have another Claude or Codex subscription, add it to make it the default or pin repos to it. Nothing moves to another subscription on its own. Press ', null], ['a', BOLD], [' to add a login.', null]], w)
+    ? leadLines('  ', [['If you have another Claude or Codex subscription, add it to code or review on it, or pin repos to it. Nothing moves to another subscription on its own. Press ', null], ['a', BOLD], [' to add a login.', null]], w)
     : [];
   const notes = all.map(fixNote).filter(Boolean);
   const unread = t.claude.filter((x) => inUse(x.login) && !unusable(x) && x.reading?.at == null);

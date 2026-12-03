@@ -836,7 +836,7 @@ export function interactive({
       if (c.rule !== 'standby' && saving) return;
       stopAdding();
       selId = `login ${checkKey(a.tool, a.login.configDir)}`;
-      const said = `${c.email ?? a.label ?? 'The new account'} is added, unused. Press d on it to make it the default.`;
+      const said = `${c.email ?? a.label ?? 'The new account'} is added, unused. Press ${a.tool === 'codex' ? 'r on it to use it for reviews' : 'c on it to use it for coding'}.`;
       if (c.rule === 'standby') msg = said;
       else saveLogin(['set', a.tool, a.login.name, 'unused'], said, null);
     }

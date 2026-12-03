@@ -159,8 +159,8 @@ const useOf = (f, name) => rowOf(f, name)?.slice(59, 69).trimEnd() ?? null;
 const reviewsOf = (f, name) => rowOf(f, name)?.slice(69, 79).trimEnd() ?? null;
 // The message line(s) desk-q shows after a key, joined.
 const said = (f) => f.join('\n').replace(/\s+/g, ' ');
-// The footer line, which can wrap onto the next.
-const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 ? `${f[i]} ${f[i + 1]}` : f[i]; };
+// The footer line, which can wrap onto the next (never onto the keys line under it).
+const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 && i + 1 < f.length - 1 ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const ruleIn = (tool, name) => (new RegExp(`^\\| \`${tool}\` \\| \`${name}\` \\| [^|]+ \\| [^|]+ \\| \`([^\`]+)\` \\|$`, 'm').exec(subsText()) ?? [])[1];
@@ -187,6 +187,10 @@ f = await S.until((x) => !!rowOf(x, 'spare@example.test'));
 // Its pin is desk-env run in the background, which outlives this screen: wait for it to reach the file,
 // or it lands in a later section and changes the file and the rows under it.
 await S.until(() => ruleIn('claude', 'spare') === 'unused');
+// Pinned, spare is listed last in the file, so it is numbered 5: open the view again on that file.
+S.done();
+S = await usage();
+f = S.frame();
 t('DS-1280 AC1 one table with the columns # · SUBSCRIPTION · PLAN · MODEL · CODING · REVIEWS · 5 HOUR · 7 DAY · MONTH · WORKERS', f.includes(HEAD), true);
 t('DS-1280 AC1 there is no second subscription table', f.some((l) => /^ {2}(CODEX|SUBSCRIPTION) /.test(l)), false);
 t('DS-1280 AC1 one row per subscription, numbered as desk-env subscription list numbers them',
@@ -198,11 +202,11 @@ t('DS-1280 AC2 AC3 AC4 the coding default: Claude Ultra, MODEL n/a, ◉ all, eac
 t('DS-1280 AC3 a subscription one repo is pinned to reads ● 1 repo', rowOf(f, 'work@example.test'),
   row(0, '2', 'work@example.test', 'Claude Max 5x', 'n/a', '● 1 repo', '○', '58% 13:20', '72% Mon 09:00'));
 t('DS-1280 AC3 a subscription no repo runs on reads ○', rowOf(f, 'spare@example.test'),
-  row(0, '3', 'spare@example.test', 'Claude Pro', 'n/a', '○', '○', '0% 15:00', '18% Thu 22:00'));
-t('DS-1280 AC2 AC3 the reviews default reads Codex and ◉ all under REVIEWS', rowOf(f, 'codexmain'), row(0, '4', 'codexmain', 'Codex', 'n/a', '○', '◉ all', '16% 16:40', '27% Mon 09:00'));
-t('DS-1280 AC3 the other Codex login reads ○ in both', rowOf(f, 'alt'), row(0, '5', 'alt', 'Codex', 'n/a', '○', '○', '0% 12:00', '9% Fri 18:00'));
+  row(0, '5', 'spare@example.test', 'Claude Pro', 'n/a', '○', '○', '0% 15:00', '18% Thu 22:00'));
+t('DS-1280 AC2 AC3 the reviews default reads Codex and ◉ all under REVIEWS', rowOf(f, 'codexmain'), row(0, '3', 'codexmain', 'Codex', 'n/a', '○', '◉ all', '16% 16:40', '27% Mon 09:00'));
+t('DS-1280 AC3 the other Codex login reads ○ in both', rowOf(f, 'alt'), row(0, '4', 'alt', 'Codex', 'n/a', '○', '○', '0% 12:00', '9% Fri 18:00'));
 t('DS-1280 AC4 no cell draws a bar', f.some((l) => /[█·]{3}/.test(l)), false);
-t('DS-1280 the headline names what codes and what reviews', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
+t('DS-1280 the headline names what codes and what reviews', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
 t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit');
 const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room|d make default/;
 t('AC14 no rotation rule, legend, standby or d key appears', f.some((l) => rotation.test(l)), false);
@@ -211,9 +215,13 @@ S.done();
 S = await usage(undefined, 80);
 f = S.frame();
 t('DS-1280 AC10 at 80 columns no line is wider than the terminal', f.filter((l) => l.length > 80).length, 0);
-t('DS-1280 AC10 and a row too wide is cut with …', `${rowOf(f, 'me@example.test')?.length} ${rowOf(f, 'me@example.test')?.endsWith('…')}`, '80 true');
-t('DS-1280 AC10 the keys go on two lines: the act line', f.at(-1), 'act   c use for coding · r use for reviews · a add · x remove · : command · q quit');
-t('DS-1280 AC10 and the move line above it', f.at(-2), 'move  ↑↓ select · ←→ or 1–7 view');
+// SUBSCRIPTION is cut to 14 columns there, so the row is found by its number.
+const first = f.find((l) => /^. 1  /.test(l)) ?? '';
+t('DS-1280 AC10 SUBSCRIPTION and MODEL narrow first, each cut with …', `${first.slice(5, 19)}|${first.slice(33, 42)}`, 'me@example.t… |n/a      ');
+t('DS-1280 AC10 and a row still too wide is cut with …', `${first.length} ${first.endsWith('…')}`, '80 true');
+t('DS-1280 AC10 the keys go on lines of their own, breaking between keys: the move line', f.at(-3), 'move  ↑↓ select · ←→ or 1–7 view');
+t('DS-1280 AC10 the act line', f.at(-2), 'act   c use for coding · r use for reviews · a add · x remove · : command');
+t('DS-1280 AC10 and the act line\'s last key under it', f.at(-1), '      q quit');
 S.done();
 
 // ---- DS-624 AC1-AC6: the repo table, on four more repos
@@ -239,18 +247,18 @@ S = await usage();
 f = S.frame();
 const REPO_HEAD = `  ${cellPad('REPO', 16)}${cellPad('RUNS ON', 28)}${cellPad('SET', 13)}${'WORKERS'.padStart(9)}${'READY'.padStart(8)}`;
 t('DS-624 AC1 a second table has the columns REPO, RUNS ON, SET, WORKERS and READY', f.includes(REPO_HEAD), true);
-t('DS-624 AC1 it comes after the subscription table', f.indexOf(REPO_HEAD) > f.findIndex((l) => l.slice(2).startsWith('spare@example.test ')), true);
+t('DS-624 AC1 it comes after the subscription table', f.indexOf(REPO_HEAD) > f.indexOf(rowOf(f, 'spare@example.test')) && f.indexOf(rowOf(f, 'spare@example.test')) > 0, true);
 t('DS-624 AC1 a pinned repo reads its subscription ▾, ● pinned, 1 worker and 2 ready', rowOf(f, 'voicepa'), repoLine(0, 'voicepa', 'work@example.test ▾', '● pinned', '1', '2'));
 t('DS-624 AC1 a repo on the default reads the default ▾, ○ default, 2 workers and 8 ready', rowOf(f, 'pr-ninja'), repoLine(0, 'pr-ninja', 'me@example.test ▾', '○ default', '2', '8'));
 t('DS-624 AC2 a repo with no batch reads 0 workers and 0 ready', rowOf(f, 'idle'), repoLine(0, 'idle', 'me@example.test ▾', '○ default', '0', '0'));
 t('DS-624 AC6 a row naming an email that is no subscription here shows it, pinned', rowOf(f, 'elsewhere'), repoLine(0, 'elsewhere', 'stranger@example.test ▾', '● pinned', '0', '0'));
-// AC4, AC5: ↓ from the last subscription row selects the first repo row, and ↑ comes back.
-await S.pick('alt');
+// AC4, AC5: ↓ from the last subscription row (spare, #5) selects the first repo row, and ↑ comes back.
+await S.pick('spare@example.test');
 await S.press(DOWN);
 f = S.frame();
 t('DS-624 AC4 ↓ on the last subscription row selects the first repo row', f[f.indexOf(REPO_HEAD) + 1].startsWith('› '), true);
 await S.press('\x1b[A');
-t('DS-624 AC5 ↑ on the first repo row selects the last subscription row', rowOf(S.frame(), 'alt').startsWith('› '), true);
+t('DS-624 AC5 ↑ on the first repo row selects the last subscription row', rowOf(S.frame(), 'spare@example.test').startsWith('› '), true);
 
 // ---- DS-625 AC13, AC15, AC1, AC2, AC3: a repo row's keys, the hint under the table, and its dropdown
 const HINT = '  Select a repo and press enter, or click its subscription, to change which one it runs on.';
@@ -373,10 +381,10 @@ writeFileSync(join(SPARE, '.signed-out'), '');
 const O = open({ kind: 'overview', all: false });
 await sleep(20);
 await O.press('6');
-f = await O.until((x) => x.some((l) => l.includes('not signed in')));
-// A pinned account (DS-533): not signed in, PLAN — as its folder's may be another account's.
-t('DS-472 AC10 DS-533 AC6 DS-1280 AC8 a signed-out account says it is not signed in and desk will not use it', rowOf(f, 'spare@example.test'),
-  row(0, '3', 'spare@example.test', '—', 'n/a', '○', '○', '◆ not signed in: desk won\'t use it'));
+f = await O.until((x) => x.some((l) => l.includes('◆ signed out')));
+// A pinned account (DS-533): PLAN — as its folder's may be another account's.
+t('DS-472 AC10 DS-533 AC6 DS-1280 AC8 a signed-out account says it is signed out and desk will not use it', rowOf(f, 'spare@example.test'),
+  row(0, '3', 'spare@example.test', '—', 'n/a', '○', '○', '◆ signed out: desk won\'t use it'));
 t('DS-1280 the headline still says what codes and reviews: the note names the signed-out one', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
 t('DS-472 AC10 DS-533 AC7 a note says how to sign it in', f.join(' ').replace(/\s+/g, ' ').includes('◆ sign in spare@example.test isn\'t signed in for desk yet. In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude, then type /login and sign in to spare@example.test. Press y to copy the command.'), true);
 await O.pick('spare@example.test');
@@ -549,7 +557,8 @@ const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
 L = await usage();
 t('issue-1818 AC4 the default past the switch: the headline says new work starts on the fallback', headline(L.frame()),
   '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on #2 Claude Max 5x (work@example.test), the fallback, until it resets.');
-t('DS-1280 the fallback reads ○ in CODING and REVIEWS, as any other row', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')}`, '○ | ○');
+// web is pinned to work, so its CODING reads as any pinned row's: no ◎ fallback.
+t('DS-1280 the fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
 L.done();
 claudeReading('work', [0.20, at(24, 13, 20)], [0.97, at(26, 9, 0)], 3 * MIN);
 L = await usage();
@@ -604,6 +613,32 @@ t('DS-1280 AC5 one under 100% does not', `${rawRow('codexmain').includes(`${GREE
 X2.done();
 codexReading(join(H, '.codex'), null, [27, at(26, 9, 0)], 'prolite');
 
+// ---- DS-1280 AC1 AC2 AC3 AC4: an OpenCode Go subscription is a row of its own, numbered after the
+// logins, and a Repos table pins a repo's reviews to alt and another's coding to work.
+const GO_KEY = join(H, '.config', 'desk', 'opencode-logins', 'gmail.key');
+mkdirSync(dirname(GO_KEY), { recursive: true });
+writeFileSync(GO_KEY, 'not-a-real-key\n');
+const goBefore = subsText();
+subscriptions(PINNED);
+writeFileSync(env.DESK_SUBSCRIPTIONS, `${subsText().trimEnd()}\n| \`opencode-go\` | \`gmail\` | \`~/.config/desk/opencode-logins/gmail.key\` | \`-\` | \`unused\` |\n\n`
+  + '## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `gmail` | `ben@x.io` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |\n\n'
+  + '## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__api` | `-` | `codex alt` |\n| `acme__web` | `claude work` | `-` |\n');
+const G = await usage();
+f = G.frame();
+t('DS-1280 AC1 AC2 AC4 the Go row: #6, its account, Go Plus, its model, ○ in both roles, no data in its three windows', rowOf(f, 'ben@x.io'),
+  row(0, '6', 'ben@x.io', 'Go Plus', 'kimi-k3.1-pro', '○', '○', 'no data', 'no data', 'no data'));
+t('DS-1280 AC3 a subscription a repo pins reviews to reads ● 1 repo under REVIEWS', reviewsOf(f, 'alt'), '● 1 repo');
+t('DS-1280 AC3 a subscription a repo pins coding to reads ● 1 repo under CODING', useOf(f, 'work@example.test'), '● 1 repo');
+await G.pick('ben@x.io');
+before = subsText();
+await G.press('c');
+await sleep(200);
+t('DS-1280 c on the Go row says why it cannot be chosen, the file unchanged',
+  `${subsText() === before} ${said(G.frame()).includes("#6 Go Plus (ben@x.io) can't be chosen for coding: desk can't code on OpenCode Go yet.")}`, 'true true');
+G.done();
+writeFileSync(env.DESK_SUBSCRIPTIONS, goBefore);
+rmSync(join(H, '.config'), { recursive: true, force: true });
+
 // ---- AC16, AC17: one Claude login and no subscriptions file
 rmSync(join(H, '.claude-logins'), { recursive: true, force: true });
 rmSync(join(H, '.codex-logins'), { recursive: true, force: true });
@@ -620,21 +655,29 @@ await sleep(300);
 t('AC17 c on its row writes no subscriptions file', existsSync(env.DESK_SUBSCRIPTIONS), false);
 One.done();
 
-// ---- DS-1227: the long window's label in its own column, a monthly window reading "Mth"
-// A login row drawn from a reading as given: no source on this computer writes a monthly window yet.
+// ---- DS-1227 DS-1280: a login row's windows from a reading as given, a monthly one under MONTH
+// No source on this computer writes a monthly window for a Claude login yet.
 const M = await import(join(BIN, 'desk-q-model.mjs'));
 const nov = (d, h, m) => Math.round(new Date(2026, 10, d, h, m).getTime() / 1000);
 const login = (name) => ({ tool: 'claude', account: `${name}@example.test`, configDir: join(T, name), dir: join(T, name), name, rule: 'unused' });
-const drawn = (name, reading) => M.loginRow({ tool: 'claude', login: login(name), plan: 'Pro', reading, workers: null, check: null, use: { pinned: [] }, multi: false }, FIXED, false).line;
-// The label column runs from 71 to 75 and Limit from 75 to 100.
-const cells = (line) => `${line.slice(71, 75)}|${line.slice(75, 100)}`;
+const drawn = (name, reading) => M.loginRow({ tool: 'claude', login: login(name), plan: 'Pro', reading, workers: null, check: null, use: { pinned: [] }, multi: false }, FIXED).line;
+// 5 HOUR runs from column 79 to 91, 7 DAY to 106 and MONTH to 118.
+const cells = (line) => `${line.slice(79, 91)}|${line.slice(91, 106)}|${line.slice(106, 118)}`;
 const MONTHLY = { five_hour: { utilization: 0.05, resetsAt: at(24, 13, 0) }, seven_day: null, monthly: { utilization: 0.14, resetsAt: nov(23, 6, 0) }, at: FIXED - MIN, none: ['seven_day'] };
 const WEEKLY = { five_hour: { utilization: 0.31, resetsAt: at(24, 14, 5) }, seven_day: { utilization: 0.25, resetsAt: at(27, 6, 0) }, at: FIXED - MIN, none: [] };
-t('DS-1227 AC1 a seven-day row\'s label is 7d in its own column, its bar at column 75', cells(drawn('week', WEEKLY)), `7d  |${cellPad('███······· 25% Tue 06:00', 25)}`);
-t('DS-1227 AC1 AC3 AC4 a monthly row\'s label is Mth, its bar at the same column, its reset a date in full', cells(drawn('kimi', MONTHLY)), `Mth |${cellPad('█········· 14% 23 Nov', 25)}`);
-t('DS-1227 AC4 a reset of 100% and a weekday still fits the Limit column', cells(drawn('full', { ...WEEKLY, seven_day: { utilization: 1, resetsAt: at(27, 6, 0) } })), '7d  |██████████ 100% Tue 06:00');
-t('DS-1227 AC5 no reading: the label is blank, Limit says so', cells(drawn('none', { five_hour: null, seven_day: null, at: null, none: [] })), `    |${cellPad('no reading yet', 25)}`);
-t('DS-1227 AC5 no limit for the window: the label is blank, Limit says so', cells(drawn('nolimit', { ...WEEKLY, none: ['seven_day'] })), `    |${cellPad('no 7d limit', 25)}`);
+const three = (a, b, c) => `${cellPad(a, 12)}|${cellPad(b, 15)}|${cellPad(c, 12)}`;
+t('DS-1280 AC4 a seven-day reading: each window its use then its reset, MONTH n/a, no bar', cells(drawn('week', WEEKLY)), three('31% 14:05', '25% Tue 06:00', 'n/a'));
+t('DS-1227 AC3 AC4 DS-1280 AC4 a monthly reading: 7 DAY n/a, MONTH its use and its reset a date in full', cells(drawn('kimi', MONTHLY)), three('5% 13:00', 'n/a', '14% 23 Nov'));
+t('DS-1227 AC4 100% and a weekday still fit the 7 DAY column', cells(drawn('full', { ...WEEKLY, seven_day: { utilization: 1, resetsAt: at(27, 6, 0) } })), three('31% 14:05', '100% Tue 06:00', 'n/a'));
+t('DS-1227 AC5 DS-1280 AC4 no reading: no data in the windows it has', cells(drawn('none', { five_hour: null, seven_day: null, at: null, none: [] })), three('no data', 'no data', 'n/a'));
+t('DS-1227 AC5 DS-1280 AC4 no limit for the window: n/a', cells(drawn('nolimit', { ...WEEKLY, none: ['seven_day'] })), three('31% 14:05', 'n/a', 'n/a'));
+// DS-1280 AC5: an OpenCode Go reading at 100% is amber, in colour.
+const goRow = (reading) => M.loginRow({ tool: 'opencode-go', login: { tool: 'opencode-go', name: 'gmail', dir: join(T, 'gmail.key'), account: 'ben@x.io', rule: 'unused' },
+  plan: 'Go Plus', model: 'opencode-go/kimi-k3.1-pro', reading, workers: null, check: null, use: { pinned: [] }, pins: { coding: [], reviews: [] }, n: 6 }, FIXED);
+const GO_FULL = { five_hour: { used: 100, resetsAt: at(24, 16, 20) }, seven_day: { used: 20, resetsAt: at(26, 6, 0) }, monthly: { used: 12, resetsAt: nov(23, 0, 0) }, at: FIXED - MIN, none: [] };
+const goSegs = goRow(GO_FULL).segs;
+t('DS-1280 AC5 a Go window at 100% is amber, one under it green', `${goSegs.find(([s]) => s === '100%')?.[1]} ${goSegs.find(([s]) => s === '20%')?.[1]}`, '38;5;180 38;5;108');
+t('DS-1280 AC4 the Go row reads each window its use then its reset', cells(goRow(GO_FULL).line), three('100% 16:20', '20% Mon 06:00', '12% 23 Nov'));
 const picker = M.dropdownRows({ options: [{ value: 'kimi@example.test', label: 'kimi@example.test', plan: 'Pro', reading: MONTHLY }], at: null, now: FIXED }).map((r) => r.line);
 t('DS-1227 AC3 the picker names a monthly window Mth, never month', `${picker.some((l) => l.includes('5h 5% · Mth 14%'))} ${picker.some((l) => /month/i.test(l))}`, 'true false');
 

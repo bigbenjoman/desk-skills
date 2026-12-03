@@ -3,7 +3,7 @@
 // desk-q's view 6 adding a Claude account and a Codex login, under a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT,
 // DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and codex binaries the account
 // check (desk-env logins check) calls. A test signs a new folder in partway through the wait by writing
-// what the fake binary reads. Drawn at 108 columns under NO_COLOR.
+// what the fake binary reads. Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,13 +57,13 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B', ESC = '\x1b';
 const FIXED = new Date(2026, 9, 24, 9, 0).getTime();
 
-// desk-q open at 108 columns under NO_COLOR, its account check running desk-env for real, rerun every
+// desk-q open at 126 columns under NO_COLOR, its account check running desk-env for real, rerun every
 // 50ms while a login is being added.
 function open(opts = {}) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 108, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const output = { buf: '', columns: 126, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const copied = [];
   const ui = Q.interactive({ input, output, start: { kind: 'overview', all: false }, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000,
     probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s), addCheckMs: 50, ...opts });
@@ -73,11 +73,14 @@ function open(opts = {}) {
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
   return { frame, press, until, copied, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
-const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `)) ?? null;
+// A subscription row's name is 5 columns in, after its number.
+const rowOf = (f, name) => f.find((l) => /^. [ \d]{3}/.test(l) && l.slice(5).startsWith(`${name} `)) ?? null;
 const cellPad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-// The long window is its label 4 ("7d" where its cell draws a bar, DS-1227), then Limit 25.
-const limit = (d7) => cellPad(/^[█·]/.test(d7) ? '7d' : '', 4) + cellPad(d7, 25);
-const row = (sel, name, plan, rule, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(rule, 14)}${d7 == null ? cellPad(h5, 50) : cellPad(h5, 21) + limit(d7)}${w.padStart(7)}`;
+// A subscription row as DS-1280 lays it out, up to its windows: # 3, SUBSCRIPTION 25, PLAN 14, MODEL 15,
+// CODING 10 and REVIEWS 10; `rest` is a row waiting for its sign-in's one cell across the windows (46).
+const row = (sel, n, name, plan, rest = null) => `${sel ? '›' : ' '} ${cellPad(n, 3)}${cellPad(name, 25)}${cellPad(plan, 14)}${cellPad('n/a', 15)}${cellPad('○', 10)}${cellPad('○', 10)}${rest == null ? '' : cellPad(rest, 46)}`;
+// A row up to its windows, less its number, which follows the order the file lists it in.
+const head = (l) => l?.slice(5, 79) ?? null;
 const has = (f, s) => f.some((l) => l.includes(s));
 const squash = (ls) => ls.join(' ').replace(/\s+/g, ' ').trim();
 // The panel's numbered step, its wrapped lines joined: from the line "  <n>  " to the next blank or numbered one.
@@ -90,6 +93,9 @@ const stepText = (f, n) => {
 const paraAfter = (f, start) => { const at = f.findIndex((l) => l.startsWith(start)); const end = f.findIndex((l, i) => i > at && !l.trim()); return at < 0 ? null : squash(f.slice(at, end)); };
 const folderOf = (f) => /CLAUDE_CONFIG_DIR=~\/\.claude-logins\/(login-\d+)/.exec(f.join('\n'))?.[1] ?? null;
 const waitingRow = (f) => f.find((l) => l.includes('waiting for you to sign in…')) ?? null;
+// The selection moved down onto a Claude row: a on a Codex row adds a Codex login. The rows follow the
+// file's numbers, and codexmain is #1.
+const onClaude = async (u) => { for (let i = 0; i < 6 && !/^› [ \d]{3}\S+@example\.test /.test(u.frame().find((l) => l.startsWith('›')) ?? ''); i++) await u.press(DOWN); };
 const KEYS = '↑↓ select · ←→ or 1–7 view · y copy command · esc stop adding · : command · q quit';
 const L = (n) => join(H, '.claude-logins', n);
 const pinRow = (name, email, rule) => new RegExp(`^\\| \`claude\` \\| \`${name}\` \\| \`~/\\.claude-logins/${name}\` \\| \`${email.replace('.', '\\.')}\` \\| \`${rule}\` \\|$`, 'm');
@@ -101,17 +107,20 @@ await A.press('6');
 let f = await A.until((x) => has(x, 'Press a to add a login.'));
 const offerAt = f.findIndex((l) => l.startsWith('  If you have'));
 t('with one login of each, a line offers a to add a login', squash(f.slice(offerAt, offerAt + 2)),
-  'If you have another Claude or Codex subscription, add it to make it the default or pin repos to it. Nothing moves to another subscription on its own. Press a to add a login.');
+  'If you have another Claude or Codex subscription, add it to code or review on it, or pin repos to it. Nothing moves to another subscription on its own. Press a to add a login.');
 t('and the keys offer a', f.at(-1).includes('a add ·'), true);
 
 // ---- AC6 (and AC5): a file with only Codex rows: the first add asks for ~/.claude's account first
+// codexmain, #1 in the file, comes first; ~/.claude, which the file does not list, last: a on it adds a Claude account.
+await onClaude(A);
+t('~/.claude\'s row is selected', A.frame().find((l) => l.startsWith('›'))?.slice(5, 20), 'me@example.test');
 await A.press('a');
 f = A.frame();
 t('AC6 the panel is titled', has(f, '  ADD A CLAUDE ACCOUNT'), true);
 t('AC6 its first step signs ~/.claude\'s account in to a folder of its own', stepText(f, 1),
   '1 In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/login-1 claude, then type /login and sign in to me@example.test.');
 t('AC6 its second step is the new account', stepText(f, 2), '2 Then desk asks for the account you want to add, in a folder of its own.');
-t('AC6 the waiting row is that account, selected', waitingRow(f), row(1, 'me@example.test', '—', '○ unused', 'waiting for you to sign in…', null, '0'));
+t('AC6 the waiting row is that account, selected', waitingRow(f), row(1, '', 'me@example.test', '—', 'waiting for you to sign in…'));
 t('AC6 the keys', f.at(-1), KEYS);
 t('AC6 desk makes no folder for a Claude login: its sign-in does', existsSync(L('login-1')), false);
 await A.press('y');
@@ -129,7 +138,7 @@ t('AC8 with the first folder pinned to the current account, the default as ~/.cl
 t('AC8 and ~/.claude in the Removed table', /## Removed[\s\S]*^\| `claude` \| `default` \| `~\/\.claude` \| `\d{4}-\d\d-\d\d` \|$/m.test(subsText()), true);
 t('AC8 the panel moves on to the new account', `${stepText(f, 1)} | ${stepText(f, 2)}`,
   '1 In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/login-2 claude | 2 Type /login and sign in to the account you want to add.');
-t('AC8 its row reads new account', waitingRow(f), row(1, 'new account', '—', '○ unused', 'waiting for you to sign in…', null, '0'));
+t('AC8 its row reads new account', waitingRow(f), row(1, '', 'new account', '—', 'waiting for you to sign in…'));
 t('AC8 and the footer names the folder the account signs in through', has(f, 'me@example.test signs in for desk through ~/.claude-logins/login-1. esc stops adding the new account.'), true);
 t('#1489 AC1 and above it, that ~/.claude moved to Removed and how to list it again', f.join(' ').replace(/\s+/g, ' ').includes('claude default (~/.claude) moved to Removed: once a Claude login is pinned to an account'), true);
 
@@ -137,8 +146,8 @@ t('#1489 AC1 and above it, that ~/.claude moved to Removed and how to list it ag
 account(join(L('login-2'), '.claude.json'), 'new@example.test', 'Pro');
 f = await A.until((x) => has(x, 'new@example.test is added'));
 t('AC9 the new account is pinned on standby', pinRow('login-2', 'new@example.test', 'unused').test(subsText()), true);
-t('AC9 its row shows on standby', rowOf(f, 'new@example.test')?.slice(0, 50), row(1, 'new@example.test', 'Pro', '○ unused', '', null, '').slice(0, 50));
-t('AC9 and the footer says it is added', has(f, 'new@example.test is added, unused. Press d on it to make it the default.'), true);
+t('AC9 its row shows it selected, unused in both roles', `${rowOf(f, 'new@example.test')?.[0]}${head(rowOf(f, 'new@example.test'))}`, `›${head(row(1, '', 'new@example.test', 'Claude Pro'))}`);
+t('AC9 and the footer says it is added', has(f, 'new@example.test is added, unused. Press c on it to use it for coding.'), true);
 t('AC9 the wait is over', f.at(-1).includes('esc stop adding'), false);
 A.done();
 
@@ -147,9 +156,10 @@ const B = open();
 await sleep(20);
 await B.press('6');
 await B.until((x) => has(x, 'a add ·'));
+await onClaude(B);
 await B.press('a');
 f = B.frame();
-t('AC1 a new account row waits for its sign-in, selected', waitingRow(f), row(1, 'new account', '—', '○ unused', 'waiting for you to sign in…', null, '0'));
+t('AC1 a new account row waits for its sign-in, selected', waitingRow(f), row(1, '', 'new account', '—', 'waiting for you to sign in…'));
 t('AC1 the panel is titled', has(f, '  ADD A CLAUDE ACCOUNT'), true);
 t('AC1 step 1 runs the next free folder', stepText(f, 1), '1 In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude');
 t('AC1 step 2', stepText(f, 2), '2 Type /login and sign in to the account you want to add.');
@@ -165,7 +175,7 @@ t('AC4 y copies the sign-in command', B.copied.at(-1), 'CLAUDE_CONFIG_DIR=~/.cla
 account(join(L('login-3'), '.claude.json'), 'third@example.test', 'Max 5x');
 f = await B.until((x) => has(x, 'third@example.test is added'));
 t('AC2 the file gains the folder pinned on standby', pinRow('login-3', 'third@example.test', 'unused').test(subsText()), true);
-t('AC2 view 6 shows it as an account row', rowOf(f, 'third@example.test')?.slice(0, 50), row(1, 'third@example.test', 'Max 5x', '○ unused', '', null, '').slice(0, 50));
+t('AC2 view 6 shows it as an account row', head(rowOf(f, 'third@example.test')), head(row(1, '', 'third@example.test', 'Claude Max 5x')));
 
 // ---- AC3: a folder signed in to an account desk already has is not added, and the panel keeps waiting
 await B.press('a');
@@ -173,7 +183,7 @@ t('AC3 the next account gets the next folder', folderOf(B.frame()), 'login-4');
 account(join(L('login-4'), '.claude.json'), 'new@example.test', 'Pro');
 f = await B.until((x) => has(x, "That's new@example.test"));
 t('AC3 the panel says so', paraAfter(f, "  That's"), "That's new@example.test, which desk already has. Sign this folder in to a different account, or press esc.");
-t('AC3 it keeps waiting', waitingRow(f)?.slice(2, 13), 'new account');
+t('AC3 it keeps waiting', waitingRow(f)?.slice(5, 16), 'new account');
 t('AC3 no row is added', /login-4/.test(subsText()), false);
 
 // ---- AC10: esc stops adding; what is pinned stays and the file reads back
@@ -190,10 +200,10 @@ await sleep(20);
 await E.press('6');
 await E.until((x) => has(x, 'a add ·'));
 for (let i = 0; i < 6 && !E.frame().find((l) => l.startsWith('›'))?.includes('codexmain'); i++) await E.press(DOWN);
-t('the Codex login is selected', E.frame().find((l) => l.startsWith('›'))?.slice(2, 11), 'codexmain');
+t('the Codex login is selected', E.frame().find((l) => l.startsWith('›'))?.slice(5, 14), 'codexmain');
 await E.press('a');
 f = E.frame();
-t('a on the CODEX table asks for the label before any command', `${f.at(-1).startsWith('Label for the new Codex login:')} ${has(f, 'CODEX_HOME=')}`, 'true false');
+t('a on a Codex row asks for the label before any command', `${f.at(-1).startsWith('Label for the new Codex login:')} ${has(f, 'CODEX_HOME=')}`, 'true false');
 await E.press('\r');
 t('an empty label is refused', has(E.frame(), 'Type a label first, or esc to cancel.'), true);
 await E.press(...'work codex');
@@ -201,18 +211,18 @@ t('the label shows as it is typed', E.frame().at(-1).startsWith('Label for the n
 await E.press('\r');
 f = E.frame();
 const CODEX_NEW = join(H, '.codex-logins', 'login-2');
-t('then the row waits on standby under its label', rowOf(f, 'work codex'), row(1, 'work codex', '—', '○ unused', 'waiting for you to sign in: steps below', null, '—'));
+t('then the row waits on standby under its label', rowOf(f, 'work codex'), row(1, '', 'work codex', '—', 'waiting for you to sign in: steps below'));
 t('with the Codex panel', has(f, '  Add another Codex account'), true);
 t('its third step says what desk shows once it is signed in', stepText(f, 3),
-  '3 Come back here. Within a minute, work codex shows its email and plan, or stays work codex where its sign-in names no email. It starts unused: press d on it to make it the default.');
+  '3 Come back here. Within a minute, work codex shows its email and plan, or stays work codex where its sign-in names no email. It starts unused: press r on it to use it for reviews.');
 t('and the Codex sign-in command for its folder', f.find((l) => l.trim().startsWith('CODEX_HOME='))?.trim(), 'CODEX_HOME=~/.codex-logins/login-2 codex login');
 t('the folder is made with its label in it', existsSync(join(CODEX_NEW, 'desk-label')) && readFileSync(join(CODEX_NEW, 'desk-label'), 'utf8'), 'work codex\n');
 
 // ---- the Codex folder signs in: its row shows its label, signed in, on standby
 writeFileSync(join(CODEX_NEW, 'auth.json'), '{}');
 f = await E.until((x) => has(x, 'work codex is added'));
-t('once signed in the row shows its label, still on standby', rowOf(f, 'work codex')?.slice(0, 50), row(1, 'work codex', '—', '○ unused', '', null, '').slice(0, 50));
-t('and the footer says it is added', has(f, 'work codex is added, unused. Press d on it to make it the default.'), true);
+t('once signed in the row shows its label, unused in both roles', head(rowOf(f, 'work codex')), head(row(1, '', 'work codex', 'Codex')));
+t('and the footer says it is added', has(f, 'work codex is added, unused. Press r on it to use it for reviews.'), true);
 E.done();
 
 // ---- esc on a Codex login takes away the folder desk made for it
@@ -238,6 +248,7 @@ const W = open(heldOpts);
 await sleep(20);
 await W.press('6');
 await W.until((x) => has(x, 'a add ·'));
+await onClaude(W);
 await W.press('a');
 const held = folderOf(W.frame());
 const BEGUN = L(held ?? 'missing');
@@ -261,6 +272,7 @@ const V = open(heldOpts);
 await sleep(20);
 await V.press('6');
 await V.until((x) => has(x, 'a add ·'));
+await onClaude(V);
 await V.press('a', '\x1b[A', 'x');
 t('a removal is saving as the folder signs in', writes.length, 1);
 checkOut = JSON.stringify({ logins: [{ tool: 'claude', configDir: BEGUN, state: 'signed in', rule: null, email: 'held@example.test' }] });
@@ -283,6 +295,7 @@ await sleep(20);
 await R.press('6');
 await answer([]);
 await R.until((x) => has(x, 'a add ·'));
+await onClaude(R);
 await R.press('a');
 const raced = folderOf(R.frame());
 const inFlight = checks.length;
@@ -307,6 +320,7 @@ const N = open();
 await sleep(20);
 await N.press('6');
 await N.until((x) => has(x, 'a add ·'));
+await onClaude(N);
 await N.press('a');
 f = N.frame();
 t('AC5 with no file the first step signs ~/.claude\'s account in', stepText(f, 1),
