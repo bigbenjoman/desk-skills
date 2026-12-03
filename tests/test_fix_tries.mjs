@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -997,6 +997,31 @@ t('DS-558 two review tries per head: tried twice here, it is the person\'s', ver
   + ' ' + verdictTry(tk({ fix_tries: [{ ...vt.fix }, { ...vt.fix }] }), stateRed, { required: ['tests'], stateChecks: STATE })?.call, 'requeue stuck');
 t('DS-422 AC4 a red approval check alone sends no worker', verdictTry(tk(), pr([ok('tests'), red('🔐 Review gate', '7')]), { required: ['tests'], stateChecks: STATE }), null);
 t('DS-422 a draft is undraft.mjs\'s, not this', verdictTry(tk(), { ...stateRed, isDraft: true }, { required: ['tests'], stateChecks: STATE }), null);
+// DS-1318 AC1: a ready PR whose only missing required check is a review gate that never reported, with no
+// desk-review verdict at its head, goes to a review worker; anything else about it is as before.
+{
+  const REQ = ['tests', '🔐 Review gate'];
+  const none = { head: HEAD, clean: false, why: 'no desk-review verdict at aaaaaaaaaaaa', settle: false, person: false };
+  const gateless = pr([ok('tests')]);
+  const vt1318 = (s, o = {}) => verdictTry(tk(o.t), s, { required: REQ, stateChecks: STATE, verdict: () => none, ...o.ctx });
+  const c = vt1318(gateless);
+  t('DS-1318 AC1 the review gate missing alone, no verdict at the head: a review worker, out of draft', `${c?.call} ${c?.fix?.kind} ${c?.fix?.ready} ${c?.fix?.head === HEAD}`, 'requeue rereview true true');
+  t('DS-1318 AC1 its try says why', c?.fix?.what, 'review its head: its required "🔐 Review gate" check has not reported at its head, and no desk-review verdict is there: no desk-review verdict at aaaaaaaaaaaa');
+  t('DS-1318 a clean verdict at the head sends no review', vt1318(gateless, { ctx: { verdict: () => ({ ...none, clean: true, why: null }) } }), null);
+  t('DS-1318 an unclean review at the head is the review fix\'s, not this', vt1318(gateless, { ctx: { settled: true } }), null);
+  t('DS-1318 a verdict that could not be read sends no review', vt1318(gateless, { ctx: { verdict: () => null } }), null);
+  t('DS-1318 nor one only the person can set', vt1318(gateless, { ctx: { verdict: () => ({ ...none, person: true }) } }), null);
+  t('DS-1318 nor with no verdict reader at all', verdictTry(tk(), gateless, { required: REQ, stateChecks: STATE }), null);
+  t('DS-1318 a missing code check beside it sends no review', vt1318(pr([]), { ctx: { required: REQ } }), null);
+  t('DS-1318 nor a missing bare state check', vt1318(gateless, { ctx: { required: ['tests', '🏁 CI gate'] } }), null);
+  t('DS-1318 nor an external reviewer\'s gate', vt1318(gateless, { ctx: { stateChecks: [{ name: '🔐 Review gate', kind: 'external', login: 'agent-pullbot' }] } }), null);
+  t('DS-1318 nor one the base\'s workflow never runs', vt1318({ ...gateless, untriggered: { '🔐 Review gate': 'never runs on PRs into feat/x' } }), null);
+  t('DS-1318 nor one waiting on a base sync or reopen', `${vt1318({ ...gateless, behind: { '🔐 Review gate': 'x' } })} ${vt1318({ ...gateless, reopen: { '🔐 Review gate': 'x' } })}`, 'null null');
+  t('DS-1318 nor while a check still runs', vt1318(pr([ok('tests'), { name: 'e2e', status: 'in_progress', conclusion: null }])), null);
+  t('DS-1318 tried twice at the head, it is the person\'s', vt1318(gateless, { t: { fix_tries: [{ ...c.fix }, { ...c.fix }] } })?.call, 'stuck');
+  t('DS-1318 absentReviewGates names the gate', JSON.stringify(absentReviewGates(gateless, { required: REQ, stateChecks: STATE })), '["🔐 Review gate"]');
+  t('DS-1318 and none where the gate reported', JSON.stringify(absentReviewGates(pr([ok('tests'), red('🔐 Review gate', '7')]), { required: REQ, stateChecks: STATE })), '[]');
+}
 
 // #737: a gate reading an outside reviewer's review (kind external) gets no desk review: it waits for that
 // reviewer at the head, then sends the reviewer's findings to a fix worker.
@@ -1885,6 +1910,29 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const itemPark = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10], { escalate: 'fable' }), rv(HEAD, [{ sev: 'P1', text: '- **P1** `src/cart.ts:40` `cartTotal` returns NaN for an empty cart' }], { escalate: 'clean' })] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
   t('issue-1924 AC4 a review parked under the budget names each step before its findings', `${itemPark?.call} ${/escalated: Fable at high effort.*escalated: clean rebuild from the ticket.* — /.test(itemPark?.why ?? '')} ${JSON.stringify(stuckFindings(itemPark?.why).map((x) => x.sev))}`, 'stuck true ["P1"]');
   t('issue-1924 the try\'s record keeps its step', `${fixTryQuote(fCheck.fix).escalate} ${fixTryQuote(cOn.fix).escalate} ${'escalate' in fixTryQuote(progressing.fix)}`, 'fable rebuild false');
+}
+
+// ---- issue-1923: a try that disputed every finding pushed nothing, so the review is still at its head ----
+{
+  const ON = { levers: { set: ['progress-budget'] } };
+  const B = 'b'.repeat(40);
+  const loop = { sev: 'P1', text: '`src/a.ts:12` the loop never ends' };
+  const body = reviewBody('p0=0 p1=1 p2=0', ['- **P1** `src/a.ts:12` the loop never ends']);
+  const review = { pr: 703, head: HEAD, verdict: { p0: '0', p1: '1' }, body };
+  const tryAt = (n, head) => ({ try: n, head, kind: 'review', what: 'review not clean: 1 P1', findings: [loop] });
+  const ruling = (outcome, n = 1, head = HEAD) => ({ dispute: { try: n, head, finding: 'P1: src/a.ts:12 the loop never ends', reasoning: 'it ends' }, sev: 'P1', finding: '`src/a.ts:12` the loop never ends', outcome });
+  t('issue-1923 control: a try at this head with no ruling leaves the finding stuck', reviewFix(tk({ fix_tries: [tryAt(1, HEAD)] }), review)?.call, 'stuck');
+  const sent = reviewFix(tk({ fix_tries: [tryAt(1, HEAD)], rulings: [ruling('uphold')] }), review);
+  t('issue-1923 AC2 a try at this head that disputed the finding, upheld, sends the next try', `${sent?.call} ${sent?.fix?.try}/${sent?.fix?.of}`, 'requeue 2/3');
+  t('issue-1923 an escalation does not free it', reviewFix(tk({ fix_tries: [tryAt(1, HEAD)], rulings: [ruling('escalate')] }), review)?.call, 'stuck');
+  t('issue-1923 an uphold of another try\'s dispute does not free this head', reviewFix(tk({ fix_tries: [tryAt(1, B), tryAt(2, HEAD)], rulings: [ruling('uphold', 1, B)] }), review)?.call, 'stuck');
+  t('issue-1923 a finding whose tries are exhausted stays stuck, upheld or not', reviewFix(tk({ fix_tries: [tryAt(1, B), tryAt(2, HEAD)], rulings: [ruling('uphold', 2)] }), review)?.call, 'stuck');
+  // A try that made no progress is followed by its escalation step (issue-1924), so the step marks the stall.
+  t('issue-1923 the budget control: a try at this head with no ruling made no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)] }), review)?.fix?.escalate, 'fable');
+  const budgeted = reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)], rulings: [ruling('uphold')] }), review);
+  t('issue-1923 AC2 under the budget, a try whose findings were all disputed and upheld is not no progress', `${budgeted?.call} ${budgeted?.fix?.try}/${budgeted?.fix?.of}`, 'requeue 2/6');
+  t('issue-1923 under the budget, the try an uphold sends takes no escalation step', 'escalate' in (budgeted?.fix ?? {}), false);
+  t('issue-1923 under the budget, the try the uphold sent pushing nothing is no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD), tryAt(2, HEAD)], rulings: [ruling('uphold')] }), review)?.fix?.escalate, 'fable');
 }
 
 process.exit(fails ? 1 : 0);

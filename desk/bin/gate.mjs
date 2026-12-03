@@ -7,13 +7,15 @@
 //   1. every §4 Required check completed with success, or skipped as branch protection counts it
 //      (neutral or absent does not count);
 //   2. no other check failed, errored, timed out, was cancelled, or is still queued or running,
-//      unless §4 Advisory checks names it; and no workflow run for that commit is still in flight;
+//      unless §4 Advisory checks names it; and no workflow run for that commit is still in flight,
+//      but one a newer completed run of its workflow for the same event superseded (supersededRun),
+//      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
 // The merge is then pinned to that commit with `--match-head-commit <sha>`. The merge driver (`gate.mjs
 // pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
 //
 // Library:
-//   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
+//   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
@@ -51,7 +53,7 @@
 //     every held file the base's CODEOWNERS gives to `merger` alone is satisfied
 //   parseFlaky(items)        §4 Known flaky checks items `<check>: <glob> [<glob>…]` or `<check>: <file> > <test>`
 //                            -> { flaky: [{ name, paths, test? }], errors }
-//   flakyWaiver(checks, { required, advisory, runs, extra, flaky, files, notes }) -> null | { applies, reason, checks, hits, lines, tests }
+//   flakyWaiver(checks, { required, advisory, runs, extra, flaky, files, notes, jobsOf }) -> null | { applies, reason, checks, hits, lines, tests }
 //   failureNotes(notes)      a job's failure annotations, exit-code lines aside -> [{ path, title, message }]
 //   notesIn(checks)          (failing check) -> the error_notes the pass kept on its runs, or undefined
 //   parseStateChecks(items)  §4 State checks items `<check>[: verdict|approval]` -> { checks: [{ name, kind }], errors }
@@ -212,6 +214,48 @@ export const ghTime = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion,
   started: ghTime(c.startedAt), completed: ghTime(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null,
   ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+
+// Whether workflow run `r` (as readRuns lists it) is superseded: a run of the same workflow at the same
+// commit, for the same event, created after it (a higher run id, which GitHub gives in creation order) has
+// completed. Only the same event: a newer run of another trigger (a review or label event whose jobs are
+// all skipped) completes at once while the PR's own run is still to come, and its skipped checks already
+// stand in for that run's in latestPerCheck, so this run is then all that holds the PR. Such a
+// run still listed as queued or in progress holds nothing: its checks give way to the newer run's in
+// latestPerCheck, and GitHub can leave an old run listed so for good (an Actions outage's queued runs,
+// which it then refuses to cancel as completed). A run with no id is never superseded. A newer run of
+// another event passes it over only as staleCrossEvent allows.
+export function supersededRun(r, runs) {
+  const id = Number(r?.databaseId);
+  if (!Number.isFinite(id)) return false;
+  const wf = r.workflowName || r.name;
+  return (runs ?? []).some((o) => (o.workflowName || o.name) === wf && (o.event ?? null) === (r.event ?? null)
+    && Number(o.databaseId) > id && lc(o.status) === 'completed');
+}
+
+// Whether workflow run `r` (as readRuns lists it), still queued or in progress, is a stale run another
+// trigger event's run has passed over: a run of the same workflow at the same commit, for
+// another event, created after it (a higher run id, which GitHub gives in creation order), completed
+// with success, and `r` has no job left to report. desk's gate workflow runs on both pull_request and
+// pull_request_review, so a review's passing run can sit beside the PR's own run that GitHub left
+// listed as queued or in progress. jobsOf(runId): that run's latest jobs, as GitHub's run jobs endpoint
+// lists them, or null when they cannot be read. A job can still report unless it is completed (queued,
+// in_progress, waiting, requested, pending all can); a run that lists no job has none left to report.
+// Held when: the jobs cannot be read, or not all; `r` is in any other status (waiting,
+// requested, pending: a run held for approval or a concurrency group starts later); the newer run
+// skipped or failed; the newer run is of the same event (supersededRun's); or either run has no event or id.
+const STALE_RUN = new Set(['queued', 'in_progress']);
+export function staleCrossEvent(r, runs, jobsOf = () => null) {
+  const id = Number(r?.databaseId);
+  if (!Number.isFinite(id) || !STALE_RUN.has(lc(r.status)) || !r.event) return false;
+  const wf = r.workflowName || r.name;
+  const passed = (runs ?? []).some((o) => (o.workflowName || o.name) === wf && o.event && o.event !== r.event
+    && Number(o.databaseId) > id && lc(o.status) === 'completed' && lc(o.conclusion) === 'success');
+  if (!passed) return false;
+  let jobs;
+  try { jobs = jobsOf(r.databaseId); } catch { return false; }
+  return Array.isArray(jobs) && jobs.every((j) => lc(j?.status) === 'completed');
+}
+
 // An open promotion PR as `gh pr list --json isDraft,mergeable,mergeStateStatus,statusCheckRollup` gives
 // it, as its unpromoted record holds it: { state, failing? }. `state` is conflicting (it cannot merge into
 // its base), red (the latest run of a check failed), draft or open, in that order, so a draft that conflicts
@@ -358,7 +402,8 @@ export function readWorkflows({ repo, ref, run }) {
 // offline: offlineQueued's checks. Each still holds the PR, pending, under its own reason; nothing runs
 // it, so it is not in `running`, nor is its workflow run pending on its own. repairState is the state
 // with them left out, the one a red base's repair merges on.
-export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [] } = {}) {
+// jobsOf: staleCrossEvent's, for the runs still in flight; by default none is read and each holds.
+export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], jobsOf = () => null } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
   const off = new Map((offline ?? []).filter((o) => !required.includes(o.name) && !extra.includes(o.name) && !adv.has(o.name)).map((o) => [o.name, o]));
@@ -413,7 +458,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   }
   for (const r of runs) {
     if (offRuns.has(String(r.databaseId ?? ''))) continue;
-    if (lc(r.status) !== 'completed' && !adv.has(r.name) && !adv.has(r.workflowName)) {
+    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !adv.has(r.name) && !adv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
       pending.push(`run ${r.name || r.workflowName || r.databaseId}`);
       running.push({ name: `run ${r.name || r.workflowName || r.databaseId}`, runId: r.databaseId ?? null });
       reasons.push(`workflow run "${r.name || r.workflowName || r.databaseId}" is ${lc(r.status)}`);
@@ -431,7 +476,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     : reasons.length ? 'fail'
     : 'pass';
   const repairState = off.size
-    ? evaluateGate(allChecks, { required, advisory: [...advisory, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra }).state
+    ? evaluateGate(allChecks, { required, advisory: [...advisory, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf }).state
     : state;
   return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
@@ -702,8 +747,8 @@ export const stateFailing = (failing, stateChecks, lineOf = () => null) => (fail
 // undefined when they could not be read. Each failure annotation of a check listed only by its tests
 // must name one of them: its path the test's file, its title ending in the test's name (namesTest). A
 // check with none is never waived, since nothing says which test failed.
-export function flakyWaiver(checks, { required = [], advisory = [], runs = [], extra = [], flaky = [], files = null, notes = () => undefined } = {}) {
-  const gate = evaluateGate(checks, { required, advisory, runs, extra });
+export function flakyWaiver(checks, { required = [], advisory = [], runs = [], extra = [], flaky = [], files = null, notes = () => undefined, jobsOf = () => null } = {}) {
+  const gate = evaluateGate(checks, { required, advisory, runs, extra, jobsOf });
   if (gate.state !== 'fail' || !gate.failing.length || !flaky.length) return null;
   const globs = new Map();
   for (const f of flaky) globs.set(f.name, [...(globs.get(f.name) ?? []), ...f.paths]);
@@ -735,7 +780,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     }
   }
   if (hits.length) return no('paths', { hits });
-  const rest = evaluateGate(checks, { required, advisory: [...advisory, ...names], runs, extra });
+  const rest = evaluateGate(checks, { required, advisory: [...advisory, ...names], runs, extra, jobsOf });
   if (rest.state !== 'pass') return no('gate', { reasons: rest.reasons });
   return { applies: true, reason: null, checks: names, tests: waivedTests };
 }
@@ -901,7 +946,13 @@ export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: 
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
 export const readRuns = (repo, sha) =>
-  JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,status,conclusion']));
+  JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,event,status,conclusion']));
+// A run's latest jobs ([{ status, ... }]), for staleCrossEvent: null when GitHub counts more than the
+// one page read. Throws when gh cannot read them.
+export const readRunJobs = (repo, id) => {
+  const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`]));
+  return Array.isArray(r?.jobs) && Number(r.total_count) <= r.jobs.length ? r.jobs : null;
+};
 
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
@@ -923,7 +974,13 @@ if (isMain) {
       const defaultBranch = defaultOf(E);
       const offline = offlineQueued(checks, { required, advisory, extra,
         jobOf: (id) => { try { return JSON.parse(gh(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; } } });
-      let gate = evaluateGate(checks, { required, advisory, runs, extra, offline });
+      // Each run's jobs read once, for every gate evaluation below; unreadable reads as null (holds).
+      const jobsRead = new Map();
+      const jobsOf = (id) => {
+        if (!jobsRead.has(id)) { try { jobsRead.set(id, readRunJobs(repo, id)); } catch { jobsRead.set(id, null); } }
+        return jobsRead.get(id);
+      };
+      let gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf });
       // A required check that never reported may be one its workflow never runs on this base, or one a
       // base behind the default branch has not yet been given the trigger for.
       if (gate.state === 'absent') {
@@ -932,7 +989,7 @@ if (isMain) {
         if (Object.keys(atHead).length) {
           const s = staleTriggers(atHead, pr.baseRefName, { branch, defaultBranch,
             atBase: readWorkflows({ repo, ref: pr.baseRefName, run: gh }), atDefault: readWorkflows({ repo, ref: defaultBranch, run: gh }) });
-          gate = evaluateGate(checks, { required, advisory, runs, extra, offline, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
+          gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
         }
       }
       // A failing §4 State check is never rerun: it reads the PR's state, which a rerun reads again.
@@ -983,7 +1040,7 @@ if (isMain) {
         const files = owned.files ?? [];
         const held = agentLast(owned.held);
         const notes = (f) => { const a = jobAnnotations(repo, jobOf(f)); return a === undefined ? undefined : failureNotes(a); };
-        const waiver = flakyWaiver(checks, { required, advisory, runs, extra, flaky: loadFlaky(E), files: filesOk ? files : null, notes });
+        const waiver = flakyWaiver(checks, { required, advisory, runs, extra, flaky: loadFlaky(E), files: filesOk ? files : null, notes, jobsOf });
         // The failing runs of the checks it would waive, for the ticket filed after the merge.
         if (waiver) waiver.runs = [...new Set(gate.failing.filter((f) => waiver.checks.includes(f.name)).map((f) => f.runId).filter(Boolean))];
         if (waiver && !waiver.runs.length) waiver.runs = [...ids];

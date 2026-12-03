@@ -287,7 +287,7 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
       <p class="when"><span class="k">DS-475</span> · <span class="k">DS-1023</span> · <span class="k">DS-1041</span></p>
       <ul>
         <li><span class="chip c-done">done</span> <span class="k">DS-547</span>: the report shows each arm's pass rate on the checks a PR added. <span class="k">DS-535</span>: 24 PRs frozen and the Opus arm run, with 2 of 24 accepted. Blind scoring was split into <span class="k">DS-1006</span>, because scoring one arm blind hides nothing.</li>
-        <li><span class="chip c-filed">partial run</span> On 26 Nov the Opus and stage-pack arms ran 35 tasks, then stopped at the quota cap. A resume is scheduled for Tue 1 Dec 07:07 (launchd). That is after the Go offer ends. Blind scoring goes to an opus judge agent, not to you.</li>
+        <li><span class="chip c-filed">partial run</span> On 26 Nov the Opus and stage-pack arms ran 35 tasks, then stopped at the quota cap. A resume is scheduled for Tue 1 Dec 07:07 (launchd). That is after the Go offer ends. Blind scoring goes to ChatGPT through <span class="k">bench-blind.mjs judge</span> (<span class="k">DS-1226</span>), not to you and never to a Claude judge.</li>
         <li><span class="chip c-you">put off</span> <span class="k">DS-1041</span> runs Kimi K3.1 Pro on Go beside Opus, on 10 frozen tasks. Go's key and provider file are in place, but no Go arm has run. It waits on <span class="k">DS-1023</span>'s re-freeze, which needs an interactive session.</li>
         <li><span class="chip c-done">merged 29 Nov</span> <span class="k">DS-1038</span>: an endpoint model is drawn on live tickets only after its bench row passes.</li>
       </ul>
@@ -471,7 +471,7 @@ tr.grp th{background:var(--bg);color:var(--fg);font-size:12px;letter-spacing:.06
   <h2 id="you">Waiting on you</h2>
   <div class="card">
     <ul>
-      <li><span class="chip c-you">Today</span> <b>Bench before Go's prices lapse on 30 Nov.</b> You chose on 30 Nov to run it today: run <span class="k">/desk-ticket DS-1023</span>, then <span class="k">DS-1041</span>, the Kimi arm on 10 tasks. The login is at 39% of its week, so it fits. Blind scoring goes to a judge agent. ask:34 is recorded done.</li>
+      <li><span class="chip c-you">Today</span> <b>Bench before Go's prices lapse on 30 Nov.</b> You chose on 30 Nov to run it today: run <span class="k">/desk-ticket DS-1023</span>, then <span class="k">DS-1041</span>, the Kimi arm on 10 tasks. The login is at 39% of its week, so it fits. Blind scoring goes to ChatGPT through <span class="k">bench-blind.mjs judge</span>. ask:34 is recorded done.</li>
       <li><span class="chip c-you">Answer</span> <b>18 needs-you items in the work repos:</b> studia-web 9 and ai-agents 9, plus 54 put off. Three are desk-q audit reports asking for desk-skills issues. Run <span class="k">/desk-needs-you</span>.</li>
       <li><span class="chip c-you">Check</span> <b><span class="k">DS-650</span>:</b> keep or revert the 5-minute cache, now that two weeks have passed since <span class="k">DS-649</span> merged.</li>
       
