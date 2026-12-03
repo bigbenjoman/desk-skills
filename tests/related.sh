@@ -2,7 +2,7 @@
 # Runs the tests/run.sh suites this branch's change reaches: tests/scope_sections.mjs decides them
 # from the change against the merge base with origin/<default branch> (desk-env's, else main),
 # committed, staged, unstaged and untracked, with the same rules CI's pull request plan uses
-# (DESK_RELATED_BASE names another base ref, as macos-pr.yml's merge commit parent). When it
+# (DESK_RELATED_BASE names another base ref, such as a merge commit's first parent). When it
 # cannot decide, every suite runs. The suites run as many at once as run.sh runs without -j, or
 # DESK_TEST_JOBS at once where that is set. One plain command, so a desk worker's allow-list can name
 # it as §4 Related tests.
