@@ -217,7 +217,7 @@ function awsPlacement(job, reasons, today, x64Labels) {
 
 // ---- runs-on ----------------------------------------------------------------------------------
 
-const HOSTED_LABEL = /^(ubuntu|macos|windows)-[a-z0-9.-]+$/i;
+export const HOSTED_LABEL = /^(ubuntu|macos|windows)-[a-z0-9.-]+$/i;
 const ACTOR = (op) => `(?:github\\.actor\\s*${op}\\s*'dependabot\\[bot\\]'|'dependabot\\[bot\\]'\\s*${op}\\s*github\\.actor)`;
 const DEPENDABOT_EQ = new RegExp(`${ACTOR('==')}\\s*&&\\s*'([^']*)'`);
 const DEPENDABOT_NE = new RegExp(`${ACTOR('!=')}\\s*&&\\s*'[^']*'\\s*\\|\\|\\s*'([^']*)'`);

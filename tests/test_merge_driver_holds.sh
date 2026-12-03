@@ -275,4 +275,40 @@ check "DS-419 AC10: held a second loop, its feedback is recorded for the fix wor
 aloop
 check "DS-433: confirmed green on the next loop, it merges, pinned to its head, with no approval asked" '[ "$(merged)" = 171 ] && grep -qx "171 main $SHA71" "$T/merges.log" && [ "$(qf T-71 .merge_blocked)" = null ]'
 
+# ---- DS-1129: a missing self-hosted runner the health check recorded pauses every merge -----------
+SHA81=e811111111111111111111111111111111111111
+jq --arg s "$SHA81" '. + { "181": { "head": "fix/T-81", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/a.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-runner-missing
+q add T-81 Bug A; q set T-81 branch=fix/T-81 state=done result.pr=181
+: > "$T/merges.log"
+# runner_rec <ok> <minutes since its last good read>: the repo's runner.json as health.mjs writes it.
+runner_rec(){ printf '{"at":"%s","ok":%s,"checked":"%s","why":"job \\"test\\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$1" "$(node -e 'console.log(new Date(Date.now() - process.argv[1] * 60000).toISOString())' "$2")" > "$T/state/runner.json"; }
+runner_rec false 2
+rloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-81 2>&1); }
+rloop; rloop
+check "DS-1129 AC1: a green PR does not merge while the health check records a missing runner" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "merges paused: job \"test\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"'
+runner_rec true 0
+rloop; rloop
+check "DS-1129 AC2: once a check finds the runner online, merges resume" '[ "$(merged)" = 181 ] && ! echo "$out" | grep -q "merges paused"'
+SHA82=e822222222222222222222222222222222222222
+jq --arg s "$SHA82" '. + { "182": { "head": "fix/T-82", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/b.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-82 Bug B; q set T-82 branch=fix/T-82 state=done result.pr=182
+: > "$T/merges.log"; runner_rec false 31
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
+check "DS-1129 a missing runner whose last good read is 31 minutes old no longer pauses merges" '[ "$(merged)" = 182 ] && ! echo "$out" | grep -q "merges paused"'
+rm -f "$T/state/runner.json"
+# A state folder override with a batches directory higher up its path: health.mjs writes runner.json in
+# that folder itself (repoStateOf strips only a trailing batches/<name>), and the driver reads it there.
+SHA83=e833333333333333333333333333333333333333
+jq --arg s "$SHA83" '. + { "183": { "head": "fix/T-83", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/c.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-83 Bug C; q set T-83 branch=fix/T-83 state=done result.pr=183
+NESTED="$T/batches/team/run-1"; mkdir -p "$NESTED"
+: > "$T/merges.log"; runner_rec false 2; mv "$T/state/runner.json" "$NESTED/runner.json"
+out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
+out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
+check "DS-1129 a state folder under a batches directory reads the runner.json health writes there" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -q "merges paused"'
+rm -f "$NESTED/runner.json"
+
 finish holds
