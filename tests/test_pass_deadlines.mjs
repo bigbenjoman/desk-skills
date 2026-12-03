@@ -32,15 +32,17 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 // `handoffRequeue` and `handoffHolds` are pass.mjs's too; a requeue is stubbed: recorded in `requeued`, its
 // line said under recovered and its wait written, as pass.mjs's handler does once queue.mjs requeue
 // succeeds. `refuse` stubs a refused requeue instead: nothing said under recovered, nothing written.
-// -> { actions, lines (the waiting lines), waits (the lines that are nobody's), recovered, requeued, failed }
+// `testRuns` is pass.mjs's too, the open run records; a close-run is stubbed: recorded in `closed`, its
+// line said under waits, unless `noClose` (its record closed meanwhile).
 // `mergeAnswers` is pass.mjs's too: GitHub's mergeability read again for the tickets mergeRecheck names.
-function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false } = {}) {
-  const report = causedReport({ failed: [], waiting: [], waits: [], recovered: [] });
-  const requeued = [];
+// -> { actions, lines (the waiting lines), waits (the lines that are nobody's), stalled, recovered, requeued, failed, closed }
+function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false, testRuns, noClose = false } = {}) {
+  const report = causedReport({ failed: [], waiting: [], waits: [], stalled: [], recovered: [] });
+  const requeued = [], closed = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
   const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } };
   const actions = runPhase({
-    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers }), decide: decideDeadlines, report,
+    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers, testRuns }), decide: decideDeadlines, report,
     handlers: {
       set: write,
       // As pass.mjs's: a waiting line on the list its cause says.
@@ -49,13 +51,15 @@ function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, h
         if (refuse) { report.waiting.push(`${a.key}: requeue refused`); return; }
         requeued.push(a.key); report.recovered.push(a.line); if (a.then) write(a.then);
       },
+      'close-run': (a) => { if (noClose) return; closed.push(a.run.id); report.say(a.cause, a.line); },
     },
   });
-  return { actions, lines: report.waiting, waits: report.waits, recovered: report.recovered, requeued, failed: report.failed };
+  return { actions, lines: report.waiting, waits: report.waits, stalled: report.stalled, recovered: report.recovered, requeued, failed: report.failed, closed };
 }
 
-t('the deadlines: a mergeability answer has the undraft limit before its repair and again after, to the person; a handoff 15 minutes, to a requeue; progress 45 minutes, to the person', j(WAITS),
-  j({ mergeability: { ms: 2 * UNKNOWN_LIMIT_MS, escalate_to: 'person' }, handoff: { ms: 900000, escalate_to: 'requeue' }, progress: { ms: 2700000, escalate_to: 'person' } }));
+t('the deadlines: a mergeability answer has the undraft limit before its repair and again after, to the person; a handoff 15 minutes, to a requeue; progress 45 minutes, a test lock wait 2 hours and a test run 45 minutes, each to the log', j(WAITS),
+  j({ mergeability: { ms: 2 * UNKNOWN_LIMIT_MS, escalate_to: 'person' }, handoff: { ms: 900000, escalate_to: 'requeue' }, progress: { ms: 2700000, escalate_to: 'log' },
+    lock_wait: { ms: 7200000, escalate_to: 'log' }, test_run: { ms: 2700000, escalate_to: 'log' } }));
 t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
 
 // AC3: UNKNOWN for less than its deadline: the wait starts, and nothing is escalated.
@@ -328,7 +332,8 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
 }
 
 // DS-902: a running worker's progress (a stage change, commit or push, kept as progress_at by the advance
-// step) has a deadline of 45 minutes, 90 at Stage 5, escalated once to the person.
+// step) has a deadline of 45 minutes, 90 at Stage 5. DS-1173 AC7: past it, it is a diagnostic line said
+// once, never under WAITING ON YOU, and it stops nothing.
 {
   const running = (key, fields = {}) => ({ key, state: 'running', stage: '3/9', progress_at: at(0), ...fields });
   const NOT = (key, stage, mins, limit) => `${key}: NOT PROGRESSING — its worker at Stage ${stage} has made no stage change, commit or push for ${mins} minutes, since ${at(0)}, past its ${limit}-minute deadline, though its log may still grow (a hung call heartbeats into it). Desk leaves it running: read its log to see what it is doing`;
@@ -336,21 +341,22 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const made = pass([w], 0);
   t('progress made this pass opens no wait', j([w.waits ?? null, made.lines.length]), j([null, 0]));
   pass([w], 5);
-  t('the next pass with none opens one from the progress time', j(w.waits), j({ progress: { since: at(0), deadline: at(45), escalate_to: 'person', stage: '3/9', head: null, pushed: null } }));
-  t('AC1 short of its deadline, nothing is escalated, however much its log grew', pass([w], 44).lines.length, 0);
+  t('the next pass with none opens one from the progress time', j(w.waits), j({ progress: { since: at(0), deadline: at(45), escalate_to: 'log', stage: '3/9', head: null, pushed: null } }));
+  t('AC1 short of its deadline, nothing is escalated, however much its log grew', pass([w], 44).waits.length, 0);
   const due = pass([w], 46);
-  t('AC1 past it, the worker is reported not progressing, to the person', j(due.lines), j([NOT('W', '3/9', 46, 45)]));
+  t('DS-1173 AC7 past it, the worker is said not progressing as a diagnostic line, never to the person', j([due.waits, due.lines]), j([[NOT('W', '3/9', 46, 45)], []]));
   t('AC1 and its escalation is recorded on the wait', w.waits.progress.escalated, at(46));
+  t('DS-1173 AC7 and nothing stops the worker', due.actions.some((x) => !['set', 'report'].includes(x.type)), false);
   const again = pass([w], 60);
   t('AC2 still not progressing, it is not escalated again and nothing is written', j([w.waits.progress.escalated, writes(again)]), j([at(46), 0]));
-  t('AC2 its line, still listed while it waits, is the same decider item', j(ids(again.lines)), j(ids(due.lines)));
+  t('DS-1173 AC7 and its line is said once, not again', j([again.waits, again.lines]), j([[], []]));
 
   const e = running('E', { stage: '5/9' });
   pass([e], 1);
   const long = pass([e], 60);
   t('AC3 at Stage 5, 60 minutes with no progress escalates nothing', long.lines.length, 0);
   t('AC3 its deadline is 90 minutes', e.waits.progress.deadline, at(90));
-  t('and past 90 it is escalated', j(pass([e], 91).lines), j([NOT('E', '5/9', 91, 90)]));
+  t('and past 90 it is escalated', j(pass([e], 91).waits), j([NOT('E', '5/9', 91, 90)]));
 
   const s = running('S', { suite_wait_since: T0 + 30 * 60000 });
   pass([s], 1);
@@ -383,7 +389,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   Object.assign(q, { progress_at: at(20) });
   const later = pass([q], 80);
   t('AC2 an escalated wait whose progress_at a suite wait moved on is not escalated again: it keeps its start and escalation', j([q.waits.progress.since, q.waits.progress.escalated, writes(later)]), j([at(0), at(46), 0]));
-  t('AC2 and its line stays the same decider item', j(ids(later.lines)), j(ids(first.lines)));
+  t('AC2 and its line is not said again', j([first.waits.length, later.waits.length]), j([1, 0]));
   // A pass that recorded a push and ended before its sweep: the next pass's sweep reads the push.
   const r = running('R', { progress_sha: { head: HEAD, pushed: null } });
   pass([r], 1);
@@ -397,6 +403,54 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   Object.assign(u, { usage_paused: { type: 'five_hour', resets_at: null } });
   const held = pass([u], 120);
   t('a worker held at a usage limit has no progress wait, so nothing is escalated however long the hold', j([u.waits, held.lines.length]), j([null, 0]));
+}
+
+// DS-1173: a worker's test runs, from the lock wrapper's run records (test-runs.mjs), each with its deadline.
+{
+  const running = (key, fields = {}) => ({ key, state: 'running', stage: '4/9', progress_at: at(1000), worktree: `/w/${key}`, ...fields });
+  const rec = (id, fields) => ({ id, ticket: 'K', worktree: '/w/K', cls: 'test', cmd: 'bash tests/run.sh', pid: 41, alive: true, ...fields });
+  const queued = (id, mins, more = {}) => rec(id, { state: 'queued', queued_at: at(mins), queue_deadline: at(mins + 120), ...more });
+  const runningRec = (id, mins, more = {}) => rec(id, { state: 'running', started_at: at(mins), run_deadline: at(mins + 45), ...more });
+  const holder = runningRec('9-1', 0, { ticket: 'H', worktree: '/w/H', pid: 9, cls: 'tsc' });
+
+  const k = running('K');
+  pass([k], 10, { testRuns: [queued('41-1', 5), holder] });
+  t('AC1 a queued run opens a lock wait with its record\'s queue deadline', j(k.waits), j({ lock_wait: { since: at(5), deadline: at(125), escalate_to: 'log', run: '41-1', cls: 'test' } }));
+  t('AC1 a run with no ticket is matched by its worktree', Object.keys(waitsOf(running('K'), at(10), null, null, [queued('41-1', 5, { ticket: null, worktree: '/w/K/apps/api' })])).join(), 'lock_wait');
+  t('and another ticket\'s run is not this one\'s', Object.keys(waitsOf(running('K'), at(10), null, null, [holder])).join(), '');
+  const early = pass([k], 120, { testRuns: [queued('41-1', 5), holder] });
+  t('AC4 inside its queue deadline nothing is said', j([early.waits, early.stalled, early.lines]), j([[], [], []]));
+  const over = pass([k], 130, { testRuns: [queued('41-1', 5), holder] });
+  t('AC4 past it, one lock-wait overrun line names the ticket and the run holding the lock', j(over.waits),
+    j([`K: LOCK WAIT OVERRUN — its test run has waited 125 minutes for its lock, since ${at(5)}, past its 120-minute queue deadline, held by H (tsc, pid 9). Desk leaves it waiting`]));
+  t('AC4 the worker is not stopped, nothing goes to the person, and its lock wait stays open', j([over.actions.some((x) => !['set', 'report'].includes(x.type)), over.lines, k.waits.lock_wait.escalated]), j([false, [], at(130)]));
+  t('AC4 and the line is said once', pass([k], 140, { testRuns: [queued('41-1', 5), holder] }).waits.length, 0);
+  const lightWait = (holderPool) => waitsOf(running('K'), at(10), null, null, [queued('41-1', 5, { cls: 'light', pool: 'light' }),
+    runningRec('8-1', 0, { ticket: 'E', worktree: '/w/E', pid: 8, cls: 'light', pool: holderPool })]).lock_wait.holders;
+  t('AC4 a run in another pool of its class (the express lane, a job token) is not named as holding its lock', j([lightWait('light'), lightWait('express'), lightWait('job')]), j([['E (light, pid 8)'], [], []]));
+  t('AC4 with no run record holding the lock, the line says so', /held by no run with a run record/.test(pass([running('L')], 130, { testRuns: [queued('5-1', 5, { ticket: 'L' })] }).waits[0]), true);
+
+  const granted = pass([k], 141, { testRuns: [runningRec('41-1', 141), holder] });
+  t('AC2 granted, the run is running with its running deadline, and the lock wait ends', j([k.waits, granted.waits]),
+    j([{ test_run: { since: at(141), deadline: at(186), escalate_to: 'log', run: '41-1', cls: 'test' } }, []]));
+  t('AC2 a running run inside its deadline is not marked overrun', k.waits.test_run.escalated ?? null, null);
+  const hung = pass([k], 187, { testRuns: [runningRec('41-1', 141), holder] });
+  t('AC5 past its running deadline, one test overrun line', j(hung.stalled),
+    j([`K: TEST OVERRUN — its test run (bash tests/run.sh) has run 46 minutes, since ${at(141)}, past its 45-minute running deadline, so it is marked overrun for the restart check. Desk leaves it running`]));
+  t('AC5 and its stored wait is marked overrun for the restart check, and the worker is not stopped', j([k.waits.test_run.escalated, hung.actions.some((x) => !['set', 'report'].includes(x.type))]), j([at(187), false]));
+  t('AC5 said once', pass([k], 200, { testRuns: [runningRec('41-1', 141), holder] }).stalled.length, 0);
+  const ended = pass([k], 201, { testRuns: [holder] });
+  t('AC3 a run closed by its wrapper leaves no wait and nothing to say', j([k.waits, ended.waits, ended.closed]), j([null, [], []]));
+
+  const v = running('V');
+  const gone = runningRec('77-1', 10, { ticket: 'V', worktree: '/w/V', pid: 77, alive: false });
+  const orphan = pass([v], 20, { testRuns: [gone] });
+  t('AC6 a record whose process has gone with no close is closed as orphaned, and said once it is', j([orphan.closed, orphan.waits]),
+    j([['77-1'], [`V: ORPHANED TEST RUN — its test run (pid 77), running since ${at(10)}, ended with no close: its process has gone, so its record is closed as orphaned`]]));
+  t('AC6 and it opens no wait', v.waits ?? null, null);
+  t('AC6 one closed meanwhile by its own process is said nowhere', pass([running('V2')], 20, { testRuns: [{ ...gone, ticket: 'V2' }], noClose: true }).waits.length, 0);
+  t('AC6 a dry run says it and closes nothing', /\(dry run: not closed\)$/.test(pass([running('V3')], 20, { dry: true, testRuns: [{ ...gone, ticket: 'V3' }] }).waits[0]), true);
+  t('a ticket not running has no test-run wait', j(waitsOf({ key: 'K', state: 'parked' }, at(10), null, null, [queued('41-1', 5)])), '{}');
 }
 
 // Two waits on two tickets in one pass, a dry run, and the decision starts no process and writes nothing.

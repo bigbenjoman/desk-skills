@@ -1102,7 +1102,7 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 91"[0-9]" "*) n=\$(echo "\$*" | cut -d' ' -f3); echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/'"\$n"'","mergedAt":"2026-12-01T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
-  "pr list "*"--state open --search DD-5 "*) if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
+  "pr list "*"--state open --limit 500 --json number,headRefName,title") if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac

@@ -98,6 +98,7 @@ const REWRITTEN = [
   ['DS-1110', 'none is `{}`, which matches on the question\'s text alone)', 1], // it matches on the ticket too
   ['DS-1110', 'not-now.mjs check "<question>" --inputs', 1], // check and clear take the ticket
   ['DS-1110', 'it never expires by age.', 1], // a put-off lapses at its deadline, and an old register is migrated
+  ['DS-1164', 'the repo\'s own promotion steps are then the person\'s, since skills never', 1], // the standing promotion item runs a promotion itself
 ];
 checkSplit({ t, label: 'AC4', before, files, read, headings: 46, minRows: 100, rewritten: REWRITTEN });
 const deep = before.split('\n').filter((l) => /^#### /.test(l));
