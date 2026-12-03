@@ -49,6 +49,14 @@ question for the person) is never relaxed. Two passes after the release with sti
 or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
 and a line in the check-in digest; the same rule is not pushed again in that stall.
 
+**A worker hung past twice its progress deadline is restarted once per head** (`pass/deadlines.mjs`,
+config §3b "Restart a hung worker"). One that has written nothing but waiting, with no progress and
+no test run inside its deadline, for twice its deadline is, at `on`, stopped, parked as wedged and
+requeued from the stage it hung at, with a line in the check-in digest; at `shadow` (the default) the
+pass only says it would. Hung again at the same head, it is not restarted: its NOT PROGRESSING line goes
+to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
+against their session logs before setting `on`.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the

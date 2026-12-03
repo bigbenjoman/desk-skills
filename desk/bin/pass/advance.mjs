@@ -201,8 +201,12 @@ export function* decideAdvance(s) {
   // flagged NOT PROGRESSING.
   const pauseCap = s.lockAware ? suiteHoldMs(t.stage) : SUITE_WAIT_CEILING_MS;
   const sinceProgress = s.now - Date.parse(t.progress_at);
-  const lockWait = !hungOver && wrote && live && !done && !handoff && !reboot && waitOnly(log.raw, from)
+  const waiting = !hungOver && wrote && live && waitOnly(log.raw, from);
+  const lockWait = waiting && !done && !handoff && !reboot
     ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
+  // When it last wrote anything but waiting (a heartbeat, a wait call, harness bookkeeping): the restart
+  // check (pass/deadlines.mjs hungFor) reads a worker with nothing else for twice its deadline as hung.
+  const output = wrote && !hungOver && !waiting ? [`output_at=${new Date(s.now).toISOString()}`] : [];
   const lockHeld = lockWait === 'suite' || lockWait === 'lock';
   if (hungOver) {
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
@@ -217,7 +221,7 @@ export function* decideAdvance(s) {
       yield waitOn(t.key, 'test-lock', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
     }
     if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
-    yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
+    yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...output, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
   } else if (pausedOnLimit) {
     // Waiting for the reset is not a stall.
     if (t.idle_passes) yield set(t.key, 'idle_passes=0');
