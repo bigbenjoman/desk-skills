@@ -64,6 +64,7 @@ const usable = fallbackPast({ reading: reading(0.2, 0.96), at: 95, now: NOW });
 t('AC7 a fallback past the share itself: why it has no room', usable, 'is itself at 96% of the weekly usage limit, past the switch at 95% until 2026-11-30 05:50 UTC');
 t('a fallback below the share has room', fallbackPast({ reading: reading(0.2, 0.5), at: 95, now: NOW }), null);
 t('at 100 the fallback\'s share is never asked', fallbackPast({ reading: reading(0.2, 0.99), at: 100, now: NOW }), null);
+t('DS-1127 AC6 at 100 a fallback at its own limit has no room', /^is itself at the .* until /.test(fallbackPast({ reading: reading(0.2, 1), at: 100, now: NOW }) ?? ''), true);
 t('a fallback with no reading has room', fallbackPast({ reading: null, at: 95, now: NOW }), null);
 fc = fallbackCall({ def: DEF, fallback: FBL, full, usable, now: NOW });
 t('AC4 a fallback past the share: new work stays on the default, held, nothing recorded', `${fc.on} ${fc.held} ${fc.record}`, 'default true undefined');
