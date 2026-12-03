@@ -5,7 +5,7 @@
 # from the old file finishes on the old file. Runs the function itself, taken from install.sh, under
 # a throwaway HOME. Nothing touches your real ~/.claude.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-install-file.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 SH="${BASH:-bash}"
 export HOME="$T/home"; mkdir -p "$HOME"

@@ -8,7 +8,7 @@
 # tree, a stub gh serving a fake upstream and a temp dir inside a git repo; no network. Then checks
 # this repo's own patched skills: each patch is applied in vendor/ and the hash is the patched one.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-vendor-patches.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
 PASS=0; FAIL=0; rc=0; out=""

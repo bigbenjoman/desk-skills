@@ -10,7 +10,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; R="$S/.."
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-install-rel.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 SH="${BASH:-bash}"
 export HOME="$T/home"; D="$HOME/.claude/desk"
