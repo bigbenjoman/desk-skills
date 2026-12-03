@@ -187,7 +187,7 @@ function deadOf(n, batches) {
   if (label) return { why: 'post-launch', from: `label ${label}` };
   const t = n.t;
   if (t?.state === 'parked' && t.park?.question && n.b?.register) {
-    const r = lookup({ ok: true, entries: n.b.register }, { question: t.park.question, inputs: t.park.inputs ?? {} });
+    const r = lookup({ ok: true, entries: n.b.register }, { ticket: n.key, question: t.park.question, inputs: t.park.inputs ?? {} });
     if (r.status === 'put_off') return { why: 'put off', by: r.entry.by ?? null, at: r.entry.at ?? null };
   }
   return null;

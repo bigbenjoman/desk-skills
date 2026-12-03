@@ -13,6 +13,8 @@ process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { buildGraph, compareLine, loadBatches, queueGraph } = await import('../desk/bin/wait-graph.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+// Put-offs at fixed dates hide their park for ten years, so the 7-day deadline (DS-1110) never lapses mid-test.
+const LONG = 3650;
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -84,8 +86,8 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
         'H-7': { blockers: [{ key: 'O-2', category: 'new', priority: 'Post-launch' }] },
       },
       register: [
-        putOffEntry({ question: 'B question', ticket: 'B', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z' }),
-        putOffEntry({ question: 'CH question', ticket: 'CH', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z' }),
+        putOffEntry({ question: 'B question', ticket: 'B', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z', days: LONG }),
+        putOffEntry({ question: 'CH question', ticket: 'CH', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z', days: LONG }),
         putOffEntry({ question: 'O-3 waits', ticket: 'O-3', by: 'Ben' }),
         { key: 'k2', ticket: 'N', claim: { item: 'x', session: 's' } },
       ],
@@ -186,7 +188,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     { 'triage/WEB-1.json': j({ blockers: [{ key: 'KAN-1', category: 'new', assignee: 'Dana Ops' }] }) });
   write(epic, { 'WEB-5': held('KAN-1', { held_outside: 'KAN-1' }) });
   write(api, { 'API-7': held('KAN-1', { held_outside: 'KAN-1' }), 'API-9': { state: 'parked', park: { question: 'API-9 copy?' } }, 'API-8': held('API-9') },
-    { 'not-now.jsonl': `${j(putOffEntry({ question: 'API-9 copy?', ticket: 'API-9', by: 'Ben', at: '2026-11-29T09:00:00Z' }))}\n` });
+    { 'not-now.jsonl': `${j(putOffEntry({ question: 'API-9 copy?', ticket: 'API-9', by: 'Ben', at: '2026-11-29T09:00:00Z', days: LONG }))}\n` });
   const { batches, unread } = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('loadBatches reads the standing and named batches of each repo', j(batches.map((b) => `${b.repo} ${b.batch}`)), j(['acme__api null', 'acme__web null', 'acme__web EP-1']));
   const g = buildGraph(batches);
