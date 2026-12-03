@@ -55,6 +55,7 @@ function prListCalls(src, shell) {
     return out;
   }
   const re = /\[\s*['"]pr['"]\s*,\s*['"]list['"]/g;
+  const spans = [];
   let m;
   while ((m = re.exec(src))) {
     let depth = 0, j = m.index;
@@ -62,11 +63,22 @@ function prListCalls(src, shell) {
       if (src[j] === '[') depth++;
       else if (src[j] === ']' && --depth === 0) break;
     }
+    spans.push([m.index, j]);
     out.push(src.slice(m.index, j + 1));
   }
+  // A flag inside a call's own array is that call's, counted once above; only one outside every call
+  // is passed in to a wrapper.
   if (out.some((c) => c.includes('...'))) {
+    const flag = /['"`]--(search|author)['"`]/g;
+    let at = 0;
     for (const line of src.split('\n')) {
-      if (/['"`]--(search|author)['"`]/.test(line) && !/^\s*\/\//.test(line) && !out.some((c) => c.includes(line.trim()))) out.push(line);
+      let f;
+      flag.lastIndex = 0;
+      while (!/^\s*\/\//.test(line) && (f = flag.exec(line))) {
+        const i = at + f.index;
+        if (!spans.some(([a, b]) => i > a && i < b)) { out.push(line); break; }
+      }
+      at += line.length + 1;
     }
   }
   return out;
@@ -107,6 +119,8 @@ t('a call listing by base and state is not', prListCalls("gh(['pr', 'list', '--s
 t('a shell comment naming --author is not a call', prListCalls('# gh pr list --author is a search', true).length, 0);
 t('a flag passed in to a wrapper that spreads it into the call is seen',
   prListCalls("const read = (a) => gh(['pr', 'list', ...a]);\nread(['--search', key]);", false).filter((c) => SEARCH.test(c)).length, 1);
+t('in a file with a wrapper, a call holding its own flag on one line is seen once',
+  prListCalls("const read = (a) => gh(['pr', 'list', ...a]);\nconst r = gh('gh', ['pr', 'list', '--search', key]);", false).filter((c) => SEARCH.test(c)).length, 1);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
