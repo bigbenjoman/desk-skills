@@ -582,7 +582,9 @@ prs(){
 LIST_RAW="$SD/open-prs.loop.json"; LIST_DEPENDABOT="$SD/open-prs.dependabot.json"; LIST_EPIC="$SD/open-prs.epic.json"
 VERDICT_SECS="${MERGE_DRIVER_VERDICT_SECS:-1800}"
 case "$VERDICT_SECS" in ''|*[!0-9]*) echo "FAIL: MERGE_DRIVER_VERDICT_SECS is '$VERDICT_SECS' — want a whole number of seconds" >&2; exit 2 ;; esac
-CONFIG_FILE="$(node "$DESK_ENV_MJS" where 2>/dev/null | sed -n "s/^CONFIG='\(.*\)'\$/\1/p")"
+# Read through desk_where, desk-env.sh's one decoder of `desk-env where`, in a subshell, so nothing it
+# exports reaches this script.
+CONFIG_FILE="$(DESK_CONFIG_PATH=""; desk_where >/dev/null 2>&1; printf '%s' "$DESK_CONFIG_PATH")"
 # The config the gate reads: the repo's file, and DESK_CONFIG_FILE's rows where it is set (its ~/
 # expanded, as desk-env reads it). `unread` where neither could be read, and no verdict is reused on it.
 config_tag(){
@@ -2233,19 +2235,20 @@ while true; do
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   IDLE_RUN=0; outcome 11
 
-  # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
-  # record live as it stands, so its needs-you item does not lapse while those PRs go unread. It waits
-  # as a busy loop does, backing off while the base's state and the tickets it holds are unchanged.
-  if [ -n "$unread" ]; then offline_record --keep; held_pause; continue; fi
   # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
   # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
   # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always
-  # sets DESK_EXITS_DIR. A pause here reads no PR either, so it keeps the offline-runner record as it
-  # stands too.
+  # sets DESK_EXITS_DIR. A pause here reads no PR, so it keeps the offline-runner record as it stands.
+  # It comes before a held base's pause, which backs off: every batch reads the same runner.json, so
+  # while a runner is missing no batch's held base stretches the sweep's pause past 120s.
   runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
+  # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
+  # record live as it stands too, so its needs-you item does not lapse while those PRs go unread. It
+  # waits as a busy loop does, backing off while the base's state and the tickets it holds are unchanged.
+  if [ -n "$unread" ]; then offline_record --keep; held_pause; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
     if [ -z "$ready" ]; then offline_record --keep; held_pause; continue; fi
