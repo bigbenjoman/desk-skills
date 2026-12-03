@@ -6,7 +6,7 @@
 # settings prompt; each skip must be listed at the end with the way to apply it. Runs the whole
 # installer under a throwaway HOME with stub claude, gh and codex. Nothing touches your real ~/.claude.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-install-skips.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 SH="${BASH:-bash}"
 export HOME="$T/home"; mkdir -p "$HOME/.claude/desk"

@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(cd "$(mktemp -d)" && pwd -P)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-run-strays.XXXXXX")" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 cleanup(){ local f; stop_drivers "$T"; for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$T"; }
@@ -31,7 +31,7 @@ printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 # it leaks only on its first run, and its retry would pass.
 probe(){ cat > "$R/tests/test_$1.sh" <<EOF
 #!/usr/bin/env bash
-d=\$(mktemp -d); D="\$PROBE/bin/merge-driver.sh"; H="\$PROBE/home"; O=/dev/null
+d=\$(mktemp -d "\${TMPDIR:-/tmp}/probe.XXXXXX"); D="\$PROBE/bin/merge-driver.sh"; H="\$PROBE/home"; O=/dev/null
 case "$2" in script) cp "\$D" "\$d/merge-driver.sh"; D="\$d/merge-driver.sh" ;; home) H="\$d/home" ;; log) O="\$d/merge-driver.log" ;; esac
 if [ "${3:-}" = tidy ]; then . "\$(dirname "\$0")/lib/stray_drivers.sh"; trap 'stop_drivers "\$d"' EXIT; fi
 if [ "${3:-}" = once ]; then echo run >> "\$PROBE/$1.runs"; [ "\$(wc -l < "\$PROBE/$1.runs")" -eq 1 ] || { echo "ok probe $1 retry"; exit 0; }; fi
@@ -44,6 +44,15 @@ probe leak_script script; probe leak_home home; probe leak_log log; probe tidy s
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" -c user.email=t@example.com -c user.name=t commit -q -m init
 export PROBE="$T"
 
+# The two HOME checks need the guard to read a driver's HOME. macOS hides the environment of its
+# SIP-protected /bin/bash processes from `ps -E`, so a bash driver's HOME cannot be read there; a host
+# that cannot read it skips those two checks (the script and log checks cover the rest).
+( HOME="$T/homeprobe" "$T/bin/merge-driver.sh" </dev/null >/dev/null 2>&1 & echo $! > "$T/homeprobe.pid" )
+sleep 0.3
+HOME_VISIBLE=; HOME_SKIP="this host hides a bash process's environment from ps -E"
+[ "$(_sd_home "$(cat "$T/homeprobe.pid")")" = "$T/homeprobe" ] && HOME_VISIBLE=1
+kill "$(cat "$T/homeprobe.pid")" 2>/dev/null
+
 out=$(bash "$R/tests/run.sh" -j 1 test_tidy.sh 2>&1); rc=$?
 check "AC1: a suite whose EXIT trap runs stop_drivers passes, and its driver is gone" '[ $rc -eq 0 ] && ! alive tidy'
 
@@ -52,17 +61,21 @@ check "AC2: a driver left running from a script in the suite's temp dir fails th
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "FAIL a merge-driver.sh the suite started outlived it" && printf "%s\n" "$out" | grep -q "failed suites: test_leak_script.sh"'
 check "AC2: and the guard stopped it" '! alive leak_script'
 
+if [ -n "$HOME_VISIBLE" ]; then
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_home.sh 2>&1); rc=$?
 check "AC2: a driver left running with its HOME in the suite's temp dir fails the run, and is stopped" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_home'
+else echo "SKIP AC2: a driver left running with its HOME in the suite's temp dir ($HOME_SKIP)"; fi
 
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_log.sh 2>&1); rc=$?
 check "AC2: a driver left running with its log in the suite's temp dir fails the run, and is stopped" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_log'
 
+if [ -n "$HOME_VISIBLE" ]; then
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_once.sh 2>&1); rc=$?
 check "AC2: a suite that leaks on its first run only is not retried as a flake: the run fails" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "failed suites: test_leak_once.sh" && ! printf "%s\n" "$out" | grep -q "^flaked" && [ "$(wc -l < "$T/leak_once.runs")" -eq 1 ] && ! alive leak_once'
+else echo "SKIP AC2: a suite that leaks on its first run only ($HOME_SKIP)"; fi
 
 # A driver nothing ties to a suite's temp dir is not that suite's, so the guard leaves it running.
 ( HOME="$T/home" "$T/bin/merge-driver.sh" </dev/null >/dev/null 2>&1 & echo $! > "$T/other.pid" )

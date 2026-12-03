@@ -11,7 +11,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 # The real path: scope_sections.mjs runs its CLI only when argv[1] is its resolved path (macOS's /var is a link).
-T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-related.XXXXXX")" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/bin"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
