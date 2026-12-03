@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
 import { scratch } from './scratch.mjs';
+import { parseWorkflow, mapping, keyOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -107,14 +108,15 @@ t('DS-1308 AC1 no run yet: due', nightlyDue([], HEAD), true);
 t('DS-1308 AC1 no head given: due', nightlyDue([sched('success', 1, HEAD)], ''), true);
 
 // The schedule's slots in a day: at most 4, about 6 h apart.
-const WF = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8');
-const crons = [...WF.matchAll(/^\s*- cron: '([^']+)'/gm)].map((m) => m[1].split(/\s+/));
+const WF = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8'));
+const triggers = mapping(WF.on.block);
+const crons = (triggers.schedule?.block ?? []).map(keyOf).filter((kv) => kv?.key === 'cron').map((kv) => unquote(kv.value).split(/\s+/));
 const hoursOf = (f) => (f.startsWith('*/') ? Array.from({ length: Math.ceil(24 / Number(f.slice(2))) }, (_, i) => i * Number(f.slice(2))) : f.split(',').map(Number));
 const slots = crons.flatMap(([min, hr, dom, mon, dow]) => (dom === '*' && mon === '*' && dow === '*' ? hoursOf(hr).map((h) => h * 60 + Number(min)) : [NaN])).sort((a, b) => a - b);
 const gaps = slots.map((s, i) => ((slots[(i + 1) % slots.length] - s + 1440) % 1440 || 1440) / 60);
 t('DS-1308 AC3 at most 4 slots a day, every day', slots.length >= 1 && slots.length <= 4 && slots.every(Number.isFinite), true);
 t('DS-1308 AC3 about 6 h apart', gaps.every((g) => g >= 5 && g <= 7), true);
-t('DS-1308 AC1 no push trigger: the schedule runs the lane', /^\s+push:/m.test(WF), false);
+t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${WF.on.value || '(block)'} ${Object.keys(triggers).join()}`, '(block) schedule,workflow_dispatch');
 
 // The slow and flaky suites in the shard result files.
 const shards = ['rc=0\nfailed=\nflaked=test_b.sh\nslow=test_a.mjs=41.250/30\n', 'rc=0\nfailed=\nflaked=test_b.sh test_c.mjs\nslow=\n', 'rc=0\nfailed=\nflaked=\n'];
@@ -136,6 +138,7 @@ try {
 printf '%s\\n' "$*" >> "${LOG}"
 case "$1 $2" in
   "run list") w=$4; case "$*" in
+    *"--status completed"*"--limit 500"*) if [ -f "${T}/runs-$w-500.json" ]; then cat "${T}/runs-$w-500.json"; else cat "${T}/runs-$w.json"; fi ;;
     *"--status completed"*) cat "${T}/runs-$w.json" ;;
     *) if [ -f "${T}/live-$w.json" ]; then cat "${T}/live-$w.json"; else echo '[]'; fi ;;
   esac ;;
@@ -201,6 +204,17 @@ exit 0
   t('alarm: a macOS run in progress keeps an old lane from reading stale', `${g.gh.some((l) => l.startsWith('issue create'))} ${g.out.trim().split('\n').pop()}`, 'false main is green and no issue is open');
   put('live-nightly-macos.yml.json', []);
   t('alarm: with none running, the same lane is stale', cli(['alarm']).gh.some((l) => l.startsWith('issue create')), true);
+
+  // A quiet main: the first page is 50 skips of the commit the lane last tested, and the run that tested
+  // it is on the next page.
+  const skips = Array.from({ length: 50 }, (_, i) => ({ databaseId: 200 + i, conclusion: 'success', event: 'schedule', url: `u${200 + i}`, headSha: 'ddddddd', createdAt: live(1 + 6 * i) }));
+  for (const s of skips) put(`jobs-${s.databaseId}.json`, { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard', conclusion: 'skipped' }] });
+  put('runs-nightly-macos.yml.json', skips);
+  put('runs-nightly-macos.yml-500.json', [...skips, { databaseId: 3, conclusion: 'success', event: 'schedule', url: 'u3', headSha: 'ddddddd', createdAt: live(305) }]);
+  const quiet = cli(['alarm']);
+  t('DS-1308 alarm: past 50 skips, the next page finds the run that tested main, still fresh', `${/^macOS: success at ddddddd u3$/m.test(quiet.out)} ${quiet.gh.some((l) => l.startsWith('issue create'))}`, 'true false');
+  t('DS-1308 alarm: each run\'s jobs are read once across pages', quiet.gh.filter((l) => l.startsWith('run view')).length, 51);
+  rmSync(join(T, 'runs-nightly-macos.yml-500.json'));
 
   put('runs-nightly-macos.yml.json', [{ databaseId: 3, conclusion: 'success', event: 'schedule', url: 'u3', headSha: 'ddddddd', createdAt: live(30) }]);
   t('DS-1308 AC2 nightly-due: main is the commit last tested, skip', cli(['nightly-due', '--head', 'ddddddd', '--github-output']).out.trim(), 'due=false');

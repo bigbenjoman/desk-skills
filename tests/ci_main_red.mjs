@@ -34,6 +34,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const STALE_MS = 36 * 3600e3;
+// The macOS runs the alarm reads, a page at a time: 500 is about 125 days of skips on a quiet main.
+const MACOS_PAGES = [50, 500];
 const LABEL = 'ci-main-red';
 const IN_FLIGHT = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
@@ -113,7 +115,7 @@ export function decide({ lanes, issue, trigger }) {
 // The commit the lane last tested, green or red, from its completed runs on main, newest first: a passed
 // run tested its head or skipped it as already tested; any other tested it only if a shard started
 // (`skipped` false, which the caller sets from its jobs). -> its run, or undefined
-export const lastTested = (runs) => runs.find((r) => r.conclusion === 'success' || (isRed(r) && r.skipped === false));
+const lastTested = (runs) => runs.find((r) => r.conclusion === 'success' || (isRed(r) && r.skipped === false));
 // -> due unless `head`, main's head, is the commit the lane last tested.
 export const nightlyDue = (runs, head) => !head || lastTested(runs)?.headSha !== head;
 
@@ -191,17 +193,28 @@ function alarm(env, now) {
   const trigger = triggerOf(env);
   const mine = (name, keep) => (trigger?.name === name && keep(trigger) ? trigger : null);
   const tests = withTrigger(runList('tests.yml', ['--event', 'push', '--limit', '10']), mine('tests', (r) => r.event === 'push'));
-  const macos = withTrigger(runList('nightly-macos.yml', ['--limit', '50']), mine('macOS', () => true));
   // Only a success or a cancelled run can have skipped the suite; look up jobs newest first until one
-  // finished the suite, and past a red latest one to the last green run that ran it.
-  const passedOver = (r) => { r.skipped = !shardStarted(jobsOf(r)); };
-  let latest = null;
-  for (const r of macos) {
-    if (r.conclusion === 'success') r.skipped = !ranSuite(jobsOf(r));
-    else if (r.conclusion === 'cancelled') passedOver(r);
-    if (r.skipped || r.conclusion === 'skipped') continue;
-    latest ??= r;
-    if (r.conclusion === 'success' || (!SILENT.has(r.conclusion) && !isRed(latest))) break;
+  // finished the suite, and past a red latest one to the last green run that ran it. A quiet main
+  // piles up skips, four a day, so read further back when the first page holds no such run.
+  const jobs = new Map();
+  const jobsOnce = (r) => { if (!jobs.has(r.databaseId)) jobs.set(r.databaseId, jobsOf(r)); return jobs.get(r.databaseId); };
+  const passedOver = (r) => { r.skipped = !shardStarted(jobsOnce(r)); };
+  const settled = (runs) => {
+    let latest = null;
+    for (const r of runs) {
+      if (r.conclusion === 'success') r.skipped = !ranSuite(jobsOnce(r));
+      else if (r.conclusion === 'cancelled') passedOver(r);
+      if (r.skipped || r.conclusion === 'skipped') continue;
+      latest ??= r;
+      if (r.conclusion === 'success' || (!SILENT.has(r.conclusion) && !isRed(latest))) return true;
+    }
+    return false;
+  };
+  let macos;
+  for (const limit of MACOS_PAGES) {
+    const listed = runList('nightly-macos.yml', ['--limit', String(limit)]);
+    macos = withTrigger(listed, mine('macOS', () => true));
+    if (settled(macos) || listed.length < limit) break;
   }
   // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it.
   const mac = trigger?.name === 'macOS' && trigger.conclusion === 'cancelled' ? trigger : null;
@@ -243,5 +256,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const due = nightlyDue(runs, head);
     console.log(`due=${due}`);
     if (args.includes('--github-output')) appendFileSync(process.env.GITHUB_OUTPUT, `due=${due}\n`);
-  } else { console.error('usage: ci_main_red.mjs alarm | nightly-due [--github-output] | suites <dir>'); process.exit(2); }
+  } else { console.error('usage: ci_main_red.mjs alarm | nightly-due [--head <sha>] [--github-output] | suites <dir>'); process.exit(2); }
 }
