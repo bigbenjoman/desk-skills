@@ -614,6 +614,7 @@ import {
   readSubscriptions,
   repoSubscription,
   signInCommand,
+  subTitle,
   untrustedRepos,
 } from './logins.mjs';
 import {
@@ -1188,6 +1189,7 @@ import {
   wallTime,
 } from './worker-cost.mjs';
 import { endpointStartWhy } from './worker-endpoint.mjs';
+import { goStartGate } from './go-usage.mjs';
 import {
   endProcs,
   processRows,
@@ -1522,6 +1524,9 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS);
+// A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
+// goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
+const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
 const DEFAULT_LOGIN = INHERITS ? OWN_LOGIN : REPO_SUB.login;
 // A repo's row pinned to a subscription set off is one item for the person (needs-you subscription-off)
@@ -1658,7 +1663,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
   get onFallback() { return ON_FALLBACK; },
   get fallbackCheck() { return FALLBACK_CHECK; },
@@ -5413,7 +5418,10 @@ const CLOUD_GAPS = new Map();
 let fallbackCloudFailed = null;
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
+// No cloud session runs on OpenCode Go, so a repo that codes there runs its cloud-eligible tickets here.
+const GO_CLOUD_GAP = REPO_GO ? { why: `this repo codes on ${subTitle(REPO_GO.sub)}, and no cloud session runs on OpenCode Go` } : null;
 function cloudGap() {
+  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -6163,7 +6171,8 @@ function startModel(t, base) {
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  let drawn = drew !== base && drew === startModel(t, base);
+  // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back.
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === startModel(t, base);
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;

@@ -274,7 +274,7 @@ t('DS-1275 the list numbers each row', /^7 +OpenCode Go +opencode-go /m.test(tex
 // A refusal: non-zero, naming why, saying nothing changed.
 const unchanged = (r, why) => r.code !== 0 && r.err.includes(why) && r.err.endsWith('nothing changed');
 let snap = readFileSync(S2, 'utf8');
-t('DS-1275 AC7 a Go subscription is refused as the coding default', unchanged(sub(['default', 'coding', '6']), 'desk cannot code on OpenCode Go yet') && readFileSync(S2, 'utf8') === snap, true);
+t('DS-1277 a Go subscription with no model is refused as the coding default', unchanged(sub(['default', 'coding', '6']), '#6 opencode-go gmail codes with no model yet: choose a benched one first (desk-env subscription model 6 <model>)') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1275 AC7 a Codex subscription is refused as a coding pin', unchanged(sub(['set', 'studia-web', 'coding', '4']), '#4 codex cx1 is a Codex subscription, and desk cannot code on Codex yet') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1275 AC8 a Claude subscription is refused as the reviews default', unchanged(sub(['default', 'reviews', '1']), 'desk cannot review on Claude yet') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1275 AC8 a Go subscription is refused as a reviews pin', unchanged(sub(['set', 'ai-agents', 'reviews', '6']), 'desk cannot review on OpenCode Go yet') && readFileSync(S2, 'utf8') === snap, true);
@@ -335,6 +335,27 @@ const refused = ['set ai-agents reviews 4', 'default coding 1', 'add opencode-go
   return r.code === 4 && r.err === `desk-env subscription ${c.split(' ')[0]}: refused in an autopilot worker; this change is the user's to confirm.`;
 });
 t('DS-1275 AC20 every write command exits 4 in a worker, saying so', `${refused.join(',')} ${readFileSync(S2, 'utf8') === snap}`, 'true,true,true,true,true true');
+
+// ---- DS-1277: a Go subscription codes, as the coding default or a repo's pin
+t('DS-1277 a Go subscription with no key is refused as the coding default', unchanged(sub(['default', 'coding', '6']), '#6 opencode-go gmail has no key desk can use (no key file at ~/.config/desk/opencode-logins/gmail.key)') && readFileSync(S2, 'utf8') === snap, true);
+writeFileSync(join(CFG, 'opencode-logins', 'gmail.key'), 'k-gmail\n');
+const g6 = sub(['default', 'coding', '6']);
+t('DS-1277 AC11 a Go subscription is accepted as the coding default', `${g6.code} ${g6.out.split('\n').at(-1)}`, '0 coding: #6 opencode-go gmail is the default; #3 claude c3 no longer is');
+t('DS-1277 AC11 its row says default, and the Claude default keeps its own', readFileSync(S2, 'utf8').includes('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `-` | `default` |')
+  && readFileSync(S2, 'utf8').includes('| `claude` | `c3` | `~/.claude-logins/c3` | `c@x.io` | `default` |'), true);
+// #1 stays pinned: acme__late codes on it.
+t('DS-1277 AC11 the list shows it coding, and the Claude default no longer', listed().subscriptions.map((r) => r.coding ?? '-').join(','), 'pinned,-,-,-,-,default,-');
+const aiCfg = join(CFG, 'repos', 'acme__ai-agents', 'config.md');
+const goSub = run(['subscription', '--json'], { ...ENV, DESK_CONFIG: aiCfg });
+t('DS-1277 AC1 a repo following the default resolves to the Go subscription, its key file and model', `${goSub.code} ${goSub.out && JSON.stringify(JSON.parse(goSub.out))}`,
+  '0 {"email":"ben@x.io","source":"default","kind":"opencode-go","name":"gmail","keyFile":"~/.config/desk/opencode-logins/gmail.key","model":"opencode-go/kimi-k3.1-pro"}');
+t('DS-1277 AC2 a repo pinned to a Claude subscription keeps it', resolved(lateCfg, ENV), 'a@x.io ~/.claude-logins/c1 row');
+const back = sub(['default', 'coding', '2']);
+t('DS-1277 a Claude subscription made the coding default takes it back from the Go one', `${back.code} ${back.out.split('\n').at(-1)} ${listed().subscriptions.map((r) => r.coding ?? '-').join(',')}`,
+  '0 coding: #2 claude c2 is the default; #6 opencode-go gmail no longer is pinned,default,-,-,-,-,-');
+t('DS-1277 and the Go row is unused again', readFileSync(S2, 'utf8').includes('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `-` | `unused` |'), true);
+const pinGo = sub(['set', 'ai-agents', 'coding', '6']);
+t('DS-1277 a Go subscription is accepted as a repo\'s coding pin', `${pinGo.code} ${JSON.parse(run(['subscription', '--json'], { ...ENV, DESK_CONFIG: aiCfg }).out).name}`, '0 gmail');
 
 // ---- the template
 const TEMPLATE = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');

@@ -165,5 +165,40 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1302 the default with room: the review runs once, on the default', `${j(runs)} ${r.pick.login.name} ${r.wait}`, '["/work"] work null');
 }
 
+// DS-1277: a repo that codes on an OpenCode Go subscription starts its workers there, on its model and
+// key file, keeping the pass's own login; at its limit it waits, and with its key refused it stalls.
+{
+  const go = { tool: 'opencode-go', name: 'plus', folder: '~/.config/desk/opencode-logins/plus.key', dir: '/keys/plus.key', n: 6, plan: 'Go Plus', account: 'ben@x.io', model: 'opencode-go/kimi-k3.1-pro' };
+  const goCtx = (gate) => {
+    const waits = [];
+    const made = fakeCtx({}, { repoSub: { login: null, go, email: go.account, source: 'default' }, fallbackLogin: null, repoGo: { sub: go, why: null, kind: null, ...gate },
+      sayWait: (cause, line) => waits.push([cause, line]) });
+    return { ...made, waits };
+  };
+  const { ctx, checked, stalls } = goCtx({});
+  const pick = repoLogin(ctx);
+  t('DS-1277 AC1 a worker starts on the Go subscription\'s model and key file', j(pick?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
+  t('DS-1277 AC1 keeping the pass\'s own login for everything else', pick?.login, own);
+  t('DS-1277 AC10 its start line names the subscription by number and plan', pick?.line, ' on #6 Go Plus');
+  t('DS-1277 AC4 its queue field records the subscription, which a resume reads', pick?.row,
+    `login=${j({ name: 'own', config_dir: '/own', email: 'ben@x.io', go: { n: 6, name: 'plus', key_file: '/keys/plus.key', model: 'opencode-go/kimi-k3.1-pro', label: '#6 Go Plus' } })}`);
+  t('DS-1277 no Claude login is checked, and nothing stalls', `${checked.length} ${stalls.length}`, '0 0');
+
+  const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
+  t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);
+  t('DS-1277 AC8 the repo shows it waiting for that subscription\'s reset, once, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length}`, '1 usage-reset 0');
+  t('DS-1277 AC8 naming the subscription and its reset, and that it never moves', /new work waits for #6 Go Plus, which is at its monthly limit until Dec 31 00:00; it never moves to another subscription/.test(full.waits[0]?.[1] ?? ''), true);
+  repoLogin(full.ctx);
+  t('DS-1277 AC8 a second ask says nothing again', full.waits.length, 1);
+
+  const refused = goCtx({ why: 'key refused (OpenCode answered 401: the key is not valid)', kind: 'key' });
+  t('DS-1277 AC9 a refused key starts no worker', repoLogin(refused.ctx), null);
+  t('DS-1277 AC9 the repo shows why, to the person, and it does not move', /codes on #6 Go Plus, which has key refused \(OpenCode answered 401: the key is not valid\), so nothing new starts .*; it never moves to another subscription/.test(refused.stalls[0] ?? ''), true);
+
+  const noModel = goCtx({});
+  noModel.ctx.repoGo = { sub: { ...go, model: null }, why: null, kind: null };
+  t('DS-1277 a Go subscription with no model starts nothing, naming the command', repoLogin(noModel.ctx) === null && /desk-env subscription model 6 <model>/.test(noModel.stalls[0] ?? ''), true);
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

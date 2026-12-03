@@ -141,11 +141,12 @@ desk-q does the same in view 6: press `a` to add a login, then choose the defaul
 
 `desk-env subscription list` numbers every Claude, Codex and OpenCode Go subscription from 1, in the
 order of `~/.config/desk/subscriptions.md`; a new one is numbered after the last, so no number moves.
-One subscription is the coding default (the Claude default) and one the reviews default (the Codex
-default), and a repo can be pinned to another for either role:
+One subscription is the coding default (the Claude default, or an OpenCode Go subscription made the
+coding default) and one the reviews default (the Codex default), and a repo can be pinned to another
+for either role:
 
 ```bash
-desk-env subscription default coding 3          # a Claude subscription; the previous default loses it
+desk-env subscription default coding 3          # a Claude or OpenCode Go subscription; the previous default loses it
 desk-env subscription default reviews 5         # a Codex subscription
 desk-env subscription set studia-web coding 1   # pin one repo; `default` removes the pin
 desk-env subscription add opencode-go work-kimi # prints the key file it reads
@@ -154,8 +155,19 @@ desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
 ```
 
-Until desk can code on Codex or OpenCode Go and review on Claude or OpenCode Go, those choices are
-refused, as is a subscription that is off or signed out. A repo's pins live in the file's Repos table:
+Until desk can code on Codex and review on Claude or OpenCode Go, those choices are refused, as is a
+subscription that is off or signed out, and an OpenCode Go subscription with no model or no key.
+
+The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an
+OpenCode Go subscription, claude on OpenCode's endpoint with that subscription's model and its own key
+file, behind the proxy that alone reads the key. The model needs a bench result, not a pass of the
+levers acceptance gate. A worker already running, and one that resumes, stays on the subscription it
+started on when the default or a pin changes. While an OpenCode Go subscription is at one of its own
+limits, the repo's new work waits for its reset; while its key is refused or missing, nothing new
+starts and the pass says why. Neither moves the work to another subscription, and no cloud session
+runs on OpenCode Go, so that repo's cloud-eligible tickets run on this computer.
+
+A repo's pins live in the file's Repos table:
 `subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
 row for it, a repo set up later included, and from then on that row alone decides it.
 
