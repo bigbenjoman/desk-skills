@@ -35,7 +35,7 @@ import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promoted
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
-import { admissionRefusal } from './gate.mjs';
+import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
 import { auditsIn } from './levers-audit.mjs';
 import { readRecords as readPreviewDbs } from './preview-db.mjs';
@@ -85,7 +85,7 @@ function start(epic, branch, { noEpic = false } = {}, slug = E.repoSlug()) {
   // Unread config or repo: nothing to check, as an unread workflow refuses nothing.
   let required = [], repo = null;
   try { required = [].concat(E.configValues('required-checks') ?? []).filter((c) => c && !E.isNone(c)); if (required.length) repo = E.ghRepo(); } catch { /* unread */ }
-  const never = admissionRefusal(branch, { required, defaultBranch: defaultBranch(), repo });
+  const never = admissionRefusal(branch, { required, defaultBranch: defaultBranch(), repo, cache: workflowsCache(E.cacheDir) });
   if (never) refuse(`no batch started for ${epic}: ${never}`);
   const failed = queueCmd(epic, ['init', epic]);
   if (failed) throw new Error(`queue.mjs init ${epic} failed: ${failed}`);
