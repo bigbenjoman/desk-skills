@@ -15,7 +15,7 @@ const dir = realpathSync(scratch('worker-endpoint-test-'));
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage') });
 mkdirSync(process.env.HOME, { recursive: true });
-const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker } = await import('../desk/bin/worker-endpoint.mjs');
+const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
 const { goUse, readLedger } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
@@ -185,6 +185,8 @@ writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`
 t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }) ?? ''), true);
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
+t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
+  'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
 
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });

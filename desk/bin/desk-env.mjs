@@ -4312,6 +4312,7 @@ if (isMain) {
           try { benched = L.benchedModels(readFileSync(join(usageDirPath(), 'bench-results.jsonl'), 'utf8')); } catch { /* no bench run yet */ }
           if (sub === 'model') {
             const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
+            if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
             if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
             console.log(writeWithBackup(path, said(() => L.setGoModel(read, target, model))));
             console.log(`${L.subLabel(target)}: codes with ${model}`);

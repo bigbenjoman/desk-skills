@@ -198,6 +198,30 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   const noModel = goCtx({});
   noModel.ctx.repoGo = { sub: { ...go, model: null }, why: null, kind: null };
   t('DS-1277 a Go subscription with no model starts nothing, naming the command', repoLogin(noModel.ctx) === null && /desk-env subscription model 6 <model>/.test(noModel.stalls[0] ?? ''), true);
+  const otherModel = goCtx({});
+  otherModel.ctx.repoGo = { sub: { ...go, model: 'zai/glm-5' }, why: null, kind: null };
+  t('DS-1277 nor one coding with a model OpenCode Go does not serve', repoLogin(otherModel.ctx) === null && /zai\/glm-5, not an OpenCode Go model/.test(otherModel.stalls[0] ?? ''), true);
+
+  // Filled since the pass read its gate: the start waits for the reset, its preflight never run.
+  const late = goCtx({});
+  const latePick = repoLogin(late.ctx);
+  late.ctx.goFullWhy = () => '#6 Go Plus is at its 5-hour limit until 14:00';
+  const runs = [];
+  const r = limitPreflight(late.ctx, 'DS-9', latePick, (vars) => { runs.push(vars); return { failure: null, limit: false, cost: {} }; });
+  t('DS-1277 AC8 a Go window filled mid-pass holds the start before its preflight, failing nothing',
+    `${runs.length} ${/: new work waits, as #6 Go Plus is at its 5-hour limit until 14:00; it never moves to another subscription$/.test(r.wait ?? '')} ${r.pre?.failure}`, '0 true null');
+  t('DS-1277 AC8 said once as a wait, and later picks this pass wait too', `${late.waits.length} ${late.waits[0]?.[0]} ${repoLogin(late.ctx)} ${late.waits.length}`, '1 usage-reset null 1');
+  const room = goCtx({});
+  room.ctx.goFullWhy = () => null;
+  const roomRuns = [];
+  t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
+}
+
+// DS-1277 AC10: a start on a Claude subscription names it by number and plan too.
+{
+  const subs = { logins: [{ ...repo, seq: 0, fee: { plan: 'Ultra' } }, { ...fb, seq: 1 }], go: [] };
+  const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account } }, { subs });
+  t('DS-1277 AC10 a Claude start line names its subscription by number and plan', repoLogin(ctx)?.line, ' login=work on #1 Claude Ultra');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

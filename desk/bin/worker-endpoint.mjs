@@ -38,6 +38,7 @@ const LEDGER_EVERY_MS = 10_000;
 // (logins.mjs), in place of the entry's where given.  -> { endpoint } | { why }
 export function workerEndpoint(model, { providers = providersPath(), keyFile = null } = {}) {
   const provider = armVendor({ model });
+  if (keyFile && provider !== GO) return { why: `${model} is not an OpenCode Go model, so no OpenCode Go subscription's key is sent to ${provider}` };
   let all;
   try { all = loadProviders(providers); } catch (e) { return { why: e.message }; }
   if (!Object.hasOwn(all, provider)) return { why: `the providers file ${providers} has no entry for ${provider}` };

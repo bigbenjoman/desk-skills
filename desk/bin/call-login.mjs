@@ -16,7 +16,7 @@ import { fallbackAt, queueFile, repoRoot, subscriptionsPath, thisRepoSubscriptio
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { checkLogin, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
+import { checkLogin, claudeDefaultSubscription, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { defaultFull, fallbackUnusable, liveEmail } from './fallback-login.mjs';
 import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
@@ -103,7 +103,7 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
 function subscriptionOf(subs, env) {
   let sub;
   try { sub = thisRepoSubscription({ repoSubscription }, subs, env); } catch { sub = repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
-  return sub.go ? repoSubscription({ ...subs, go: [] }, { value: 'default', source: 'default' }) : sub;
+  return sub.go ? claudeDefaultSubscription(subs) : sub;
 }
 
 // -> { login, env, wait, refuse, pick }: the login new work starts on (newWorkLogin; null when the call

@@ -863,6 +863,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  goWaitWhy,
   limitPreflight,
   loginVars,
   preflight,
@@ -1188,7 +1189,7 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
-import { endpointStartWhy } from './worker-endpoint.mjs';
+import { endpointStartWhy, subscriptionAccount, subscriptionFullWhy } from './worker-endpoint.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   endProcs,
@@ -1663,7 +1664,8 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
   get onFallback() { return ON_FALLBACK; },
   get fallbackCheck() { return FALLBACK_CHECK; },
@@ -4657,7 +4659,10 @@ let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
 const noReading = !READING.seven_day && !READING.none?.includes('seven_day') && !PACE.bad && !/pacing off/.test(PACE.line)
   && noReadingProbeDue({ dir: usageDir(), login: PACE_LOGIN });
-if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
+// A repo that codes on an OpenCode Go subscription spends no Claude login on its new sessions: that
+// subscription's own windows (goStartGate, goWaitWhy) are what hold them, so pacing reads nothing here.
+if (REPO_GO && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (this repo codes on ${subTitle(REPO_GO.sub)}, held to its own limits)` };
+else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
@@ -6171,8 +6176,14 @@ function startModel(t, base) {
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back.
-  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === startModel(t, base);
+  // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
+  // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
+  // count the Go model's run under the drawn arm.
+  const leverDrew = startModel(t, base);
+  if (workerEnv.AUTOPILOT_GO_KEY && leverDrew && leverDrew !== base && leverDrew !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: leverDrew, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  }
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
@@ -6753,6 +6764,8 @@ async function spawnBaseFix({ wt, fix: asked }) {
   const model = models.off ? '' : models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(CTX, { key }, wt, texts.brief(ctx), { notes: true });
+  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  if (goWaitWhy(CTX, pick)) { unstart(); return; }
   const pre = preflight(CTX,key, wt, workerEnv);
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { unstart(); preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return; }

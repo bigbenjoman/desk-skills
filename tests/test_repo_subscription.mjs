@@ -337,8 +337,13 @@ const refused = ['set ai-agents reviews 4', 'default coding 1', 'add opencode-go
 t('DS-1275 AC20 every write command exits 4 in a worker, saying so', `${refused.join(',')} ${readFileSync(S2, 'utf8') === snap}`, 'true,true,true,true,true true');
 
 // ---- DS-1277: a Go subscription codes, as the coding default or a repo's pin
-t('DS-1277 a Go subscription with no key is refused as the coding default', unchanged(sub(['default', 'coding', '6']), '#6 opencode-go gmail has no key desk can use (no key file at ~/.config/desk/opencode-logins/gmail.key)') && readFileSync(S2, 'utf8') === snap, true);
-writeFileSync(join(CFG, 'opencode-logins', 'gmail.key'), 'k-gmail\n');
+const gmailKey = join(CFG, 'opencode-logins', 'gmail.key');
+t('DS-1277 a Go subscription with no key is refused as the coding default', unchanged(sub(['default', 'coding', '6']), `#6 opencode-go gmail has no key desk can use: the key file ${gmailKey} does not exist`) && readFileSync(S2, 'utf8') === snap, true);
+writeFileSync(gmailKey, 'k-gmail\n');
+chmodSync(gmailKey, 0o644);
+t('DS-1277 a key file others can read is refused, as a worker\'s spawn would refuse it', unchanged(sub(['default', 'coding', '6']), `#6 opencode-go gmail has no key desk can use: the key file ${gmailKey} is open to group or others (mode 644): chmod 600`) && readFileSync(S2, 'utf8') === snap, true);
+chmodSync(gmailKey, 0o600);
+t('DS-1277 a Go subscription takes no model OpenCode Go does not serve, so its key goes to no other provider', unchanged(sub(['model', '6', 'zai/glm-5']), 'zai/glm-5 is not an OpenCode Go model') && readFileSync(S2, 'utf8') === snap, true);
 const g6 = sub(['default', 'coding', '6']);
 t('DS-1277 AC11 a Go subscription is accepted as the coding default', `${g6.code} ${g6.out.split('\n').at(-1)}`, '0 coding: #6 opencode-go gmail is the default; #3 claude c3 no longer is');
 t('DS-1277 AC11 its row says default, and the Claude default keeps its own', readFileSync(S2, 'utf8').includes('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `-` | `default` |')

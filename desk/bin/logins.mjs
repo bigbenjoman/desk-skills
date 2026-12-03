@@ -1005,6 +1005,9 @@ export function withBenchGo(subs, keyFile) {
 // Claude default; the Codex default reviews.
 export const goCodingDefault = (subs) => (subs.go ?? []).find((g) => g.stored === 'default') ?? null;
 export const roleDefault = (subs, role) => (role === 'coding' ? goCodingDefault(subs) ?? toolDefault(subs, 'claude') : toolDefault(subs, 'codex'));
+// The Claude default as repoSubscription resolves it, whatever codes by default: where work that runs on
+// Claude goes for a repo that codes on an OpenCode Go subscription.
+export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, go: [] }, { value: 'default', source: 'default' });
 // The file's text with subscription `s` (a Claude login or an OpenCode Go row) the coding default: a Go
 // row by its Rule cell, which every other Go row loses; a Claude login as its tool's default, with no Go
 // row marked.   -> { text, was: the coding default before, or null }
@@ -1023,15 +1026,19 @@ export const subTitle = (s) => {
   const plan = planOf(s);
   return [`#${s.n}`, plan && plan.toLowerCase().startsWith(`${kind.toLowerCase()} `) ? plan : [kind, plan].filter(Boolean).join(' ')].join(' ');
 };
-// An OpenCode Go row's key file, read here as a sign-in is: present and holding one key. Whether
-// OpenCode takes the key is go-usage.mjs checkGoKey's call.   -> checkLogin's shape
-export function goKeyState(s) {
-  const out = { state: 'signed out', email: s.account ?? null, plan: s.plan ?? null, why: null };
-  let key = '';
-  try { key = readFileSync(s.dir, 'utf8').trim(); } catch { return { ...out, why: `no key file at ${s.folder}` }; }
-  if (!key) return { ...out, why: `its key file ${s.folder} is empty` };
-  return { ...out, state: 'signed in' };
+// A provider's key from its key file, which only its owner may read: the one check of a key file that a
+// coding pin, a start gate and a worker's spawn all make.  -> { key } | { why }, naming the file and the fix
+export function readKey(file) {
+  const fix = `chmod 600 ${file}`;
+  if (!existsSync(file)) return { why: `the key file ${file} does not exist: write the provider's key into it, then ${fix}` };
+  const mode = statSync(file).mode & 0o777;
+  if (mode & 0o077) return { why: `the key file ${file} is open to group or others (mode ${mode.toString(8)}): ${fix}` };
+  const key = readFileSync(file, 'utf8').trim();
+  if (!key) return { why: `the key file ${file} is empty: write the provider's key into it, then ${fix}` };
+  return { key };
 }
+// An OpenCode Go subscription codes only with a model OpenCode Go serves: its key goes to no other provider.
+export const isGoModel = (model) => typeof model === 'string' && model.toLowerCase().startsWith(`${GO}/`);
 export const repoPin = (subs, slug, role) => (subs.repos ?? []).find((r) => r.slug === slug)?.[role] ?? null;
 // The listed subscription a pin by name names, or null.
 export function pinTarget(subs, pin) {
@@ -1077,14 +1084,15 @@ export const subscriptionJson = (s) => ({ n: s.n, kind: s.tool, name: s.name, ac
 
 // Why subscription `s` (numbered) may not take `role`, as a default or a pin, or null: its kind cannot
 // do that work yet, it is off, or it is not signed in (`check`, checkLogin's form). An OpenCode Go row
-// codes only once it has a model, and only with a key in its key file.
+// codes only once it has an OpenCode Go model, and only with a key file readKey reads.
 export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
   if (s.tool === GO) {
     if (!s.model) return `${subLabel(s)} codes with no model yet: choose a benched one first (desk-env subscription model ${s.n} <model>)`;
-    const k = goKeyState(s);
-    return k.state === 'signed in' ? null : `${subLabel(s)} has no key desk can use (${k.why}): put its API key in ${s.folder}, open to you only (chmod 600)`;
+    if (!isGoModel(s.model)) return `${subLabel(s)} codes with ${s.model}, which is not an OpenCode Go model: choose one (desk-env subscription model ${s.n} <model>)`;
+    const k = readKey(s.dir);
+    return k.why ? `${subLabel(s)} has no key desk can use: ${k.why}` : null;
   }
   if (s.rule === 'off') return `${subLabel(s)} is off: set it unused first (desk-env logins set ${s.tool} ${s.name} unused)`;
   const c = check(s);

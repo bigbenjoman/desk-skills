@@ -11,11 +11,11 @@
 //
 // The key is judged by OpenCode's usage endpoint, which answers 401 to a key that is not valid and 403
 // to one with no Go subscription; its body is not read.
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { GO, accountOf, numbered, planOf, readSubscriptions, withBenchGo } from './logins.mjs';
+import { GO, accountOf, numbered, planOf, readKey, readSubscriptions, withBenchGo } from './logins.mjs';
 import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
 import { loadPlans } from './bench-report.mjs';
@@ -87,9 +87,9 @@ export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledge
 //   -> { state: 'accepted' } | { state: 'refused' | 'missing' | 'error', why }
 export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
 export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE_URL, timeoutMs = 15000 } = {}) {
-  let key = '';
-  try { key = readFileSync(sub.dir, 'utf8').trim(); } catch { return { state: 'missing', why: `no key file at ${sub.folder}` }; }
-  if (!key) return { state: 'missing', why: `its key file ${sub.folder} is empty` };
+  const k = readKey(sub.dir);
+  if (k.why) return { state: 'missing', why: k.why };
+  const { key } = k;
   // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
   // name, and a failed fetch, whose error can quote the header, by its code alone.
   if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder} does not hold one key on one line` };
