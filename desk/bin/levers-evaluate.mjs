@@ -96,6 +96,7 @@ const r4 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1e4)
 // ---- what a row measures -----------------------------------------------------------------------------
 const bytesStarts = (r) => (r.start_records ?? []).filter((s) => Number.isFinite(s.system_bytes) && Number.isFinite(s.prompt_bytes));
 // Each trialled lever's mechanism metric as a rate: the sum of `num` over the sum of `den` per arm.
+// `merged`: dollars per ticket, read on merged tickets only, as the cost estimate is.
 export const MECHANISMS = Object.freeze({
   preflight: { num: (r) => r.preflight_cost, den: (r) => r.starts },
   wrappers: { num: (r) => r.denials, den: (r) => r.starts },
@@ -107,8 +108,8 @@ export const MECHANISMS = Object.freeze({
   'finder-model': { num: (r) => r.cost, den: (r) => r.starts },
   // Dollars at list prices over every measured step of the ticket's asks (withAsks), per asking ticket.
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
-  'handoff-threshold': { num: (r) => r.cost, den: () => 1 },
-  'worker-model': { num: (r) => r.cost, den: () => 1 },
+  'handoff-threshold': { num: (r) => r.cost, den: () => 1, merged: true },
+  'worker-model': { num: (r) => r.cost, den: () => 1, merged: true },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
@@ -420,8 +421,9 @@ const sampleOf = (rows) => ({ ...counts(merged(rows)), outcomes: counts(rows) })
 
 // The mechanism effect over `rows`: the on arm's rate relative to the off arm's (-0.6 is 60% lower),
 // with its interval and the probability it is lower by at least the lever's minimum.
-export function mechanismEstimate(rows, lever, { seed, scope, registry = REGISTRY }) {
+export function mechanismEstimate(all, lever, { seed, scope, registry = REGISTRY }) {
   const m = MECHANISMS[lever];
+  const rows = m.merged ? merged(all) : all;
   const reg = registry[lever];
   const minimum = reg.mechanism.minimum;
   const num = (r) => fin(m.num(r));
@@ -568,6 +570,7 @@ export function decide({ state, n, minN, maxN, mechanism, cost, time = null, gua
   // A guardrail reverts on every ticket whose outcome is in: a lever that stops tickets merging must
   // still be turned off.
   const decided = n.outcomes ? Math.min(n.outcomes.on, n.outcomes.off) : smaller;
+  const guardSample = n.outcomes ? `${n.outcomes.on} vs ${n.outcomes.off} tickets with an outcome` : `${n.on} vs ${n.off} tickets`;
   const earliest = changedAt == null ? now : changedAt + R.cooldown_days * DAY_MS;
   const cooling = now < earliest;
   const next = (needs) => ({ earliest_change: day(Math.max(earliest, now)), needs });
@@ -579,14 +582,14 @@ export function decide({ state, n, minN, maxN, mechanism, cost, time = null, gua
   const breached = state === 'reverted' ? [] : guardrails.filter((g) => g.status === 'breached');
   if (breached.length && decided >= R.revert_min_per_arm) {
     const g = breached[0];
-    const why = `${guardMetric(g.name)} worse than its margin with ${Math.round(g.p_worse * 100)}% probability (${fig(g.est)} against ${g.margin}, 90%: ${fig(g.lo90)} to ${fig(g.hi90)}) at ${sample}`;
+    const why = `${guardMetric(g.name)} worse than its margin with ${Math.round(g.p_worse * 100)}% probability (${fig(g.est)} against ${g.margin}, 90%: ${fig(g.lo90)} to ${fig(g.hi90)}) at ${guardSample}`;
     if (cooling) return hold('change_cooldown', `would revert (${why}), but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
     return { decision: 'revert', to: revertTo, reason_code: guardCode(g.name), reason: why, next: next(null) };
   }
   if (state === 'adopted') {
     if (incomplete.length) return hold('evidence_incomplete', `outcome files missing: ${incomplete.join(', ')}`, 'the missing outcome files');
     // A breach on too small a holdback arm to revert on neither reverts nor lets the lever settle.
-    if (breached.length) return hold('holdback_running', `${breached.map((g) => g.name).join(', ')} breached at ${sample}, below the ${R.revert_min_per_arm} per arm a revert needs, so it does not settle`, `${R.revert_min_per_arm - decided} more tickets in the smaller arm`);
+    if (breached.length) return hold('holdback_running', `${breached.map((g) => g.name).join(', ')} breached at ${guardSample}, below the ${R.revert_min_per_arm} per arm a revert needs, so it does not settle`, `${R.revert_min_per_arm - decided} more tickets in the smaller arm`);
     if (changedAt != null && now >= holdbackEnd(changedAt, holdbackWeeks)) {
       return { decision: 'settle', to: 'settled', reason_code: 'holdback_ended', reason: `the ${holdbackWeeks}-week holdback ended with no guardrail breached (${sample})`, next: next(null) };
     }

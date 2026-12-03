@@ -237,6 +237,35 @@ const A4h = 'acme__fewmerged';
 run([repo(A4h, [...arms(A4h, initial(A4h), 29, better.on, better.off), ...Array.from({ length: 20 }, (_, i) => row(A4h, i % 2 ? 'on' : 'off', initial(A4h), unstarted))])]);
 t('an arm with fewer merged tickets than the minimum holds, however many parked', [wrappersRow(A4h).decision, wrappersRow(A4h).reason_code, wrappersRow(A4h).reason, reasonWording(wrappersRow(A4h).reason_code)],
   ['hold', 'below_min_sample', '29 of 30 merged tickets in the smaller arm', 'too few tickets on an arm to decide']);
+// The 83 counted rows of this repo's wrappers evidence file for 2026-12-02, as [on, cost, merged, size]:
+// 38 never started. Weighed on all of them the on arm read 28% cheaper.
+{
+  const { costEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  const REC = [[0,12.41,1,'S'],[0,7.83,1,'S'],[1,14.17,1,'M'],[1,12.39,1,'S'],[1,25.95,1,'M'],[1,32.93,1,'M'],[1,18.68,1,'S'],[0,15.44,1,'S'],[0,27.09,1,'S'],[1,21.19,0,'S'],[0,1.4,0,'M'],[1,3.44,0,'S'],[0,29.08,1,'M'],[0,44.5,0,'S'],[1,25.88,0,'M'],[1,0.29,0,'S'],[0,44.47,0,'M'],[0,57,0,'M'],[0,12.47,0,'M'],[0,22.26,0,'S'],[0,23.88,1,'S'],[1,19.49,1,'M'],[1,17.14,1,'S'],[0,22.3,1,'M'],[1,27.46,1,'M'],[1,17.65,1,'S'],[1,31.93,0,'M'],[1,0,0,'S'],[1,0,0,'M'],[1,25.48,1,'M'],[0,0,0,'S'],[1,0,1,'S'],[1,1.12,0,'S'],[0,5.17,0,'S'],[1,0.69,1,'S'],[1,0,0,'M'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'S'],[0,0,0,'S'],[0,21.33,0,'M'],[1,0,0,'M'],[1,19.47,0,'M'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'M'],[1,17.91,0,'M'],[0,0,0,'S'],[1,19.06,0,'S'],[1,0,0,'M'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,0,0,'S'],[0,0,0,'S'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'M'],[1,0,0,'M'],[0,11.86,0,'S'],[1,10.2,0,'S'],[0,9.1,0,'S'],[1,0,0,'S'],[1,0,0,'M'],[1,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,10.1,0,'S'],[1,10.63,0,'S'],[1,0,0,'M'],[1,11.93,0,'S'],[0,18.45,0,'XS'],[0,9.83,0,'S'],[1,5.3,1,'S'],[0,4.84,0,'S']];
+  const AR = 'acme__recorded';
+  const recRows = REC.map(([on, cost, m, size]) => row(AR, on ? 'on' : 'off', initial(AR), { cost, size, merged_at: m ? at(-10) : null, state: m ? 'done' : 'parked' }));
+  const allRead = costEstimate(recRows.map((r) => ({ ...r, on: r.pin.arms.wrappers === 'on' })), { seed: 's', scope: 'repo' });
+  run([repo(AR, recRows)]);
+  const ar = wrappersRow(AR);
+  t('AC3 the recorded rows read 28% cheaper when every one is weighed', Math.round((1 - allRead.ratio) * 100), 28);
+  t('AC3 re-run, wrappers counts 13 vs 7 merged tickets and holds on the minimum sample', [ar.n.on, ar.n.off, ar.n.outcomes, ar.decision, ar.reason],
+    [13, 7, { on: 45, off: 38 }, 'hold', '7 of 30 merged tickets in the smaller arm']);
+  t('AC3 and its cost is the merged-only figure, no longer 28% cheaper', [ar.cost.usd_per_admitted, Math.round((1 - ar.cost.ratio) * 100) !== 28], [{ on: 16.7177, off: 19.7186 }, true]);
+}
+{
+  const { mechanismEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  const ticket = (on, cost, merged_at) => ({ slug: 'acme__ht', on, cost, merged_at });
+  const flat = [true, false].flatMap((on) => Array.from({ length: 30 }, (_, i) => ticket(on, 10 + (i % 2), at(-1))));
+  const parked = Array.from({ length: 10 }, () => ticket(true, 0, null));
+  const ht = mechanismEstimate([...flat, ...parked], 'handoff-threshold', { seed: 's', scope: 'repo' });
+  t('a dollars-per-ticket mechanism reads merged tickets only, so parked ones are no saving', [ht.est, ht.p_benefit], [0, 0]);
+}
+{
+  const breachedAt = (n) => decide({ state: 'trial', n, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4, mechanism: null, cost: null,
+    guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: -0.1 }] });
+  const r = breachedAt({ on: 5, off: 20, outcomes: { on: 20, off: 20 } });
+  t('a guardrail revert counts and cites every ticket with an outcome, not the merged sample', [r.decision, / at 20 vs 20 tickets with an outcome$/.test(r.reason)], ['revert', true]);
+}
 
 // ---- AC5: the maximum sample -------------------------------------------------------------------------------------------
 const A5 = 'acme__maximum';
