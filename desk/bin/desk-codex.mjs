@@ -37,6 +37,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
+import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 
 const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
@@ -94,6 +95,9 @@ const choose = (role) => {
   if (pick.wait) {
     say(`the review waits: ${pick.wait.why}, and desk reviews it on no other subscription, so no codex call ran`);
     if (pick.wait.until) say(`waits until ${new Date(pick.wait.until * 1000).toISOString()}`);
+    // The question a worker parks with, word for word, so the pass report and desk-q read it as a review
+    // waiting on its subscription (review-wait.mjs reviewWaitOf) and name the subscription and its reset.
+    if (pick.label) say(`park question: ${reviewWaitQuestion(pick.label, pick.wait.why)}`);
     process.exit(76);
   }
 };

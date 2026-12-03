@@ -65,10 +65,12 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
 - **Exit 76 means the review waits**: the repo's reviews subscription is at its limit or signed out,
   and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
   review and post nothing. Interactively, tell the user what it printed and when to run it again. A
-  worker parks with the question `review waits: <the line desk-codex printed after "the review
-  waits:">`, and with `AUTOPILOT_PARK_CLEARS_WHEN: after <the time on its "waits until" line>` where
-  it printed one, so the pass requeues it at the reset and the ticket's row says why meanwhile; with no
-  time (signed out) the park needs the person to sign it in.
+  worker parks with, as its question, exactly the text desk-codex printed after `park question: `
+  (`review waits for subscription #4 Codex Pro: …`), and with `AUTOPILOT_PARK_CLEARS_WHEN: after <the
+  time on its "waits until" line>` where it printed one. The pass reads that question as a review
+  waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and
+  its reset, and the pass requeues it then; with no time (signed out) the row asks the person to sign
+  it in.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.
 
 **If codex is unusable, or §3 says `no`, stop and ask** (a worker does not ask; it falls back and

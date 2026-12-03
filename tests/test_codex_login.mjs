@@ -1,7 +1,7 @@
 // suite: codex login (desk-codex calls run on the repo's reviewer pin, else the Codex default, keep the
 // one their review started on, and never move to another login)
 // layer: L2
-// covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs
+// covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/review-wait.mjs
 // A scratch HOME with ~/.codex and folders under ~/.codex-logins, each with its own rollout log in the
 // shape Codex writes, and a fake codex on PATH that records the CODEX_HOME each call ran under. A folder
 // holding a `signed-out` file fails `codex login status`, and one holding `at-limit` fails each call as
@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { reviewWaitOf } from '../desk/bin/review-wait.mjs';
+import { REVIEW_WAIT, parkCauseOf } from '../desk/bin/park-cause.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -172,6 +174,10 @@ reading('codex-3', five(100, 3), week(40));
 r = codex('refuter', 'x');
 t('DS-1278 AC5 the pinned subscription at its limit: exit 76, no call runs, on no other login', [r.status, r.calls, r.on], [76, 0, null]);
 t('DS-1278 AC5 it says the review waits, for which subscription, and until its reset', [/the review waits: acme__widgets's reviewer pin, #2 codex codex-3, is at its limit until/.test(r.err), r.until], [true, new Date(inHours(3) * 1000).toISOString()]);
+const parkQ = r.err.match(/^desk-codex: park question: (.+)$/m)?.[1] ?? '';
+t('DS-1278 AC5 it prints the question the worker parks with, typed as a review wait naming the subscription and its reset',
+  [reviewWaitOf({ question: parkQ })?.subscription?.startsWith('#2 Codex '), reviewWaitOf({ question: parkQ })?.until, parkCauseOf({ question: parkQ }).cause, r.sub],
+  [true, new Date(inHours(3) * 1000).toISOString(), REVIEW_WAIT, null]);
 reading('codex-3', five(5), week(5));
 newReview();
 subs(['default', 'default'], ['codex-2', 'unused'], ['codex-3', 'unused']);

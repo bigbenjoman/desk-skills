@@ -580,6 +580,15 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
     j(lines(bare, 'parked')), j([`A-1: ${Q} — incomplete: its park file carries no approve object`]));
   t('DS-839 AC4 and keeps no approve', sets(bare).some((f) => f.startsWith('park.approve=')), false);
   t('DS-839 a park with nothing to approve is reported as before', j(lines(advance(s, { approval: { approve: null, missing: null } }), 'parked')), j([`A-1: ${Q}`]));
+
+  // DS-1278 AC5: a review waiting on its reviews subscription is reported as that, naming the PR, the
+  // subscription and its reset, not as a generic question.
+  const RW = 'review waits for subscription #4 Codex Pro: the Codex default, codex-2, is at its limit until 2026-12-03T16:10:00.000Z';
+  const W = `AUTOPILOT_PARK: ${RW}`;
+  const ws = snap({ ...ticket('A-1'), fix: { kind: 'rereview', pr: 2167, try: 1, of: 2 } }, logOf('A-1', W, [said(W), RESULT]));
+  t('DS-1278 AC5 the pass report names the review wait, its PR, subscription and reset',
+    j(lines(advance(ws, { approval: { approve: null, missing: null } }), 'parked')),
+    j(['A-1: PR #2167\'s review waits for subscription #4 Codex Pro, at its limit until 2026-12-03T16:10:00.000Z; desk reviews it on no other subscription, and a pass requeues it at the reset']));
 }
 
 // DS-882: a park file field the park file does not declare is logged once, and the park is taken in as before.
