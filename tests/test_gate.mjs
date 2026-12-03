@@ -800,5 +800,34 @@ rmSync(gtmp, { recursive: true, force: true });
       { pr: 3970, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:05:00.000Z' },
       { pr: 3968, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z' }], since: '2026-12-01T01:05:00.000Z' }] }));
   t('DS-1213 AC2 no offline check, no record', offlineRecord([]), null);
+
+  // DS-1154: a light loop's runs carry its base; its full read replaces that base's runs and keeps the rest.
+  const od = scratch('ds1154-offline-');
+  const run = (pr, base) => ({ pr, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z', ...(base ? { base } : {}) });
+  writeFileSync(join(od, 'offline-runners.json'), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera', since: '2026-12-01T01:10:00.000Z',
+    runs: [run(1, 'feat/z'), run(2), run(3, 'feat/w')] }] }));
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 4, base: 'feat/z' })}\n`);
+  const orec = (...a) => { spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'offline-record', od, join(od, 'seen'), ...a]);
+    return JSON.parse(readFileSync(join(od, 'offline-runners.json'), 'utf8')).runners[0].runs.map((u) => `${u.pr}${u.base ? `@${u.base}` : ''}`).sort().join(' '); };
+  t('DS-1154 --replace-base drops that base\'s kept runs, keeps the batch\'s and other bases\', adds what it saw',
+    orec('--keep', '--replace-base', 'feat/z'), '2 3@feat/w 4@feat/z');
+  t('DS-1154 --keep alone keeps every run, its base with it', orec('--keep'), '2 3@feat/w 4@feat/z');
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 5 })}\n`);
+  t('DS-1154 a batch loop\'s full read keeps only the --keep-base bases\' runs, and replaces its own',
+    orec('--keep-base', 'feat/w'), '3@feat/w 5');
+  // A light loop keeps only the runs of loops the sweep still runs: a base whose last PR closed, or the
+  // standing batch's loop when the sweep runs none, is not kept fresh by another base's light loop.
+  const reset = () => writeFileSync(join(od, 'offline-runners.json'), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera',
+    since: '2026-12-01T01:10:00.000Z', runs: [run(1, 'feat/z'), run(2), run(3, 'feat/w')] }] }));
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 4, base: 'feat/z' })}\n`);
+  reset();
+  t('DS-1154 a light loop\'s full read drops a base no longer in the sweep, and the batch\'s runs with no standing loop',
+    orec('--keep', '--replace-base', 'feat/z', '--keep-base', 'feat/z'), '4@feat/z');
+  reset();
+  t('DS-1154 a light loop keeps the standing batch\'s runs while its loop runs, and each light base\'s',
+    orec('--keep', '--replace-base', 'feat/z', '--keep-batch', '--keep-base', 'feat/z', '--keep-base', 'feat/w'), '2 3@feat/w 4@feat/z');
+  reset();
+  t('DS-1154 a light loop\'s partial read keeps its own base\'s runs, and drops a base gone',
+    orec('--keep', '--keep-batch', '--keep-base', 'feat/z'), '1@feat/z 2 4@feat/z');
 }
 process.exit(fails ? 1 : 0);

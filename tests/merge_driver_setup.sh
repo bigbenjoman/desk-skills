@@ -85,7 +85,10 @@ const out = (x) => console.log(typeof x === 'string' ? x : JSON.stringify(x));
 if (a[0] === 'pr' && a[1] === 'list') {
   const listed = Object.entries(prs).filter(([, p]) => p.state === at('--state') && (!a.includes('--base') || p.base === at('--base'))
       && (!a.includes('--head') || p.head === at('--head')) && (!a.includes('--author') || (p.author ?? 'tester') === at('--author')))
-    .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN' }));
+    .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN',
+      body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: { login: p.author ?? 'tester' } }))
+    // Only the fields --json names, as gh returns them, so a read of a field never asked for shows.
+    .map((o) => (at('--json') ? Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])) : o));
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
   // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.

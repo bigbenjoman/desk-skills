@@ -868,7 +868,10 @@ import {
   repoLogin,
   signedOut,
 } from './pass/start-login.mjs';
-import { decideTicketless } from './pass/ticketless-prs.mjs';
+import {
+  decideTicketless,
+  repoOwners,
+} from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
 import {
@@ -10066,18 +10069,10 @@ runPhase({
     const qx = queue();
     let handle = null;
     try { handle = E.githubHandle() || null; } catch { /* unread: nothing is listed or dropped */ }
-    const tickets = [...Object.values(qx.tickets)];
-    const heads = qx.base ? [qx.base] : [];
-    if (REPO_SLUG != null) {
-      for (const b of listBatches(REPO_SLUG)) {
-        if (resolve(b.queue) === resolve(QUEUE_FILE) || !existsSync(b.queue)) continue;
-        try {
-          const o = readQueue(b.queue);
-          tickets.push(...Object.values(o.tickets ?? {}));
-          if (o.base) heads.push(o.base);
-        } catch { /* an unreadable batch owns nothing it can show */ }
-      }
-    }
+    const others = REPO_SLUG == null ? [] : listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
+    const { tickets, heads, unread } = repoOwners(others, readQueue, { tickets: Object.values(qx.tickets), heads: qx.base ? [qx.base] : [] });
+    // A batch whose queue cannot be read may own any of the PRs, so the record then only loses PRs
+    // (ownersUnread): one a readable ticket has adopted since still leaves it, and none is added.
     let prs = null;
     if (handle) {
       const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
@@ -10095,7 +10090,7 @@ runPhase({
       if (byPr) prs = prs.map((p) => ({ ...p, reviewRequests: byPr.get(Number(p.number)) ?? [] }));
       else reviewsUnread = true;
     }
-    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, dry: DRY };
+    return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
