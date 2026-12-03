@@ -4718,7 +4718,11 @@ frozen.read = HOST_FULL;
 // Concurrency: the queue's field (the orchestrator's per-pass ladder decision, or a count the user
 // set), never above the cap from config §3b "Autopilot worker concurrency" (`<default> / <cap>`,
 // default 2 / 3). The report says whose number it is, and whether memory lowered it.
-const CONC = batchConcurrency(fresh, E.concurrencyLimits(), { avail: availGB, start: MIN_AVAIL_GB });
+// The §3b limits are read once, here, as the pass starts: every slot this pass counts and the cap its
+// metrics line records (`cap`, which desk-q audit holds the screens to) are this one reading, so a
+// config change while the pass runs binds from the next pass, never half of this one.
+const LIMITS = E.concurrencyLimits();
+const CONC = batchConcurrency(fresh, LIMITS, { avail: availGB, start: MIN_AVAIL_GB });
 const concurrency = CONC.n;
 // Orphaned lock holders: a test or light lock holder whose caller has gone (lock-orphans.mjs
 // orphanReason) is named each pass with its age and why. One working in this repo's checkout or
@@ -5449,12 +5453,12 @@ const BATCH_PRIORITY = batchPriority();
 // Each repo's workers weigh config §3b "Worker memory weight (GB)" against the machine profile's memory
 // ceiling, the flat share (the ceiling over the worker cap) where a repo sets none (borrow.mjs).
 const MACHINE_CEILING = machineCeiling();
-const WEIGHT = workerWeight(E.configValue('worker-memory'), { ceiling: MACHINE_CEILING, cap: MACHINE_CAP ?? E.concurrencyLimits().cap });
+const WEIGHT = workerWeight(E.configValue('worker-memory'), { ceiling: MACHINE_CEILING, cap: MACHINE_CAP ?? LIMITS.cap });
 // The memory every worker and peer session has reserved from the machine profile's ceiling
 // (mem-lease.mjs); a worker reserves its repo's weight, so the lease pool and the machine budget count
 // the same GB. This read only sizes the pass's slots: each spawn reserves its weight under the store's
 // lock first (memHeld), and with the kind on one that no longer fits does not start.
-const MEM_POOL = memPool({ env: LEASE_ENV, cap: MACHINE_CAP ?? E.concurrencyLimits().cap, weight: WEIGHT.gb, take: !DRY });
+const MEM_POOL = memPool({ env: LEASE_ENV, cap: MACHINE_CAP ?? LIMITS.cap, weight: WEIGHT.gb, take: !DRY });
 // §3b "Cloud sessions at once": the cloud sessions this repo may have running together, counted from
 // this queue's and its sibling batches' running cloud tickets. A cloud session holds no local slot, so
 // low memory, the test-lock queue and the machine and repo caps do not hold one; the holds on every
@@ -5530,7 +5534,7 @@ const cloudSlots = cloudHeld ? 0 : Math.max(0, cloudCapN - cloudRunning);
 // The loop starts none of them locally this pass; while the person uses the computer they never go local.
 const cloudOverflow = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - cloudSlots);
 const SLOTS_SNAP = {
-  borrowOn: BORROW.on, priority: BATCH_PRIORITY.value, slug: REPO_SLUG, concurrency, cap: E.concurrencyLimits().cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
+  borrowOn: BORROW.on, priority: BATCH_PRIORITY.value, slug: REPO_SLUG, concurrency, cap: LIMITS.cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
   others, machineCap: MACHINE_CAP, memory: { avail: availGB, start: MIN_AVAIL_GB }, spawnHeld, lockWhy,
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
   ownBaseFix: fresh.base_fix?.running ? 1 : 0,
@@ -10801,7 +10805,8 @@ if (!DRY) {
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
-    cap: effectiveCap({ config: E.concurrencyLimits().cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length }),
+    // `started`: the starts this pass counted against its slots.
+    cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts }),
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
