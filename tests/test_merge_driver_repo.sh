@@ -185,6 +185,27 @@ out=$(MERGE_DRIVER_SWEEP=1 MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --b
 check "DS-1228: a named batch's loop in a sweep still must name a ticket" '[ $rc -eq 2 ] && echo "$out" | grep -q "must name at least one ticket"'
 for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
 
+# ---- DS-1321 AC2: a feature batch made before the driver starts, or while it runs, is watched ----
+# fb <batch> <ticket> <base> <pr> <sha>: a handed-over feature batch (an epic's, on its own base) whose
+# one ticket's PR is open and ready, its check still running.
+fb(){ mkdir -p "$T/desk/repos/$SLUG/batches/$1"
+  printf '{"version":1,"batch":"%s","epic":"%s","supervised":true,"base":"%s","started_at":"2026-12-02T17:45:00Z","approved":{},"tickets":{"%s":{"key":"%s","state":"done","branch":"fix/%s","result":{"pr":%s}}}}\n' \
+    "$1" "$1" "$3" "$2" "$2" "$2" "$4" > "$T/desk/repos/$SLUG/batches/$1/queue.json"
+  node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); p[process.argv[2]] = { head: process.argv[3], base: process.argv[4], sha: process.argv[5], state: "open", draft: false, checks: [["test", "PENDING"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' \
+    "$T/prs.json" "$4" "fix/$2" "$3" "$5"; }
+fb F-1 T-5 feat/f 205 5555555555555555555555555555555555555555
+# H-1 is not handed over: it is said, not covered.
+mkdir -p "$T/desk/repos/$SLUG/batches/H-1"; printf '{"version":1,"batch":"H-1","epic":"H-1","base":"feat/h","approved":{},"tickets":{"T-8":{"key":"T-8","state":"running","branch":"fix/T-8"}}}\n' > "$T/desk/repos/$SLUG/batches/H-1/queue.json"
+# G-1 is made at the first sweep's pause, while the driver runs.
+echo "$(declare -f fb); SLUG='$SLUG' T='$T'; fb G-1 T-6 feat/g 206 6666666666666666666666666666666666666666" > "$T/sleep.hook"
+echo 1 > "$T/sleep.pass"; sweep; rm -f "$T/sleep.pass"
+check "DS-1321 AC2: a feature batch made before the driver started is covered, its PR logged on the first sweep" 'echo "$out" | grep -q "merge driver up: .*base=feat/f" && echo "$out" | grep -q "#205 red at 555555555: required check \"test\" is pending"'
+check "DS-1321 AC2: a feature batch made while the driver runs is covered from the next sweep, its PR logged" '[ "$(echo "$out" | grep -c "^[0-9:]*Z batches: ")" = 2 ] && echo "$out" | grep -q "batches: standing F-1 G-1 X-1 Y-1" && echo "$out" | grep -q "merge driver up: .*base=feat/g" && echo "$out" | grep -q "#206 red at 666666666: required check \"test\" is pending"'
+check "DS-1321: a named batch left out is said once, with why" '[ "$(echo "$out" | grep -c "batch H-1: not covered, not handed over")" = 1 ] && ! echo "$out" | grep -q "base=feat/h"'
+out=$(DESK_BATCH=F-1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1)
+check "DS-1321: a driver pinned to one batch says so, and watches only that one" 'echo "$out" | grep -q "pinned by DESK_BATCH=F-1: only that batch is watched" && echo "$out" | grep -q "base=feat/f" && ! echo "$out" | grep -q "base=feat/x"'
+rm -rf "$T/desk/repos/$SLUG/batches/F-1" "$T/desk/repos/$SLUG/batches/G-1" "$T/desk/repos/$SLUG/batches/H-1" "$SS/batches/F-1" "$SS/batches/G-1" "$SS/batches/H-1"
+
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
 sweep

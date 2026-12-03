@@ -4,8 +4,10 @@
 #   - lists the repo's batches (batches.mjs runBatches: every batch, or only the one an explicit
 #     DESK_BATCH, DESK_QUEUE or DESK_AUTOPILOT_STATE names) and covers each that is handed over, has
 #     tickets (the standing batch is covered with none) and a merge grant, and has no driver of its own
-#     running; a batch the archive told its
-#     driver to stop for (batch.mjs archiveCheck) is left to be archived;
+#     running; a batch the archive told its driver to stop for (batch.mjs archiveCheck) is left to be
+#     archived; a named batch it leaves out is logged, with why, once until that changes. The list is
+#     read afresh each sweep, so a batch made before the driver started and one made while it runs are
+#     covered alike;
 #   - reads the author's open PRs on every base in one `gh pr list`, into <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
@@ -75,8 +77,9 @@ point(){
 }
 unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$1/merge-driver.lock.d"; fi; }
 
-# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`. A named
-# batch with no tickets has nothing to merge; the standing batch is covered with none, as its loop still
+# The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`, and each
+# named batch it leaves out as `!\t<name>\t<why>`, so a batch is never left out unsaid. A named batch
+# with no tickets has nothing to merge; the standing batch is covered with none, as its loop still
 # merges the PRs it takes in beside its tickets (the desk PRs no ticket owns).
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
@@ -88,12 +91,18 @@ const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const E = await at('desk-env.mjs');
 const { runBatches } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
+// The standing batch is always listed, so only a named one left out is said.
+const out = (b, why) => { if (b.name) console.log(['!', b.name, why].join('\t')); };
 for (const b of runBatches()) {
   let q;
-  try { q = readQueue(b.queue); } catch { continue; }
+  try { q = readQueue(b.queue); } catch (e) { out(b, `its queue could not be read (${String(e?.message ?? e).split('\n')[0]})`); continue; }
   const keys = Object.keys(q.tickets ?? {});
-  if (q.supervised !== true || (!keys.length && b.name) || existsSync(join(b.state, 'archive-driver-stopped.json')) || !E.mergeGrant(q).by) continue;
-  console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
+  const grant = E.mergeGrant(q);
+  if (q.supervised !== true) out(b, 'not handed over (queue.mjs set-batch supervised=true)');
+  else if (!keys.length && b.name) out(b, 'no tickets');
+  else if (existsSync(join(b.state, 'archive-driver-stopped.json'))) out(b, 'left to be archived');
+  else if (!grant.by) out(b, `no merge grant: ${grant.why}`);
+  else console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
 }
 NODE
 }
@@ -107,6 +116,11 @@ say(){
 }
 
 log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
+# An explicit DESK_BATCH, DESK_QUEUE or DESK_AUTOPILOT_STATE pins it to one batch (batches.mjs runBatches):
+# said, so a batch it never lists does not go unsaid.
+for v in DESK_BATCH DESK_QUEUE DESK_AUTOPILOT_STATE; do
+  [ -n "${!v:-}" ] && log "pinned by $v=${!v}: only that batch is watched; every other batch of the repo is left out"
+done
 OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"
@@ -120,6 +134,7 @@ while true; do
   COVER=""; kept=""; OTHERS=""; wakes=("${R_EXITS:-$R_STATE/no-exits}")
   while IFS="$TAB" read -r name state keys; do
     [ -n "$state" ] || continue
+    if [ "$name" = '!' ]; then say "batch $state: not covered, $keys"; continue; fi
     if ! point "$state"; then
       if [ -n "$LOCK_HOLDER" ]; then say "batch ${name/#:/standing}: its own merge driver (pid $LOCK_HOLDER) runs it, so this one leaves it"
       else say "batch ${name/#:/standing}: a merge driver of its own is starting, so this one leaves it"; fi

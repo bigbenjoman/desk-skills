@@ -180,6 +180,9 @@
 # and puts the merge time beside the ticket's first ship estimate in <state>/eta.jsonl. Where §4 Tracker
 # is jira and §3 jira-close-own-merged is yes, a ticket with no other PR still open on its key, by
 # anyone, is then moved to §4 Done state and read back; this is the only close anywhere in the batch.
+# A PR adopted with its ticket (queue.mjs adopt or takeover) whose ticket is left To Do or in §4
+# In-progress state is then moved to §4 Review state under §3 jira-transition, as a worker's Stage 8
+# moves its own, and read back; where that row is not yes the move goes on needs-you (adopted-move.mjs).
 # Unless the merge lease kind is off, the claim, the merge and those records happen inside one merge
 # lease hold for the repo and the PR's base (merge-lease.mjs), released once the ticket's merge is
 # recorded: with the ledger lever on, the ticket ledger is read first and a merge or armed auto-merge
@@ -995,6 +998,18 @@ close_merged(){
   st=$(desk-jira get "$key" --json 2>/dev/null | jq -r '.fields.status.name // empty')
   if [ "$st" = "$DONE_STATE" ]; then log "#$n $key moved to $DONE_STATE (read back; §3 jira-close-own-merged)"; close_issues "$n" "$key"
   else log "#$n $key transition sent but it reads ${st:-unreadable}, not $DONE_STATE — check it by hand"; fi
+}
+# adopted_move <n> <key>: an adopted PR's ticket (queue.mjs adopt or takeover, with its ticket) never had
+# a worker's Stage 8 move it to §4 Review state, so once #n has merged it is moved there from To Do or
+# §4 In-progress state under §3 jira-transition, and read back; otherwise the move goes on needs-you
+# (adopted-move.mjs). After close_merged, so a ticket it moved to §4 Done state is left. Any other PR
+# prints nothing. A failure is logged and never undoes the merge.
+adopted_move(){
+  local line
+  [ "$TRACKER" = jira ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] && log "#$1 $2 $line"
+  done < <(node "$DESK_RUN_BIN/adopted-move.mjs" "$2" --pr "$1" --state "$DESK_STATE" 2>&1)
 }
 # close_ticket_issue <n> <issue-key>: with §4 Tracker none, the issue the merged ticket works from is
 # closed where #n's closing keyword did not close it (issue-close.mjs, §3 gh-issue-close); its line is logged.
@@ -1877,7 +1892,7 @@ EOF_RESOLVE
     lease_free "$n"
     [ -n "$waived" ] && flaky_ticket "$n" "$sha" "$g" "${key:-no ticket}" "$waived"
     # The epic is never transitioned: its close-out is the orchestrator's. A PR no ticket owns has none.
-    [ -n "$EPIC_KEY$TICKETLESS" ] || close_merged "$n" "$key"
+    [ -n "$EPIC_KEY$TICKETLESS" ] || { close_merged "$n" "$key"; adopted_move "$n" "$key"; }
     return 0
   fi
   node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "$(printf '%s' "$out" | tail -1)" --repo "$REPO" >/dev/null 2>&1
