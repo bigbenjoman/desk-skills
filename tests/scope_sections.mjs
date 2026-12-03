@@ -9,7 +9,7 @@
 //   - a `# covers: <glob> ...` (`// covers: ...` in .mjs) line in its first 30 lines matches it, for
 //     suites that walk a directory rather than naming files (globs: `*` within a segment, `**` across).
 //     A glob claims documents and data only: a script must be named to be claimed, so a script no
-//     suite runs is unclaimed, and changing it runs everything. The one exception is another suite
+//     suite runs is unclaimed, and changing it runs only ALWAYS. The one exception is another suite
 //     (`# covers: tests/test_pass*.sh`, for a suite that replays them): it is claimed, and changing it
 //     runs the claiming suite too, but nothing that suite names is followed;
 //   - a path or glob in the file a `# covers-file: <path>` line (`//` in .mjs) in its first 30 lines
@@ -17,7 +17,7 @@
 //     claims scripts too, so a long list of modules lives in a file of its own (tests/*.covers, merged
 //     by union in .gitattributes) and two branches adding one each do not conflict. A plain path claims
 //     a script as naming it does; a glob (`desk/bin/*.mjs`) claims the scripts it matches for its suite,
-//     but a script only such globs claim is still unclaimed, and changing it runs everything;
+//     but a script only such globs claim is still reported unclaimed when it changes;
 //   - a script the suite claims loads it (an ES import, a shell `source`) or launches it by a path
 //     built from a directory (`join(BIN, 'x.mjs')`, `"$DIR/x.sh"`; see loads()), followed
 //     transitively, except through a foundational file (desk-env.mjs; changing it runs all) or
@@ -49,8 +49,9 @@
 // With --by-name, as tests/related.sh runs it too, a change to desk-env.mjs or config-schema.mjs that
 // only edits or adds named top-level functions and constants (changedNames()) runs the suites reaching
 // them (users()): those naming an exported name the changed ones reach inside the module, those claiming
-// a script that loads the module and names one, and, for a `case` of desk-env.mjs's command line that
-// reaches one, those claiming a script naming desk-env and that command. Module-level code reaching one,
+// a script that loads the module and names one (desk-env-cli.mjs: the suites running the CLI), and, for a
+// `case` of a guarded command line in the module that reaches one, those claiming a script naming the
+// module and that command. Module-level code reaching one,
 // or a removed, renamed or unexported name, is still full. CI never sets it, so it backs up a caller
 // these miss (a command run through a wrapper that names neither).
 // The same --by-name edit to any other .mjs module under desk/bin/ (bar a foundational one) runs those
@@ -60,7 +61,7 @@
 // module whole by a namespace, default or bare import() and using one, or passing it on), it runs every
 // suite claiming the module, as without --by-name; a suite doing that runs itself.
 // The suites in ALWAYS (the syntax and shellcheck pass) run on every pull request whatever the scope,
-// and claim nothing: a file only they cover has no behavioural suite, so changing it runs everything.
+// and claim nothing: a file only they cover has no behavioural suite, and is reported unclaimed.
 //
 // CLI (from anywhere in the repo):
 //   node tests/scope_sections.mjs --base <ref> [--head <ref>]   decide for `git diff base...head`
@@ -69,7 +70,7 @@
 //                                                                included (tests/related.sh)
 //   node tests/scope_sections.mjs --files <path>...              decide for these paths, as modified
 //   node tests/scope_sections.mjs --full                         every suite (a push to main)
-//   add --json for the decision as JSON, or --github-output to append scope=, suites= and shells= to
+//   add --json for the decision as JSON, or --github-output to append scope=, suites=, shells= and unclaimed= to
 //   $GITHUB_OUTPUT. --l3-direct (tests/related.sh) runs an L3 suite only for a change it claims
 //   directly, and leaves one it reaches only through imports for CI: `ci` in the JSON, a ci= line, and
 //   "left for CI" lines. --by-name (tests/related.sh) narrows a change to a desk/bin/ .mjs module
@@ -91,9 +92,18 @@ export const ALWAYS = ['test_lint.sh'];
 // leads to. A helper counts too: the layer check reads every tests/ helper a suite imports.
 const TEST_CHECKS = ['test_scope_sections.mjs'];
 // Shared by everything: a change here can move any suite.
-const FOUNDATION = [/^tests\/(run\.sh|suite_env\.sh|scope_sections\.mjs|bash32_check\.sh|bash32_features\.txt)$/, /^\.github\//, /^desk\/bin\/desk-env\.(mjs|sh)$/, /^desk\/bin\/config-schema\.mjs$/, /^desk\/bin\/(untracked|import-closure)\.mjs$/];
+// The CI workflow that runs the suites and the actions it uses are; another workflow, CODEOWNERS or a
+// template is not.
+const FOUNDATION = [/^tests\/(run\.sh|suite_env\.sh|scope_sections\.mjs|bash32_check\.sh|bash32_features\.txt)$/, /^\.github\/(workflows\/tests\.yml$|actions\/)/, /^desk\/bin\/desk-env\.(mjs|sh)$/, /^desk\/bin\/config-schema\.mjs$/, /^desk\/bin\/(untracked|import-closure)\.mjs$/];
+const isFoundation = (p) => FOUNDATION.some((r) => r.test(p));
+// desk-env's command line: a suite reaching it claims it, but not what it imports (desk-env.mjs, and so
+// near every module), as for a foundational file. Unlike one, a change to it runs only its claimers.
+const CLI = 'desk/bin/desk-env-cli.mjs';
+// A foundational script -> what it launches: a suite reaching desk-env.sh (not followed) runs the CLI.
+const LAUNCHED = new Map([['desk/bin/desk-env.sh', [CLI]]]);
 // Foundational modules whose change, when it only adds exports, reaches only the suites using them.
 const EXPORTS_ONLY = new Set(['desk/bin/desk-env.mjs', 'desk/bin/config-schema.mjs']);
+const SCHEMA = 'desk/bin/config-schema.mjs';
 // Modules a change to named functions and constants narrows by name (with --by-name).
 const BY_NAME = /^desk\/bin\/.+\.mjs$/;
 const CODE_EXT = /\.(sh|bash|mjs|cjs|js|py)$/;
@@ -271,6 +281,56 @@ export function changedNames(before, after) {
   if (i < old.length) return gone(old[i]);
   if (!compilesAsModuleBody(asScript(topLevel(after)))) return { full: 'it does not compile' };
   return { names };
+}
+
+// config-schema.mjs's ROWS list, a top-level statement of its own.
+const ROWS_HEAD = 'export const ROWS = Object.freeze([';
+// The entries of a ROWS statement: each a line at two spaces' indent opening `v(`, `l(`, `p(` or
+// `{ id: `, with the deeper-indented lines that carry it on, and the ids it declares (a line may hold
+// several `p(...)`). -> { entries: [{ text, ids }], tail: its closing line }, or null where a line of the
+// list is none of those, a comment nor blank, or an entry declares no id.
+function rowEntries(chunk) {
+  const lines = chunk.split('\n');
+  if (lines[0] !== ROWS_HEAD || lines.length < 2) return null;
+  const entries = [];
+  for (const l of lines.slice(1, -1)) {
+    if (!l.trim() || /^\s*\/\//.test(l)) continue;
+    if (/^ {2}(?:[vlp]\(|\{ id: )/.test(l)) entries.push({ text: l });
+    else if (/^ {3,}\S/.test(l) && entries.length) entries.at(-1).text += `\n${l}`;
+    else return null;
+  }
+  for (const e of entries) {
+    e.ids = [...e.text.matchAll(/(?:^|[\s(,])(?:[vlp]\(|id: )'([\w-]+)'/g)].map((m) => m[1]);
+    if (!e.ids.length) return null;
+  }
+  return { entries, tail: lines.at(-1) };
+}
+// The ids of config-schema.mjs's ROWS entries a change adds, edits or removes, when that is all it does:
+// every other top-level statement is unchanged and in order, the list opens and closes as it did, the
+// ids both sides declare are in the same order, each once, and the module still compiles. -> [id], or
+// null when it does anything else.
+export function changedEntries(before, after) {
+  const old = topLevel(before);
+  const neu = topLevel(after);
+  const i = old.findIndex((c) => c.startsWith(`${ROWS_HEAD}\n`));
+  if (i < 0 || old.length !== neu.length || !neu[i].startsWith(`${ROWS_HEAD}\n`)) return null;
+  if (old.some((c, k) => k !== i && c !== neu[k])) return null;
+  const a = rowEntries(old[i]);
+  const b = rowEntries(neu[i]);
+  if (!a || !b || a.tail !== b.tail) return null;
+  // id -> the text of the entry declaring it; null where an id is declared twice.
+  const byId = (es) => {
+    const m = new Map();
+    for (const e of es) for (const id of e.ids) { if (m.has(id)) return null; m.set(id, e.text); }
+    return m;
+  };
+  const ta = byId(a.entries);
+  const tb = byId(b.entries);
+  if (!ta || !tb) return null;
+  const common = (x, y) => [...x.keys()].filter((id) => y.has(id)).join('\n');
+  if (common(ta, tb) !== common(tb, ta)) return null;
+  if (!compilesAsModuleBody(asScript(neu))) return null;
+  return [...new Set([...ta.keys(), ...tb.keys()])].filter((id) => ta.get(id) !== tb.get(id));
 }
 
 // A command line: an `if (` statement whose body switches on `cmd` with `case '<command>':` labels.
@@ -573,6 +633,7 @@ export function suiteHeader(text, read = null) {
 export function buildMap(files, read) {
   const suites = files.filter(isSuite).sort();
   const nodes = files.filter((f) => !isSuite(f));
+  const nodeSet = new Set(nodes);
   const names = new Map(); // a mention -> the paths it names
   const add = (k, p) => { if (!names.has(k)) names.set(k, new Set()); names.get(k).add(p); };
   // Basenames are counted outside tests/ and across every file, so a file under tests/ named by its
@@ -640,7 +701,8 @@ export function buildMap(files, read) {
         const f = todo.pop();
         if (seen.has(f)) continue;
         seen.add(f);
-        if (isCode(f) && !FOUNDATION.some((r) => r.test(f))) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
+        for (const q of LAUNCHED.get(f) ?? []) if (!seen.has(q) && nodeSet.has(q)) todo.push(q);
+        if (isCode(f) && !isFoundation(f) && f !== CLI) for (const q of namedBy(f)) if (!seen.has(q)) todo.push(q);
       }
     };
     walk(todo);
@@ -715,6 +777,29 @@ export function buildMap(files, read) {
         if (u.full) return u;
         for (const s of u.suites) got.add(s);
       } else if (FOUNDATION.some((x) => x.test(f))) return { full: `${f}, shared by every suite, uses ${hit}` };
+      else for (const s of claims.get(f) ?? []) got.add(s);
+    }
+    return { suites: got };
+  };
+  // The suites a change to these ROWS entries of config-schema.mjs (changedEntries()) reaches: those
+  // claiming the module directly (a suite checking every row), those naming an id, those reaching
+  // desk-env.mjs's code naming one (users()), and those claiming another script naming one outside its
+  // comments (desk-env-cli.mjs among them). -> { suites } (a Set), or { full: why } where users() is full
+  // or another foundational file names one.
+  const entryUsers = (ids) => {
+    const got = new Set(direct.get(SCHEMA) ?? []);
+    if (!ids.length) return { suites: got };
+    const re = new RegExp(`(?<![\\w-])(?:${ids.join('|')})(?![\\w-])`);
+    for (const s of suites) if (!ALWAYS.includes(s.slice(6)) && re.test(textOf(s))) got.add(s.slice(6));
+    for (const f of nodes) {
+      if (f === SCHEMA || !isCode(f)) continue;
+      const hit = uncommented(f, textOf(f)).match(re)?.[0];
+      if (!hit) continue;
+      if (f === 'desk/bin/desk-env.mjs') {
+        const u = users(f, ids);
+        if (u.full) return u;
+        for (const s of u.suites) got.add(s);
+      } else if (isFoundation(f)) return { full: `${f}, shared by every suite, names ${hit}` };
       else for (const s of claims.get(f) ?? []) got.add(s);
     }
     return { suites: got };
@@ -842,7 +927,7 @@ export function buildMap(files, read) {
     }
     return { suites: new Set([...got].filter((s) => reaches.has(s))) };
   };
-  return { suites: out, claims, direct, shells, uses, users, narrow, globOnly };
+  return { suites: out, claims, direct, shells, uses, users, entryUsers, narrow, globOnly };
 }
 
 // A static import that binds something: [, its clause, the quote, its specifier].
@@ -879,19 +964,37 @@ export function parseNameStatus(text) {
 // file only through what loads it, never directly, does not run: it is in `ci`, left for CI, which still
 // runs it before merge. One changed file the suite does claim directly runs it.
 export const fullScope = (map, reason) => ({ scope: 'full', reason, suites: map.suites.map((s) => s.file), shells: [...map.shells].sort() });
-export function decide(changes, map, { l3Direct = false, byName = false } = {}) {
+// With `before` (buildMap() of the merge base's tree, treeMap()), a deleted or renamed file runs the
+// suites that claimed it there and still exist; without it, such a change is full.
+// A changed file no suite claims adds no suite: it is listed in `unclaimed`, which only ALWAYS covers. One
+// only a covers file glob claims runs those globbing suites and is listed too.
+export function decide(changes, map, { l3Direct = false, byName = false, before = null } = {}) {
   const all = map.suites.map((s) => s.file);
   const l3 = new Set(l3Direct ? map.suites.filter((s) => s.layer === 'L3').map((s) => s.file) : []);
   const left = new Set();
   const narrowed = [];
   const kept = []; // BY_NAME modules not narrowed, and why
+  const unclaimed = [];
   const shellsOf = (paths) => [...new Set(paths.filter((p) => map.shells.has(p)))].sort();
   const full = (reason) => fullScope(map, reason);
-  if (!changes.length) return { scope: 'none', reason: 'nothing changed', suites: [...ALWAYS], shells: [] };
-  const gone = changes.find((c) => c.status === 'D' || c.status === 'R');
-  if (gone) return full(gone.status === 'D' ? `${gone.path} was deleted` : `${gone.from} was renamed to ${gone.path}`);
+  if (!changes.length) return { scope: 'none', reason: 'nothing changed', suites: [...ALWAYS], shells: [], unclaimed: [] };
   const pick = new Set(ALWAYS);
-  for (const { path, exports, names } of changes) {
+  // A path gone from the tree: the suites that claimed it in the base tree, those still here.
+  const goneFrom = (path, what) => {
+    if (isFoundation(path)) return `${path} is shared by every suite, and was ${what}`;
+    if (rootConfig(path)) return `${path} is a root file, and was ${what}`;
+    if (!before) return `${path} was ${what}, with no base tree to read what claimed it`;
+    const by = [...(before.claims.get(path) ?? [])].filter((s) => all.includes(s));
+    if (!by.length || before.globOnly?.(path)) unclaimed.push(path);
+    for (const s of by) (l3.has(s) && !before.direct?.get(path)?.has(s) ? left : pick).add(s);
+    return null;
+  };
+  for (const { status, path, from, exports, entries, names } of changes) {
+    if (status === 'D' || status === 'R') {
+      const why = goneFrom(status === 'D' ? path : from, status === 'D' ? 'deleted' : `renamed to ${path}`);
+      if (why) return full(why);
+      if (status === 'D') continue;
+    }
     if (isSuite(path)) {
       if (!all.includes(path.slice(6))) return full(`${path} is not a suite tests/run.sh knows`);
       pick.add(path.slice(6));
@@ -900,6 +1003,13 @@ export function decide(changes, map, { l3Direct = false, byName = false } = {}) 
     }
     if (EXPORTS_ONLY.has(path) && Array.isArray(exports)) {
       for (const s of map.uses(exports)) pick.add(s);
+      continue;
+    }
+    if (path === SCHEMA && Array.isArray(entries) && map.entryUsers) {
+      const u = map.entryUsers(entries);
+      if (u.full) return full(`${path} is shared by every suite, and its changed ROWS entries (${entries.join(', ')}) reach: ${u.full}`);
+      for (const s of u.suites) pick.add(s);
+      narrowed.push(`${path} ROWS: ${entries.join(', ') || 'comments only'}`);
       continue;
     }
     if (byName && EXPORTS_ONLY.has(path) && names) {
@@ -920,19 +1030,19 @@ export function decide(changes, map, { l3Direct = false, byName = false } = {}) 
       }
       kept.push(`${path} (${u.full})`);
     }
-    if (FOUNDATION.some((r) => r.test(path))) return full(`${path} is shared by every suite`);
+    if (isFoundation(path)) return full(`${path} is shared by every suite`);
     if (rootConfig(path)) return full(`${path} is a root file`);
     const by = map.claims.get(path);
-    if (!by?.size) return full(`no suite claims ${path}`);
-    if (map.globOnly?.(path)) return full(`no suite claims ${path} bar a covers file glob`);
-    for (const s of by) (l3.has(s) && !map.direct?.get(path)?.has(s) ? left : pick).add(s);
+    if (!by?.size || map.globOnly?.(path)) unclaimed.push(path);
+    for (const s of by ?? []) (l3.has(s) && !map.direct?.get(path)?.has(s) ? left : pick).add(s);
   }
-  if (changes.some((c) => c.path.startsWith('tests/'))) for (const s of TEST_CHECKS) if (all.includes(s)) pick.add(s);
+  if (changes.some((c) => c.path.startsWith('tests/') || c.from?.startsWith('tests/'))) for (const s of TEST_CHECKS) if (all.includes(s)) pick.add(s);
   const suites = all.filter((s) => pick.has(s));
   const ci = all.filter((s) => left.has(s) && !pick.has(s));
   const claimed = [...map.claims].filter(([, by]) => [...by].some((s) => pick.has(s))).map(([p]) => p);
-  const reason = `${changes.length} changed file(s) reach ${suites.length} of ${all.length} suites${ci.length ? `, and ${ci.length} L3 suite(s) only through imports, left for CI` : ''}${narrowed.length ? `, narrowed on the changed names in ${narrowed.join('; ')}` : ''}${kept.length ? `, not narrowed by name in ${kept.join('; ')}` : ''}`;
-  return { scope: 'some', reason, suites, shells: shellsOf([...changes.map((c) => c.path), ...suites.map((s) => `tests/${s}`), ...claimed]), ...(l3Direct ? { ci } : {}), ...(byName ? { narrowed } : {}) };
+  const live = changes.filter((c) => c.status !== 'D').map((c) => c.path);
+  const reason = `${changes.length} changed file(s) reach ${suites.length} of ${all.length} suites${ci.length ? `, and ${ci.length} L3 suite(s) only through imports, left for CI` : ''}${narrowed.length ? `, narrowed on the changed names in ${narrowed.join('; ')}` : ''}${kept.length ? `, not narrowed by name in ${kept.join('; ')}` : ''}${unclaimed.length ? `, and no suite claims ${unclaimed.join(', ')} (only ${ALWAYS.join(', ')} covers ${unclaimed.length === 1 ? 'it' : 'them'})` : ''}`;
+  return { scope: 'some', reason, suites, shells: shellsOf([...live, ...suites.map((s) => `tests/${s}`), ...claimed]), unclaimed, ...(l3Direct ? { ci } : {}), ...(byName || narrowed.length ? { narrowed } : {}) };
 }
 
 // What a script loads into its own process (ES imports, static or `import()`, and shell `source` / `.`
@@ -988,12 +1098,35 @@ export function repoMap(root) {
   const files = git(root, ['ls-files', '-z']).split('\0').filter(Boolean);
   return buildMap(files, (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return ''; } });
 }
+// buildMap() of the tree at `ref` (the merge base, to read what claimed a deleted or renamed file): its
+// paths from one git ls-tree, their text from one git cat-file --batch.
+export function treeMap(root, ref) {
+  const entries = git(root, ['ls-tree', '-r', '-z', ref]).split('\0').filter(Boolean)
+    .map((e) => { const tab = e.indexOf('\t'); const [, type, sha] = e.slice(0, tab).split(' '); return { type, sha, path: e.slice(tab + 1) }; })
+    .filter((e) => e.type === 'blob');
+  const text = new Map();
+  if (entries.length) {
+    const out = execFileSync('git', ['-C', root, 'cat-file', '--batch'], { input: entries.map((e) => `${e.sha}\n`).join(''), maxBuffer: 1 << 30 });
+    let at = 0;
+    for (const e of entries) {
+      const nl = out.indexOf(10, at);
+      const [, type, size] = out.subarray(at, nl).toString('utf8').split(' ');
+      if (type === 'missing' || size === undefined) { at = nl + 1; continue; }
+      const n = Number(size);
+      text.set(e.path, out.subarray(nl + 1, nl + 1 + n).toString('utf8'));
+      at = nl + 1 + n + 1;
+    }
+  }
+  return buildMap(entries.map((e) => e.path), (p) => text.get(p) ?? '');
+}
 
 // The changes CI and tests/related.sh both decide on: everything since the merge base of `base` and
 // `head`, or, with no head, of `base` and HEAD up to the working tree, untracked files included bar the
 // ones desk itself leaves there (deskUntracked: a resume file, a desk-review run's scratch files).
 // A modified EXPORTS_ONLY module carries `exports`: addedExports() between the merge base and the head;
-// one that only adds no exports, and any other modified BY_NAME module, carries `names`: changedNames().
+// config-schema.mjs, where it adds no exports, carries `entries`: changedEntries(); one that does neither,
+// and any other modified BY_NAME module, carries `names`: changedNames(). The list's `mergeBase` is the
+// merge base's commit.
 export function changesAgainst(root, base, head) {
   const mb = git(root, ['merge-base', base, head ?? 'HEAD']).trim();
   const changes = parseNameStatus(git(root, ['diff', '--name-status', '-M', mb, ...(head ? [head] : [])]));
@@ -1003,8 +1136,11 @@ export function changesAgainst(root, base, head) {
     const after = head ? git(root, ['show', `${head}:${c.path}`]) : readFileSync(join(root, c.path), 'utf8');
     const before = git(root, ['show', `${mb}:${c.path}`]);
     if (EXPORTS_ONLY.has(c.path)) c.exports = addedExports(before, after) ?? undefined;
-    if (!c.exports) c.names = changedNames(before, after);
+    if (!c.exports && c.path === SCHEMA) c.entries = changedEntries(before, after) ?? undefined;
+    if (!c.exports && !c.entries) c.names = changedNames(before, after);
   }
+  // Not enumerable, so the JSON of the changes stays a list of them.
+  Object.defineProperty(changes, 'mergeBase', { value: mb });
   return changes;
 }
 
@@ -1042,16 +1178,19 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   else { console.error('usage: scope_sections.mjs --base <ref> [--head <ref> | --worktree] | --files <path>... | --full [--json | --github-output]'); process.exit(2); }
   const l3Direct = args.includes('--l3-direct');
   const byName = args.includes('--by-name');
-  d ??= decide(changes, map, { l3Direct, byName });
+  // The base tree's map, read only where a file was deleted or renamed.
+  const before = changes?.mergeBase && changes.some((c) => c.status === 'D' || c.status === 'R') ? treeMap(root, changes.mergeBase) : null;
+  d ??= decide(changes, map, { l3Direct, byName, before });
   if (args.includes('--json')) console.log(JSON.stringify(d, null, 2));
   else {
     console.log(`scope: ${d.scope} (${d.reason})`);
     for (const s of d.suites) console.log(`  ${s}  ${map.suites.find((x) => x.file === s)?.label ?? ''}`);
     for (const s of d.ci ?? []) console.log(`  left for CI: ${s}  ${map.suites.find((x) => x.file === s)?.label ?? ''}`);
+    for (const p of d.unclaimed ?? []) console.log(`  unclaimed: ${p}`);
   }
   if (args.includes('--github-output')) {
     const out = process.env.GITHUB_OUTPUT;
     if (!out || !existsSync(dirname(out))) { console.error('GITHUB_OUTPUT is not set'); process.exit(2); }
-    appendFileSync(out, `scope=${d.scope}\nreason=${d.reason}\nsuites=${d.suites.join(' ')}\nshells=${d.shells.join(' ')}\n${l3Direct ? `ci=${(d.ci ?? []).join(' ')}\n` : ''}${byName ? `narrowed=${(d.narrowed ?? []).join('; ')}\n` : ''}`);
+    appendFileSync(out, `scope=${d.scope}\nreason=${d.reason}\nsuites=${d.suites.join(' ')}\nshells=${d.shells.join(' ')}\nunclaimed=${(d.unclaimed ?? []).join(' ')}\n${l3Direct ? `ci=${(d.ci ?? []).join(' ')}\n` : ''}${byName ? `narrowed=${(d.narrowed ?? []).join('; ')}\n` : ''}`);
   }
 }

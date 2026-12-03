@@ -58,7 +58,10 @@ else
   picked=$(grep -m 1 '^suites=' "$OUT"); picked=${picked#suites=}
   ci=$(grep -m 1 '^ci=' "$OUT"); ci=${ci#ci=}
   narrowed=$(grep -m 1 '^narrowed=' "$OUT"); narrowed=${narrowed#narrowed=}
+  unclaimed=$(grep -m 1 '^unclaimed=' "$OUT"); unclaimed=${unclaimed#unclaimed=}
   DESK_RUN_REASON=${reason:-no reason given}
+  # A changed file no suite claims: only the always-run checks cover it, so it wants a suite of its own.
+  [ -z "$unclaimed" ] || echo "related: no suite claims $unclaimed, so only the always-run checks cover it"
   if [ "$scope" = full ] || [ -z "$picked" ]; then
     echo "related: scope ${scope:-unknown} against $base (${reason:-no reason given}), so every suite runs"
   else

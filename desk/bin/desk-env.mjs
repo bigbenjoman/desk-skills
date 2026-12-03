@@ -275,7 +275,7 @@ export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 // ---- which repo, which config --------------------------------------------------------------
 export const deskConfigRoot = () => expandHome(process.env.DESK_CONFIG_ROOT ?? join(HOME, '.config', 'desk'));
 
-const git = (dir, ...args) => outOrNull(runOnce('git', ['-C', dir, ...args])) ?? '';
+export const git = (dir, ...args) => outOrNull(runOnce('git', ['-C', dir, ...args])) ?? '';
 
 // `owner/name` from any git remote URL: https://host/owner/name(.git)(/), git@host:owner/name.git,
 // ssh://git@host:443/owner/name.git, and ssh host aliases such as git@github-work:owner/name.git.
@@ -358,7 +358,7 @@ export function configPathOrNull() {
   const d = repoConfigDir();
   return d ? join(d, 'config.md') : null;
 }
-const configPathHint = () =>
+export const configPathHint = () =>
   configPathOrNull() ?? '(no repo: run inside the repo, or set DESK_REPO_DIR or DESK_CONFIG)';
 
 // ---- the one map from what a script means to where the config says it ------------------------
@@ -398,13 +398,13 @@ const { splitRow } = M;
 // the rest of the run (pinConfig), so every row one command prints comes from one version of the
 // file; only a write of the config in that run drops the pin.
 let pinned = false, snapshot = null;
-function parseConfig() {
+export function parseConfig() {
   if (snapshot) return snapshot;
   const parsed = withConfigFileRows(parseConfigFile(configPathOrNull()));
   if (pinned) snapshot = parsed;
   return parsed;
 }
-const pinConfig = () => { pinned = true; };
+export const pinConfig = () => { pinned = true; };
 
 // DESK_CONFIG_FILE: a JSON object of config row ids to values (a string, or an array for a list row),
 // read before this repo's config, for a session with no ~/.config/desk (a cloud session). Only this
@@ -785,7 +785,7 @@ export function admitInRepo(p, key, { by }) {
 
 // The per-computer files' write: the previous copy kept beside it as <path>.bak, or with `dated` (a
 // migration's write) as <path>.bak-<time>, which no later write overwrites.
-function writeWithBackup(path, text, { dated = false } = {}) {
+export function writeWithBackup(path, text, { dated = false } = {}) {
   mkdirSync(dirname(path), { recursive: true });
   const had = existsSync(path);
   const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
@@ -809,7 +809,7 @@ export function personOf(raw = configValue('jira-account-id')) {
 
 // The main checkout a config's repo settings live in: its §2 Primary repo root, else (with `cwd`,
 // for the cwd's own repo) the cwd's checkout, else null.
-const configRepoRoot = (parsed, { cwd = true } = {}) => {
+export const configRepoRoot = (parsed, { cwd = true } = {}) => {
   const row = configValueIn(parsed, 'repo-root');
   if (row) return expandHome(row);
   return cwd ? git(currentRepo().dir, 'rev-parse', '--show-toplevel') || null : null;
@@ -1440,7 +1440,7 @@ export function reviewAccount() {
 // and token file are all set and not `none`, and the token file is a non-empty regular file of yours
 // that nobody else can read. Each reason it is off is in problems, which never hold the token.
 //   -> { on, org, projects, environment, tokenFile, rule: { query, events, users } | null, perDay, labels, problems }
-function sentryConfig() {
+export function sentryConfig() {
   const problems = [];
   const row = (id) => { const r = CONFIG_ROWS[id]; return `§${r.section} "${r.row}"`; };
   const one = (id) => {
@@ -1474,7 +1474,7 @@ function sentryConfig() {
 }
 // A curl config that sends the Sentry token as a bearer header, for `curl -K -` to read on stdin, so the
 // token is never on an argv. Throws where Sentry is off.
-function sentryCurlConfig(s = sentryConfig()) {
+export function sentryCurlConfig(s = sentryConfig()) {
   if (!s.on) throw new DeskConfigError(`desk: Sentry is off: ${s.problems.join('; ')}`);
   const tok = readFileSync(s.tokenFile, 'utf8').trim();
   if (!tok || /\s/.test(tok)) throw new DeskConfigError(`desk: the Sentry token file ${s.tokenFile} does not hold one token`);
@@ -1757,7 +1757,7 @@ export function isWSL() {
 }
 
 const DEFAULT_DEV_PORT = Number(rowDefault('dev-port'));
-const positiveInt = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+export const positiveInt = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
 export function devPort() {
   return positiveInt(resolve({ env: 'DESK_DEV_PORT', id: 'dev-port', fallback: String(DEFAULT_DEV_PORT) })) ?? DEFAULT_DEV_PORT;
 }
@@ -2500,7 +2500,7 @@ export const askLines = (rows) => rows.map((r) => `ASKS     §3 ${r.key} ${r.val
 // -> { missing: [{section, label}], stalls: [{key, reason}], unlisted, invalid, conflicts, noDev, weight, dontAsk: file | null }
 // A row's items for drift's own checks, or null where configValuesIn refuses the row (`none` beside
 // other items): invalidRows names that row INVALID, so drift reports it and goes on to the next repo.
-function driftValues(parsed, id) {
+export function driftValues(parsed, id) {
   try { return configValuesIn(parsed, id); } catch (e) { if (e instanceof DeskConfigError) return null; throw e; }
 }
 
@@ -3019,18 +3019,18 @@ export function untrustedByLogin(L, subs, { root = deskConfigRoot(), only = null
   return [...on.values()].map(({ login, repos }) => ({ login, repos: L.untrustedRepos(login, repos) })).filter((x) => x.repos.length);
 }
 // What `subscription set` prints for untrustedByLogin's entries `u`.
-const untrustedLines = (u) => u.flatMap(({ repos }) => repos.map((r) =>
+export const untrustedLines = (u) => u.flatMap(({ repos }) => repos.map((r) =>
   `${r.slug}: ${r.why}, so until it does that repo's cloud-eligible tickets run on this computer and /desk-needs-you lists it. Run this once in a terminal: ${r.fix}`));
 
 // What `paths` and `identity` print, in that order. Most of it belongs to one repo; a child started
 // for another repo must not inherit that part, so PER_REPO_ENV names it (with DESK_BATCH, an input).
-const PATHS = {
+export const PATHS = {
   DESK_REPO_ROOT: repoRoot, DESK_WORKTREES_DIR: worktreesDir, DESK_HOME: deskHome, DESK_SLUG: repoSlug, DESK_REPO_CONFIG_DIR: repoConfigDir, DESK_DEFAULT_BRANCH: defaultBranch,
   DESK_BIN: binDir, DESK_RUN_BIN: runBin, DESK_STATE: stateDir, DESK_QUEUE: queueFile, DESK_EXITS_DIR: exitsDir, DESK_CACHE_DIR: cacheDir, DESK_SKILLS_DIR: skillsDir,
   DESK_LOCK_DIR: lockDir, DESK_MEMORY_DIR: memoryDir, DESK_GH_REPO: ghRepo,
   DESK_PG_CONTAINER: pgContainer, DESK_DEV_PORT: devPort, DESK_WORKER_PORT_FLOOR: workerPortFloor, DESK_IS_WSL: () => (isWSL() ? 'yes' : 'no'),
 };
-const IDENTITY = { DESK_GITHUB_HANDLE: githubHandle, DESK_JIRA_NAME: jiraName };
+export const IDENTITY = { DESK_GITHUB_HANDLE: githubHandle, DESK_JIRA_NAME: jiraName };
 export const MACHINE_PATHS = ['DESK_HOME', 'DESK_BIN', 'DESK_RUN_BIN', 'DESK_SKILLS_DIR', 'DESK_LOCK_DIR', 'DESK_IS_WSL'];
 export const PATH_VARS = Object.keys(PATHS);
 // The subcommands that write the machine profile, the cost sources, the login rules, the subscription
@@ -3039,11 +3039,11 @@ export const PATH_VARS = Object.keys(PATHS);
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
 export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
-const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
 // `desk-env levers freeze|thaw`: sets or clears the freeze file and says so. Returns the lever log
 // event every repo's log gets, or null when the freeze was already that way and nothing changed.
-function setFreeze(action, reason, file = freezeFile(), now = new Date()) {
+export function setFreeze(action, reason, file = freezeFile(), now = new Date()) {
   const was = leversFrozen(file);
   if (action === 'freeze') {
     if (was) { console.log(`levers: already frozen since ${was.at}; nothing changed`); return null; }
@@ -3060,7 +3060,7 @@ function setFreeze(action, reason, file = freezeFile(), now = new Date()) {
 
 // Appends `event` to the lever log of every repo with a desk config; returns 1 when any could not be
 // written, naming each.
-function logEveryRepo(append, event, repos = configuredRepos()) {
+export function logEveryRepo(append, event, repos = configuredRepos()) {
   let failed = 0;
   for (const { slug } of repos) {
     try { append(slug, event); } catch (e) { failed++; console.error(`desk-env levers: ${slug}'s lever log: ${e.message}`); }
@@ -3073,7 +3073,7 @@ function logEveryRepo(append, event, repos = configuredRepos()) {
 // last row the log recorded, or the log has recorded none. The log is read and written under its lock,
 // so callers reading one edit at once record it once. A worker records nothing: the row is the user's,
 // and a worker's `desk-env` is read-only. A log it cannot write is said, not fatal.
-function logRowChange(row, LL) {
+export function logRowChange(row, LL) {
   if (process.env.DESK_AUTOPILOT_WORKER === '1') return;
   const p = configPathOrNull();
   if (!p || !existsSync(p)) return;
@@ -3119,7 +3119,7 @@ function permRow(id) {
 // What `get` prints for a config id, with where it came from: -> { value, source, fromRow }.
 // default-branch honours a batch's base (inherited as DESK_DEFAULT_BRANCH), so a worker that asks for
 // <default> gets the branch its batch targets, not the config row.
-function rowValue(id, rows = CONFIG_ROWS) {
+export function rowValue(id, rows = CONFIG_ROWS) {
   const r = id === 'default-branch' ? defaultBranchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
   return { ...r, value: expandHome(r.value) ?? null };
 }
@@ -3128,7 +3128,7 @@ export const declaredValue = (id) => rowValue(id, DECLARED_ROWS).value ?? null;
 // What `get` prints for a config id, with where it came from: -> { value, source } (rowValue's).
 export const configValueSource = (id) => { const { value, source } = rowValue(id); return { value, source }; };
 // What `list` prints for a config id: -> { items, refused }, refused the DeskConfigError list throws.
-function rowItems(id, rows = CONFIG_ROWS) {
+export function rowItems(id, rows = CONFIG_ROWS) {
   try { return { items: configValuesIn(parseConfig(), id, rows)?.map(expandHome) ?? null, refused: null }; }
   catch (e) { if (!(e instanceof DeskConfigError)) throw e; return { items: null, refused: e }; }
 }
@@ -3158,15 +3158,15 @@ function valueRow(id) {
 // caller learns the repo and its rows in one run. A DESK_CONFIG_FILE stands in for a missing config:
 // its rows are read and `config` is null. Asked for jira-required-fields as well, it adds
 // `required_fields`, what `required-fields` prints for every type the rules name (requiredFieldsByType).
-class GetJsonUsage extends Error {}
+export class GetJsonUsage extends Error {}
 export const SECTIONS = Object.freeze([...new Set(ROWS.map((e) => e.section))]);
-function whereJson() {
+export function whereJson() {
   const r = currentRepo(); const p = configPathOrNull();
   return { slug: r.slug ?? '', gh_repo: r.ownerRepo ?? '', config: p ?? '', creds: repoConfigDir() ?? '', exists: !!(p && existsSync(p)) };
 }
 // The section names a reader was asked for, as SECTIONS spells them ('§3B' is '3b'). A GetJsonUsage
 // for §3c, the harness rule ledger only /desk-setup reads, or for a name outside SECTIONS and `extra`.
-function checkSections(cmd, names, extra = []) {
+export function checkSections(cmd, names, extra = []) {
   const want = names.map((s) => String(s ?? '').replace(/^§/, '').toLowerCase());
   if (want.includes('3c')) throw new GetJsonUsage(`${cmd}: §3c, the harness rule ledger, is read by /desk-setup alone`);
   const bad = want.filter((s) => !extra.includes(s) && !SECTIONS.includes(s));
@@ -3174,11 +3174,11 @@ function checkSections(cmd, names, extra = []) {
   return want;
 }
 // A GetJsonUsage naming each id the schema does not declare.
-function checkIds(cmd, ids) {
+export function checkIds(cmd, ids) {
   const unknown = ids.filter((id) => !ROW_ENTRY.has(id));
   if (unknown.length) throw new GetJsonUsage(`${cmd}: unknown config id ${unknown.map((id) => `"${id}"`).join(', ')} (the schema does not declare it)`);
 }
-function getJson(args) {
+export function getJson(args) {
   const ids = [], named = [];
   let where = false;
   for (let i = 0; i < args.length; i++) {
@@ -3209,7 +3209,7 @@ function getJson(args) {
 // naming two people), since its value is the first alone. An unset row says `UNSET`, with what its
 // reader takes instead where it takes something, so the skill can name it. The CLI has checked the
 // ids (checkIds) before the config.
-function showRows(ids) {
+export function showRows(ids) {
   return Object.entries(getJson(ids).rows).map(([id, r]) => {
     const many = r.items?.length > 1 || (r.kind === 'list' && r.items?.length);
     const shown = many ? r.items.join(' · ') : r.value;
