@@ -561,15 +561,31 @@ prs(){
 # when GitHub could not be read. An empty reviewDecision is not an approval. <key> is the PR's ticket: on
 # a cloud ticket's own PR the login that opened it counts with VERDICT_BY, as in head_verdict.
 feedback(){ # feedback <n> [<key>]
-  gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null \
-    | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" ${2:+--pr "$1" --ticket "$2"} 2>/dev/null
+  threads_raw "$1" | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" ${2:+--pr "$1" --ticket "$2"} 2>/dev/null
 }
 # Whether a clean review stands at the head, as review-threads.mjs readVerdict says (one JSON line).
 # Nothing when GitHub could not be read. <key> is the PR's ticket, whose pin gives the review-reuse lever,
 # and on a cloud ticket's own PR the login that opened it counts with VERDICT_BY.
 head_verdict(){ # head_verdict <n> [<base>] [<key>]
-  gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null \
-    | node "$THREADS" verdict --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --base "${2:-$BASE_BRANCH}" --pr "$1" ${3:+--ticket "$3"} 2>/dev/null
+  threads_raw "$1" | node "$THREADS" verdict --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --base "${2:-$BASE_BRANCH}" --pr "$1" ${3:+--ticket "$3"} 2>/dev/null
+}
+# The PR's THREADS_QUERY payload is sent to GitHub once per PR per loop: try_pr clears it, threads_load
+# reads it (in the shell itself, not in $( ), or what it read is lost), and feedback, stale_approval and
+# head_verdict take it from threads_raw. A failed read is kept as failed, so the PR's later reads that
+# loop say they could not read it rather than send the query again.
+THREADS_PR=""; THREADS_RAW=""; THREADS_OK=""
+threads_load(){ # threads_load <n>
+  [ "$THREADS_PR" = "$1" ] && return 0
+  THREADS_PR="$1"; THREADS_OK=""
+  THREADS_RAW=$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null) && THREADS_OK=1
+  return 0
+}
+# threads_raw <n>: the payload threads_load read for <n>, failing where that read failed. One not loaded
+# for <n> is read here, though in $( ) that read is not kept.
+threads_raw(){
+  threads_load "$1"
+  [ -n "$THREADS_OK" ] || return 1
+  printf '%s' "$THREADS_RAW"
 }
 # Prints true once GitHub has resolved the thread.
 resolve_thread(){
@@ -879,8 +895,8 @@ stale_approval(){
   STALE=""
   reds=$(printf '%s' "$3" | jq -r '.gate.stateFailing[]? | select((.kind == "approval" or .kind == "verdict") and .startedAt != null) | "\(.name)\t\(.runId // "")\t\(.jobId // "")\t\(.startedAt)\t\(.listed // .kind)"')
   [ -n "$reds" ] || return 0
-  ap=$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null \
-    | node "$THREADS" approved --clean "$CLEAN_ROW" 2>/dev/null) \
+  threads_load "$1"
+  ap=$(threads_raw "$1" | node "$THREADS" approved --clean "$CLEAN_ROW" 2>/dev/null) \
     || { log "#$1 could not read its approvals, so its red state check is not weighed for a rerun"; return 0; }
   [ "$(printf '%s' "$ap" | jq -r .head)" = "$2" ] || return 0
   at=$(printf '%s' "$ap" | jq -r '.at // empty'); by=$(printf '%s' "$ap" | jq -r '.by // empty')
@@ -1602,6 +1618,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # A Dependabot PR has no ticket either: it takes the gate of a desk PR no ticket owns, with its bump checked too.
   DEPENDABOT_PR=""; if [ "${3:-}" = dependabot ]; then DEPENDABOT_PR=1; owner="a Dependabot PR"; fi
   TICKETLESS=""; if [ "${3:-}" = ticketless ] || [ -n "$DEPENDABOT_PR" ]; then TICKETLESS=1; key=""; fi
+  THREADS_PR=""
   # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
   backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
@@ -1676,6 +1693,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   fi
 
   if [ -n "$FEEDBACK_STRICT" ]; then
+    threads_load "$n"
     fb=$(feedback "$n" "$key")
     if [ -z "$fb" ]; then log "#$n could not read review state — not merging it this loop"; return 1; fi
     decision=$(printf '%s' "$fb" | jq -r .decision)
@@ -1833,6 +1851,7 @@ EOF_RESOLVE
     log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
     return 1
   elif [ -n "$REVIEW_HOLD" ]; then
+    threads_load "$n"
     verdict=$(head_verdict "$n" "$want" "$key")
     if [ -z "$verdict" ]; then log "#$n could not read its review verdict — not merging it this loop"; return 1; fi
     if [ "$(printf '%s' "$verdict" | jq -r --arg sha "$sha" '.clean == true and .head == $sha')" != true ]; then

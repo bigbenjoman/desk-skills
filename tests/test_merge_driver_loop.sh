@@ -243,17 +243,7 @@ out=$(bash "$B/merge-driver.sh" --tickets "T-1" --log "$T/elsewhere.log" 2>&1); 
 check "--log takes no path: one is a usage error on the terminal, and nothing is written there" '[ $rc -eq 2 ] && echo "$out" | grep -q "\[--log\]" && [ ! -e "$T/elsewhere.log" ]'
 
 # ---- DS-759: a driver running several loops logs a PR's state only when it changes, and rotates --
-# This sleep lets the driver loop on: after loop <n> it runs $T/between.<n> where there is one, and it
-# stops the driver after loop $FAKE_LOOPS.
-mkdir -p "$T/loopstub"
-cat > "$T/loopstub/sleep" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$FAKE_SLEEPS"
-n=$(wc -l < "$FAKE_SLEEPS" | tr -d ' ')
-if [ -x "$FAKE_BETWEEN.$n" ]; then "$FAKE_BETWEEN.$n"; fi
-if [ "$n" -ge "$FAKE_LOOPS" ]; then kill -TERM "$PPID"; fi
-EOF
-chmod +x "$T/loopstub/sleep"
+# $T/loopstub's sleep (merge_driver_setup.sh) lets the driver loop on, running $T/between.<n> after loop <n>.
 loops(){ rm -f "$T/sleeps"; out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS="$1" FAKE_BETWEEN="$T/between" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-2 T-4" "${@:2}" 2>&1); rc=$?; }
 prs759(){ cat > "$T/prs.json" <<EOF
 {
