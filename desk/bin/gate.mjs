@@ -120,7 +120,7 @@ import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.
 import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
-import { execGit } from './remote-git.mjs';
+import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, ROUTINE_MARK, NO_REASON } from './config-schema.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
@@ -379,7 +379,7 @@ export function admissionRefusal(base, { required = [], branches = [], defaultBr
 
 // A commit's workflow files never change, so readWorkflows keeps them this long: long only so that the
 // cache file does not grow for ever.
-export const WORKFLOWS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const WORKFLOWS_TTL_MS =30 * 24 * 60 * 60 * 1000;
 const COMMIT = /^[0-9a-f]{40}$/i;
 // The cache readWorkflows keeps in the directory dir() names (desk-env cacheDir), or one that keeps
 // nothing when it names none or throws.
@@ -389,25 +389,12 @@ export function workflowsCache(dir) {
   return openCache(d ? join(d, 'workflows.json') : null);
 }
 
-// Whether a git remote URL (https, ssh or an ssh host alias) names `repo`, case aside.
-const urlNames = (url, repo) => {
-  const u = String(url ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase();
-  const r = String(repo).toLowerCase();
-  return u.endsWith(`/${r}`) || u.endsWith(`:${r}`);
-};
 // The commit `ref` names: itself when it is a full SHA, else the tip of that branch on origin, read with
 // git ls-remote rather than a GitHub API call, and only where this checkout's origin is `repo`. Null
-// when it cannot be read. git(args) returns git's stdout and throws on failure.
-export function refCommit(repo, ref, git = lsRemoteGit) {
+// when it cannot be read. url and git: originIs's and lsRemoteTip's, for tests.
+export function refCommit(repo, ref, { url, git } = {}) {
   if (COMMIT.test(String(ref))) return String(ref).toLowerCase();
-  try {
-    if (!urlNames(git(['remote', 'get-url', 'origin']), repo)) return null;
-    for (const line of String(git(['ls-remote', 'origin', `refs/heads/${ref}`])).split('\n')) {
-      const [sha, name] = line.trim().split(/\s+/);
-      if (name === `refs/heads/${ref}` && COMMIT.test(sha ?? '')) return sha.toLowerCase();
-    }
-  } catch { /* unreadable: unresolved */ }
-  return null;
+  return originIs(repo, url) ? lsRemoteTip(ref, git)?.sha.toLowerCase() ?? null : null;
 }
 
 // The repo's workflow files at ref, as untriggeredChecks reads them. run(ghArgs) returns gh's stdout
@@ -1003,8 +990,6 @@ export const staleVerdict = (line) => {
 };
 export const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
-// git for refCommit: never prompts for a login, and its errors stay off the driver's output.
-const lsRemoteGit = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
 export const readRuns = (repo, sha) =>
   JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,event,status,conclusion']));
