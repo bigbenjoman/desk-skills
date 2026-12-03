@@ -198,15 +198,16 @@ function writeNew(to, data) {
 // Only regular files of at most `max` bytes are copied; a name in both folders is copied from the
 // batch's. A file over the limit, a name holding a path separator, or anything that is not a regular
 // file (a symlink, a folder) is left, with why. A host action's output, saved for the head it ran at
-// (host-actions.mjs hostFixtureName), is copied only while the worktree is still at that head (`head`,
-// read from the worktree where not given); otherwise it is left, and an earlier copy removed. Returns
-// null when neither folder exists, otherwise { dir, copied: [name], refused: [{ name, why }] }.
-export function copyFixtures({ state, key, worktree, max = MAX_BYTES, head }) {
+// (host-actions.mjs hostFixtureName), is copied only while the worktree is still at that head;
+// otherwise it is left, and an earlier copy removed. Returns null when neither folder exists,
+// otherwise { dir, copied: [name], refused: [{ name, why }] }.
+export function copyFixtures({ state, key, worktree, max = MAX_BYTES }) {
   const from = [...new Set([state, repoStateOf(state)])].map((s) => join(s, 'fixtures', key)).filter((d) => existsSync(d));
   if (!from.length) return null;
   const dir = join(worktree, WORKTREE_FIXTURES, key);
   const copied = [];
   const refused = [];
+  let head;
   const now = () => (head === undefined ? (head = worktreeHead(worktree)) : head);
   for (const src of from) {
     for (const name of readdirSync(src).sort()) {

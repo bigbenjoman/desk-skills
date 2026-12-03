@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
-  runHandler, handleRequest, logFile, actionRecord, hostFixtureName, hostFixtureHead,
+  runHandler, handleRequest, logFile, actionRecord, hostFixtureName, hostFixtureHead, LOCK_ENV,
 } from '../desk/bin/host-actions.mjs';
 import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
@@ -254,16 +254,19 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   // AC4: the environment a head run is given holds no provider, cloud or tracker credential, whatever
   // the pass's own holds, and the run asks with-lock.sh to clear any that remain (DESK_NO_KEYS).
   const dir = scratch('host-scrub-');
-  const keys = { AWS_SECRET_ACCESS_KEY: 'x'.repeat(20), AWS_PROFILE: 'prod', ANTHROPIC_API_KEY: ['sk', 'ant', 'x'].join('-'), JIRA_API_TOKEN: 'j'.repeat(20), GH_TOKEN: ['ghp', 'x'.repeat(20)].join('_'), OPENAI_API_KEY: 'o'.repeat(20) };
+  const keys = { AWS_SECRET_ACCESS_KEY: 'x'.repeat(20), AWS_PROFILE: 'prod', ANTHROPIC_API_KEY: ['sk', 'ant', 'x'].join('-'), JIRA_API_TOKEN: 'j'.repeat(20), GH_TOKEN: ['ghp', 'x'.repeat(20)].join('_'), OPENAI_API_KEY: 'o'.repeat(20),
+    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2' };
   const was = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
   Object.assign(process.env, keys);
   const probe = { ...cp, id: 'fixture-head-env', run: (p, c) => ({ ...cp.run(p, c), args: [join(code, 'whoami.mjs')] }) };
   let r;
-  try { r = runHandler(probe, {}, { dir, deskCode: code, ctx }); }
+  let lockSeen;
+  try { r = runHandler(probe, {}, { dir, deskCode: code, ctx }); lockSeen = cp.run({}, ctx).env; }
   finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
   const seen = JSON.parse(r.out);
-  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS: no provider, cloud or tracker key',
-    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_NO_KEYS', 'HOME', 'LANG', 'PATH']));
+  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS and the lock settings: no provider, cloud or tracker key',
+    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PATH']));
+  t('AC1 and it queues on the pass\'s own test lock, not the default one', j(LOCK_ENV.map((k) => lockSeen[k])), j(['/x/locks', '/x/leases', '2']));
   const names = execFileSync(process.execPath, [fileURLToPath(new URL('../desk/bin/env-secrets.mjs', import.meta.url)), 'names'], { env: Object.fromEntries(seen.keys.map((k) => [k, k === 'DESK_NO_KEYS' ? '1' : 'x'])), encoding: 'utf8' }).trim();
   t('AC4 and env-secrets.mjs finds no key variable in it', names, '');
 }
@@ -278,6 +281,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   // A stand-in compare_pass.sh: says its arguments, the lock it ran under and whether a key reached it.
   const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
   writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('base-tree'));
+  writeFileSync(join(repo, 'tests', 'test_pass_x.sh'), 'exit 0\n');
   writeFileSync(join(repo, 'tests', 'test_spin.mjs'), "let x = 0; for (let i = 0; i < 2e6; i++) x += Math.sqrt(i); console.log('spun', x > 0);\n");
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   g('add', '-A'); g('commit', '-qm', 'base');
@@ -308,6 +312,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('the result names the head it ran at', c.json?.head, head);
   const rp = run('replay', ['--suite', 'test_pass_x.sh']);
   t('replay passes its one suite on', rp.json?.output.includes('arg --suite\narg test_pass_x.sh'), true);
+  const absent = run('replay', ['--suite', 'test_pass_absent.sh']);
+  t('replay of a suite the base does not hold runs nothing and is not a result', `${absent.code} ${absent.err.includes('has no tests/test_pass_absent.sh')}`, '2 true');
   t('replay refuses a suite name that is not a pass suite', `${run('replay', ['--suite', '../x.sh']).code}`, '2');
   const cpu = run('cpu-profile', ['--suite', 'test_spin.mjs']);
   t('cpu-profile runs the suite at the head and summarises its profile', `${cpu.code} ${cpu.json?.verdict} ${cpu.json?.profile?.processes >= 1} ${cpu.json?.profile?.functions.length > 0}`, '0 suite passed true true');

@@ -118,13 +118,17 @@ const HEAD_RUN = join(DESK_CODE, 'bin', 'host-head-run.mjs');
 // The longest a head run waits for the test lock, and then the longest it runs (host-head-run.mjs).
 export const HEAD_LOCK_WAIT_S = 600;
 export const HEAD_RUN_LIMIT_MS = 20 * 60 * 1000;
+// The pass's own lock and lease settings, so a head run queues on the same test lock as every worker
+// (with-lock.sh, leases.mjs) rather than on the defaults. None of them is a key.
+export const LOCK_ENV = ['DESK_LOCK_DIR', 'DESK_LEASE_DIR', 'DESK_TEST_LOCK_SLOTS'];
+const lockEnv = () => Object.fromEntries(LOCK_ENV.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 const headRun = (mode) => (p, { dir, head, repo, base } = {}) => {
   if (!/^[0-9a-f]{40}$/.test(String(head ?? ''))) throw new Error('it was given no head commit');
   if (!repo || !base) throw new Error('it was given no repo or base');
   return {
     bin: 'node',
     args: [HEAD_RUN, mode, '--repo', repo, '--head', head, '--base', base, '--out', dir, '--lock-wait', String(HEAD_LOCK_WAIT_S), '--limit-ms', String(HEAD_RUN_LIMIT_MS), ...(p.suite ? ['--suite', p.suite] : [])],
-    env: { DESK_NO_KEYS: '1' },
+    env: { DESK_NO_KEYS: '1', ...lockEnv() },
   };
 };
 const headTimeout = HEAD_LOCK_WAIT_S * 1000 + HEAD_RUN_LIMIT_MS + 5 * 60 * 1000;

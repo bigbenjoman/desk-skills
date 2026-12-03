@@ -125,6 +125,8 @@ function main() {
     if (mb.status !== 0 || !/^[0-9a-f]{40}$/.test(base)) fail(`no merge base of ${o.head} and ${o.base} in ${o.repo}`);
     const baseTree = join(o.out, 'base');
     exportTree(o.repo, base, baseTree, scratch);
+    // compare_pass.sh replays the base's suites, so a suite the base lacks is a run that cannot start.
+    if (o.suite && !existsSync(join(baseTree, 'tests', o.suite))) fail(`the base ${base} has no tests/${o.suite}`);
     cmd = [...lock, 'bash', join(headTree, 'tests', 'compare_pass.sh'), ...(o.suite ? ['--suite', o.suite] : []), baseTree, headTree];
   }
   const r = spawnSync('bash', cmd, { cwd: headTree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: lockWait * 1000 + limitMs, killSignal: 'SIGTERM', stdio: ['ignore', 'pipe', 'pipe'] });
