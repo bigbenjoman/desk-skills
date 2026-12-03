@@ -68,6 +68,21 @@ printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"
 mpj "$T/config-ask.md"
 check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".message, .waiting[]" | grep -q "gh pr merge 121"'
 rm -f "$SHADOW_F"
+# DS-1307 AC1: with no merge driver, a PR green on its required checks but with a §4 Merge extra check
+# queued after the draft's skip is held naming the check, never put to the person to merge.
+awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` |" }' "$T/config-ask.md" > "$T/config-ask-extra.md"
+jq '.["121"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9210], ["mac", "QUEUED", 9211]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra.md"
+check "DS-1307 AC1: with no merge driver, a pending Merge extra check holds the PR, naming it, with no merge line" 'js ".message, .waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and its required checks are green, but merge extra check \"mac\" is queued (§4 Merge extra checks)" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE"'
+# The required check skipped and the only success a passed extra check: still held by name.
+awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` `lin` |" }' "$T/config-ask.md" > "$T/config-ask-extra2.md"
+jq '.["121"].checks = [["test", "SKIPPED"], ["mac", "SUCCESS", 9211], ["lin", "QUEUED", 9212]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra2.md"
+check "DS-1307 AC1: the required check skipped and the only success an extra check, a queued extra check still holds the PR by name" 'js ".message, .waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and its required checks are green, but merge extra check \"lin\" is queued (§4 Merge extra checks)" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE"'
+jq '.["121"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9210], ["mac", "SUCCESS", 9211]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra.md"
+check "DS-1307 AC3: once it passed, the PR is put to the person to merge as today" 'js ".waiting[]" | grep -qF "T-21: READY TO MERGE — PR #121 is out of draft and green"'
+jq '.["121"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"

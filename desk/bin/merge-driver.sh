@@ -215,7 +215,8 @@
 # whichever is newer: that run read the PR before the approval, so its job is rerun once per head.
 # One of kind `verdict` the pass sends to a review worker (fix-tries.mjs verdictTry).
 # It NEVER undrafts, and never arms auto-merge (the platform's idea of green is not this one); an
-# armed auto-merge on a held PR, or one with feedback outstanding, is disarmed.
+# armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
+# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold).
 #
 # Refuses to start unless config §3 autopilot-merge AND pr-merge-green are both `yes`, or each is `yes`
 # or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch approved.merge=true`),
@@ -795,9 +796,11 @@ lease_free(){ # lease_free <n>
 }
 # Turn off a PR's armed auto-merge (disarm <n> <its gate JSON>), and say so in the merge log, which
 # releases the hold an `armed` record keeps on it (merge-log.mjs): otherwise nothing would merge it.
+# 1 when GitHub refused to turn it off, so it is still armed: logged here for every caller, and each
+# loop that holds the PR tries again.
 disarm(){
   [ "$(printf '%s' "$2" | jq -r .autoMerge)" = true ] || return 0
-  gh pr merge "$1" --repo "$REPO" --disable-auto >/dev/null 2>&1 || return 0
+  gh pr merge "$1" --repo "$REPO" --disable-auto >/dev/null 2>&1 || { log "#$1 auto-merge is still armed: GitHub refused to turn it off — trying again next loop"; return 1; }
   local s; s=$(printf '%s' "$2" | jq -r '.sha // empty')
   [ -n "$s" ] && node "$DESK_RUN_BIN/merge-log.mjs" record "$1" "$s" --by "$MERGER" --event disarmed --repo "$REPO" >/dev/null 2>&1
   return 0
@@ -1626,6 +1629,13 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
   backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
+  # GitHub's auto-merge waits only for required checks, so one armed while §4 Merge extra checks names a
+  # check would merge past it still queued: it is turned off, and this driver merges the PR once it passes.
+  out=$(printf '%s' "$g" | jq -r '.autoMergeHold // empty')
+  if [ -n "$out" ] && [ "$(printf '%s' "$g" | jq -r .autoMerge)" = true ]; then
+    if disarm "$n" "$g"; then log "#$n auto-merge disarmed: $out"
+    else OFFLINE_PARTIAL=1; log "#$n not merged while still armed: $out"; return 1; fi
+  fi
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
   # disarmed where its holds apply, as a hold would have it.
   out=$(printf '%s' "$g" | jq -r '.unevaluated // empty')
