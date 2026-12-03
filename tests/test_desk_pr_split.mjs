@@ -63,6 +63,8 @@ const REWRITTEN = [
   ['DS-676', 'the exception: every breakpoint, collapsed', 1],
   // a criterion typed (ops) or (person) is an unchecked item review leaves for after the merge
   ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
+  // auto-merge is armed only through gate.mjs may-arm, never while a §4 Merge extra check is named
+  ['DS-1307', "**Arm auto-merge only when GitHub's gate and ours coincide**", 1],
 ];
 checkSplit({ t, label: 'AC2', before, files, read, headings: 23, minRows: 35, rewritten: REWRITTEN });
 
