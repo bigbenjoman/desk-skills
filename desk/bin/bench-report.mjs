@@ -468,7 +468,7 @@ export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl'
 // The arm a report's endpoint models are judged against, from its arms ({ arm, vendor }) in arm order:
 // `named` where given, which must be one of its arms on Claude; else its one arm on Claude; else, of
 // several, the one named DEFAULT_BASELINE_ARM, or the first. -> { baseline: <arm> | null, why }
-export const DEFAULT_BASELINE_ARM = 'opus';
+const DEFAULT_BASELINE_ARM = 'opus';
 export function chooseBaseline(arms, named = null) {
   const claude = arms.filter((a) => a.vendor === 'claude');
   const names = claude.map((a) => a.arm).join(', ');
