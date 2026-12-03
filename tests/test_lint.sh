@@ -119,7 +119,7 @@ done
 # A suite makes its temp dir with a template under ${TMPDIR:-/tmp}. macOS's mktemp -d with no
 # template ignores $TMPDIR and lands under /var/folders, outside the TMPDIR run.sh's stray guard scans,
 # so a merge driver a suite leaks there is never found. bare_mktemp prints file:line for each bare use.
-bare_mktemp(){ grep -nHE -e 'mktemp -d[[:space:]]*($|[);|&])' "$@" | while IFS= read -r l; do
+bare_mktemp(){ grep -nHE -e 'mktemp -d[[:space:]]*($|[);&|])' "$@" | while IFS= read -r l; do
   f=${l%%:*}; r=${l#*:}; echo "$f:${r%%:*}: mktemp -d with no template (use mktemp -d \"\${TMPDIR:-/tmp}/<name>.XXXXXX\")"; done; }
 printf 'T="$(mktemp %s)"\n' -d > "$BT/bare.sh"
 printf 'T="$(mktemp %s "${TMPDIR:-/tmp}/x.XXXXXX")"\n' -d > "$BT/templated.sh"
