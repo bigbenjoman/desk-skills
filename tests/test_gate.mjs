@@ -23,6 +23,23 @@ t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 
 t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
 t('non-required failing blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE', 9)]).state, 'fail');
 t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE')], { advisory: ['e2e'] }).state, 'pass');
+{
+  const mac = (status, conclusion) => ({ ...cr('macOS related suites', status, conclusion, 77), workflowName: 'macOS PR' });
+  const green = [cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')];
+  const macRun = { databaseId: 77, name: 'macOS PR', workflowName: 'macOS PR', event: 'pull_request', status: 'queued' };
+  for (const advisory of [['macOS related suites', 'macOS PR'], ['macOS PR']]) {
+    const as = `advisory ${advisory.join(' + ')}`;
+    t(`DS-1310 AC1 Linux green, macOS queued: merges (${as})`, G([...green, mac('QUEUED', null)], { advisory, runs: [macRun] }).state, 'pass');
+    const red = G([...green, mac('COMPLETED', 'FAILURE')], { advisory, runs: [{ ...macRun, status: 'completed', conclusion: 'failure' }] });
+    t(`DS-1310 AC2 macOS red: merges (${as})`, red.state, 'pass');
+    t(`DS-1310 AC2 a red advisory check is not a failing one to rerun (${as})`, red.failing.length, 0);
+    t(`DS-1310 AC3 Linux red holds as before (${as})`, G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'FAILURE'), mac('QUEUED', null)], { advisory, runs: [macRun] }).state, 'fail');
+  }
+  t('DS-1310 a queued macOS check not listed advisory still holds', G([...green, mac('QUEUED', null)]).state, 'pending');
+  const stuck = { jobOf: () => ({ status: 'queued', labels: ['self-hosted', 'macOS'], created_at: '2026-12-01T00:00:00Z' }), now: Date.parse('2026-12-02T00:00:00Z') };
+  t('DS-1310 a check queued on an offline runner is offline when nothing names it', offlineQueued(normaliseRollup([mac('QUEUED', null)]), stuck).length, 1);
+  t('DS-1310 a check in an advisory-named workflow is never offline', offlineQueued(normaliseRollup([mac('QUEUED', null)]), { ...stuck, advisory: ['macOS PR'] }).length, 0);
+}
 t('non-required running blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('x', 'IN_PROGRESS', null)]).state, 'pending');
 t('run in flight blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')], { runs: [{ name: 'CI', status: 'queued' }] }).state, 'pending');
 t('no checks at all', evaluateGate([]).state, 'absent');

@@ -7,8 +7,8 @@
 //   1. every §4 Required check completed with success, or skipped as branch protection counts it
 //      (neutral or absent does not count);
 //   2. no other check failed, errored, timed out, was cancelled, or is still queued or running,
-//      unless §4 Advisory checks names it; and no workflow run for that commit is still in flight,
-//      but one a newer completed run of its workflow for the same event superseded (supersededRun),
+//      unless §4 Advisory checks names it or its workflow (isAdvisory); and no workflow run for that
+//      commit is still in flight, but one a newer completed run of its workflow for the same event superseded (supersededRun),
 //      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
 // The merge is then pinned to that commit with `--match-head-commit <sha>`. Every desk merge path (the
@@ -456,6 +456,9 @@ export function readWorkflows({ repo, ref, run, cache = null, commit = (r) => re
 // it, so it is not in `running`, nor is its workflow run pending on its own. repairState is the state
 // with them left out, the one a red base's repair merges on.
 // jobsOf: staleCrossEvent's, for the runs still in flight; by default none is read and each holds.
+// An advisory entry names a check or its workflow, as it names a run: listing a workflow covers
+// every check that workflow reports.
+export const isAdvisory = (c, adv) => adv.has(c.name) || (!!c.workflow && adv.has(c.workflow));
 export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], jobsOf = () => null } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
@@ -504,7 +507,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   // 2. Everything else: no failure and nothing in flight, unless advisory.
   const req = new Set(required);
   for (const c of checks) {
-    if (req.has(c.name) || ext.has(c.name) || adv.has(c.name)) continue;
+    if (req.has(c.name) || ext.has(c.name) || isAdvisory(c, adv)) continue;
     if (c.status !== 'completed' && off.has(c.name)) { pending.push(c.name); reasons.push(`"${c.name}" queued on an offline runner since ${utcMinute(off.get(c.name).since)}`); }
     else if (c.status !== 'completed') { pending.push(c.name); running.push({ name: c.name, runId: c.runId ?? null }); reasons.push(`"${c.name}" is ${c.status}`); }
     else if (FAILED.has(c.conclusion)) { failing.push({ name: c.name, conclusion: c.conclusion, runId: c.runId }); reasons.push(`"${c.name}" ${c.conclusion}`); }
@@ -554,8 +557,9 @@ const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(req
 export function offlineQueued(allChecks, { required = [], advisory = [], extra = [], jobOf = () => null, now = Date.now() } = {}) {
   const named = new Set([...required, ...advisory, ...extra]);
   const out = [];
+  const adv = new Set(advisory);
   for (const c of latestPerCheck(allChecks)) {
-    if (named.has(c.name) || c.status !== 'queued' || !c.jobId) continue;
+    if (named.has(c.name) || isAdvisory(c, adv) || c.status !== 'queued' || !c.jobId) continue;
     const j = jobOf(c.jobId);
     if (!j || lc(j.status) !== 'queued' || !Array.isArray(j.labels) || !j.labels.some((l) => lc(l) === 'self-hosted')) continue;
     const at = Date.parse(j.created_at ?? '');
