@@ -21,7 +21,7 @@ import { repoStateOf, configValues, isNone } from './desk-env.mjs';
 import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
-import { fixItems } from './fix-tries.mjs';
+import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 
@@ -337,7 +337,10 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // has desk-review (deskReviewEnabled), and adds reviewSteps; null leaves the brief as it was. `env` is
 // config §3b "Cloud environment" (parseCloudEnv), or null; with one, the session first checks it runs
 // there, and `needs` (cloudNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()) }) {
+// `handoff` is the handoff briefing (handoff.mjs renderHandoff) of a ticket an earlier session on the
+// person's computer worked and pushed: the session builds on that branch rather than cutting
+// it afresh, and the briefing follows the ticket. Null leaves the brief as it was.
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null }) {
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
@@ -346,7 +349,9 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
-    `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
+    handoff
+      ? `3. Commit on the branch named exactly \`${branch}\`: an earlier session's work on this ticket is pushed there, so check it out from origin (cut it from \`${base}\` only where origin has no such branch), build on that work rather than redo it, and push to it.`
+      : `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
     `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
       `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
     '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
@@ -358,6 +363,9 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     `## The ticket`,
     '',
     String(text ?? '').trim(),
+    ...(handoff ? ['', '## Where the earlier session left it', '',
+      'An earlier session worked this ticket on another computer and handed it on: what it recorded is below. Its stage numbers are that computer\'s workflow: follow the steps above, starting from where it got to.', '',
+      String(handoff).trim()] : []),
   ].join('\n');
 }
 
@@ -679,6 +687,10 @@ export function cloudFixReply({ comments = [], reviews = [], opener = null, sinc
   return at.length ? new Date(Math.max(...at)).toISOString() : null;
 }
 
+// How a review fix try in a cloud session disputes a finding (dispute-judge.mjs): in a PR comment, since
+// the session has no log desk reads, posted before the push desk reads its comments at (pass.mjs cloudFixPr).
+export const CLOUD_DISPUTE_LINE = disputeLine('in a PR comment posted before your last push');
+
 // What the fix try `fix` (a ticket's `fix` record) asks of PR #`pr`, as lines, from the items
 // fix-tries.mjs fixItems reads off it for every fix brief: the findings and gaps of a review, the red
 // checks it is to fix and those it is to leave red, or the review threads and body findings.
@@ -690,6 +702,8 @@ function fixAsks(fix) {
   if (f.kind === 'review') {
     lines.push(`The review posted on its head ${String(f.head ?? '').slice(0, 12)} is not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}.`);
     list('Fix each finding it lists:', it.findings);
+    if (it.findings.length) lines.push('', CLOUD_DISPUTE_LINE);
+    if (f.upheld?.length) lines.push('', ...upheldLines(f.upheld));
     list('Close each requirement gap it lists, or, where the code should stand, say why in a PR comment:', f.gaps ?? []);
     list('Settle each of these as the review recommends:', (f.taken ?? []).map((g) => `${g.gap} Recommended: ${g.answer}`));
     list('These gaps are only the person\'s call, so they are not part of this try: change nothing for them.', f.person_gaps ?? []);

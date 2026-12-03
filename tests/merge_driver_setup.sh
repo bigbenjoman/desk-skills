@@ -88,6 +88,13 @@ if (a[0] === 'pr' && a[1] === 'list') {
     .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN' }));
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
+  // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
+  const after = '$T/gh.afterdependabot';
+  if (at('--author') === 'app/dependabot' && fs.existsSync(after)) {
+    const c = fs.readFileSync(after, 'utf8');
+    fs.rmSync(after);
+    require('child_process').execSync(c, { stdio: 'ignore' });
+  }
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state') {
   out(String(prs[a[2]]?.state ?? '').toUpperCase());
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,headRefName,baseRefName') {
@@ -234,7 +241,7 @@ merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
 SD="$T/state/merge-driver"
 
 # The fake desk-jira that moves tickets: each ticket's status in jira-status/<key>, In Progress until a
-# transition moves it; its web links in jira-links/<key> (none without one). A search finds no other ticket.
+# transition moves it (by name, by the id 31 of its transition to Done, as the pass moves it, or by 32 to Review/QA); its web links in jira-links/<key> (none without one). A search finds no other ticket.
 stub_jira_close(){
   mkdir -p "$T/jira-status" "$T/jira-links"
   cat > "$T/stub/desk-jira" <<EOF
@@ -243,7 +250,10 @@ printf '%s\n' "\$*" >> "$T/jira-close.log"
 f="$T/jira-status/\$2"
 case "\$1" in
   get) st="In Progress"; [ -f "\$f" ] && st="\$(cat "\$f")"; jq -n --arg s "\$st" '{fields: {status: {name: \$s}}}' ;;
-  transition) printf '%s' "\$3" > "\$f"; echo "\$2 -> \$3" ;;
+  transition) to="\$3"; [ "\$to" = 31 ] && to=Done; [ "\$to" = 32 ] && to=Review/QA; printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
+  transitions) printf '31\tClose\t-> Done\n32\tReview\t-> Review/QA\n' ;;
+  comments) exit 0 ;;
+  comment) echo "commented \$2" ;;
   api) k="\${2#api/2/issue/}"
     case "\$k" in
       *'?fields=status') k="\${k%%\?*}"; st="In Progress"; [ -f "$T/jira-status/\$k" ] && st="\$(cat "$T/jira-status/\$k")"

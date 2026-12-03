@@ -1,12 +1,12 @@
 // suite: desk findings (the findings log, DESK_FINDING lines, and the daily filing step)
 // layer: L1
-// covers: desk/bin/desk-findings.mjs
+// covers: desk/bin/desk-findings.mjs desk/bin/findings-log.mjs
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
   checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
-  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft, jiraFor, filingPrompt, admitFiled,
+  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft, silentCall, jiraFor, filingPrompt, admitFiled,
 } from '../desk/bin/desk-findings.mjs';
 import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
@@ -261,6 +261,19 @@ t('a named batch\'s command names it', fileCommand('/s/repo/batches/b2', '/s/rep
 
 t('no findings, no desk-q line', j(statusLines(scratch('desk-findings-empty-'))), '[]');
 t('findings waiting before any run', statusLines(seed().dir)[0], 'Desk findings: 2 findings waiting, none filed yet');
+
+// DS-1236 AC1, AC2 and runModel's half of AC3 start processes, so they are in test_desk_findings_cli.mjs (L2).
+
+// DS-1236 AC3: a model call that prints nothing is recorded with its exit code and its stderr's first line.
+// `how` is what runModel hands its `failed` callback for such a call (checked in test_desk_findings_cli.mjs).
+{
+  const how = { status: 3, signal: null, error: undefined, stderr: 'API error: overloaded\nsecond line\n' };
+  const { dir } = seed();
+  file(dir, { gh: stubGh().gh, target: () => 'acme/desk', now: clock(NOW), model: () => ({ error: silentCall(how) }) });
+  t('DS-1236 AC3 the run records the exit code and the first stderr line', j(lastRun(dir).failed), j(['model call: the model call printed nothing (exit 3: API error: overloaded)']));
+  t('DS-1236 AC3 and desk-q shows it', statusLines(dir, NOW)[0], 'Desk findings: last filed under an hour ago to acme/desk: nothing filed (model call: the model call printed nothing (exit 3: API error: overloaded)) · 2 findings waiting');
+  t('a call killed at its timeout names the signal', silentCall({ status: null, signal: 'SIGKILL', error: 'ETIMEDOUT', stderr: '' }), 'the model call printed nothing (killed by SIGKILL)');
+}
 
 // DS-1229: in Jira, a new ticket is labelled, assigned to the person and admitted behind the queue, from
 // the home repo or a client repo. desk-jira is a stub runner, the admit (desk-env admitInRepo) a stub,

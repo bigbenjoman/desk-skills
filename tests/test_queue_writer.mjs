@@ -253,6 +253,24 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('#1298 a ticket done again on an open PR is not archived on its earlier merge', archivable(rw({ pr_status: { pr: 442, state: 'OPEN' } }), 'R'), false);
   t('#1298 once that PR is read merged, it is', archivable(rw({ pr_status: { pr: 442, state: 'MERGED' } }), 'R'), true);
   t('#1298 one whose merge is its only PR\'s is archived as before', archivable(rw({}), 'R'), true);
+  // DS-1216: its later PR read merged after the merge recorded on an earlier one, its own merge record not
+  // written yet (that write failed): kept, so the next pass records it and the record owes the Done step.
+  const later = { pr_status: { pr: 442, state: 'MERGED', merged_at: '2026-11-03T09:00:00Z' }, merge: { pr: 441, at: '2026-11-02T02:20:59Z' } };
+  t('DS-1216 a later PR read merged whose merge is not recorded yet is not archived', archivable(rw(later), 'R'), false);
+  t('DS-1216 once that merge is recorded, naming the PR, it is', archivable(rw({ ...later, merge: { pr: 442, at: '2026-11-03T09:00:00Z' } }), 'R'), true);
+  // The pass's own sequence: the later PR's MERGED status is written, its merge write fails, and the
+  // same pass's archiving flush runs. The ticket stays live, and the next record owes the Done step.
+  {
+    const lf = fixture({ version: 1, batch: 'b', tickets: { R: tk('R', { state: 'done', result: { pr: 442 }, merged_at: '2026-11-02T02:20:59Z', ...later }) } });
+    const lw = queueWriter(lf);
+    const flushed = lw.flush({ archive: true });
+    t('DS-1216 the archiving flush after the failed merge write keeps the ticket live', `${flushed.archived.length} ${!!read(lf).tickets.R}`, '0 true');
+    const lenv = { ...process.env, DESK_QUEUE: lf, DESK_AUTOPILOT_STATE: join(dirname(lf), 'state') };
+    const rec = spawnSync(process.execPath, [join(B, 'queue.mjs'), 'merged', 'R', '2026-11-03T09:00:00Z', '--pr', '442'], { encoding: 'utf8', env: lenv });
+    const r = read(lf).tickets.R;
+    t('DS-1216 and the next pass\'s record of it names the PR and owes the Done step', `${rec.status} ${r.merge?.pr} ${r.tracker_done} ${r.merged_at}`, '0 442 due 2026-11-02T02:20:59Z');
+    t('DS-1216 after which an archiving flush archives it only once that step is made', lw.flush({ archive: true }).archived.length, 0);
+  }
   // #1312: a blocker merged once and gone round again (requeued: waiting for its worker, or done again on a
   // PR its status reads open after that merge) is still to merge, so a new hold is laid behind it.
   const merged = { merged_at: '2026-11-02T02:20:59Z' };
