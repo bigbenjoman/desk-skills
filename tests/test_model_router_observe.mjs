@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ORIGIN, PROJECTION_VERSION, assessProjection, auditPath, cachePath, ledgerPath, settingsPath, utcDay } from '../desk/bin/model-router-classify.mjs';
+import { ORIGIN, PROJECTION_VERSION, assessProjection, auditPath, cachePath, ledgerPath, prune, settingsPath, utcDay } from '../desk/bin/model-router-classify.mjs';
 import { evidencePath, launchAttempt } from '../desk/bin/model-router-evidence.mjs';
 import { checkPolicy, takeSnapshot } from '../desk/bin/model-router.mjs';
 import { assessmentKey, auditFile, auditJoin, auditLines, observe, storeDir } from '../desk/bin/model-router-observe.mjs';
@@ -220,7 +220,10 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
   t('AC5 after a restart, an unresolved reservation sends nothing more for its assessment',
     [sent, lineOf(U, a).assessment.reason, lineOf(U, a).decision.jev.status], [0, 'reservation_pending', 'fallback']);
   const next = await assessProjection(p, { key, dir: U, fetch: ok, now: () => NOON + DAY });
-  t('AC5 ... until its UTC day is over', [next.status, sent], ['assessed', 1]);
+  t('AC5 ... nor on a later UTC day', [next.reason, sent], ['reservation_pending', 0]);
+  prune(NOON + 40 * DAY, U, NOON + 40 * DAY);
+  t('AC5 ... and pruning keeps it', (await assessProjection(p, { key, dir: U, fetch: ok, now: () => NOON + 40 * DAY })).reason, 'reservation_pending');
+  t('AC5 another assessment is not held by it', [(await assessProjection(p, { key: 'other', dir: U, fetch: ok, now: () => NOON + DAY })).status, sent], ['assessed', 1]);
 }
 {
   const { U, S } = world({ request_limit_per_day: 1 });
@@ -244,6 +247,15 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
   t('AC5 another pilot repo shares the account\'s day', [sent, lineOf(U, o, 'acme__gadgets').assessment.reason], [1, 'no_reservation']);
   t('AC5 the next UTC day has its own count', (await assessProjection(P, { dir: U, fetch: ok, now: () => NOON + DAY })).status, 'assessed');
 }
+{
+  // Reserved a second before midnight, ready to send after it: that day's place is no place on the next.
+  const { U } = world({ request_limit_per_day: 1 });
+  writeFileSync(ledgerPath(U), `${JSON.stringify({ at: new Date(NOON + DAY + 1).toISOString(), id: 'other', reserved: true, limit: 1 })}\n`);
+  const times = [NOON + 12 * H - 1000];
+  sent = 0;
+  const r = await assessProjection(P, { key: 'k-midnight', dir: U, fetch: ok, now: () => times.shift() ?? NOON + DAY });
+  t('AC5 a reservation taken before midnight sends nothing after it, over the new day\'s cap', [r.reason, sent], ['no_reservation', 0]);
+}
 
 // ---- AC6: the snapshot's provenance, read with no probe ---------------------------------------------
 {
@@ -257,7 +269,10 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
   t('AC6 each route records its source, as-of time and expiry', [pv[0].source, pv[0].reading_as_of, pv[0].verified_at, pv[0].expires_at],
     ['login_reading', new Date(NOON - 5 * 60_000).toISOString(), cand().evidence.verified_at, cand().evidence.expires_at]);
   t('AC6 absent and stale eligibility are marked, with an unread allowance absent', pv.map((p) => [p.evidence, p.reading]), [['current', 'read'], ['absent', 'absent'], ['expired', 'absent']]);
+  t('AC6 a route whose gate stopped before its allowance has no reading', Object.values(takeSnapshot(loaded, { now: NOON, standing: () => ({ allowance: 'unusable', why: 'no key' }) }).provenance).map((p) => [p.reading, p.reading_as_of]),
+    [['absent', null], ['absent', null], ['absent', null]]);
   t('AC6 a snapshot taken after the start is observational', s.timing, 'observational');
+  t('AC6 ... and so is one taken in the start\'s own millisecond', takeSnapshot(loaded, { now: NOON, startedAt: NOON, standing }).timing, 'observational');
   t('AC6 ... and one with no start to compare is not called launch-time', takeSnapshot(loaded, { now: NOON, standing }).timing, null);
   const { U, S } = world();
   const a = start(S, 'OB-1', NOON - H);
@@ -290,7 +305,11 @@ const P = { issue_type: 'story', size_band: 'M', planned_files: '1', coverage: '
   t('AC7 the old ledger row goes, today\'s reservation stays', readFileSync(ledgerPath(U), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).id), ['today']);
   t('AC7 ... and is still enforced: the cap was already spent today', [sent, lineOf(U, a).assessment.reason], [0, 'no_reservation']);
   t('AC7 the newer observation is kept', lineOf(U, a).status, 'observed');
-  t('AC7 a start older than the window is not observed at all', (await run(S, U, { now: () => NOON + 40 * DAY })).observed, 0);
+  // A start never observed, and eight days old when the next run comes, past the seven-day window.
+  const late = start(S, 'OB-2', NOON + 32 * DAY);
+  sent = 0;
+  const later = await run(S, U, { now: () => NOON + 40 * DAY });
+  t('AC7 a start older than the window is not observed at all', [later.observed, later.skipped, lineOf(U, late) ?? null, sent], [0, 0, null, 0]);
 }
 
 // ---- the run is bounded and single ------------------------------------------------------------------

@@ -31,24 +31,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stable } from './desk-ci.mjs';
 import { SAFE_ID, repoSlug, stateDir } from './desk-env.mjs';
-import { tryLock, unlock, withDirLock, writeTextAtomic } from './dir-lock.mjs';
+import { tryLock, unlock, withDirLock } from './dir-lock.mjs';
 import {
-  MODEL, PROJECTION_VERSION, PROVIDER, QUESTION_VERSION, SCHEMA, assessProjection, only, plain, prune, settingsPath, validProjection,
+  MODEL, PROJECTION_VERSION, PROVIDER, QUESTION_VERSION, SCHEMA, assessProjection, keepLines, only, plain, prune, rowsOf, settingsPath,
+  validProjection,
 } from './model-router-classify.mjs';
 import { launchEvidence } from './model-router-evidence.mjs';
-import { leverOf, loadPolicy, parseRoute, recommend, takeSnapshot } from './model-router.mjs';
+import { isoTime, leverOf, loadPolicy, parseRoute, recommend, takeSnapshot } from './model-router.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 export const AUDIT_VERSION = 1;
 export const MAX_PER_RUN = 25;
 const DAY_MS = 86_400_000;
-export const OBSERVE_SKIP = Object.freeze(['not_fresh_local', 'not_started', 'observer_off', 'settings_invalid', 'dry_run',
-  'before_activation', 'outside_window']);
 
 export const storeDir = (dir = usageDir()) => join(dir, 'model-router-observer');
 export const auditFile = (slug, dir = usageDir()) => join(storeDir(dir), `${slug}.jsonl`);
-
-const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
 
 // The observe block and the approval in force, read now.
 //   -> { observe: { activatedAt, until, retentionDays, routes }, grant } | { off: 'observer_off' | 'settings_invalid' }
@@ -96,9 +93,8 @@ export function fallbackRoute(configured, policy, routes = {}) {
 }
 
 // ---- the store ----------------------------------------------------------------------------------
-const lines = (text) => text.split('\n').flatMap((l) => { try { const d = l ? JSON.parse(l) : null; return plain(d) ? [d] : []; } catch { return []; } });
 export function auditLines(slug, dir = usageDir()) {
-  try { return lines(readFileSync(auditFile(slug, dir), 'utf8')).filter((l) => l.v === AUDIT_VERSION && typeof l.attempt === 'string'); } catch { return []; }
+  try { return rowsOf(readFileSync(auditFile(slug, dir), 'utf8')).filter((l) => l.v === AUDIT_VERSION && typeof l.attempt === 'string'); } catch { return []; }
 }
 function appendAudit(slug, dir, line) {
   const path = auditFile(slug, dir);
@@ -109,15 +105,7 @@ function pruneStore(dir, cutoff) {
   let n = 0;
   let names = [];
   try { names = readdirSync(storeDir(dir)).filter((f) => f.endsWith('.jsonl')); } catch { return 0; }
-  for (const name of names) {
-    const path = join(storeDir(dir), name);
-    n += withDirLock(`${path}.lock`, () => {
-      const all = readFileSync(path, 'utf8').split('\n').filter(Boolean);
-      const kept = all.filter((l) => { try { return Date.parse(JSON.parse(l).at) >= cutoff; } catch { return false; } });
-      if (kept.length !== all.length) writeTextAtomic(path, kept.length ? `${kept.join('\n')}\n` : '');
-      return all.length - kept.length;
-    });
-  }
+  for (const name of names) n += keepLines(join(storeDir(dir), name), (l) => Date.parse(l?.at) >= cutoff);
   return n;
 }
 
@@ -149,10 +137,13 @@ const decisionOf = (d) => ({
   diverges: d.diverges,
 });
 
+// The fields every audit line for `start` opens with.
+const baseLine = (start, now) => ({ v: AUDIT_VERSION, at: new Date(now()).toISOString(), attempt: start.attempt, ticket: start.ticket,
+  session: start.session, start_at: start.at, case_revision: start.case_revision, projection: completeness(start.pilot) });
+
 // One start observed.  -> its audit line
 async function observeOne(start, { cfg, slug, dir, fetch, now, snapshotOpts }) {
-  const base = { v: AUDIT_VERSION, at: new Date(now()).toISOString(), attempt: start.attempt, ticket: start.ticket, session: start.session,
-    start_at: start.at, case_revision: start.case_revision, projection: completeness(start.pilot) };
+  const base = baseLine(start, now);
   const loaded = loadPolicy(dir);
   if (loaded.invalid) return { ...base, status: 'skipped', skip: 'policy_invalid', why: loaded.invalid };
   const fallback = fallbackRoute(start.configured, loaded.policy, cfg.observe.routes);
@@ -187,8 +178,7 @@ export async function observe(state = stateDir(), { dir = usageDir(), dry = fals
     for (const start of todo.slice(0, max)) {
       const skip = skipOf(start, cfg, dry);
       const line = skip
-        ? { v: AUDIT_VERSION, at: new Date(now()).toISOString(), attempt: start.attempt, ticket: start.ticket, session: start.session,
-          start_at: start.at, case_revision: start.case_revision, projection: completeness(start.pilot), status: 'skipped', skip, ...(dry ? { dry_run: true } : {}) }
+        ? { ...baseLine(start, now), status: 'skipped', skip, ...(dry ? { dry_run: true } : {}) }
         // eslint-disable-next-line no-await-in-loop
         : await observeOne(start, { cfg, slug, dir, fetch, now, snapshotOpts });
       appendAudit(slug, dir, line);

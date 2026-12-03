@@ -26,7 +26,7 @@
 // a day's cap is the lowest limit any of its reservations was taken under, so raising the limit, a
 // renewed approval or a restart never resets a day already counted. A reservation names its
 // assessment, and while one is unresolved (sent with no outcome recorded, a crashed send included) that
-// assessment takes no other reservation that day.
+// assessment takes no other reservation, on that day or any later one.
 // Run by hand, `node model-router-classify.mjs <TICKET>` assesses that ticket's triage record and prints
 // the result.
 import { createHash, randomUUID } from 'node:crypto';
@@ -212,24 +212,31 @@ function sharesWorkerKey(keyFile, key, dir) {
 
 // The ledger's text, '' when it does not exist yet, null when it exists and cannot be read.
 const ledgerText = (path) => { try { return readFileSync(path, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? '' : null; } };
-const rowsOf = (text) => text.split('\n').flatMap((l) => { try { const r = l ? JSON.parse(l) : null; return plain(r) ? [r] : []; } catch { return []; } });
+// A JSONL text's object rows, a torn or foreign line skipped.
+export const rowsOf = (text) => text.split('\n').flatMap((l) => { try { const r = l ? JSON.parse(l) : null; return plain(r) ? [r] : []; } catch { return []; } });
 const msOf = (at) => (typeof at === 'string' ? Date.parse(at) : NaN);
 export const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const dayStart = (ms) => Date.parse(`${utcDay(ms)}T00:00:00.000Z`);
 
+// Reservations sent with no outcome recorded, on any day.
+const unsettled = (rows) => {
+  const settled = new Set(rows.filter((r) => r.released || r.resolved).map((r) => r.id));
+  return rows.filter((r) => r.reserved && !settled.has(r.id));
+};
+
 // The ledger as it stands for `now`'s UTC day: reservations charged to it, the cap fixed for it (the
-// lowest limit among its reservations and `limit`), and whether `assessment` has a send unresolved.
+// lowest limit among its reservations and `limit`), and whether `assessment` has a send unresolved,
+// whichever day it was reserved on.
 function dayOf(text, now, limit, assessment) {
   const rows = rowsOf(text);
   const day = utcDay(now);
   const released = new Set(rows.filter((r) => r.released).map((r) => r.id));
-  const settled = new Set(rows.filter((r) => r.released || r.resolved).map((r) => r.id));
   const today = rows.filter((r) => r.reserved && Number.isFinite(msOf(r.at)) && utcDay(msOf(r.at)) === day);
   const cap = Math.min(limit, ...today.map((r) => r.limit).filter((n) => Number.isInteger(n) && n > 0));
   return {
     charged: today.filter((r) => !released.has(r.id)).length,
     cap,
-    pending: !!assessment && today.some((r) => r.assessment === assessment && !settled.has(r.id)),
+    pending: !!assessment && unsettled(rows).some((r) => r.assessment === assessment),
   };
 }
 // One row, on a line of its own even after a torn append.
@@ -253,10 +260,13 @@ export function reserve(limit, dir = usageDir(), now = Date.now(), { assessment 
   });
 }
 
-// Whether the reservations held, this one included, still fit a limit read since it was taken.
-function withinLimit(limit, dir, now) {
+// Whether reservation `id` is charged to `now`'s UTC day, and that day's reservations still fit a limit
+// read since it was taken. One taken just before midnight counts against no day it is sent on after.
+function withinLimit(id, limit, dir, now) {
   const text = ledgerText(ledgerPath(dir));
   if (text === null) return false;
+  const mine = rowsOf(text).find((r) => r.reserved && r.id === id);
+  if (!mine || !Number.isFinite(msOf(mine.at)) || utcDay(msOf(mine.at)) !== utcDay(now)) return false;
   const d = dayOf(text, now, limit, null);
   return d.charged <= d.cap;
 }
@@ -269,7 +279,7 @@ export function release(id, dir = usageDir()) {
 // Records that a sent reservation has its outcome; it stays charged.
 function settle(id, dir) {
   const path = ledgerPath(dir);
-  try { withDirLock(`${path}.lock`, () => appendRow(path, ledgerText(path) ?? '', { at: new Date().toISOString(), id, resolved: true })); } catch { /* stays pending for its day */ }
+  try { withDirLock(`${path}.lock`, () => appendRow(path, ledgerText(path) ?? '', { at: new Date().toISOString(), id, resolved: true })); } catch { /* stays pending */ }
 }
 
 function readCache(dir) {
@@ -296,9 +306,20 @@ export function audit(result, dir = usageDir(), extra = {}) {
   return line;
 }
 
+// Rewrites a JSONL file under its lock with only the rows `keep` accepts.  -> how many were removed
+export function keepLines(path, keep) {
+  if (!existsSync(path)) return 0;
+  return withDirLock(`${path}.lock`, () => {
+    const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+    const kept = lines.filter((l) => { try { return keep(JSON.parse(l)); } catch { return false; } });
+    if (kept.length !== lines.length) writeTextAtomic(path, kept.length ? `${kept.join('\n')}\n` : '');
+    return lines.length - kept.length;
+  });
+}
+
 // Removes cache entries cached before `cutoff` (or with no time) and audit lines written before it, and
 // ledger rows older than both `cutoff` and the start of `now`'s UTC day, so every reservation that
-// counts today stays enforceable.  -> { cache, audit, ledger }: how many of each were removed
+// counts today stays enforceable, keeping any unresolved reservation whatever its age.  -> { cache, audit, ledger }: how many of each were removed
 export function prune(cutoff, dir = usageDir(), now = Date.now()) {
   const out = { cache: 0, audit: 0, ledger: 0 };
   if (existsSync(cachePath(dir))) {
@@ -309,19 +330,11 @@ export function prune(cutoff, dir = usageDir(), now = Date.now()) {
       if (out.cache) writeJsonAtomic(cachePath(dir), { entries: Object.fromEntries(kept) });
     });
   }
-  const keepLines = (path, keep) => {
-    if (!existsSync(path)) return 0;
-    return withDirLock(`${path}.lock`, () => {
-      const text = readFileSync(path, 'utf8');
-      const lines = text.split('\n').filter(Boolean);
-      const kept = lines.filter((l) => { try { return keep(JSON.parse(l)); } catch { return false; } });
-      if (kept.length !== lines.length) writeTextAtomic(path, kept.length ? `${kept.join('\n')}\n` : '');
-      return lines.length - kept.length;
-    });
-  };
   out.audit = keepLines(auditPath(dir), (l) => msOf(l?.at) >= cutoff);
   const floor = Math.min(cutoff, dayStart(now));
-  out.ledger = keepLines(ledgerPath(dir), (r) => msOf(r?.at) >= floor);
+  const text = ledgerText(ledgerPath(dir));
+  const pending = new Set(text ? unsettled(rowsOf(text)).filter((r) => r.assessment).map((r) => r.id) : []);
+  out.ledger = keepLines(ledgerPath(dir), (r) => msOf(r?.at) >= floor || (r?.reserved && pending.has(r.id)));
   return out;
 }
 
@@ -391,7 +404,7 @@ export async function assessProjection(state, { key = null, dir = usageDir(), fe
   if (r.skip) return skip(r.skip);
   const before = authorise(dir);
   if (before.skip) { release(r.id, dir); return skip(before.skip); }
-  if (!withinLimit(before.settings.request_limit_per_day, dir, now())) { release(r.id, dir); return skip('no_reservation'); }
+  if (!withinLimit(r.id, before.settings.request_limit_per_day, dir, now())) { release(r.id, dir); return skip('no_reservation'); }
   let text;
   try { text = await send(body, before.key, before.settings.deadline_ms, fetchImpl); } catch (e) {
     if (!(e instanceof Unavailable)) throw e;

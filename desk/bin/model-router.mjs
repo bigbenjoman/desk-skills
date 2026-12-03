@@ -72,7 +72,7 @@ const digest = (v) => createHash('sha256').update(stable(v)).digest('hex').slice
 // ---- the policy ---------------------------------------------------------------------------------
 const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 const tokens = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string' && PART.test(s)) && new Set(a).size === a.length;
-const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
+export const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
 
 function checkCandidate(c) {
   if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence'])) return null;
@@ -196,7 +196,8 @@ function provenanceOf(c, s, at) {
   const e = c.evidence;
   const evidence = !e ? 'absent' : Date.parse(e.verified_at) > at ? 'unverified' : Date.parse(e.expires_at) <= at ? 'expired' : 'current';
   const endpoint = isEndpointModel(leverOf(c));
-  const unread = !s || s.allowance === 'unread' || s.allowance === 'no_login';
+  // Only `ok` and `exhausted` come from an allowance actually read; `unusable` stops before it.
+  const unread = !s || !['ok', 'exhausted'].includes(s.allowance);
   return {
     source: endpoint ? 'endpoint_gate' : 'login_reading',
     verified_at: e?.verified_at ?? null, expires_at: e?.expires_at ?? null, evidence,
@@ -207,7 +208,7 @@ function provenanceOf(c, s, at) {
 
 // One timestamped reading of every candidate's standing, which both arms judge eligibility against. A
 // standing that cannot be read (a key file that will not open, say) leaves that route unusable, never
-// the snapshot unmade. With `startedAt` (a start's time), a snapshot taken after it is `observational`:
+// the snapshot unmade. With `startedAt` (a start's time), a snapshot taken at or after it is `observational`:
 // what stood when it was taken, never what stood when that start launched.
 //   -> { id, at, policy_digest, timing: 'observational' | 'launch' | null, routes: { <route id>: <standing> },
 //        provenance: { <route id>: provenanceOf } }
@@ -218,7 +219,7 @@ export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(
   const read = (c) => { try { return standing(c, now, { ...opts, rows }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
   const routes = Object.fromEntries(policy.candidates.map((c) => [c.route, read(c)]));
   const provenance = Object.fromEntries(policy.candidates.map((c) => [c.route, provenanceOf(c, routes[c.route], now)]));
-  const timing = Number.isFinite(startedAt) ? (now > startedAt ? 'observational' : 'launch') : null;
+  const timing = Number.isFinite(startedAt) ? (now >= startedAt ? 'observational' : 'launch') : null;
   return { id: digest({ policy_digest: policyDigest, at, timing, routes, provenance }), at, policy_digest: policyDigest, timing, routes, provenance };
 }
 
