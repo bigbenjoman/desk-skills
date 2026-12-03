@@ -20,11 +20,10 @@ const phaseFiles = readdirSync(refs).filter((f) => /^phase-.*\.md$/.test(f)).sor
 const files = ['SKILL.md', ...phaseFiles];
 const before = readFileSync(join(root, 'tests/fixtures/desk-review-before-split.md'), 'utf8');
 
-// AC1: the core is within the size check's cap (tests/test_skill_size.mjs), and the file before
-// the split was not.
+// AC1: the core is within the size check's cap (tests/skill_size.mjs, the static stage's check), and
+// the file before the split was not.
 const CAP = 20480;
 const within = (s) => Buffer.byteLength(s) <= CAP;
-t(`AC1 the core is at most 20,480 bytes (${Buffer.byteLength(core)})`, within(core), true);
 t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
 t('AC1 and the file before the split would have failed it', within(before), false);
 

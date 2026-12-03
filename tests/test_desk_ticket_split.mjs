@@ -7,6 +7,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CORE_CAPS } from './skill_size.mjs';
 import { rewrittenBy, checkRewritten, withoutOptOuts } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -54,10 +55,11 @@ const REWRITTEN = [
 ];
 const kept = (s) => !rewrittenBy(REWRITTEN, s);
 
-// AC4: the core is at most 18KB, and the check is a real bound, not one that always passes.
-const CAP = 18000;
+// AC4: the core is at most 18KB (tests/skill_size.mjs CORE_CAPS, the static stage's check), and the
+// check is a real bound, not one that always passes.
+const CAP = CORE_CAPS['desk-ticket'];
 const within = (s) => Buffer.byteLength(s) <= CAP;
-t(`AC4 the core is at most 18KB (${Buffer.byteLength(core)} bytes)`, within(core), true);
+t('AC4 the core\'s cap is 18,000 bytes', CAP, 18000);
 t('AC4 the size check fails one byte over 18KB', within('x'.repeat(CAP + 1)), false);
 t('AC4 and the file before the split would have failed it', within(before), false);
 

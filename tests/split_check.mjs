@@ -1,6 +1,7 @@
 // The checks a skill split shares: a SKILL.md moved into a core and reference files must keep every
 // heading, table row and paragraph of the file before the split, each in exactly one of the new files.
-// A suite imports checkSplit and passes its own assertion function, so the lines it prints are its own.
+// The static stage (tests/static_checks.mjs) runs checkSplit on each split tests/split_cases.mjs lists,
+// passing its own assertion function, so the lines it prints are its own.
 //
 //   checkSplit({ t, label, before, files, read, headings, minRows })
 //
@@ -9,26 +10,23 @@
 // stops being read fails rather than passing with nothing to check. checkSize, stepTable and
 // paragraphs are the AC1 size check, the core's step table and the paragraph split, for a suite that
 // checks those too.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROSE_OPT_OUT } from './prose_check.mjs';
+import { CAP, UNSPLIT } from './skill_size.mjs';
 
 export const norm = (s) => s.replace(/\s+/g, ' ').trim();
 
 // A file's paragraphs, normalised: blank-line blocks, with each list item its own, and tables left out.
 export const paragraphs = (text) => text.split(/\n[ \t]*\n|\n(?=[ \t]*(?:[-*]|\d+\.) )/).filter((p) => !/^\|/.test(p.trimStart())).map(norm).filter(Boolean);
 
-// The core is at most 20,480 bytes, the bound is a real one, and the skill is off the size check's
-// allow-list.
-export function checkSize({ t, root, name, core, before }) {
-  const CAP = 20480;
+// The bound is a real one, and the skill is off the size check's allow-list. That the core is within
+// the 20,480 bytes is the static stage's check (tests/static_checks.mjs).
+export function checkSize({ t, name, before }) {
   const within = (s) => Buffer.byteLength(s) <= CAP;
-  t(`AC1 the core is at most 20,480 bytes (${Buffer.byteLength(core)} bytes)`, within(core), true);
   t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
   t('AC1 and the file before the split would have failed it', within(before), false);
-  const unsplit = readFileSync(join(root, 'tests/test_skill_size.mjs'), 'utf8').match(/^const UNSPLIT = \[([^\]]*)\]/m);
-  t('AC1 the size check\'s UNSPLIT list is read', Boolean(unsplit), true);
-  t(`AC1 ${name} is off UNSPLIT`, unsplit?.[1].includes(`'${name}'`) ?? true, false);
+  t(`AC1 ${name} is off UNSPLIT`, UNSPLIT.includes(name), false);
 }
 
 // The core's step table: for each step, the sections it moved (in *italics*) and the one file to read.

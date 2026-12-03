@@ -8,6 +8,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CAP, UNSPLIT } from './skill_size.mjs';
 import { checkRewritten, rewrittenBy } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -23,16 +24,12 @@ const lines = (f) => read(f).split('\n');
 const norm = (s) => s.replace(/\s+/g, ' ').trim();
 const before = readFileSync(join(root, 'tests/fixtures/desk-jira-before-split.md'), 'utf8');
 
-// AC1: the core is at most 20,480 bytes, the bound is a real one, and desk-jira is off the size
-// check's allow-list.
-const CAP = 20480;
+// AC1: the core is at most 20,480 bytes (the static stage's check, tests/static_checks.mjs), the
+// bound is a real one, and desk-jira is off the size check's allow-list.
 const within = (s) => Buffer.byteLength(s) <= CAP;
-t(`AC1 the core is at most 20,480 bytes (${Buffer.byteLength(core)} bytes)`, within(core), true);
 t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
 t('AC1 and the file before the split would have failed it', within(before), false);
-const unsplit = readFileSync(join(root, 'tests/test_skill_size.mjs'), 'utf8').match(/^const UNSPLIT = \[([^\]]*)\]/m);
-t('AC1 the size check\'s UNSPLIT list is read', Boolean(unsplit), true);
-t('AC1 desk-jira is off UNSPLIT', /'desk-jira'/.test(unsplit?.[1] ?? "'desk-jira'"), false);
+t('AC1 desk-jira is off UNSPLIT', UNSPLIT.includes('desk-jira'), false);
 
 // AC3: the core's step table names, for each step, the sections it moved and the one file to read.
 const table = [...core.matchAll(/^\| ([^|]+) \| ([^|]+) \| `references\/([\w.-]+\.md)` \|$/gm)]
