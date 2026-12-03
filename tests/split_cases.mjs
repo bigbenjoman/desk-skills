@@ -149,6 +149,8 @@ export const SPLITS = [
       ['DS-676', 'the exception: every breakpoint, collapsed', 1],
       // a criterion typed (ops) or (person) is an unchecked item review leaves for after the merge
       ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
+      // auto-merge is armed only through gate.mjs may-arm, never while a §4 Merge extra check is named
+      ['DS-1307', "**Arm auto-merge only when GitHub's gate and ours coincide**", 1],
     ],
   },
   {
@@ -271,6 +273,7 @@ export const SPLITS = [
       ...['Sessions want naming for the ticket', '<TICKET>-<type> ABC-448-bug', '`<type>` is the literal Jira issue type', '`/rename ABC-612-bug`',
         "If the ticket type isn't obvious yet"].map((s) => ['#1308', s, 1]),
       ['#1771', '| 0 | Triage | Read the ticket fully', 1], // Stage 0 checks for existing coverage before the lane
+      ['DS-1307', '```bash gh pr ready <n> && gh pr merge <n> --auto', 1], // armed only through gate.mjs may-arm
     ],
   },
   {

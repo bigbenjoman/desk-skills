@@ -8027,7 +8027,7 @@ function readPrStatus(n) {
   if (!v?.state) return null;
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
-  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
   const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
   // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
   const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
@@ -9788,13 +9788,26 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
 // Review feedback holds it as it would hold the driver (§3 merge-feedback-first, strict unless `no`):
 // changes requested are put first, and the person checks the threads, which this pass does not read.
 if (!merger.driver && undrafted.length) {
-  const gateCfg = gateLists();
+  // §4 Merge extra checks hold this merge as they hold the driver's: each must pass on the head. Not in
+  // gateLists, which undrafting reads too, and a draft's run of one is skipped until it is undrafted.
+  const extraRow = E.configValues('merge-extra-checks');
+  const gateCfg = { ...gateLists(), extra: extraRow && !E.isNone(extraRow) ? extraRow : [] };
   const feedbackFirst = E.permissionOrUnset('merge-feedback-first') !== 'no';
   // The shadow reviews' holds (shadow-review.mjs), as the merge driver reads them: a held PR gets no merge line.
   const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
-    if (evaluateGate(s.checks, gateCfg).state !== 'pass') continue;
+    const g = evaluateGate(s.checks, gateCfg);
+    if (g.state !== 'pass') {
+      // Green but for an extra check: said, naming it, so nobody merges it on the required checks alone.
+      // Every reason the gate gives is an extra check's: read off the full gate, so a head whose only
+      // success is a passed extra check is still held by name rather than said nothing about.
+      const extraWaits = g.reasons.filter((r) => r.startsWith('merge extra check '));
+      if (extraWaits.length && extraWaits.length === g.reasons.length) {
+        sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to you to merge`);
+      }
+      continue;
+    }
     const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
     if (shadowHeld) {
       // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.
