@@ -540,6 +540,11 @@ const vsnap = (tickets, fields = {}) => {
     j([{ key: 'hold:acme__w:dependabot-90:0123456789ab', text: `A Dependabot PR: PR #90 is green at 012345678 and waits on you to merge it, under its ${hold}` }]));
   t('DS-1157 AC5 a red-main repair held for a person is one urgent push', j(pushes[1]),
     j({ key: 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef', text: `URGENT: base-red-main-20261201120000: PR #44 is green at beefbeefb and waits on you to merge it, under its ${hold}. It repairs the red base, so nothing else merges until it does` }));
+  const red = heldGreenPushes({ tickets: { 'H-1': { ...tickets['H-1'], hold_green: { ...tickets['H-1'].hold_green, green: false } } } }, 'acme__w');
+  t('DS-1157 AC4 a record the driver marked not green keeps its head\'s key, as one never sent', j(red.map((p) => [p.key, p.keep])),
+    j([['hold:acme__w:H-1:a1b2c3d4e5f60718', true]]));
+  t('DS-1157 AC4 a kept push is not shown as pushed', j(decideVerdictLines({ push: [...red, pushes[0]], out: [], footer: [], idle: false, queue: { tickets: {} } })
+    .filter((a) => a.type === 'line' && String(a.line).startsWith('PUSH: ')).length), '1');
   const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });
   t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
     j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));

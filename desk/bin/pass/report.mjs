@@ -307,7 +307,8 @@ function notifyLine(q, needsYou) {
 // ticket owns, from `queue.ticketless_hold_green` while `ticketless_prs` still lists it open; a
 // Dependabot PR, from `queue.dependabot_hold_green`, which the merge driver empties of PRs no longer
 // open. A PR already merged or closed is never pushed. A base-red repair's (`isRepair`) is urgent, since
-// nothing else merges into the red base before it.
+// nothing else merges into the red base before it. A record the driver marked `green: false` (red or
+// rerunning at that head) is `keep`: its key stays among those sent, and nothing is sent for it.
 const FINAL = new Set(['MERGED', 'CLOSED']);
 export function heldGreenPushes(queue, slug, isRepair = () => false) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
@@ -333,6 +334,7 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
     return {
       key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
       text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
+      ...(g.green === false ? { keep: true } : {}),
     };
   });
 }
@@ -361,7 +363,7 @@ export function decideVerdict(s) {
 //               (worker-cost.mjs costTable of the batch's cost, or null with none)
 export function decideVerdictLines(s) {
   const tickets = Object.values(s.queue?.tickets ?? {});
-  const acts = s.push.map((p) => line(`PUSH: ${p.text}`));
+  const acts = s.push.filter((p) => !p.keep).map((p) => line(`PUSH: ${p.text}`));
   acts.push(line(s.out.length ? s.out.join('\n') : 'no change this pass'));
   for (const l of s.footer) acts.push(line(l));
   acts.push(line(''), { type: 'table' });

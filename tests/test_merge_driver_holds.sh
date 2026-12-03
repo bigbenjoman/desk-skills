@@ -161,10 +161,10 @@ check "DS-1157 AC2: a hold carrying command text runs nothing and holds the PR f
 at93=$(qf T-93 .hold_green.at)
 jq '.["193"].checks = [["test", "FAILURE", 1931]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 rloop config-routine.md T-93
-check "DS-1157 AC4: a held PR red at the head it was pushed for keeps its push record" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ]'
+check "DS-1157 AC4: a held PR red at the head it was pushed for keeps its push record, marked not green" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ] && [ "$(qf T-93 ".hold_green.green | type")" = boolean ] && [ "$(qf T-93 .hold_green.green)" = false ]'
 jq '.["193"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 rloop config-routine.md T-93
-check "DS-1157 AC4: green again at that head, the record is the one already pushed, not a new one" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ]'
+check "DS-1157 AC4: green again at that head, the record is the one already pushed, green again, not a new one" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ] && [ "$(qf T-93 .hold_green.green)" = true ]'
 # A new head that is not green is a different change: its record goes.
 jq '.["193"].sha = "d939999999999999999999999999999999999999" | .["193"].checks = [["test", "FAILURE", 1932]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 rloop config-routine.md T-93

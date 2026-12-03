@@ -1069,28 +1069,38 @@ EOF_CHECKS
 }
 # held_green <key> <n> <sha> <gate state> [<hold>]: a PR held for a person records its head once it is
 # green there (hold_green), for the pass's one push per head. A check rerunning or red at that same head
-# keeps the record, so the push stays sent and green again pushes nothing new; another head, or a PR no
-# longer held for a person (`none`), clears it. A ticket's goes
+# keeps the record marked `green: false`, so the pass sends nothing for it while the key it was pushed
+# under stays sent, and green again there pushes nothing new; another head, or a PR no longer held for
+# a person (`none`), clears it. A ticket's goes
 # on the ticket, the epic PR's on the queue's promotion, and a PR no ticket owns, which has no note,
 # under ticketless_hold_green by number with its hold (`merge hold: <first hold>`); a Dependabot PR's
 # the same way under dependabot_hold_green, which dependabot_prs empties of PRs no longer open.
 held_green(){
-  local was rec field="" map
-  if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then field=promotion.hold_green; was=$(jq -r '.promotion.hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
+  local was off rec field="" map sel
+  if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then field=promotion.hold_green; sel='.promotion.hold_green'
   elif [ -n "$TICKETLESS" ]; then
     map=ticketless_hold_green; [ -n "$DEPENDABOT_PR" ] && map=dependabot_hold_green
-    field="$map.$2"; was=$(jq -r --arg m "$map" --arg n "$2" '(.[$m] // {})[$n].head // ""' "$DESK_QUEUE" 2>/dev/null)
-  elif [ -n "$1" ]; then was=$(jq -r --arg k "$1" '.tickets[$k].hold_green.head // ""' "$DESK_QUEUE" 2>/dev/null)
+    field="$map.$2"; sel='(.[$m] // {})[$n]'
+  elif [ -n "$1" ]; then sel='.tickets[$k].hold_green'
   else return 0; fi
-  if [ "$4" = pass ]; then
-    [ "$was" = "$3" ] && return 0
+  was=$(jq -r --arg k "$1" --arg m "${map:-}" --arg n "$2" "($sel).head // \"\"" "$DESK_QUEUE" 2>/dev/null)
+  off=$(jq -r --arg k "$1" --arg m "${map:-}" --arg n "$2" "($sel).green == false" "$DESK_QUEUE" 2>/dev/null)
+  if [ "$4" = pass ] && [ -n "$was" ] && [ "$was" = "$3" ]; then
+    [ "$off" = true ] && held_green_set "$1" "$field" .green=true
+  elif [ "$4" = pass ]; then
+    [ -n "$3" ] || return 0
     rec=$(jq -nc --argjson n "$2" --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg hold "${5:-}" '{pr: $n, head: $h, at: $at} + (if $hold == "" then {} else {hold: $hold} end)')
-    if [ -n "$field" ]; then node "$Q" set-batch "$field=$rec" >/dev/null 2>&1 || true
-    else node "$Q" set "$1" "hold_green=$rec" >/dev/null 2>&1 || true; fi
+    held_green_set "$1" "$field" "=$rec"
   elif [ -n "$was" ] && { [ "$4" = none ] || [ "$was" != "$3" ]; }; then
-    if [ -n "$field" ]; then node "$Q" set-batch "$field=null" >/dev/null 2>&1 || true
-    else node "$Q" set "$1" hold_green=null >/dev/null 2>&1 || true; fi
+    held_green_set "$1" "$field" =null
+  elif [ -n "$was" ] && [ "$off" != true ]; then
+    held_green_set "$1" "$field" .green=false
   fi
+}
+# held_green_set <key> <field> <suffix>: writes hold_green<suffix> on the ticket, or <field><suffix>.
+held_green_set(){
+  if [ -n "$2" ]; then node "$Q" set-batch "$2$3" >/dev/null 2>&1 || true
+  else node "$Q" set "$1" "hold_green$3" >/dev/null 2>&1 || true; fi
 }
 
 # The person's instruction on a ready PR (needs-you resume, fix-tries.mjs instructionFix) leaves it open
