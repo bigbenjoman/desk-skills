@@ -97,8 +97,20 @@ export function ticketCallFacts(text, criteriaOf) {
   const end = all.findIndex((l) => /^## Comments\s*$/.test(l));
   const own = end >= 0 ? all.slice(0, end) : all;
   const named = own.map((l) => /^\s*\**model\**\s*:\s*`?([A-Za-z0-9][A-Za-z0-9._:/@-]*)`?\s*$/i.exec(l)).find(Boolean);
-  const live = criteriaOf(own.join('\n')).some((l) => /\blive\b/i.test(l) && !/\b(no|not|never|without)\s+(an?\s+|any\s+)?live\b/i.test(l));
+  const live = criteriaOf(own.join('\n')).some((l) => liveClauses(l).length > 0);
   return { model: named ? named[1] : null, live };
+}
+
+// The clauses of a criterion that are about live behaviour: each clause (split at `,` `;` `:` `.` and
+// the words "then" and "but") naming "live" with no negator ("no", "not", "never", "without", an
+// "-n't") anywhere before it in that clause. So "does not make a live call" rules live out, while in
+// "Given no fixture exists, then one live call is made" the "no" is another clause's.
+const NEGATOR = /(\b(no|not|never|without)\b|n['’]t\b)/i;
+export function liveClauses(criterion) {
+  return String(criterion ?? '').split(/[,;:.]|\s+(?:then|but)\s+/i).filter((c) => {
+    const at = c.search(/\blive\b/i);
+    return at >= 0 && !NEGATOR.test(c.slice(0, at));
+  });
 }
 
 // Paid call `params` from handler `def`, checked against the ticket's facts (ticketCallFacts) and the

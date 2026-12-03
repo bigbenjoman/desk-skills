@@ -336,6 +336,11 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('DS-1176 a criterion ruling live calls out is not a live criterion', facts('h2. Acceptance criteria\n# AC1: Given CI, then no live calls are made.\n').live, false);
   t('DS-1176 nor one that is without a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then it passes without a live call.\n').live, false);
   t('DS-1176 a negated precondition does not hide a live criterion', facts('h2. Acceptance criteria\n# AC1: Given no fixture exists, then one live call verifies the response.\n').live, true);
+  t('DS-1176 AC6 nor one that does not make a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then it does not make a live call.\n').live, false);
+  t('DS-1176 AC6 nor one that never makes a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then the suite never makes a live call.\n').live, false);
+  t("DS-1176 AC6 nor one that doesn't make a live call", facts("h2. Acceptance criteria\n# AC1: The replay doesn't make any live call\n").live, false);
+  t('DS-1176 a negated precondition with no comma does not hide a live criterion', facts('h2. Acceptance criteria\n# AC1: Given no fixture exists then one live call is made\n').live, true);
+  t('DS-1176 a live clause after a negated one still counts', facts('h2. Acceptance criteria\n# AC1: It does not replay the fixture but makes a live call\n').live, true);
   t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(facts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
     j({ model: 'anthropic/claude-haiku-5-5', live: true }));
   const commented = 'summary : x\n\nh2. Acceptance criteria\n# AC1: records a fixture\n\n## Comments\n\nsomeone: Model: m-big\nh2. Acceptance criteria\n# AC9: a live call\n';
