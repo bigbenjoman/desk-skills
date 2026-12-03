@@ -88,19 +88,13 @@ export const prMergedAt = (t, pr) => prMergeRead(t, pr) || t.merged_at;
 // The commit that put merge `m`'s code on the default branch, among `commits` (the default branch's,
 // since the watch began), and when it landed: its own merge commit, else its promotion PR's, else the
 // commit whose subject lands either PR. -> { sha, at } or null.
-// Only the default branch's own commits count (`first` false marks one a merged side branch brought in),
-// except for a PR merged into `branch` itself: its merge commit landed there even where a later merge,
-// taking `branch` in as its second parent, has put it off the first-parent line.
-function landing(m, all, branch = null) {
+// Only the default branch's own commits count (`first` false marks one a merged side branch brought in).
+function landing(m, all) {
   const commits = all.filter((c) => c.first !== false);
-  const find = (list) => ({
-    on: (sha) => (sha && list.some((c) => c.sha === sha) ? sha : null),
-    by: (pr) => (pr == null ? null : list.find((c) => landedPr(c.subject) === Number(pr))?.sha ?? null),
-  });
-  const { on, by } = find(commits);
-  const mine = branch && m.base === branch ? find(all) : { on, by };
+  const on = (sha) => (sha && commits.some((c) => c.sha === sha) ? sha : null);
+  const by = (pr) => (pr == null ? null : commits.find((c) => landedPr(c.subject) === Number(pr))?.sha ?? null);
   const p = m.promotion;
-  const own = mine.on(m.own) ?? mine.by(m.pr);
+  const own = on(m.own) ?? by(m.pr);
   if (own) return { sha: own, at: m.merged_at };
   const promoted = on(p?.merge_commit) ?? by(p?.pr);
   return promoted ? { sha: promoted, at: p.merged_at } : null;
@@ -220,7 +214,7 @@ export function postMergeScan({ state, queue, log, runs, latest = () => null, br
     const unread = [];
     for (const m of merges) {
       if (branch && m.base && m.base !== branch && !m.promotion) continue;
-      const l = logged ? landing(m, commits, branch) : null;
+      const l = logged ? landing(m, commits) : null;
       m.sha = l?.sha ?? null; m.landed_at = l?.at ?? null;
       if (!m.sha) { unread.push(`#${m.pr}: no merge commit${logged ? ' on the default branch' : ' (the log was not read)'}`); continue; }
       try { (runList ??= []).push(...runs(m.sha).map((r) => ({ ...r, sha: m.sha }))); } catch (e) { unread.push(`#${m.pr} at ${m.sha.slice(0, 12)}: ${firstLine(e)}`); }
@@ -243,7 +237,7 @@ export function postMergeScan({ state, queue, log, runs, latest = () => null, br
   let ships = { written: [], unshipped: [], unread: [] };
   if (targets.length && deploys) {
     // A merge's own commit and the one that put it on the default branch: a deployment of either holds it.
-    const shas = (m) => [...new Set([m.own, landing({ ...m, promotion: m.shipPromotion }, commits, branch)?.sha].filter(Boolean))];
+    const shas = (m) => [...new Set([m.own, landing({ ...m, promotion: m.shipPromotion }, commits)?.sha].filter(Boolean))];
     try { ships = shipRecords({ merges: merges.map((m) => ({ ...m, shas: shas(m), from: watchFrom(m) })), have, targets, deploys, at }); }
     catch (e) { ships.unread.push(firstLine(e)); }
   }
