@@ -151,7 +151,9 @@ function normalizer(roots) {
 // digits, and no time the pass prints has 9, 12 or 40 digits.
 // The id the pass hashes from its own start time into an evidence fix's key (`evidence-fix-<id>`,
 // `fix-<id>.md`) is treated the same way, digits or not: each tree's pass started at a different time.
-// So is a lease id (`L-<id>`, ten random hex characters): about one in 110 is all digits.
+// So is a lease id (`L-<id>`, ten random hex characters): about one in 110 is all digits. So is the
+// red spell a base repair's key ends in (`base-red-<branch>-<YYYYMMDDHHMMSS>`, desk-env.mjs baseRedKey),
+// as test_pass_fixes.sh keys it from a time it works out from the clock.
 // Ports are treated the same way: two runs take different free ports, but two tickets given one port
 // on one tree and two on the other still differ. A port a stale lease held was picked by an earlier
 // pass, from what was free on the machine then, so whether it is one of this run's ports differs
@@ -163,7 +165,7 @@ function normalizer(roots) {
 // What is shown of a difference names each tree's SHAs and ports by the order they first appear in
 // (renamer), and within text the pass cut short, by that text alone (<SHA?1>). A stale lease's port is
 // named among stale-lease ports only (<LEASE1>), so one port where the other tree had two shows.
-const SHA = /\b(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40}|[0-9a-f]{12}|[0-9a-f]{9}|(?<=\bfix-)[0-9a-f]{8}|(?<=\bL-)[0-9a-f]{10})\b(?!…)|\b[0-9a-f]{1,40}(?=…)/g;
+const SHA = /\b(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40}|[0-9a-f]{12}|[0-9a-f]{9}|(?<=\bfix-)[0-9a-f]{8}|(?<=\bL-)[0-9a-f]{10}|(?<=\bbase-red-[A-Za-z0-9._-]*-)\d{14})\b(?!…)|\b[0-9a-f]{1,40}(?=…)/g;
 function namer(tag) {
   const seen = new Map();
   return {
