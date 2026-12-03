@@ -45,7 +45,7 @@ const TODAY = localDay();
 const SEEN = join(env.DESK_HOME, 'whats-new.json');
 const cli = (bin, args, cwd = T) => { const r = spawnSync(process.execPath, [join(BIN, bin), ...args], { encoding: 'utf8', cwd, env: process.env }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
 const deskQ = (...args) => cli('desk-q.mjs', args);
-const deskEnv = (...args) => cli('desk-env.mjs', args, join(T, 'home'));
+const deskEnv = (...args) => cli('desk-env-cli.mjs', args, join(T, 'home'));
 
 // ---- AC1, AC3: the list
 const rows = [
@@ -105,7 +105,7 @@ t('on: a name that is not a setting is refused', [deskQ('whats-new', 'on', 'quie
 // A repo setting goes in the machine profile too, and every repo whose config leaves it unset reads it.
 r = deskQ('whats-new', 'on', 'borrow-idle');
 t('on a repo setting: it is written to the machine profile', [r.code, deskEnv('machine', 'get', 'borrow-idle').out], [0, 'on']);
-const inRepo = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), ...args], { encoding: 'utf8', cwd: T, env: { ...process.env, DESK_CONFIG: join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md') } }).stdout.trim();
+const inRepo = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), ...args], { encoding: 'utf8', cwd: T, env: { ...process.env, DESK_CONFIG: join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md') } }).stdout.trim();
 t('a repo that leaves it unset reads the machine\'s value', inRepo('get', 'borrow-idle'), 'on');
 t('desk-env diff says it comes from the machine config', inRepo('diff').split('\n').some((l) => /^borrow-idle +on +\(default off; from machine config\)$/.test(l)), true);
 repoConfig('| Borrow idle workers | `off` | `off` |\n');

@@ -301,6 +301,6 @@ cat > "$T/uc.md" <<'UEOF'
 Left `TODO` or absent, each falls back to the machine profile.
 UEOF
 check "#828 only a value of TODO counts: not a note's, not another column's, not a row with a default" \
-  '[ "$(DESK_CONFIG="$T/uc.md" node "$S/../desk/bin/desk-env.mjs" unset | tr "\t" " " | tr "\n" ",")" = "§2 Primary repo root,§3 pr-open,§3b Autopilot worker concurrency,§3b Memory ceiling for parallel work (GB),§3b Test worker cap under the test lock," ]'
+  '[ "$(DESK_CONFIG="$T/uc.md" node "$S/../desk/bin/desk-env-cli.mjs" unset | tr "\t" " " | tr "\n" ",")" = "§2 Primary repo root,§3 pr-open,§3b Autopilot worker concurrency,§3b Memory ceiling for parallel work (GB),§3b Test worker cap under the test lock," ]'
 
 echo; echo "$PASS/$((PASS+FAIL)) checks passed"; [ "$FAIL" = 0 ]

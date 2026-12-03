@@ -19,7 +19,8 @@
 //     a script as naming it does; a glob (`desk/bin/*.mjs`) claims the scripts it matches for its suite,
 //     but a script only such globs claim is still reported unclaimed when it changes;
 //   - a script the suite claims loads it (an ES import, a shell `source`) or launches it by a path
-//     built from a directory (`join(BIN, 'x.mjs')`, `"$DIR/x.sh"`; see loads()), followed
+//     built from a directory (`join(BIN, 'x.mjs')`, `"$DIR/x.sh"`; see loads(), read from the script's
+//     own directory too, so a basename two files share still names the one beside it), followed
 //     transitively, except through a foundational file (desk-env.mjs; changing it runs all) or
 //     desk-env's command line (desk-env-cli.mjs, which a suite reaching desk-env.sh claims too, as that
 //     runs it). A file many suites reach that way runs those suites: they are the ones that can see the
@@ -667,7 +668,11 @@ export function buildMap(files, read) {
   const namedBy = (p) => {
     if (!named.has(p)) {
       const out = new Set();
-      for (const k of mentions(isSuite(p) ? textOf(p) : loads(p, textOf(p)))) for (const q of names.get(k) ?? []) if (q !== p) out.add(q);
+      const loaded = isSuite(p) ? null : loads(p, textOf(p));
+      for (const k of mentions(loaded ?? textOf(p))) for (const q of names.get(k) ?? []) if (q !== p) out.add(q);
+      // A script's load is also read from its own directory, so a basename two files share
+      // (`join(BIN, 'base-gate.mjs')` beside pass/base-gate.mjs) still claims the one it names.
+      if (loaded) for (const l of loaded.split('\n')) { const q = posix.join(posix.dirname(p), l.trim()); if (q !== p && nodeSet.has(q)) out.add(q); }
       named.set(p, out);
     }
     return named.get(p);

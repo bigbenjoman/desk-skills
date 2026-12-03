@@ -73,7 +73,7 @@ writeFileSync(join(bin, 'behaviours.mjs'), marked);
 const cfg = (rows) => { const p = join(T, `c${Math.random().toString(36).slice(2)}.md`); writeFileSync(p, `## 3b. Cost\n\n| Field | Recommended | Your setting |\n|---|---|---|\n${rows}\n`); return p; };
 const profile = (rows) => { const p = join(T, `m${Math.random().toString(36).slice(2)}.md`); writeFileSync(p, `# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n${rows}\n`); return p; };
 const run = (args, { config, machine, real = false }) => {
-  const r = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(real ? BIN : bin, 'desk-env.mjs'), ...args],
+  const r = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(real ? BIN : bin, 'desk-env-cli.mjs'), ...args],
     { encoding: 'utf8', cwd: T, env: { ...process.env, HOME: T, DESK_CONFIG: config, DESK_MACHINE: machine } });
   return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
 };

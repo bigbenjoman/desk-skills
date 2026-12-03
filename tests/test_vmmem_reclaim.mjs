@@ -113,7 +113,7 @@ t('a garbled log line is skipped', readReclaims(join(dir, 'garbled.jsonl')).leng
 const home = scratch('vmmem-reclaim-cli-');
 writeFileSync(join(home, 'cfg.md'), '# cfg\n\n## 2. Paths on your machine\n\n| Field | Value | Notes |\n|---|---|---|\n| Running on WSL? | `yes` | |\n');
 writeFileSync(join(home, 'machine.md'), '# Machine\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| vmmem-reclaim | on | test |\n');
-const cli = (...args) => spawnSync(process.execPath, [new URL('../desk/bin/desk-env.mjs', import.meta.url).pathname, ...args], { cwd: home, encoding: 'utf8',
+const cli = (...args) => spawnSync(process.execPath, [new URL('../desk/bin/desk-env-cli.mjs', import.meta.url).pathname, ...args], { cwd: home, encoding: 'utf8',
   env: { ...process.env, HOME: home, DESK_CONFIG: join(home, 'cfg.md'), DESK_MACHINE: join(home, 'machine.md'), DESK_WSLCONFIG: join(home, '.wslconfig') } });
 t('mem status names the reclaim on WSL', cli('mem', 'status').stdout.split('\n')[1], 'reclaim: on, at vmmem 3G or more over RSS, at most every 5m; last run: never');
 t('wslconfig reads unset', cli('machine', 'wslconfig').stdout.split('\n')[1], 'AUTO_MEMORY_RECLAIM=unset');

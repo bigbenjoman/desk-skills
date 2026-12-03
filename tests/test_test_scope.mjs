@@ -97,7 +97,7 @@ t('parseNameStatus: rename, untracked', JSON.stringify(parseNameStatus('M\ta.ts\
   JSON.stringify([{ status: 'M', path: 'a.ts' }, { status: 'R', path: 'new.ts', from: 'old.ts' }, { status: 'A', path: 'fresh.ts' }]));
 
 // ---- end to end: `desk-env test-scope` in a scratch repo ---------------------------------------
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env-cli.mjs');
 const repo = join(T, 'repo');
 const bare = join(T, 'origin.git');
 const g = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

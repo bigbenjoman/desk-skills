@@ -106,7 +106,7 @@ const midEdit = (name, before, after, ...argv) => {
   writeFileSync(hook, `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\nconst real = fs.statSync;\nlet n = 0;\n` +
     `fs.statSync = function (p, ...rest) {\n  if (p === ${JSON.stringify(cfg)}) {\n    fs.writeFileSync(${JSON.stringify(stats)}, String(++n));\n` +
     `    if (n === 2) { fs.writeFileSync(p, ${JSON.stringify(after)}); const t = new Date(Date.now() + 20000); fs.utimesSync(p, t, t); }\n  }\n  return real.call(this, p, ...rest);\n};\nsyncBuiltinESMExports();\n`);
-  const r = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, join(BIN, 'desk-env.mjs'), ...argv], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: cfg } });
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, join(BIN, 'desk-env-cli.mjs'), ...argv], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: cfg } });
   return { out: r.stdout, stats: realRead(stats, 'utf8') };
 };
 const json = midEdit('snap-json', body(3700), body(4700), 'get', '--json', 'gh-repo', 'dev-port');

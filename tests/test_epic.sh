@@ -139,7 +139,7 @@ trap 'kill $STUB $DROP 2>/dev/null; stop_drivers "$T"; rm -rf "$T"' EXIT
 # A repo whose desk config points at the stub.
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 git -C "$T/repo" remote add origin "git@github.com:acme/epic.git"
-SLUG=$(cd "$T/repo" && node "$DESK_ENV_MJS" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
+SLUG=$(cd "$T/repo" && node "$B/desk-env-cli.mjs" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
 CD="$DESK_CONFIG_ROOT/repos/$SLUG"; mkdir -p "$CD"
 mkcfg(){  # site edit-perm [acceptance-specs value]
   cat > "$CD/config.md" <<EOF

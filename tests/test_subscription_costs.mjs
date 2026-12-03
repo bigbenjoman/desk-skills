@@ -46,7 +46,7 @@ let why = null;
 try { L.setFee(subs, { tool: 'claude', name: 'work', fee: '200', plan: '' }); } catch (e) { why = e.message; }
 t('a fee with no plan is refused', why, 'logins: claude work: name the plan the fee is for, e.g. Max');
 writeFileSync(env.DESK_SUBSCRIPTIONS, FILE);
-const cli = spawnSync('node', [join(BIN, 'desk-env.mjs'), 'logins', 'fee', 'codex', 'default', '20', 'Plus'], { env: process.env, encoding: 'utf8' });
+const cli = spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'fee', 'codex', 'default', '20', 'Plus'], { env: process.env, encoding: 'utf8' });
 t('AC1 desk-env logins fee writes the Fees table', `${cli.status} ${cli.stdout.trim().split('\n').at(-1)} ${readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8').includes('| `codex` | `default` | `Plus` | `20` |')}`, '0 codex default: Plus, $20.00 a month true');
 
 // ---- the Codex price table, from OpenAI's published API prices

@@ -77,7 +77,7 @@ t('a symbolic branch ref is deleted, not the branch it names', `${out[0].startsW
 // desk-env reads `merged` for branch-delete only: on any other row it is not a value, so a `no`.
 const cfg = join(T, 'config.md');
 writeFileSync(cfg, '## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `branch-delete` | d | `merged` | `merged` |\n| `worktree-remove` | w | `yes` | `merged` |\n');
-const perm = (id) => spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'perm', id], { encoding: 'utf8', env: { ...env, DESK_CONFIG: cfg } }).stdout.trim();
+const perm = (id) => spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'perm', id], { encoding: 'utf8', env: { ...env, DESK_CONFIG: cfg } }).stdout.trim();
 t('desk-env reads branch-delete merged', perm('branch-delete'), 'merged');
 t('and merged on another row reads as no', perm('worktree-remove'), 'no');
 
