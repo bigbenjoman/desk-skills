@@ -16,10 +16,11 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { GO, accountOf, numbered, planOf, readSubscriptions, withBenchGo } from './logins.mjs';
-import { GO_WINDOWS, endedAt, goLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
-import { benchStanding, readResults } from './bench-gate.mjs';
+import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
+import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { resetText } from './usage-limit.mjs';
+import { WINDOW_LABELS } from './usage-pace.mjs';
 
 const HOUR_MS = 3_600_000;
 const MONTH_MS = GO_WINDOWS.at(-1).hours * HOUR_MS;
@@ -47,7 +48,8 @@ export function subscriptionLimit(sub, { rows = null, plansOf = loadPlans } = {}
   if (!sub.model) return { why: 'it codes with no model yet' };
   const st = benchStanding(sub.model, rows ?? readResults());
   if (!st.report) return { why: st.why };
-  return goLimit(plansOf(st.report.plans), { name: st.arm.arm, model: st.arm.model ?? sub.model });
+  const { arm, ...limit } = standingLimit(sub.model, st, plansOf);
+  return limit;
 }
 
 // One subscription's reading at `now` from the ledger's `entries`, its model's `limit` (subscriptionLimit)
@@ -88,9 +90,12 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE
   let key = '';
   try { key = readFileSync(sub.dir, 'utf8').trim(); } catch { return { state: 'missing', why: `no key file at ${sub.folder}` }; }
   if (!key) return { state: 'missing', why: `its key file ${sub.folder} is empty` };
+  // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
+  // name, and a failed fetch, whose error can quote the header, by its code alone.
+  if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder} does not hold one key on one line` };
   let r;
   try { r = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) }); }
-  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${e.message}` }; }
+  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}` }; }
   if (r.status === 401) return { state: 'refused', why: 'OpenCode answered 401: the key is not valid' };
   if (r.status === 403) return { state: 'refused', why: 'OpenCode answered 403: the key has no Go subscription' };
   if (r.ok) return { state: 'accepted' };
@@ -108,21 +113,22 @@ export function goStartWhy(reading, now = Date.now()) {
   return `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}`;
 }
 
-// A subscription's printed line: its number, name, account and plan, then each window's use and reset.
-const WINDOW_LABELS = { five_hour: '5h', seven_day: '7d', monthly: 'Mth' };
+// A subscription's printed line: its number, name, account and plan, each window's use and reset, then
+// why the start gate would start nothing on it, where it would not.
 function windowText(k, w) {
   if (!w) return `${WINDOW_LABELS[k]} no data`;
   if (w.limited) return `${WINDOW_LABELS[k]} at its limit until ${resetText(w.resetsAt)}`;
   return `${WINDOW_LABELS[k]} ${Math.round(w.used)}%${w.resetsAt ? `, resets ${resetText(w.resetsAt)}` : ''}`;
 }
-export function goReadingsText(rows) {
+export function goReadingsText(rows, now = Date.now()) {
   const name = (s) => `#${s.n} ${s.name}`;
   const width = Math.max(...rows.map((r) => name(r.login).length));
   return rows.map(({ login, reading: r }) => {
     const who = [r.account ?? 'account not set', r.plan ?? 'plan not set', r.model ?? 'no model'].join(' · ');
     const key = r.key === 'refused' ? 'key refused' : r.key === 'missing' ? 'no key' : r.key === 'error' ? `key not checked (${r.keyWhy})` : null;
     const use = r.at == null ? 'no data' : r.why ? `unreadable: ${r.why}` : GO_KEYS.map((k) => windowText(k, r[k])).join(' · ');
-    return `${name(login).padEnd(width)}  ${[who, ...(key ? [key] : []), use].join(' · ')}`;
+    const stop = goStartWhy(r, now);
+    return `${name(login).padEnd(width)}  ${[who, ...(key ? [key] : []), use, ...(stop ? [`starts nothing: ${stop}`] : [])].join(' · ')}`;
   }).join('\n');
 }
 
