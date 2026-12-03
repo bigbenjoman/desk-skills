@@ -74,6 +74,11 @@ awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` |"
 jq '.["121"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9210], ["mac", "QUEUED", 9211]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 mpj "$T/config-ask-extra.md"
 check "DS-1307 AC1: with no merge driver, a pending Merge extra check holds the PR, naming it, with no merge line" 'js ".message, .waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and its required checks are green, but merge extra check \"mac\" is queued (§4 Merge extra checks)" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE"'
+# The required check skipped and the only success a passed extra check: still held by name.
+awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` `lin` |" }' "$T/config-ask.md" > "$T/config-ask-extra2.md"
+jq '.["121"].checks = [["test", "SKIPPED"], ["mac", "SUCCESS", 9211], ["lin", "QUEUED", 9212]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra2.md"
+check "DS-1307 AC1: the required check skipped and the only success an extra check, a queued extra check still holds the PR by name" 'js ".message, .waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and its required checks are green, but merge extra check \"lin\" is queued (§4 Merge extra checks)" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE"'
 jq '.["121"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9210], ["mac", "SUCCESS", 9211]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 mpj "$T/config-ask-extra.md"
 check "DS-1307 AC3: once it passed, the PR is put to the person to merge as today" 'js ".waiting[]" | grep -qF "T-21: READY TO MERGE — PR #121 is out of draft and green"'

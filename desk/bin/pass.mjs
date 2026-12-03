@@ -9754,9 +9754,10 @@ if (!merger.driver && undrafted.length) {
     const g = evaluateGate(s.checks, gateCfg);
     if (g.state !== 'pass') {
       // Green but for an extra check: said, naming it, so nobody merges it on the required checks alone.
+      // Every reason the gate gives is an extra check's: read off the full gate, so a head whose only
+      // success is a passed extra check is still held by name rather than said nothing about.
       const extraWaits = g.reasons.filter((r) => r.startsWith('merge extra check '));
-      const extraOnly = new Set(gateCfg.extra.filter((n) => !gateCfg.required.includes(n)));
-      if (extraWaits.length && evaluateGate(s.checks.filter((c) => !extraOnly.has(c.name)), { ...gateCfg, extra: [] }).state === 'pass') {
+      if (extraWaits.length && extraWaits.length === g.reasons.length) {
         sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to you to merge`);
       }
       continue;
