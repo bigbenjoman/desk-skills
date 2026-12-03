@@ -31,8 +31,11 @@ gpg --batch --verify "bash-$VERSION.tar.gz.sig" "bash-$VERSION.tar.gz"
 mkdir src
 tar -xzf "bash-$VERSION.tar.gz" --strip-components=1 -C src
 cd src
-# gnu17, as gcc 15's C23 default reads the K&R definitions as taking no arguments.
-CFLAGS='-O2 -std=gnu17 -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion' \
+# gnu17, as gcc 15's C23 default reads the K&R definitions as taking no arguments. It goes in CC,
+# and the warnings in CFLAGS_FOR_BUILD too, because builtins/mkbuiltins is compiled with
+# $(CC_FOR_BUILD) and CFLAGS_FOR_BUILD, never CFLAGS.
+relax='-Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion'
+CC='gcc -std=gnu17' CFLAGS="-O2 $relax" CFLAGS_FOR_BUILD="$relax" \
   ./configure --prefix="$prefix" --without-bash-malloc --disable-nls >configure.log 2>&1 ||
   { cat configure.log config.log; exit 1; }
 # One job at a time: bash 3.2's Makefile races under -j, and its libraries' `ar` steps fail with
