@@ -9,6 +9,7 @@ import {
   runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier,
 } from '../desk/bin/host-actions.mjs';
 import { saveFixture } from '../desk/bin/live-read.mjs';
+import { criteria } from '../desk/bin/ticket-refresh.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
 import { waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { describeCond } from '../desk/bin/clears-when.mjs';
@@ -328,11 +329,38 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
 
   // The ticket's facts, read from its text as desk-jira prints it or as a ticket file holds it.
   const jira = 'summary : x\n\nh2. Acceptance criteria\n# AC1: Given a live call, then it records.\n\nh2. Verification\n* Manual: a live run\n';
-  t('DS-1176 a criterion about live behaviour is read from the criteria section', j(ticketCallFacts(jira)), j({ model: null, live: true }));
-  t('DS-1176 live outside the criteria does not count', ticketCallFacts('h2. Acceptance criteria\n# AC1: records a fixture\nh2. Verification\n* live run\n').live, false);
-  t('DS-1176 no criteria section reads as no live criterion', ticketCallFacts('a live call please').live, false);
-  t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(ticketCallFacts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
+  const facts = (text) => ticketCallFacts(text, criteria);
+  t('DS-1176 a criterion about live behaviour is read from the criteria section', j(facts(jira)), j({ model: null, live: true }));
+  t('DS-1176 live outside the criteria does not count', facts('h2. Acceptance criteria\n# AC1: records a fixture\nh2. Verification\n* live run\n').live, false);
+  t('DS-1176 no criteria section reads as no live criterion', facts('a live call please').live, false);
+  t('DS-1176 a criterion ruling live calls out is not a live criterion', facts('h2. Acceptance criteria\n# AC1: Given CI, then no live calls are made.\n').live, false);
+  t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(facts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
     j({ model: 'anthropic/claude-haiku-5-5', live: true }));
+  const commented = 'summary : x\n\nh2. Acceptance criteria\n# AC1: records a fixture\n\n## Comments\n\nsomeone: Model: m-big\nh2. Acceptance criteria\n# AC9: a live call\n';
+  t('DS-1176 a model or a live criterion written in a comment does not count', j(facts(commented)), j({ model: null, live: false }));
+
+  // Keys found anywhere in a secret's value, on any handler, and in a paid run's own environment.
+  const hidden = { 'desk/bearer': `Bearer ${['sk', 'live', 'abc123'].join('_')}`, 'desk/nested': JSON.stringify({ a: { b: [['sk', 'live', 'abc123'].join('_')] } }),
+    'desk/pk': ['pk', 'live', 'abc123'].join('_') };
+  const hres = (id) => ({ value: hidden[id] ?? KEY });
+  for (const [ref, why] of [['desk/bearer', 'holds a production key'], ['desk/nested', 'holds a production key'], ['desk/pk', 'holds a production key']]) {
+    const r = runHandler(paid('p-h', ref), CALL, { dir: join(dir, 'h'), deskCode: code, resolveSecret: hres, reservation: { id: 'sp-h' } });
+    t(`DS-1176 AC3 a production key behind a prefix or nested in JSON is refused: ${ref}`, `${r.started ?? false} ${r.error}`, `false handler p-h refused, so nothing ran: secret ${ref} ${why}`);
+  }
+  const readLive = runHandler({ ...echo, id: 'r-live', secrets: { K: 'resolve:secretsmanager:desk/bearer' } }, { text: 'x' }, { dir: join(dir, 'r'), deskCode: code, resolveSecret: hres });
+  t('DS-1176 AC3 a read handler is refused a production key too', readLive.error, 'handler r-live refused, so nothing ran: secret desk/bearer holds a production key');
+  const envKey = runHandler(paid('p-env', 'desk/test-key', { run: () => ({ bin: 'node', args: [join(code, 'paid.mjs')], env: { OTHER: ['sk', 'live', 'abc123'].join('_') } }) }), CALL,
+    { dir: join(dir, 'e'), deskCode: code, resolveSecret: hres, reservation: { id: 'sp-e' } });
+  t('DS-1176 AC3 a paid run carrying a key in its own environment is refused', envKey.error, 'handler p-env refused, so nothing ran: its run\'s own environment, where OTHER holds a production key');
+  const loaderDef = { ...echo, id: 'r-loader', run: () => ({ bin: 'node', args: [join(code, 'echo.mjs')], env: { NODE_OPTIONS: '--require /tmp/x.js' } }) };
+  t('a run setting a variable that loads code is refused', spawnRefusal(loaderDef, loaderDef.run(), code), 'handler r-loader set NODE_OPTIONS in its run, which can load code before its script');
+
+  // A spend ledger that throws stops the request as a spend refusal, not the pass.
+  const throwing = { reserve: () => { throw new Error('lock held'); }, settle: () => { throw new Error('lock held'); } };
+  const thrown = call('p-call', {}, { spend: throwing }).r;
+  t('DS-1176 a ledger that cannot be written refuses the call, resolving no key', `${thrown.ok} ${thrown.spend}`, 'false the spend ledger could not be read or written: lock held');
+  handleRequest({ key: 'HA-P', head: 'hp-ask', handler: 'p-eval', params: CALL }, { enabled: preg.ids(), dir, registry: preg, deskCode: code, resolveSecret, ...paidOpts() });
+  t('DS-1176 an asked request is recorded as asked, so the pass does not say it ran', actionRecord(dir, 'HA-P', 'hp-ask', 'p-eval')?.outcome, 'asked');
   const tier = ROWS.find((r) => r.id === 'smoke-tier');
   t('DS-1176 the §4 Smoke tier row defaults to none, which allows no model', `${j(tier.default)} ${j(parseSmokeTier(tier.default))}`, '["none"] []');
   t('DS-1176 and lists one model id per span', j(parseSmokeTier(['m-smoke', 'anthropic/claude-haiku-5-5'])), j(['m-smoke', 'anthropic/claude-haiku-5-5']));

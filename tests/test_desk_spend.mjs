@@ -206,7 +206,7 @@ const run = (args, env) => new Promise((done) => {
 }
 
 // AC8: a paid handler refused a reservation stops with one ask naming the budget, and is not run again.
-// Since DS-1176 the pass reserves before the handler is given its key (host-actions.mjs spendLedger).
+// The pass reserves before the handler is given its key (host-actions.mjs spendLedger).
 {
   const dir = fresh();
   const spendDir = join(dir, 'spend');

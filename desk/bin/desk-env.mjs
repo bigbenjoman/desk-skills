@@ -242,6 +242,7 @@ import { gzipSync } from 'node:zlib';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir, platform, totalmem, freemem, release } from 'node:os';
@@ -2543,31 +2544,21 @@ export async function gatewayBudgetDrift({ repo, source, monthlyCents, list = li
     .sort((a, b) => a.monthCents - b.monthCents)[0];
   return allow.monthCents > monthlyCents ? [{ repo, kind: 'over', key: source.apiKeyId, monthlyCents, budget: allow }] : [];
 }
-const usd = (cents) => `$${(cents / 100).toFixed(2)}`;
 export function budgetLine(b) {
   if (b.kind === 'unread') return `BUDGET   ${b.repo}'s gateway test key${b.key ? ` ${b.key}` : ''} has an unverified provider-side budget: ${b.why}`;
-  if (b.kind === 'none') return `BUDGET   ${b.repo}'s gateway test key ${b.key} has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most ${usd(b.monthlyCents)} a month`;
+  if (b.kind === 'none') return `BUDGET   ${b.repo}'s gateway test key ${b.key} has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most ${dollars(b.monthlyCents)} a month`;
   const { limitAmount, refreshPeriod, monthCents } = b.budget;
-  return `BUDGET   ${b.repo}'s gateway test key ${b.key} has a ${refreshPeriod} budget of ${usd(Math.round(limitAmount * 100))}, which allows up to ${usd(monthCents)} in a month, over its monthly budget of ${usd(b.monthlyCents)}: lower it`;
+  return `BUDGET   ${b.repo}'s gateway test key ${b.key} has a ${refreshPeriod} budget of ${dollars(Math.round(limitAmount * 100))}, which allows up to ${dollars(monthCents)} in a month, over its monthly budget of ${dollars(b.monthlyCents)}: lower it`;
 }
 // The budget findings of the repo `parsed` configures, from the spend sources on this computer.
-export async function repoBudgetDrift(parsed, { list } = {}) {
+export async function repoBudgetDrift(parsed) {
   let repo = null;
   try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
   if (unset(repo) || isNone(repo)) return [];
-  // desk-spend.mjs is already loaded (config-schema.mjs reaches it); spend-check.mjs imports this module,
-  // which is still evaluating its top-level await when drift runs, so its sources file is read here.
-  const { repoName, spendRow, spendDir } = await import('./desk-spend.mjs');
-  const name = repoName(repo);
-  const file = join(spendDir(), 'sources.json');
-  let source;
-  try {
-    const raw = JSON.parse(readFileSync(file, 'utf8'));
-    source = Object.entries(raw && typeof raw === 'object' ? raw : {}).find(([k]) => repoName(k) === name)?.[1]?.gateway;
-  } catch (e) {
-    if (e.code !== 'ENOENT') return [{ repo: name, kind: 'unread', why: `${file} could not be read: ${e.message}` }];
-  }
-  return gatewayBudgetDrift({ repo: name, source, monthlyCents: spendRow(name).monthly, ...(list ? { list } : {}) });
+  const name = spendRepoName(repo);
+  let sources;
+  try { sources = readSources(sourcesFile()); } catch (e) { return [{ repo: name, kind: 'unread', why: `${sourcesFile()} could not be read: ${e.message}` }]; }
+  return gatewayBudgetDrift({ repo: name, source: sources[name]?.gateway, monthlyCents: spendRow(name).monthly });
 }
 
 // The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;

@@ -74,9 +74,9 @@ export function definitionError(d) {
 // made (purpose) and the cents to reserve. The pass checks the call against the ticket (paidCallCheck),
 // reserves its cents in the spend ledger (desk-spend.mjs reserve), and only then resolves the key, into
 // that one call's environment (runHandler): a call with no reservation is given no key.
-export const CALL_CLASSES = Object.freeze(['smoke', 'eval', 'model-comparison', 'content-generation', 'purchase', 'voice', 'meet']);
 // The classes that always ask, whatever the budgets say: so does any provider with no priced run.
 export const ALWAYS_ASK = Object.freeze(['eval', 'model-comparison', 'content-generation', 'purchase', 'voice', 'meet']);
+export const CALL_CLASSES = Object.freeze(['smoke', ...ALWAYS_ASK]);
 // The purposes a call may have without a live-behaviour criterion on its ticket: a fixture's recording.
 export const FIXTURE_PURPOSES = Object.freeze(['record', 'refresh']);
 // The most max_tokens a call may ask for when its ticket names no model.
@@ -87,21 +87,17 @@ const CALL_PARAMS = Object.freeze({ model: 'string', max_tokens: 'integer', purp
 export const parseSmokeTier = (items) => (items || []).map((x) => String(x ?? '').trim()).filter((x) => x && !/^none$/i.test(x));
 
 // What a ticket's text says about a paid call: the model it names (a `Model: <id>` line, or null) and
-// whether one of its acceptance criteria is about live behaviour (a line of its Acceptance criteria
-// section with the word "live"). -> { model, live }
-export function ticketCallFacts(text) {
-  const lines = String(text ?? '').split('\n');
-  const named = lines.map((l) => /^\s*\**model\**\s*:\s*`?([A-Za-z0-9][A-Za-z0-9._:/@-]*)`?\s*$/i.exec(l)).find(Boolean);
-  // The criteria run from their heading to the next heading (a Jira `h<n>.` or a Markdown `##`); a Jira
-  // `# ` line is a numbered list item, so a single `#` does not end them.
-  const from = lines.findIndex((l) => /acceptance criteria/i.test(l) && /^\s*(h[1-6]\.|#{1,6}\s|\*\*)/i.test(l));
-  let live = false;
-  if (from >= 0) {
-    for (const l of lines.slice(from + 1)) {
-      if (/^\s*(h[1-6]\.\s|#{2,6}\s)/i.test(l)) break;
-      if (/\blive\b/i.test(l)) { live = true; break; }
-    }
-  }
+// whether one of its acceptance criteria is about live behaviour (a criterion with the word "live" that
+// does not rule it out, as "no live calls" does). `criteriaOf(text)` gives the criteria lines
+// (ticket-refresh.mjs criteria). Only the ticket's own text counts: what follows the `## Comments` line
+// desk appends to it (pass.mjs cloudTicketText, ticket-refresh.mjs issueText) is anyone's comment.
+// -> { model, live }
+export function ticketCallFacts(text, criteriaOf) {
+  const all = String(text ?? '').split('\n');
+  const end = all.findIndex((l) => /^## Comments\s*$/.test(l));
+  const own = end >= 0 ? all.slice(0, end) : all;
+  const named = own.map((l) => /^\s*\**model\**\s*:\s*`?([A-Za-z0-9][A-Za-z0-9._:/@-]*)`?\s*$/i.exec(l)).find(Boolean);
+  const live = criteriaOf(own.join('\n')).some((l) => /\blive\b/i.test(l) && !/\b(no|not|never|without)\b[^.;]*\blive\b/i.test(l));
   return { model: named ? named[1] : null, live };
 }
 
@@ -121,20 +117,18 @@ export function paidCallCheck(def, params, { ticket = {}, smokeTier = [] } = {})
   return { params: capped ? { ...params, max_tokens: SMOKE_MAX_TOKENS } : params, capped };
 }
 
-// Keys a paid call is never handed: a production key, by its value's prefix or a secret id naming
-// production, and a payments key that is not a test key.
-const LIVE_KEY = /^(sk|rk)_live_|^sq0(atp|csp)-/;
-const PAYMENTS_KEY = /^(sk|rk)_/;
+// Keys a handler is never handed: a production key, by a secret id naming production or a live key
+// anywhere in its value, and a payments key that is not a test key. The value is searched whole, so a
+// key behind a prefix (`Bearer …`, `NAME=…`) or at any depth of a JSON secret is found.
+const LIVE_KEY = /(?<![A-Za-z0-9])((sk|rk|pk)_live_|sq0(atp|csp)-)/;
+const PAYMENTS_NOT_TEST = /(?<![A-Za-z0-9])(sk|rk)_(?!test_)/;
 const PROD_ID = /(^|[/_.:-])prod(uction)?($|[/_.:-])/i;
-// Why secret `id` with `value` may not reach a paid call, or null. A JSON secret is checked value by value.
+// Why secret `id` with `value` may not reach a handler, or null.
 export function keyRefusal(value, id) {
   if (PROD_ID.test(String(id))) return `secret ${id} is named as a production key`;
-  const parts = [String(value ?? '')];
-  try { const o = JSON.parse(value); if (o && typeof o === 'object') parts.push(...Object.values(o).filter((v) => typeof v === 'string')); } catch { /* not JSON */ }
-  for (const p of parts.map((x) => x.trim())) {
-    if (LIVE_KEY.test(p)) return `secret ${id} holds a production key`;
-    if (PAYMENTS_KEY.test(p) && !/^(sk|rk)_test_/.test(p)) return `secret ${id} holds a payments key that is not a test key`;
-  }
+  const v = String(value ?? '');
+  if (LIVE_KEY.test(v)) return `secret ${id} holds a production key`;
+  if (PAYMENTS_NOT_TEST.test(v)) return `secret ${id} holds a payments key that is not a test key`;
   return null;
 }
 
@@ -307,6 +301,8 @@ function resolveBin(name) {
   return null;
 }
 
+const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|LD_\w+|DYLD_\w+)$/;
+
 // Why the spawn `spec` handler `def` asked for may not run, or null when it may: { bin, args, env }
 // where bin is one the definition names, args are strings, and a `node` run's first argument is a
 // script in DESK_CODE.
@@ -317,6 +313,10 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
   if (spec.env && Object.entries(spec.env).some(([k, v]) => !ENV_NAME.test(k) || typeof v !== 'string')) return `handler ${def.id} gave an environment that is not NAME=string pairs`;
   if (spec.env && Object.values(spec.env).some((v) => /^resolve:/i.test(v))) return `handler ${def.id} returned a secret reference from its run; a secret is named only in its definition's secrets`;
   if (spec.env && Object.keys(spec.env).some((k) => Object.hasOwn(def.secrets ?? {}, k))) return `handler ${def.id} set ${Object.keys(spec.env).find((k) => Object.hasOwn(def.secrets ?? {}, k))} in its run, which its definition's secrets holds`;
+  // A variable that loads code into the process (a node option, a shell's start file, a preload) would run
+  // it beside the secrets, before the checked script.
+  const loader = Object.keys(spec.env ?? {}).find((k) => LOADER_ENV.test(k));
+  if (loader) return `handler ${def.id} set ${loader} in its run, which can load code before its script`;
   if (!resolveBin(spec.bin)) return `handler ${def.id} binary ${spec.bin} is not on ${SYSTEM_PATH.join(':')}`;
   if (spec.bin === 'node') {
     // The script comes first, so no node option (--require, --import) can load anything before it.
@@ -335,7 +335,8 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
 // does not resolve. What the run printed comes back with each secret redacted (redact).
 // A `capped-call` handler runs only with `reservation` ({ id }, a granted desk-spend reservation): without
 // one it is refused before any secret resolves, so it never holds a key. Its reservation id reaches the
-// run as DESK_SPEND_RESERVATION, for it to settle; a secret keyRefusal refuses runs nothing.
+// run as DESK_SPEND_RESERVATION, for it to settle. A secret keyRefusal refuses, on any handler, runs
+// nothing; so does a paid run whose own environment holds a key, which only its secrets may carry.
 // `started` is true once the process was spawned.
 export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null } = {}) {
   const paid = def.capability === 'capped-call';
@@ -344,17 +345,19 @@ export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecr
   try { spec = def.run(params, { dir }); } catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} failed to build its command: ${e.message}` }; }
   const refused = spawnRefusal(def, spec, deskCode);
   if (refused) return { code: null, out: '', err: '', error: refused };
+  const inEnv = paid ? Object.entries(spec.env ?? {}).map(([k, v]) => keyRefusal(v, k)).find(Boolean) : null;
+  if (inEnv) return { code: null, out: '', err: '', error: `handler ${def.id} refused, so nothing ran: its run's own environment, where ${inEnv.replace(/^secret /, '')}` };
   const secrets = [];
   for (const [name, ref] of Object.entries(def.secrets ?? {})) {
     const id = SECRET_REF.exec(ref)[1];
     let got;
     try { got = resolveSecret(id); } catch (e) { got = { error: e.message }; }
     if (!got?.value) return { code: null, out: '', err: '', error: redact(`handler ${def.id} could not resolve secret ${id}: ${got?.error ?? 'no value'}`, secrets) };
-    const bad = paid ? keyRefusal(got.value, id) : null;
+    const bad = keyRefusal(got.value, id);
     if (bad) return { code: null, out: '', err: '', error: `handler ${def.id} refused, so nothing ran: ${bad}` };
     secrets.push({ id, name, value: got.value });
   }
-  mkdirSync(dir, { recursive: true });
+  try { mkdirSync(dir, { recursive: true }); } catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} could not make its folder ${dir}: ${e.message}` }; }
   const env = { PATH: SYSTEM_PATH.join(':'), HOME: process.env.HOME ?? '', LANG: 'C.UTF-8', ...(spec.env ?? {}),
     ...(paid ? { DESK_SPEND_RESERVATION: reservation.id } : {}), ...Object.fromEntries(secrets.map((s) => [s.name, s.value])) };
   // spawnSync throws, rather than returning an error, on an argument or env value it cannot pass (a NUL).
@@ -419,10 +422,10 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
   const c = admitRequest(req, { enabled, dir, registry });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
   if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
-  const record = (code, error) => writeFileSync(recordPath(dir, req.key, req.head, c.def.id), `${JSON.stringify({ handler: c.def.id, params: c.params, code, error, at: new Date().toISOString() })}\n`);
+  const record = (outcome, code, error) => writeFileSync(recordPath(dir, req.key, req.head, c.def.id), `${JSON.stringify({ handler: c.def.id, params: c.params, outcome, code, error, at: new Date().toISOString() })}\n`);
   const stop = (outcome, why, extra) => {
     logAction(logFile(dir), { ...base, outcome, why });
-    record(null, why);
+    record(outcome, null, why);
     return { ok: false, handler: c.def.id, capability: c.def.capability, out: '', outFile: null, error: why, ...extra };
   };
   let params = c.params;
@@ -434,17 +437,22 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
     if (p.error) return stop('refused', p.error);
     ({ params, capped } = p);
     if (!ledger) return stop('refused', `host action ${c.def.id} makes a paid call and the pass gave it no spend ledger to reserve in`);
-    const res = ledger.reserve(params.cents);
+    let res;
+    try { res = ledger.reserve(params.cents); } catch (e) { res = { refused: `the spend ledger could not be read or written: ${e.message}` }; }
     if (res?.refused || !res?.id) return stop('spend-refused', res?.refused ?? 'the spend ledger granted no reservation', { spend: res?.refused ?? 'the spend ledger granted no reservation' });
     reservation = res;
   }
   const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
-  const r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation });
-  if (reservation && !r.started) ledger.settle(reservation.id, 0);
+  let r = { code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
+  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation }); } finally {
+    // A ledger that cannot be written now leaves the reservation to count at its size until it expires.
+    if (reservation && !r.started) try { ledger.settle(reservation.id, 0); } catch { /* counted until UNSETTLED_MS */ }
+  }
   const ok = r.code === 0 && !r.error;
   const spent = ok ? null : spendRefusal(r);
-  logAction(logFile(dir), { ...base, outcome: ok ? 'ran' : spent ? 'spend-refused' : 'failed', ...(spent ? { why: spent } : r.error ? { why: r.error } : {}), ...(reservation ? { reservation: reservation.id } : {}), ...(capped ? { capped: SMOKE_MAX_TOKENS } : {}) });
-  record(r.code, r.error);
+  const outcome = ok ? 'ran' : spent ? 'spend-refused' : 'failed';
+  logAction(logFile(dir), { ...base, outcome, ...(spent ? { why: spent } : r.error ? { why: r.error } : {}), ...(reservation ? { reservation: reservation.id } : {}), ...(capped ? { capped: SMOKE_MAX_TOKENS } : {}) });
+  record(outcome, r.code, r.error);
   let outFile = null;
   if (ok) { outFile = join(runDir, 'stdout'); writeFileSync(outFile, r.out); }
   return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, outFile, error: r.error, ...(spent ? { spend: spent } : {}), ...(capped ? { capped: true } : {}) };

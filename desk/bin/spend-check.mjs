@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { expandHome } from './desk-env.mjs';
-import { checkLine, checksToday, dayCents, ledgerFile, readLedger, recordCheck, repoName, spendDir, utcDay } from './desk-spend.mjs';
+import { checkLine, checksToday, dayCents, ledgerFile, readLedger, readSources, recordCheck, repoName, sourcesFile, spendDir, utcDay } from './desk-spend.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 export const CHECK_FROM_HOUR = 12;
@@ -34,14 +34,7 @@ export const LAG_DAYS = Object.freeze({ gateway: 1, bedrock: 2 });
 export const GATEWAY_REPORT = 'https://ai-gateway.vercel.sh/v1/report';
 export const GATEWAY_TIMEOUT_MS = 30 * 1000;
 
-export const sourcesFile = (dir = spendDir()) => join(dir, 'sources.json');
-export function readSources(file = sourcesFile()) {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
-  const raw = JSON.parse(text);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${file} is not a JSON object of repos`);
-  return Object.fromEntries(Object.entries(raw).map(([k, v]) => [repoName(k), v]));
-}
+export { sourcesFile, readSources };
 
 // The gateway report's charged cost for one day, in cents. A row without a numeric total_cost is
 // refused rather than read as nothing spent. -> cents; throws with the reason
