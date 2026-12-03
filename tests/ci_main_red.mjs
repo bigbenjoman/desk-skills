@@ -154,7 +154,7 @@ const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignor
 const assignTo = (n, owner) => { try { gh(['issue', 'edit', String(n), '--add-assignee', owner]); } catch { console.log(`could not assign issue #${n} to ${owner}`); } };
 // Makes the label where it is missing. -> the number of its open issue (the oldest, where several are),
 // or null when none is open. Read through REST, not `gh issue list`: that answers from search, which
-// lags writes, so the issue the previous run opened seconds ago was missed and a duplicate opened.
+// lags writes, so it can miss an issue opened seconds earlier.
 const openIssue = (label, color, description) => {
   try { gh(['label', 'create', label, '--color', color, '--description', description]); } catch { /* it exists */ }
   const open = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=open&sort=created&direction=asc&per_page=100`]));
