@@ -30,14 +30,16 @@ import { readQueue, readTriage } from './batch-state.mjs';
 import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, stateDir, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
+import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
+import { callLogin } from './call-login.mjs';
+import { loginOf } from './claude-logins.mjs';
 import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { readSubscriptions, repoSubscription, toolDefault } from './logins.mjs';
-import { fullWindow, usageDir } from './usage-pace.mjs';
-import { readUsage } from './usage-probe.mjs';
+import { readSubscriptions, toolDefault } from './logins.mjs';
+import { fullWindow, newestReading, usageDir } from './usage-pace.mjs';
+import { loginProbeLog } from './usage-probe.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 
 // Each classifier skip: a refusal to disclose (`skip`, the Jev arm has no candidate) or a failure to
@@ -122,27 +124,31 @@ export function loadPolicy(dir = usageDir()) {
 
 // ---- the eligibility snapshot -------------------------------------------------------------------
 // A Claude or Codex route's allowance from its login's newest local reading, with no probe: a Claude
-// login's from its own recent worker logs and its own usage probe's output (usage-probe.mjs readUsage),
-// a Codex login's from its own session logs (codex-login.mjs codexReading). A window at its limit before
-// its reset makes it exhausted (for Codex, one its log marks limited too); a reading with no window at
-// its limit is ok; no reading at all is unread.
-//   opts: claude, codex: `(now) -> reading`, Claude's in newestReading's shape, Codex's codexReading's
+// login's from its own recent worker logs and its own usage probe's output, a Codex login's from its
+// own session logs (codex-login.mjs codexReading). A window at its limit before its reset makes it
+// exhausted (for Codex, one its log marks limited too); a reading with no window at its limit is ok; no
+// reading at all is unread.
+//   opts: claude, codex: `(now) -> reading`, Claude's in newestReading's shape, or { missing: why }
+//   where no login here can run it; Codex's codexReading's
 //
-// The Claude login read is the one this repo's new workers run on, as the pass and its own calls pick it
-// (desk-env.mjs thisRepoSubscription, call-login.mjs): the repo's subscription, else this computer's
-// default. Its reading is that login's own (usage-probe.mjs readUsage: its worker logs and its own probe
-// log), never ~/.claude's when the login has a config folder of its own. A subscription naming an
-// account no login here is signed in to has no reading: unread.
-//   -> the login, null for ~/.claude with no subscriptions file, or undefined for no login here
-export function claudeRouteLogin({ subs = readSubscriptions(subscriptionsPath()), env = process.env } = {}) {
-  let sub;
-  try { sub = thisRepoSubscription({ repoSubscription }, subs, env); } catch { sub = repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
-  if (!subs.exists && sub.source === 'default') return null;
-  return sub.login ?? undefined;
+// The Claude login read is the one this repo's new workers start on, picked by call-login.mjs
+// callLogin as the pass picks it: the repo's subscription, or its fallback login while new work runs
+// there, or, with no subscriptions file, the caller's own login (CLAUDE_CONFIG_DIR). A subscription
+// naming an account no login here is signed in to has no login to run on.
+//   -> { login } or { missing: why }
+export function claudeRouteLogin({ env = process.env, now = Date.now(), call = callLogin } = {}) {
+  const c = call({ env, now });
+  if (c.refuse) return { missing: c.refuse };
+  return { login: c.pick?.login ?? loginOf(env.CLAUDE_CONFIG_DIR) };
 }
-//   opts: login (claudeRouteLogin's answer), read: `({ login, now }) -> reading` (readUsage)
-export function claudeRouteReading(now, { login = claudeRouteLogin(), read = readUsage } = {}) {
-  return login === undefined ? null : read({ login, now });
+// A Claude login's newest reading: its worker logs across every state directory and its own probe's
+// output, the sources call-login.mjs newWorkLogin judges it full on.
+//   opts: dir (the usage directory), dirs (the state directories; usage-pace.mjs stateDirs when absent)
+export const loginReading = ({ login, now, dir = usageDir(), dirs }) =>
+  newestReading({ dirs, files: [loginProbeLog(dir, login)], login, now });
+//   opts: route (claudeRouteLogin's answer), read: `({ login, now }) -> reading` (loginReading)
+export function claudeRouteReading(now, { route = claudeRouteLogin({ now }), read = loginReading } = {}) {
+  return route.missing ? { missing: route.missing } : read({ login: route.login, now });
 }
 const claudeReading = (now) => claudeRouteReading(now);
 function codexDefaultReading(now) {
@@ -158,6 +164,7 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
     return r.until != null && r.until * 1000 > at ? { allowance: 'exhausted', why: `at its limit until ${resetAt(r.until)}` } : { allowance: 'ok' };
   }
   const reading = claude(at);
+  if (reading?.missing) return { allowance: 'no_login', why: reading.missing };
   if (!someWindow(reading)) return { allowance: 'unread' };
   const full = fullWindow(reading, at);
   return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}` } : { allowance: 'ok' };
@@ -168,7 +175,7 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
 // check): its bench row, key file and allowance ledger. A Claude or Codex route's by subscriptionStanding.
 //   opts: rows (the bench results, read when absent), results, providers, readings ({ claude, codex }:
 //   each `(now) -> reading`, for subscriptionStanding), and the gate's plansOf, ledger, settings and env
-//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable', bench?: 'passed' | 'unpassed', why? }
+//   -> { allowance: 'ok' | 'exhausted' | 'unread' | 'unusable' | 'no_login', bench?: 'passed' | 'unpassed', why? }
 export function readStanding(c, at, { rows = null, results, providers, readings, ...opts } = {}) {
   const lever = leverOf(c);
   if (!isEndpointModel(lever)) return subscriptionStanding(c, at, readings);
@@ -199,9 +206,10 @@ const windowOf = (c) => contextWindow(c.provider === 'claude' ? c.model : `${c.p
 // Each candidate in order, eligible or excluded with every reason, judged at the snapshot's time. The
 // reasons, in the order checked: not_in_snapshot, evidence_missing, evidence_unverified (verified after
 // the snapshot), evidence_expired, bench_unpassed, endpoint_unusable, harness_unsupported,
-// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, allowance_exhausted.
-// A Claude or Codex route whose default login has a window at its limit is allowance_exhausted, read from
-// that login's newest local reading. An eligible one with no local reading at all carries the caveat
+// tools_insufficient, context_unknown, context_insufficient, handling_disallowed, login_missing,
+// allowance_exhausted. A Claude route this repo's subscription has no login here to run on is
+// login_missing. A Claude or Codex route whose login has a window at its limit is allowance_exhausted,
+// read from that login's newest local reading. An eligible one with no local reading at all carries the caveat
 // allowance_unread: only a probe, which this does not run, would read it.
 export function eligibility(policy, snapshot) {
   const at = Date.parse(snapshot.at);
@@ -221,6 +229,7 @@ export function eligibility(policy, snapshot) {
     if (window == null) why.push('context_unknown');
     else if (window < q.context_tokens) why.push('context_insufficient');
     if (!q.data_handling.includes(c.data_handling)) why.push('handling_disallowed');
+    if (s?.allowance === 'no_login') why.push('login_missing');
     if (s?.allowance === 'exhausted') why.push('allowance_exhausted');
     const caveats = s?.allowance === 'unread' && s.bench !== 'unpassed' ? ['allowance_unread'] : [];
     return { route: c.route, eligible: !why.length, excluded: why, caveats };
