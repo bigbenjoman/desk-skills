@@ -555,6 +555,14 @@ got = calling(env);
 t('issue-1961 AC1 while a pass has moved new work to the fallback, triage and the decider run there', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
 preset(SWITCH(Math.round(Date.now() / 1000) - 60));
 t('issue-1961 a switch whose limit has reset moves nothing', calling(env).triage, dirOf('b'));
+// The fallback is judged afresh under a recorded switch, as the pass judges it: one now itself past the
+// switch share takes no new work, so the calls (and the model router's reading) stay on the default.
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
+trustC();
+preset(SWITCH());
+t('a recorded switch to a fallback now itself past the share moves no call', calling(env).triage, dirOf('b'));
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+preset(SWITCH(Math.round(Date.now() / 1000) - 60));
 // DS-1209 AC1/AC4: a pacing switch (resets_at null) left on an idle batch, the workers back on the
 // default: triage, the decider and epic planning run on the default, as the workers do.
 const PACED = { login_fallback: { since: new Date().toISOString(), login: 'c', why: 'past the usage pacing headroom', type: 'pace', resets_at: null } };

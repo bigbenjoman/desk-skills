@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
 import { scratch } from './scratch.mjs';
+import { parseWorkflow, mapping, keyOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -37,8 +38,12 @@ t('no run at all is red', mac().red, true);
 // runs; a push in that gap finishes its tests run before its macOS run, which is then running.
 t('over 36 h old with a run on main in progress: not stale', macosLane([run('success', 40)], NOW, true).red, false);
 t('a run in progress does not hide a failure', macosLane([run('failure', 40)], NOW, true).red, true);
-// A scheduled run that skipped the suite counts as neither a result nor freshness.
-t('a skipped schedule run does not freshen a stale lane', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 40)).red, true);
+// A scheduled run that skipped the suite is no result; it keeps the lane fresh only on the commit last tested.
+t('a skipped schedule run on another commit does not freshen a stale lane', mac(run('success', 1, { event: 'schedule', skipped: true, headSha: 'fedcba9876' }), run('success', 40)).red, true);
+t('DS-1308 a skip on the commit last tested keeps a quiet main fresh', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 40)).red, false);
+t('DS-1308 but not a red one', mac(run('success', 1, { event: 'schedule', skipped: true }), run('failure', 40)).red, true);
+t('DS-1308 a skip older than 36 h keeps nothing fresh', mac(run('success', 37, { event: 'schedule', skipped: true }), run('success', 40)).red, true);
+t('DS-1308 a replaced run on that commit is no skip', mac(run('cancelled', 1, { skipped: true }), run('success', 40)).red, true);
 t('nor hide a red one', mac(run('success', 1, { event: 'schedule', skipped: true }), run('failure', 20)).red, true);
 t('a skipped schedule run over a green lane is green', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 20)).red, false);
 
@@ -80,12 +85,38 @@ t('red, an issue, the daily check: assign only', decide({ lanes: red, issue: 7, 
 t('green, an issue: close', decide({ lanes: green, issue: 7, trigger: trig('success') }).action, 'close');
 t('green, no issue: nothing', decide({ lanes: green, issue: null, trigger: null }).action, 'none');
 
-// The nightly gate.
-t('a push run passed 10 h ago: not due', nightlyDue([run('success', 10)], NOW), false);
-t('a dispatch run passed 10 h ago: not due', nightlyDue([run('success', 10, { event: 'workflow_dispatch' })], NOW), false);
-t('the last green push was 25 h ago: due', nightlyDue([run('success', 25)], NOW), true);
-t('a failed push run: due', nightlyDue([run('failure', 2)], NOW), true);
-t('a passed schedule run (perhaps a skip) does not count: due', nightlyDue([run('success', 2, { event: 'schedule' })], NOW), true);
+// A red run names the commits since the last green run that ran the suite.
+const sched = (conclusion, h, sha, more = {}) => run(conclusion, h, { event: 'schedule', headSha: sha, ...more });
+const redLine = macosLane([sched('failure', 1, 'c3c3c3c3c3'), sched('success', 4, 'b2b2b2b2b2', { skipped: true }), sched('success', 7, 'a1a1a1a1a1')], NOW, false, 'acme/x').line;
+t('DS-1308 AC4 a red run names the range since the last green run', redLine.includes('commits since the last green run: a1a1a1a..c3c3c3c https://github.com/acme/x/compare/a1a1a1a1a1...c3c3c3c3c3'), true);
+t('DS-1308 AC4 past a run that skipped the suite', mac(sched('cancelled', 1, 'c3c3c3c3c3', { skipped: false }), sched('success', 4, 'b2b2b2b2b2', { skipped: true }), sched('failure', 5, 'b1b1b1b1b1'), sched('success', 7, 'a1a1a1a1a1')).line.includes('a1a1a1a..c3c3c3c'), true);
+t('DS-1308 AC4 a red rerun of the last green commit says so', /the last green run tested the same commit/.test(mac(sched('failure', 1, 'a1a1a1a1a1'), sched('success', 7, 'a1a1a1a1a1')).line), true);
+t('DS-1308 AC4 no green run read: says so', /no green run among the runs read/.test(mac(sched('failure', 1, 'c3c3c3c3c3')).line), true);
+t('DS-1308 AC4 a green lane names no range', /commits since/.test(mac(sched('success', 1, 'c3c3c3c3c3'), sched('failure', 7, 'a1a1a1a1a1')).line), false);
+
+// The schedule's gate: run only when main's head is not the commit the lane last tested.
+const HEAD = 'c3c3c3c3c3';
+t('DS-1308 AC1 main moved past the last tested commit: due', nightlyDue([sched('success', 6, 'a1a1a1a1a1')], HEAD), true);
+t('DS-1308 AC2 main is the commit a green run tested: not due', nightlyDue([sched('success', 6, HEAD)], HEAD), false);
+t('DS-1308 AC2 main is the commit a red run tested: not due', nightlyDue([sched('failure', 6, HEAD, { skipped: false })], HEAD), false);
+t('DS-1308 AC2 a run cancelled at its time limit tested it: not due', nightlyDue([sched('cancelled', 6, HEAD, { skipped: false })], HEAD), false);
+t('DS-1308 AC2 a skip on main\'s head: not due', nightlyDue([sched('success', 1, HEAD, { skipped: true }), sched('success', 7, HEAD)], HEAD), false);
+t('DS-1308 AC1 a run replaced before its shards started tested nothing: due', nightlyDue([sched('cancelled', 1, HEAD, { skipped: true }), sched('success', 7, 'a1a1a1a1a1')], HEAD), true);
+t('DS-1308 AC1 a startup failure tested nothing: due', nightlyDue([sched('startup_failure', 1, HEAD, { skipped: true })], HEAD), true);
+t('DS-1308 AC1 a dispatch tests the head it ran on', nightlyDue([sched('success', 1, HEAD, { event: 'workflow_dispatch' })], HEAD), false);
+t('DS-1308 AC1 no run yet: due', nightlyDue([], HEAD), true);
+t('DS-1308 AC1 no head given: due', nightlyDue([sched('success', 1, HEAD)], ''), true);
+
+// The schedule's slots in a day: at most 4, about 6 h apart.
+const WF = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8'));
+const triggers = mapping(WF.on.block);
+const crons = (triggers.schedule?.block ?? []).map(keyOf).filter((kv) => kv?.key === 'cron').map((kv) => unquote(kv.value).split(/\s+/));
+const hoursOf = (f) => (f.startsWith('*/') ? Array.from({ length: Math.ceil(24 / Number(f.slice(2))) }, (_, i) => i * Number(f.slice(2))) : f.split(',').map(Number));
+const slots = crons.flatMap(([min, hr, dom, mon, dow]) => (dom === '*' && mon === '*' && dow === '*' ? hoursOf(hr).map((h) => h * 60 + Number(min)) : [NaN])).sort((a, b) => a - b);
+const gaps = slots.map((s, i) => ((slots[(i + 1) % slots.length] - s + 1440) % 1440 || 1440) / 60);
+t('DS-1308 AC3 at most 4 slots a day, every day', slots.length >= 1 && slots.length <= 4 && slots.every(Number.isFinite), true);
+t('DS-1308 AC3 about 6 h apart', gaps.every((g) => g >= 5 && g <= 7), true);
+t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${WF.on.value || '(block)'} ${Object.keys(triggers).join()}`, '(block) schedule,workflow_dispatch');
 
 // The slow and flaky suites in the shard result files.
 const shards = ['rc=0\nfailed=\nflaked=test_b.sh\nslow=test_a.mjs=41.250/30\n', 'rc=0\nfailed=\nflaked=test_b.sh test_c.mjs\nslow=\n', 'rc=0\nfailed=\nflaked=\n'];
@@ -107,6 +138,7 @@ try {
 printf '%s\\n' "$*" >> "${LOG}"
 case "$1 $2" in
   "run list") w=$4; case "$*" in
+    *"--status completed"*"--limit 500"*) if [ -f "${T}/runs-$w-500.json" ]; then cat "${T}/runs-$w-500.json"; else cat "${T}/runs-$w.json"; fi ;;
     *"--status completed"*) cat "${T}/runs-$w.json" ;;
     *) if [ -f "${T}/live-$w.json" ]; then cat "${T}/live-$w.json"; else echo '[]'; fi ;;
   esac ;;
@@ -139,7 +171,8 @@ exit 0
   t('alarm: reads jobs only of passed and cancelled runs, newest first, until one ran the suite', a.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 5 --json jobs | run view 4 --json jobs | run view 3 --json jobs');
   t('alarm: a cancelled latest run opens the issue', a.gh.some((l) => l.startsWith('issue create --label ci-main-red')), true);
   t('alarm: and assigns it to the owner', a.gh.includes('issue edit 42 --add-assignee owner1'), true);
-  t('alarm: and says what it did', /^macOS: latest schedule run cancelled at ccccccc u4; stale: the latest run that finished started 49 h ago/m.test(a.out), true);
+  t('alarm: and says what it did', /^macOS: latest schedule run cancelled at ccccccc u4, commits since the last green run: ddddddd\.\.ccccccc https:\/\/github\.com\/acme\/x\/compare\/ddddddd\.\.\.ccccccc; stale: the latest run that finished started 49 h ago/m.test(a.out), true);
+  t('DS-1308 AC4 alarm: the new issue names the commits since the last green run', /^issue create --label ci-main-red [^]*?commits since the last green run: ddddddd\.\.ccccccc/m.test(a.gh.join('\n')), true);
 
   // The triggering push run, not listed yet, ran the suite and passed.
   put('issues.json', [{ number: 9 }]);
@@ -172,11 +205,32 @@ exit 0
   put('live-nightly-macos.yml.json', []);
   t('alarm: with none running, the same lane is stale', cli(['alarm']).gh.some((l) => l.startsWith('issue create')), true);
 
-  put('runs-nightly-macos.yml.json', [{ databaseId: 3, conclusion: 'success', event: 'push', url: 'u3', headSha: 'ddddddd', createdAt: live(3) }]);
-  t('nightly-due: a green push 3 h ago skips the suite', cli(['nightly-due', '--github-output']).out.trim(), 'due=false');
+  // A quiet main: the first page is 50 skips of the commit the lane last tested, and the run that tested
+  // it is on the next page.
+  const skips = Array.from({ length: 50 }, (_, i) => ({ databaseId: 200 + i, conclusion: 'success', event: 'schedule', url: `u${200 + i}`, headSha: 'ddddddd', createdAt: live(1 + 6 * i) }));
+  for (const s of skips) put(`jobs-${s.databaseId}.json`, { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard', conclusion: 'skipped' }] });
+  put('runs-nightly-macos.yml.json', skips);
+  put('runs-nightly-macos.yml-500.json', [...skips, { databaseId: 3, conclusion: 'success', event: 'schedule', url: 'u3', headSha: 'ddddddd', createdAt: live(305) }]);
+  const quiet = cli(['alarm']);
+  t('DS-1308 alarm: past 50 skips, the next page finds the run that tested main, still fresh', `${/^macOS: success at ddddddd u3$/m.test(quiet.out)} ${quiet.gh.some((l) => l.startsWith('issue create'))}`, 'true false');
+  t('DS-1308 alarm: each run\'s jobs are read once across pages', quiet.gh.filter((l) => l.startsWith('run view')).length, 51);
+  rmSync(join(T, 'runs-nightly-macos.yml-500.json'));
+
+  put('runs-nightly-macos.yml.json', [{ databaseId: 3, conclusion: 'success', event: 'schedule', url: 'u3', headSha: 'ddddddd', createdAt: live(30) }]);
+  t('DS-1308 AC2 nightly-due: main is the commit last tested, skip', cli(['nightly-due', '--head', 'ddddddd', '--github-output']).out.trim(), 'due=false');
   t('nightly-due: writes the output', readFileSync(join(T, 'out'), 'utf8'), 'due=false\n');
-  put('runs-nightly-macos.yml.json', [{ databaseId: 3, conclusion: 'success', event: 'push', url: 'u3', headSha: 'ddddddd', createdAt: live(30) }]);
-  t('nightly-due: none in 24 h runs it', cli(['nightly-due']).out.trim(), 'due=true');
+  t('DS-1308 AC1 nightly-due: main moved, run it', cli(['nightly-due', '--head', 'eeeeeee']).out.trim(), 'due=true');
+  // Newest first: a run replaced before its shards started, then a red run whose shards ran, on main's head.
+  put('runs-nightly-macos.yml.json', [
+    { databaseId: 13, conclusion: 'cancelled', event: 'schedule', url: 'u13', headSha: 'eeeeeee', createdAt: live(1) },
+    { databaseId: 12, conclusion: 'failure', event: 'schedule', url: 'u12', headSha: 'eeeeeee', createdAt: live(7) },
+    { databaseId: 3, conclusion: 'success', event: 'schedule', url: 'u3', headSha: 'ddddddd', createdAt: live(30) },
+  ]);
+  put('jobs-13.json', { jobs: [] });
+  put('jobs-12.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'macOS shard 1/4', conclusion: 'failure', steps: [{ name: 'Set up job' }] }] });
+  const red12 = cli(['nightly-due', '--head', 'eeeeeee']);
+  t('DS-1308 AC2 nightly-due: past a replaced run, a red run tested main\'s head, skip', red12.out.trim(), 'due=false');
+  t('DS-1308 nightly-due: reads jobs only until the run that tested a commit', red12.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 13 --json jobs | run view 12 --json jobs');
 
   // The record job's issues, from a push run's shard results: no ci-slow issue open, a ci-flaky one is.
   const RES = join(T, 'results'); mkdirSync(RES);

@@ -42,6 +42,9 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+// The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or
+// null: how both Done steps pick the move.
+export const transitionTo = (list, state) => (list ?? []).find((x) => sameState(x.to, state)) ?? null;
 
 // How long a base sync waits for the preview-build slot before it claims the next free unit
 // (pass/batch-base.mjs), as desk-q's note on the wait says.
@@ -62,7 +65,9 @@ export const SLOT_FRONT_MS = 30 * 60 * 1000;
 export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
   // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
-  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
+  // A requeue's findings carry the check each was frozen with (withChecks), which is no part of the finding
+  // a judge rules on.
+  const listed = rf.call === 'requeue' ? (rf.fix?.findings ?? []).map(({ check: _c, semantic: _s, ...f }) => f) : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
   const standing = standingRulings(t, listed);
   const open = pendingDisputes(t, listed);
   if (!open.length) return withRulings(rf, standing);
