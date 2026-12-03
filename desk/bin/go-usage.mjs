@@ -1,0 +1,145 @@
+// OpenCode Go usage per subscription, in the shape a Claude or Codex reading takes (codex-usage.mjs):
+// a 5-hour, 7-day and monthly window each { used (percent), resetsAt (epoch seconds), limited }, or null
+// with no data, never 0%.
+//
+// The figures are the allowance ledger's (bench-quota.mjs): the dollars each bench run and live worker
+// on the subscription's model recorded, in each rolling window, against that model's monthly limit in
+// the plan table of its newest bench report, the windows being 20%, 50% and 100% of it. A ledger line
+// is the subscription's whose key file its `keyFile` names; a line naming none was spent on the bench's
+// own key (bench-providers.json), so it is that subscription's. A rolling window publishes no reset: a
+// window resets when the oldest spend it counts ages out of it.
+//
+// The key is judged by OpenCode's usage endpoint, which answers 401 to a key that is not valid and 403
+// to one with no Go subscription; its body is not read.
+import { readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
+import { GO, accountOf, numbered, planOf, readSubscriptions, withBenchGo } from './logins.mjs';
+import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
+import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
+import { loadPlans } from './bench-report.mjs';
+import { resetText } from './usage-limit.mjs';
+import { WINDOW_LABELS } from './usage-pace.mjs';
+
+const HOUR_MS = 3_600_000;
+const MONTH_MS = GO_WINDOWS.at(-1).hours * HOUR_MS;
+// Each ledger window under the reading's name for it.
+export const GO_READING_KEYS = Object.freeze({ '5-hour': 'five_hour', weekly: 'seven_day', monthly: 'monthly' });
+export const GO_KEYS = Object.freeze(Object.values(GO_READING_KEYS));
+const LONG = { five_hour: '5-hour', seven_day: '7-day', monthly: 'monthly' };
+const lower = (s) => String(s ?? '').toLowerCase();
+
+// The Go subscriptions, numbered as `desk-env subscription list` numbers them, the bench's key included.
+export const goSubscriptions = (path = subscriptionsPath()) =>
+  numbered(withBenchGo(readSubscriptions(path), benchGoKeyFile())).filter((s) => s.tool === GO);
+
+// The ledger lines spent on subscription `sub`'s model with its key; `benchKey` is the bench's key file.
+export function subscriptionLines(entries, sub, benchKey = benchGoKeyFile()) {
+  const model = lower(sub.model);
+  const bench = benchKey ? resolve(benchKey) : null;
+  return entries.filter((e) => String(e.account ?? '').startsWith(`${GO}:`) && lower(String(e.account).slice(GO.length + 1)) === model
+    && (e.keyFile ? resolve(e.keyFile) === sub.dir : bench === sub.dir));
+}
+
+// The monthly limit of subscription `sub`'s model, read as the bench gate reads it: from the plan table
+// of the newest bench report that ran the model.  -> { limit } | { why }
+export function subscriptionLimit(sub, { rows = null, plansOf = loadPlans } = {}) {
+  if (!sub.model) return { why: 'it codes with no model yet' };
+  const st = benchStanding(sub.model, rows ?? readResults());
+  if (!st.report) return { why: st.why };
+  const { arm, ...limit } = standingLimit(sub.model, st, plansOf);
+  return limit;
+}
+
+// One subscription's reading at `now` from the ledger's `entries`, its model's `limit` (subscriptionLimit)
+// and its key `check` (checkGoKey), when one was made. With no line in the month it is no data (`at`
+// null); a line whose spend was never recorded makes the windows unreadable (`why`), as it holds the bench.
+//   -> { five_hour, seven_day, monthly, at, none: [], why, account, plan, model, key, keyWhy }
+export function goReading({ sub, entries, limit, check = null, benchKey = benchGoKeyFile(), now = Date.now() }) {
+  const base = { five_hour: null, seven_day: null, monthly: null, at: null, none: [], why: null, account: accountOf(sub), plan: planOf(sub),
+    model: sub.model ?? null, key: check?.state ?? null, keyWhy: check?.why ?? null };
+  const mine = sub.model ? subscriptionLines(entries, sub, benchKey).filter((e) => now - endedAt(e) < MONTH_MS) : [];
+  if (!mine.length) return base;
+  const at = Math.max(...mine.map(endedAt));
+  if (limit.why) return { ...base, at, why: `its allowance cannot be read: ${limit.why}` };
+  const key = `${GO}:${sub.model}`;
+  const use = goUse(mine.map((e) => ({ ...e, account: key })), { key }, limit.limit, now);
+  if (use.unknown) return { ...base, at, why: unknownWhy(use.unknown) };
+  const out = { ...base, at };
+  for (const w of use.windows) {
+    const spent = mine.filter((e) => e.allowance > 0 && now - endedAt(e) < w.hours * HOUR_MS);
+    const oldest = spent.length ? Math.min(...spent.map(endedAt)) : null;
+    out[GO_READING_KEYS[w.name]] = { used: w.pct, resetsAt: oldest == null ? null : Math.ceil((oldest + w.hours * HOUR_MS) / 1000),
+      limited: w.pct >= 100, usd: w.used, size: w.size };
+  }
+  return out;
+}
+
+// Every Go subscription with its reading.  -> [{ login: sub, reading }]
+export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledgerPath(), rows = null, plansOf = loadPlans, checks = {}, now = Date.now() } = {}) {
+  const entries = readLedger(ledger);
+  const read = rows ?? readResults();
+  return subs.map((sub) => ({ login: sub, reading: goReading({ sub, entries, limit: subscriptionLimit(sub, { rows: read, plansOf }), check: checks[sub.name] ?? null, now }) }));
+}
+
+// Whether OpenCode takes the subscription's key: one GET of its usage endpoint with it.
+//   -> { state: 'accepted' } | { state: 'refused' | 'missing' | 'error', why }
+export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
+export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE_URL, timeoutMs = 15000 } = {}) {
+  let key = '';
+  try { key = readFileSync(sub.dir, 'utf8').trim(); } catch { return { state: 'missing', why: `no key file at ${sub.folder}` }; }
+  if (!key) return { state: 'missing', why: `its key file ${sub.folder} is empty` };
+  // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
+  // name, and a failed fetch, whose error can quote the header, by its code alone.
+  if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder} does not hold one key on one line` };
+  let r;
+  try { r = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) }); }
+  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}` }; }
+  if (r.status === 401) return { state: 'refused', why: 'OpenCode answered 401: the key is not valid' };
+  if (r.status === 403) return { state: 'refused', why: 'OpenCode answered 403: the key has no Go subscription' };
+  if (r.ok) return { state: 'accepted' };
+  return { state: 'error', why: `OpenCode answered HTTP ${r.status}` };
+}
+
+// Why the start gate starts nothing on a Go subscription now, or null: its key refused or missing, or a
+// window at its limit, the one lifting last where several are.
+export function goStartWhy(reading, now = Date.now()) {
+  if (reading.key === 'refused') return `key refused (${reading.keyWhy})`;
+  if (reading.key === 'missing') return `no key (${reading.keyWhy})`;
+  const full = GO_KEYS.filter((k) => reading[k]?.limited && reading[k].resetsAt * 1000 > now);
+  if (!full.length) return null;
+  const k = full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a));
+  return `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}`;
+}
+
+// A subscription's printed line: its number, name, account and plan, each window's use and reset, then
+// why the start gate would start nothing on it, where it would not.
+function windowText(k, w) {
+  if (!w) return `${WINDOW_LABELS[k]} no data`;
+  if (w.limited) return `${WINDOW_LABELS[k]} at its limit until ${resetText(w.resetsAt)}`;
+  return `${WINDOW_LABELS[k]} ${Math.round(w.used)}%${w.resetsAt ? `, resets ${resetText(w.resetsAt)}` : ''}`;
+}
+export function goReadingsText(rows, now = Date.now()) {
+  const name = (s) => `#${s.n} ${s.name}`;
+  const width = Math.max(...rows.map((r) => name(r.login).length));
+  return rows.map(({ login, reading: r }) => {
+    const who = [r.account ?? 'account not set', r.plan ?? 'plan not set', r.model ?? 'no model'].join(' · ');
+    const key = r.key === 'refused' ? 'key refused' : r.key === 'missing' ? 'no key' : r.key === 'error' ? `key not checked (${r.keyWhy})` : null;
+    const use = r.at == null ? 'no data' : r.why ? `unreadable: ${r.why}` : GO_KEYS.map((k) => windowText(k, r[k])).join(' · ');
+    const stop = goStartWhy(r, now);
+    return `${name(login).padEnd(width)}  ${[who, ...(key ? [key] : []), use, ...(stop ? [`starts nothing: ${stop}`] : [])].join(' · ')}`;
+  }).join('\n');
+}
+
+// ---- CLI ---------------------------------------------------------------------------------------
+//   readings   each Go subscription with its account, plan, model, key and 5-hour, 7-day and monthly use
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings'); process.exit(2); }
+  const subs = goSubscriptions();
+  const checks = Object.fromEntries(await Promise.all(subs.map(async (s) => [s.name, await checkGoKey(s)])));
+  console.log(subs.length ? goReadingsText(goUsageBySubscription({ subs, checks })) : 'no OpenCode Go subscription');
+}

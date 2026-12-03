@@ -111,6 +111,7 @@ t('DS-1200 the folder is listed as a live endpoint run while claude runs, and no
 const mine = readLedger(ledger).filter((e) => e.ticket === 'DS-9');
 t('DS-1200 AC4 the start\'s spend is in the bench-quota ledger under the model\'s account, ended', mine.map((e) => [e.account, e.worker, e.session, e.allowance, e.responses, e.limit, !!e.ended]),
   [[`opencode-go:${EP}`, true, 's1', 0.3, 1, 60, true]]);
+t('DS-1276 the start\'s ledger line names the key file it spent on, so the spend is that subscription\'s', mine.map((e) => e.keyFile), [keyFile]);
 t('DS-1200 AC4 the allowance guard counts it', endpointStartWhy(EP, { providers, results, ledger, settings: { cap: 0.4, reserve: 10 } }),
   `the bench has used 2.5% of OpenCode Go model ${EP}'s 5-hour allowance ($0.30 of $12.00), at its 0.4-point cap; the bench's own use only: Go publishes no meter`);
 t('DS-1200 AC4 the key is written nowhere in the ledger', readFileSync(ledger, 'utf8').includes(KEY), false);
