@@ -78,6 +78,8 @@ export const GRANT_WORDS = {
   'read-transcripts': 'read meeting transcripts',
   'read-calendar': 'read your calendar',
   'read-slack-own': 'read your Slack messages',
+  'sentry-read': 'read Sentry issues',
+  'investigator-run': 'start a Sentry investigator',
   'jira-close-own-merged': 'close tickets whose PR merged',
   'jira-close': 'close tickets',
   'jira-route': 'route tickets',

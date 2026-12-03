@@ -121,6 +121,49 @@ How to turn what you find into rows:
   Tokens: https://id.atlassian.com/manage-profile/security/api-tokens. The **Jira site** is asked
   (or taken from the start-point repo) before `whoami` can run: `desk-jira` reads it from the
   config, so write §4 Jira site first, then re-run `desk-jira where`.
+- **Sentry.** Ask once: does this repo report its production errors to Sentry? If not, write `none`
+  in the four §4 Sentry rows, write `no` for `sentry-read` and `investigator-run`, and skip round 9c
+  of the interview. If it does, run this scan, which reads the org, project and environment the
+  repo's own Sentry config names, never a DSN or token:
+
+  ```bash
+  git ls-files | grep -iE '(^|/)(\.sentryclirc|sentry\.properties|sentry\.[a-z]+\.config\.[cm]?[jt]s|instrumentation[a-z-]*\.[jt]s|next\.config\.[cm]?[jt]s)$'
+  git grep -nE '(^|[^a-z_])(defaults\.)?(org|project|environment)[[:space:]]*[:=]|withSentryConfig|SENTRY_(ORG|PROJECT|ENVIRONMENT)' \
+    -- '*.sentryclirc' '*sentry.properties' '*sentry.*.config.*' '*instrumentation*' 'next.config.*' '.github/workflows/*' \
+    | grep -viE 'dsn|token|auth' | head -20
+  ```
+
+  Propose each row from it and name the file it came from:
+  **Sentry org** and **Sentry projects** from a `.sentryclirc` or `sentry.properties` (`org`,
+  `project`, `defaults.org`, `defaults.project`), the `org` and `project` passed to
+  `withSentryConfig`, or a workflow's `SENTRY_ORG` / `SENTRY_PROJECT` (one backtick span per
+  project); **Sentry environment** from the `environment` the Sentry init passes for production,
+  else `production`. Ask for any the scan did not find; never guess a slug. **Sentry token file** is
+  `<CREDS>/sentry-token`. The token is the user's to write, as the Jira token is: tell them to create
+  a token with the `event:read` scope alone (a personal token, Sentry: User settings → Personal
+  Tokens), then write it **in their own terminal, never as a `!` line here**: a `!` command and its
+  output join this conversation and its transcript, token included. Give them this, which reads the
+  token at a hidden prompt and creates the file at mode 600, and wait:
+
+  ```
+  (umask 077; mkdir -p <CREDS>; IFS= read -rs t; rm -f <CREDS>/sentry-token; printf %s "$t" > <CREDS>/sentry-token)
+  ```
+
+  Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each line
+  it prints on stderr is a reason Sentry is off (the file missing, empty, not theirs, or readable by
+  others); say it, have the user fix it (`chmod 600` for a mode), and run it again. Never read, print
+  or copy the token yourself.
+
+  The three §3b Sentry rows: with §4 Sentry org `none`, write `none` for the Sentry anomaly rule and
+  investigator labels and `0` for investigations per day, unasked, and say so. Otherwise ask them as
+  the template has them; for the anomaly rule, offer the template's example
+  (`is:unresolved level:error; events >= 20; users >= 3`) beside `none`, and say an issue must reach
+  both counts before an investigator starts.
+
+  On a re-run, a `MISSING` §4 Sentry row is asked as a new setup asks it, by this paragraph. Unless
+  the org is then `none`, also ask `sentry-read` and `investigator-run` (round 9c of
+  `permission-rows.md`) and the three §3b Sentry rows, whatever they hold: an update fills those five
+  in as `no`, `none` and `0` before you run, so `drift` does not name them as `MISSING`.
 - **How list rows are written.** Every row that holds a list (checks, env files, commands,
   database variables, patterns, holds, staging and Vercel apps) gets **one backtick span per item**:
   `` `Lint, Type Check & Build` `Verify script sign-off` ``. The scripts never split on commas, so a
