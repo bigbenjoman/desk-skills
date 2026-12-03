@@ -487,10 +487,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // times desk has turned the lever off there and whether one more would freeze it, the sample a new test
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
-  // An item on a pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key.
+  // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
+  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
