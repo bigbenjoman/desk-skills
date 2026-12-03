@@ -75,6 +75,7 @@ import {
 import {
   RERUNS_MAX,
   VERDICT_CHECK,
+  absentReviewGates,
   captureTry,
   openFindings,
   prInConflict,
@@ -947,7 +948,10 @@ export function undraftCall(t, pr, cfg) {
   // desk-gate's verdict check reads the review on the head, not the code, so no fix turns it green:
   // red alone, it is a review worker's (below), and beside other red checks the fix worker's review
   // after its fix clears it.
-  const red = gate.state !== 'pass' && !skipped;
+  // Held only by a review gate that never reported, with no verdict at the head to read, the
+  // review is owed: it goes to a review worker (below), not to the person as a check that is not green.
+  const reviewOwed = !v.clean && !v.settle && absentReviewGates({ checks: pr.checks, untriggered: Object.fromEntries((gate.untriggered ?? []).map((c) => [c, true])) }, cfg).length > 0;
+  const red = gate.state !== 'pass' && !skipped && !reviewOwed;
   if (red) {
     const rr = rerunCall(gate, cfg, n);
     if (rr) return (rr.call === 'wait' && stuck()) || rr;

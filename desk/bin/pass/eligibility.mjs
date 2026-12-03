@@ -203,7 +203,10 @@ export function decideSlots(s) {
   // free slot, so a batch with a sibling that is live, running or unreadable (the ones repoBudget counts)
   // starts nothing this pass rather than counting unlocked. An idle sibling shares nothing, so it does not.
   const repoUnlocked = s.lockWhy != null && s.repoBatches.some((o) => o.error || o.live || o.running > 0);
-  const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room);
+  // The §3b cap the pass read as it started binds whatever number the queue holds: batchConcurrency
+  // clamps the batch's number to it, and this holds it should a number above it reach here.
+  const capRoom = Number.isFinite(s.cap) ? Math.max(0, s.cap - busy) : Infinity;
+  const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room, capRoom);
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
