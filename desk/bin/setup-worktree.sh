@@ -621,13 +621,35 @@ to_origin_tip(){ # to_origin_tip <worktree>
   say "brought $BRANCH to origin's tip $(git -C "$1" rev-parse --short=12 HEAD)"
 }
 
+# A kept worktree on another branch (or detached) is switched to the ticket's branch only when nothing
+# can be lost: no changes, no untracked files, and HEAD at the very commit the ticket's branch is at (the
+# local branch, else origin's). An adopted PR's -takeover branch, cut at the original's head, is so.
+# Anything else fails as before, naming the branch the worktree is on and what holds it there.
+switch_kept() {
+  local have="$1" on="branch '${1:-?}'" ref target head st why
+  [ -n "$have" ] || on="a detached HEAD"
+  why="$WT is on $on, not $BRANCH — refusing to hand it out for this ticket"
+  if git -C "$MAIN" show-ref --verify --quiet "refs/heads/$BRANCH"; then ref="refs/heads/$BRANCH"
+  elif git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then ref="refs/remotes/origin/$BRANCH"
+  else fail "$why: $BRANCH is neither a local branch nor on origin"; fi
+  target="$(git -C "$MAIN" rev-parse "$ref^{commit}")"; head="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+  [ "$head" = "$target" ] || fail "$why: it is at ${head:0:12}, and $BRANCH at ${target:0:12}"
+  st="$(git -C "$WT" status --porcelain --untracked-files=normal 2>&1)" || fail "$why: git cannot read it: $st"
+  [ -z "$st" ] || fail "$why: it has changes:
+$st"
+  local check; check=$(node "$DESK_ENV_MJS" branch-check "$BRANCH" 2>&1) || fail "${check#desk: }"
+  if [ "$ref" = "refs/heads/$BRANCH" ]; then free_branch; git -C "$WT" checkout --quiet "$BRANCH" || fail "$why: git checkout $BRANCH failed"
+  else git -C "$WT" checkout --quiet -b "$BRANCH" --track "origin/$BRANCH" || fail "$why: git checkout -b $BRANCH origin/$BRANCH failed"; fi
+  say "$WT was on $on, clean and at ${target:0:12}, the commit $BRANCH is at — switched it to $BRANCH"
+}
+
 mkdir -p "$DESK_WORKTREES_DIR"
 step_done config
 
 if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   say "worktree already exists at $WT — leaving its code alone"
   have_branch="$(git -C "$WT" branch --show-current 2>/dev/null || true)"
-  [ "$have_branch" = "$BRANCH" ] || fail "$WT is on branch '${have_branch:-?}', not $BRANCH — refusing to hand it out for this ticket"
+  [ "$have_branch" = "$BRANCH" ] || switch_kept "$have_branch"
   to_origin_tip "$WT"; step_done checkout
   # ...but ALWAYS re-sync the harness rules and the agent links (a worktree created before either
   # existed has none), and re-apply the database rule, so the `database=` line below is true now.

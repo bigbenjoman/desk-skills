@@ -150,7 +150,7 @@ export async function installView({ check = null, release = null, updates = null
   // (maintenance.mjs releaseSource), so a rollback to a release installed from the checkout itself never
   // reads that checkout's stale origin/main.
   const clone = M.installClone();
-  const src = existsSync(join(clone, '.git')) ? clone : (typeof inst?.from === 'string' && inst.from) || M.sourceCheckout();
+  const src = existsSync(join(clone, '.git')) ? clone : (typeof inst?.from === 'string' && inst.from) || E.sourceCheckout();
   const rel = release ?? M.readRelease(M.maintDir());
   const head = src && existsSync(src) ? git(src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main') : null;
   const installed = inst?.commit ?? null;

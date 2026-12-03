@@ -123,6 +123,7 @@ import {
   costsParts,
   countOf,
   cut,
+  cutSegs,
   daysParts,
   dim,
   epicIn,
@@ -352,12 +353,7 @@ function paint(x, w, selected) {
   const plain = !!process.env.NO_COLOR;
   let segs = (x.segs ?? [[x.line, null]]).map(([s, k]) => [s, k]);
   if (selected) segs[0][0] = `›${segs[0][0].slice(1)}`;
-  if (x.line.length > w) {
-    const kept = [];
-    let room = w - 1;
-    for (const [s, k] of segs) { if (room <= 0) break; kept.push([s.slice(0, room), k]); room -= s.length; }
-    segs = [...kept, ['…', null]];
-  }
+  if (x.line.length > w) segs = cutSegs(segs, w);
   const out = segs.map(([s, k0]) => {
     const k = plain ? NO_COLOR_AS[k0] ?? k0 : k0;
     return k && s && !(plain && ![BOLD, FAINT, REVERSE, UNDERLINE].includes(k)) ? `${ESC}${k}m${s}${ESC}${OFF[k] ?? (k.startsWith(`${FAINT};`) ? '22;39' : '39')}m` : s;

@@ -294,6 +294,26 @@ check "DS-763 AC4 an evidence fix keyed by an id hashed from the pass's start ti
 fixtree fixother f0a1b2c3 parked
 cmp "$T/fixbase" "$T/fixother"
 check "DS-763 AC2 a field of that evidence fix written differently is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue evidence-fix-<SHA1> state: base \"queued\", head \"parked\""'
+# A base repair keyed by a red spell its suite worked out from the clock, a few seconds apart on each
+# tree, beside an earlier repair keyed by a fixed spell, and both keys printed.
+redtree(){ mkdir -p "$T/$1/desk/bin" "$T/$1/tests"; cp "$T/base/tests/test_pass.sh" "$T/$1/tests/"
+  cat > "$T/$1/desk/bin/pass.mjs" <<EOF
+import { readFileSync, writeFileSync } from 'node:fs';
+const f = process.env.DESK_QUEUE, q = JSON.parse(readFileSync(f, 'utf8'));
+q.tickets['A-1'] = { ...q.tickets['A-1'], state: 'running' };
+q.tickets['base-red-main-20261201000000'] = { state: 'done', branch: 'fix/base-red-main-20261201000000' };
+q.tickets['base-red-main-$2'] = { state: '${3:-running}', branch: 'fix/base-red-main-$2' };
+writeFileSync(f, JSON.stringify(q));
+console.log('2 repairs of main (base-red-main-20261201000000 (PR #950), base-red-main-$2 (PR #951))');
+EOF
+}
+redtree redbase 20261202155415
+redtree redhead 20261202155421
+cmp "$T/redbase" "$T/redhead"
+check "DS-1223 a base repair keyed by a red spell each tree's suite read from the clock is the same ticket on both trees" '[ $rc = 0 ] && [ "$out" = "compare_pass: 2 pass run(s) compared, 0 differ, 0 not compared" ]'
+redtree redother 20261202155421 parked
+cmp "$T/redbase" "$T/redother"
+check "DS-1223 a field of that repair written differently is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue base-red-main-<SHA2> state: base \"running\", head \"parked\""'
 
 # A suite that makes the same empty commit in two clones, a second apart on the head tree only, and a
 # pass that prints both SHAs: one SHA on a tree that made them in the same second, two on one that did not.

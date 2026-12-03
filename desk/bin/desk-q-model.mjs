@@ -183,7 +183,6 @@ import {
   spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
-import { statusLines as findingsStatus } from './desk-findings.mjs';
 import {
   auditViews,
   baseFixLive,
@@ -217,6 +216,7 @@ import {
 } from './desk-q-eta.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
   PROGRESS_CEILING,
@@ -250,6 +250,7 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
+  endedNormally,
   logStage,
   saidDone,
   tailText,
@@ -327,6 +328,8 @@ import {
 } from './pass/report.mjs';
 import {
   FRESH_LOG_MS,
+  SLOT_FRONT_MS,
+  archiveRunsHere,
   cloudAble,
   cloudArchiveWait,
   cloudFixRoute,
@@ -388,6 +391,7 @@ import {
 import {
   limitName,
   limitWord,
+  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -405,6 +409,7 @@ import {
   readUsage,
   usageDir,
 } from './usage-probe.mjs';
+import { queueGraph } from './wait-graph.mjs';
 import {
   newRows,
   optIn,
@@ -458,9 +463,11 @@ const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
 // A state column: the longest label, "◆ needs you", and two spaces before the next column.
 const STATE_W = 13;
 
-const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); };
+// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
+const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
+const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? sliceWhole(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -749,22 +756,8 @@ function blockerHold(q, key, b, ctx, seen) {
 // The tickets a held ticket waits on at the end of its chain: each unmerged blocker that is not itself
 // held, followed through those that are, a triage park held behind its blockers among them (holdsKept).
 // A held one nothing further holds (a stop or date hold, or every blocker merged) is a root itself.
-// Each key is read once, so a dense held_by graph stays linear.
-export function waitRoots(q, t) {
-  const roots = new Set(), seen = new Set([t.key]);
-  for (let edge = unmergedBlockers(q, t); edge.length;) {
-    const next = [];
-    for (const b of edge) {
-      if (seen.has(b)) continue;
-      seen.add(b);
-      const bt = q.tickets?.[b];
-      const up = bt && holdsKept(bt) ? unmergedBlockers(q, bt) : [];
-      if (up.length) next.push(...up); else roots.add(b);
-    }
-    edge = next;
-  }
-  return roots;
-}
+// The walk is the wait graph's, over this queue alone (wait-graph.mjs queueGraph).
+export const waitRoots = (q, t) => queueGraph(q).rootsFrom(q, unmergedBlockers(q, t), t.key);
 // What a repo row's waiting tickets all wait on, where that is one ticket and nothing else of the row is
 // ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise.
 export function waitCause(r) {
@@ -1096,21 +1089,14 @@ function draftWhy(u) {
 
 // Whether following holds from `from` reaches `key`: a cycle, at any depth, that nothing releases.
 // A triage park keeps its holds in held_by (heldBehindOf), so a cycle can run through one. Each pair is
-// walked once per queue object, so once per listing.
+// walked once per queue object, so once per listing, over the wait graph of that queue (queueGraph).
 const reaches = new WeakMap();
 function holdsReach(q, from, key) {
   let m = reaches.get(q);
   if (!m) reaches.set(q, (m = new Map()));
   const pair = `${from}\n${key}`;
-  if (!m.has(pair)) m.set(pair, reachWalk(q, from, key, new Set()));
+  if (!m.has(pair)) m.set(pair, queueGraph(q).reaches(q, from, key));
   return m.get(pair);
-}
-function reachWalk(q, from, key, seen) {
-  if (from === key) return true;
-  const ft = q.tickets?.[from];
-  if (seen.has(from) || !ft || !holdsKept(ft)) return false;
-  seen.add(from);
-  return unmergedBlockers(q, ft).some((p) => reachWalk(q, p, key, seen));
 }
 
 export const landing = (t) => prStatusOf(t)?.state === 'OPEN';
@@ -1153,22 +1139,49 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 
 // The tickets whose triage is running for a batch, or just finished with the admit to follow: triage.sh
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
-// untouched for TRIAGE_LIVE_MS is a triage that ended. Sorted keys, [] with none.
+// untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-export function triagingKeys(stateDir, q, now = Date.now()) {
+// Its last 64 KB holds the result line and the usage-limit event before it.
+const TRIAGE_TAIL = 64 * 1024;
+// Each triage log of a ticket not in the queue: { key, fresh, end }, `end` null while it runs, else
+// { limit, resetsAt } (usage-limit.mjs), limit true where Claude refused it at a limit it never resumed from.
+function triageLogs(stateDir, q, now) {
   const dir = join(stateDir, 'triage');
   let names;
   try { names = readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4)).filter((k) => {
+  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4))
     // Live tickets only: an archived one, found behind them (attachArchive), can be admitted again.
-    if (q?.tickets && Object.hasOwn(q.tickets, k)) return false;
-    try { return now - statSync(join(dir, `${k}.log`)).mtimeMs < TRIAGE_LIVE_MS; } catch { return false; }
-  }).sort();
+    .filter((k) => !(q?.tickets && Object.hasOwn(q.tickets, k)))
+    .flatMap((k) => {
+      const file = join(dir, `${k}.log`);
+      let st;
+      try { st = statSync(file); } catch { return []; }
+      const fresh = now - st.mtimeMs < TRIAGE_LIVE_MS;
+      let text = '';
+      try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
+      const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
+      const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
+      return [{ key: k, fresh, end }];
+    });
 }
-// "triaging A-1, A-2", the first three and how many more, or '' with none.
+export function triagingKeys(stateDir, q, now = Date.now()) {
+  return triageLogs(stateDir, q, now).filter((x) => x.fresh && !x.end).map((x) => x.key).sort();
+}
+// The triages Claude refused at a usage limit that has not reset yet (one with no reset time while its
+// log is fresh), not admitted since: [{ key, resetsAt }], sorted by key.
+export function triageWaits(stateDir, q, now = Date.now()) {
+  return triageLogs(stateDir, q, now).filter((x) => x.end?.limit && (x.end.resetsAt != null ? x.end.resetsAt * 1000 > now : x.fresh))
+    .map((x) => ({ key: x.key, resetsAt: x.end.resetsAt })).sort((a, b) => a.key.localeCompare(b.key));
+}
+const someKeys = (ks) => `${ks.slice(0, 3).join(', ')}${ks.length > 3 ? ` +${ks.length - 3}` : ''}`;
+// "triaging A-1, A-2" and "triage of A-3 waits for the usage limit (resets 14:00)", the first three
+// keys of each and how many more, or '' with neither.
 const triagingText = (r) => {
-  const ks = r.triaging ?? [];
-  return ks.length ? `triaging ${ks.slice(0, 3).join(', ')}${ks.length > 3 ? ` +${ks.length - 3}` : ''}` : '';
+  const ks = r.triaging ?? [], ws = r.triageWaits ?? [];
+  const resets = ws.map((w) => w.resetsAt).filter((s) => s != null);
+  return [ks.length ? `triaging ${someKeys(ks)}` : '',
+    ws.length ? `triage of ${someKeys(ws.map((w) => w.key))} wait${ws.length === 1 ? 's' : ''} for the usage limit${resets.length ? ` (resets ${resetsWhen(Math.min(...resets))})` : ''}` : '']
+    .filter(Boolean).join(' · ');
 };
 
 function readTriageRecord(stateDir, key) {
@@ -1400,6 +1413,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.done = doneToday(r.q, now);
   r.workers = r.q ? batchConcurrency(r.q, limits).n : null;
   r.triaging = triagingKeys(stateDir, r.q, now);
+  r.triageWaits = triageWaits(stateDir, r.q, now);
   r.run = r.q ? whoRuns(r) : null;
   r.stall = r.q ? stallOf(r, now) : null;
   return r;
@@ -1693,6 +1707,7 @@ export function repoRow(bs) {
     unreadable: ok.length ? bs.filter((b) => b.error) : [], error: ok.length ? null : lead.error,
     rows: ok.flatMap((b) => tag(b, b.rows)), prs: ok.flatMap((b) => tag(b, b.prs)), done: ok.reduce((a, b) => a + b.done, 0),
     triaging: [...new Set(ok.flatMap((b) => b.triaging ?? []))].sort(),
+    triageWaits: ok.flatMap((b) => b.triageWaits ?? []).sort((a, b) => a.key.localeCompare(b.key)),
     workers: Math.min(lead.cap, ok.reduce((a, b) => a + (b.workers ?? 0), 0)) };
 }
 // A merged row's batch whose queue cannot be read, said where its tickets would have been.
@@ -2900,9 +2915,13 @@ function lastPass(r, now) {
   const age = r.last == null ? null : now - r.last;
   if (supervisorOff(r)) return [`✕ supervisor off${age == null ? '' : ` · ${since(age)}`}`, FAIL];
   if (r.live && r.stall?.sessionToo) return ['▲ supervisor + session', WARN];
-  const stuck = (r.batches ?? [r]).filter((b) => b.live && b.stall?.noProgress != null && !throttleOf(b));
+  const quiet = (r.batches ?? [r]).filter((b) => b.live && b.stall?.noProgress != null && !throttleOf(b));
+  // Held on a usage limit with a known reset, a batch waits for it: paused, not stuck.
+  const resets = (b) => b.q?.usage_hold?.resets_at ?? null;
+  const stuck = quiet.filter((b) => resets(b) == null);
   // Held only by the person using this computer, it says so rather than "no progress".
   if (r.live && stuck.length) return [`▲ ${stuck.every(personHoldOf) ? 'person-use' : 'no progress'} ${since(Math.max(...stuck.map((b) => b.stall.noProgress)))}`, WARN];
+  if (r.live && quiet.length) return [`● paused until ${when(Math.max(...quiet.map(resets)) * 1000, now)}`, GREY];
   if (r.live && r.stall?.idle) return [`● idle${r.stall.idle.since == null ? '' : ` since ${calendarDays(r.stall.idle.since, now) === 0 ? clock(r.stall.idle.since) : when(r.stall.idle.since, now)}`}`, GREY];
   if (r.live) return [`${handsOver(r) ? '▲' : '●'} ${r.run?.by ?? 'session'} · ${ago(age)}`, handsOver(r) ? WARN : STATE_SGR.running];
   if (r.last == null) return ['■ never', WARN];
@@ -3394,7 +3413,7 @@ const repoUses = (repos, bySlug) => byRepo(repos).map((r) => ({ slug: r.slug, na
 function fitCell(segs, w, right = false) {
   const out = [];
   let room = w;
-  for (const [s, k] of segs) { if (room <= 0) break; const t = String(s).slice(0, room); out.push([t, k]); room -= t.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; const t = sliceWhole(String(s), room); out.push([t, k]); room -= t.length; }
   const gap = [' '.repeat(Math.max(0, room)), null];
   return right ? [gap, ...out] : [...out, gap];
 }
@@ -3779,10 +3798,14 @@ function holdCopy(h, g, now = Date.now()) {
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
-    case 'base':
+    // Named by batch, since the base is one batch's: which one stalled, and why.
+    case 'base': {
+      const whose = `${andList(g.map(batchName))}'s base`;
+      if (/preview-build slot/.test(h.detail ?? '')) return { what: `${whose} sync is waiting for the preview-build slot.`, grey: true, then: `Nothing to do: it syncs once the slot frees, and claims the next free one after ${SLOT_FRONT_MS / 60000} minutes.` };
       return r.q?.base_fix?.running
-        ? { what: "the batch's base needs fixing before new work can start from it.", grey: true, then: 'Nothing to do: a worker is fixing it.' }
-        : { what: "the batch's base cannot take the latest changes, so no new work starts from it.", grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+        ? { what: `${whose} needs fixing before new work can start from it.`, grey: true, then: 'Nothing to do: a worker is fixing it.' }
+        : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    }
     case 'concurrency': return { what: g.length > 1 ? `the worker count of ${andList(g.map(batchName))} is 0.` : "the batch's worker count is 0.", grey: false, then: `Run: ${each((b) => `desk-q ${b.word} workers 1`)}` };
     case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
@@ -4165,21 +4188,12 @@ function runsOnOf(claude) {
 /** @type {[head: string, group: string, width: number][]} */
 const NUM_COLS = [['RUN', 'running', 4], ['READY', 'ready', 7], ['MERGING', 'merging', 9], ['WAIT', 'waiting', 6], ['NEEDS YOU', 'needs', 11], ['DONE', 'done', 6]];
 const needsCell = ({ shown, putOff }) => `${shown}${putOff ? ` (+${putOff} put off)` : ''}`;
-// The lines the repo's last pass listed under WAITING ON YOU (pass-metrics `waiting_on_you`, each of a
-// person cause), summed over its batches; null where no batch's last pass recorded the count. NEEDS YOU
-// counts tickets, and this counts the pass's lines, so the row says it apart, when there are any.
-export const waitingOnYou = (r) => {
-  const n = (r.batches ?? [r]).map((b) => b.passLine?.waiting_on_you).filter(Number.isInteger);
-  return n.length ? n.reduce((a, x) => a + x, 0) : null;
-};
-const onYouText = (r) => (waitingOnYou(r) > 0 ? ` · ${waitingOnYou(r)} waiting on you` : '');
 function homeLayout(list, w, width, now, checkin, needs, runsW = null) {
   const ok = list.filter((r) => !r.error);
   const needsW = Math.max(11, ...ok.map((r) => needsCell(needs.get(r)).length + 2));
   const numCols = NUM_COLS.map((c) => /** @type {typeof c} */ (c[1] === 'needs' ? [c[0], c[1], needsW] : c));
-  // The compact cell is the last step, so it leaves the WAITING ON YOU count out rather than lose the cell.
   const workers = (r, slot, compact) => (compact ? `  ${r.workers == null ? '—' : workersText(r, true)} ${capText(r, true)}`
-    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${onYouText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
+    : `  ${r.workers == null ? '—' : workersText(r)} · ${capText(r)}${slot && unslotted(r) > 0 ? ` · ${unslotted(r)} ready with no free slot` : ''}${slot && triagingText(r) ? ` · ${triagingText(r)}` : ''}`);
   const lastFit = Math.max(24, ...ok.map((r) => lastPass(r, now)[0].length + 2)), qdFit = Math.max(12, ...ok.map((r) => queueDone(r, now, checkin).length));
   const wide = { lastW: LAST_W, qdW: QD_W, drop: [], runsW }, fit = { lastW: lastFit, qdW: qdFit, slot: false, runsW };
   /** @type {{ lastW: number, qdW: number, drop: string[], runsW: any, slot: boolean, compact?: boolean }[]} */
@@ -4301,7 +4315,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
       notes.push({ tag: `▸ ${r.name}`, sgr: STATE_SGR.merging, text: [[`${m} PR${m === 1 ? '' : 's'} merging. Its screen lists ${m === 1 ? 'it' : 'them'}.`, null]] });
     }
   }
-  if (!lay.slot) for (const r of ok.filter((x) => triagingText(x))) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${capital(triagingText(r))}: the batch admits ${r.triaging.length === 1 ? 'it' : 'them'} once triage finishes.`, null]] });
+  if (!lay.slot) for (const r of ok.filter((x) => triagingText(x))) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${capital(triagingText(r))}: the batch admits ${r.triaging.length + (r.triageWaits?.length ?? 0) === 1 ? 'it' : 'them'} once triage finishes.`, null]] });
   if (!lay.slot) for (const r of ok.filter((x) => unslotted(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${unslotted(r)} ready with no free slot: ${unslotted(r) === 1 ? 'it starts' : 'they start'} as its running workers finish.`, null]] });
   // The ready tickets a free slot starts name that wait, whatever the table's width.
   for (const r of ok.filter((x) => nextPassReady(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${nextPassReady(r)} ready with a free slot: ${nextPassReady(r) === 1 ? 'it starts' : 'they start'} at the ${nextPassAt(r)}.`, null]] });
@@ -4649,13 +4663,17 @@ export function startHold(r, t) {
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
   try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
 } });
-export function archiveSession(r, t) {
+export function archiveSession(r, t, now = Date.now()) {
   let effort = false;
   try { effort = leverOnFor('effort', t, repoLevers(r.slug)); } catch { /* an unreadable pin reads as off */ }
-  if (cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) }) === 'send') return null;
+  const route = cloudFixRoute(t, { effort, unpushed: () => worktreeHolds(t) });
+  if (route === 'send') return null;
   let archived = new Set();
   try { archived = r.stateDir ? readArchived(r.stateDir) : archived; } catch { /* none read as archived */ }
-  return cloudArchiveWait(t, archived);
+  const session = cloudArchiveWait(t, archived);
+  // Past the pass's bound it waits on a local slot instead (pass/shared.mjs archiveRunsHere, DS-1296),
+  // the person-use mode read as the pass reads it (personMode).
+  return session && archiveRunsHere(t, /** @type {{ now: number, cloudFix: any, personUse: boolean }} */ ({ now, cloudFix: route, personUse: !!personMode(r) })) ? null : session;
 }
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
@@ -4919,15 +4937,18 @@ const startsText = (b, F, x, now, max = null) => {
 };
 const shipsText = (F, x, now) => (x.pr ? '—' : shipsCell(F, x, now));
 
-// Coloured runs cut to `max` columns as `cut` would, then padded to `w`.
-function fitSegs(segs, max, w) {
-  const len = segs.reduce((a, [s]) => a + s.length, 0);
-  let room = len > max ? max - 1 : len;
+// Coloured runs cut to `max` columns as `cut` would.
+function cutSegs(segs, max) {
+  if (segs.reduce((a, [s]) => a + s.length, 0) <= max) return segs;
   const out = [];
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([s.slice(0, room), k]); room -= s.length; }
-  if (len > max) out.push(['…', null]);
-  out.push([' '.repeat(Math.max(0, w - Math.min(len, max))), null]);
-  return out;
+  let room = max - 1;
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
+  return [...out, ['…', null]];
+}
+// Coloured runs cut to `max` columns, then padded to `w`.
+function fitSegs(segs, max, w) {
+  const out = cutSegs(segs, max);
+  return [...out, [' '.repeat(Math.max(0, w - out.reduce((a, [s]) => a + s.length, 0))), null]];
 }
 
 // WHAT IT NEEDS takes NEED_W while the title keeps TITLE_MIN; narrower than that, the title is cut
@@ -6680,7 +6701,7 @@ export const OPT_ON = SELECT_BG, OPT_BOLD = `1;${SELECT_BG}`, OPT_GREY = `${GREY
 export const forgetLogins = () => { lastLogins = null; };
 
 // What the screen draws with, beside what is exported where it is defined.
-export { LABEL, cut, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
+export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
