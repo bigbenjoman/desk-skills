@@ -209,15 +209,20 @@ EOF_P
   if ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>/dev/null; then
     say "could not list PRs"; pause 120; continue
   fi
-  shared="$OPEN_PRS"
+  shared="$OPEN_PRS"; kept_bases=""
   if [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
-    say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep"; shared=""
+    say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep, and the light loops' bases last recorded are kept"
+    shared=""
+    # Every author's PRs fill the list, so the author's older ones may be past its end: a base recorded
+    # last sweep stays rather than dropping with them.
+    kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
   fi
 
   # The bases of the author's open PRs that no live batch owns, each run by a light loop under the standing
   # batch's state, whose lock this driver points for it. Never a production branch.
   LIGHT=""
-  [ -z "$LIVE" ] || LIGHT=$(jq -r --arg live "$LIVE" --arg prod "$PROD" '[.[].baseRefName | select(type == "string" and . != "")] | unique | .[]
+  [ -z "$LIVE" ] || LIGHT=$(jq -r --arg live "$LIVE" --arg prod "$PROD" --arg kept "$kept_bases" '[.[].baseRefName | select(type == "string" and . != "")]
+      + ($kept | split("\n")) | map(select(. != "")) | unique | .[]
       | select(. as $b | $live | contains(" " + $b + " ") | not) | select($prod == "" or (test($prod; "i") | not))' "$OPEN_PRS" 2>/dev/null)
   # Kept for the supervisor, which starts this driver after a reboot while any base here still waits.
   printf '%s' "$LIGHT" > "$LIGHT_BASES"
