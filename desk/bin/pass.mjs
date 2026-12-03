@@ -8159,10 +8159,12 @@ const LEDGER_ON = !DRY && ledgerOn();
 const LEDGER_AT = ledgerTarget(QUEUE_FILE);
 // A desk-format verdict read at PR pr's head `head`, with where it was reviewed (`cloud` or `local`,
 // undraft.mjs verdictReadAt), recorded once per PR and head in the ticket ledger (verdict_read).
-function recordVerdict(key, pr, head, location) {
+// `carried`: the verdict was posted at an older head and carried to this one.
+function recordVerdict(key, pr, head, location, carried = false) {
   if (!key || pr == null || !head || !location) return;
-  // Kept on the ticket too, ledger or none, so no review try is sent to a head with one (fix-tries.mjs reviewTry).
-  const t = DRY ? null : queue().tickets?.[key];
+  // One posted at the head is kept on the ticket too, ledger or none, so no review try is sent to that head
+  // (fix-tries.mjs reviewTry); a carried one is not, since a gate may still need one posted there.
+  const t = DRY || carried ? null : queue().tickets?.[key];
   const heads = t ? withVerdictHead(t, pr, head) : null;
   if (heads) q('set', key, `verdict_heads=${JSON.stringify(heads)}`);
   if (!LEDGER_ON) return;
@@ -8630,7 +8632,7 @@ const UNDRAFT_HANDLERS = {
     return shOut('gh', ['pr', 'edit', String(a.pr), '--repo', GH_REPO, '--body-file', '-'], { input: next, stdio: ['pipe', 'pipe', 'pipe'] });
   },
   'verdict-read': (a) => {
-    recordVerdict(a.key, a.pr, a.head, a.location);
+    recordVerdict(a.key, a.pr, a.head, a.location, !!a.carried);
     if (a.location === 'cloud') enrollShadow(a.key, a.pr, a.head, a.reviews, a.handle ?? conflictHandle, a.base);
   },
   'record-carry': (a) => recordCarry(STATE, a.t.key, { head: a.head, from: a.from, reviews: a.reviews, handle: a.handle ?? conflictHandle }),
@@ -9112,7 +9114,7 @@ function fixReads(t, s, dirty, dirtyFiles) {
       const owed = !E.mergeGrant(queue()).by && ciReviewOwed(t, s.head);
       if (!owed && !E.mergeGrant(queue()).by) return null;
       const r = seenClean(readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
-      if (r?.location) recordVerdict(t.key, n, r.head, r.location);
+      if (r?.location) recordVerdict(t.key, n, r.head, r.location, !!r.carried);
       if (r?.location === 'cloud') enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, conflictHandle));
       return r && owed ? { ...r, owed: true } : r;
     },
@@ -9373,8 +9375,6 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
   // Held on a check red on the base that no worker repairs: fixing the base, or reverting, is the person's.
   if (c.call === 'held') { sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${c.why}`); return; }
   if (c.call === 'refresh') { refreshBranch(t, n, head, c); return; }
-  // A head with a review verdict recorded gets no review try: that verdict stands.
-  if (c.call === 'reuse') { out.push(`fix tries: PR #${n} (${t.key}): ${c.why}`); return; }
   if (c.call === 'wait') { out.push(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`); return; }
   if (c.call === 'rerun') {
     if (DRY) out.push(`${c.ready ? 'fix tries' : 'undraft'} (dry run): would re-run ${[...c.gate.failedRuns.map((r) => `run ${r}`), ...(c.gate.failedJobs ?? []).map((j) => `job ${j.jobId} of run ${j.runId}`)].join(', ')} on PR #${n} (${t.key}): ${c.why}`);
