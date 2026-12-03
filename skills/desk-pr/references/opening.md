@@ -78,7 +78,7 @@ node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge 
 when GitHub's gate and ours coincide**: every check that runs on this repo's PRs is either in §4
 Required checks (which GitHub enforces) or in §4 Advisory checks. GitHub's auto-merge waits only for
 the checks branch protection requires, so where another check runs (a path-filtered API suite, say)
-it would merge past that check failing. **Never arm it while §4 Merge extra checks names a check**
+it would merge past that check failing. **Never arm it while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a check**
 (`gate.mjs may-arm` refuses then, exit 3, and `gate.mjs pr <n>` prints the reason as
 `autoMergeHold`): auto-merge would merge past it still queued. Otherwise do not arm it: undraft, and merge when the head is green by the definition below,
 which `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` reads as `.gate.state` `pass`, naming
