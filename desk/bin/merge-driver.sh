@@ -1251,11 +1251,12 @@ base_prs(){
   raw=$(gh pr list --repo "$REPO" --state open --author "$AUTHOR" --base "$BASE_BRANCH" --limit 100 \
       --json number,title,headRefName,baseRefName,isDraft,body,createdAt,author 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
-  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" <<'NODE'
+  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" \
+      "${MERGE_DRIVER_STANDING_LOOP:-}" "$DESK_QUEUE" <<'NODE'
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [bin, file, handle, base, home] = process.argv.slice(2);
+const [bin, file, handle, base, home, standingLoop, standingQueue] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const { ticketlessPrs, repoOwners } = await at('pass/ticketless-prs.mjs');
 const { listBatches } = await at('batches.mjs');
@@ -1264,7 +1265,16 @@ const { tickets, heads, unread } = repoOwners(listBatches().filter((b) => exists
 // A queue that cannot be read hides which PRs its tickets own, so nothing here is judged unowned.
 if (unread.length) { console.error(`the queue ${unread.join(', ')} cannot be read, so which PRs its tickets own is unknown`); process.exit(3); }
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
-for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
+// An empty standing batch on this base runs its own loop this sweep too (merge-driver-repo.sh), which tries
+// the PRs its queue records as no ticket's: those are left to it, so no PR is tried twice in one sweep.
+let theirs = new Set();
+if (standingLoop) {
+  const q = readQueue(standingQueue);
+  if ((typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home) === base) {
+    theirs = new Set((q.ticketless_prs ?? []).filter((p) => p?.pr != null).map((p) => String(p.pr)));
+  }
+}
+for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
 NODE
 ) || { log "could not judge the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"

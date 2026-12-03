@@ -274,6 +274,17 @@ for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.k
 rvsweep
 check "DS-1154: with no standing loop, a light loop drops a gone base's offline runs and the standing batch's" 'echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop" && { [ ! -s "$SS/offline-runners.json" ] || ! grep -q -e "feat/gone" -e "\"pr\":998" "$SS/offline-runners.json"; }'
 for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; rm -f "$SS/offline-runners.json"
+# DS-1228: an empty standing batch on a feature base runs its own loop, and that base, owned by no batch
+# with tickets, a light loop too. The PR its queue records is its own loop's alone, so one still pending
+# is said red once a sweep, not once in each loop.
+SHA303=f303333333333333333333333333333333333333
+cp "$SQ" "$SQ.kept"
+jq '.tickets = {} | .base = "feat/s" | .ticketless_prs = [{ pr: 303, title: "t", branch: "fix/stray-303", since: "2026-11-29T10:00:00Z" }]' "$SQ.kept" > "$SQ"
+addpr 303 fix/stray-303 feat/s "$SHA303" "$FENCE"
+cp "$T/prs.json" "$T/prs.303"; jq '.["303"].checks = [["test", "PENDING"]]' "$T/prs.303" > "$T/prs.json"
+rvsweep
+check "DS-1228: a PR an empty standing batch's queue records on its feature base is its own loop's, never the light loop's too" 'echo "$out" | grep -q "merge driver up: .*base=feat/s .*light loop" && [ "$(echo "$out" | grep -c "#303 red at ")" = 1 ]'
+mv "$SQ.kept" "$SQ"; cp "$T/prs.json" "$T/prs.303"; jq '.["303"].state = "closed"' "$T/prs.303" > "$T/prs.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
