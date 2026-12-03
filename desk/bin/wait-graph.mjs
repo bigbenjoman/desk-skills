@@ -1,0 +1,254 @@
+// One read-only graph of what waits on what, across every batch of every repo: each ticket that keeps
+// holds (holdsKept) has an edge to each blocker it still waits on, resolved by key to that blocker's
+// ticket in its own batch first, then in another batch of its repo, then (a tracker key only, which
+// names one ticket everywhere) in any batch, else to a node outside every batch. An edge within a batch
+// ends once its blocker is through (blockerThrough); one to another batch lasts while the hold does,
+// since the pass lifts it only once the code is on this batch's base. Following edges to where they
+// end gives the roots: each with the held
+// tickets behind it, who owns its next move, and whether it is dead (post-launch, or put off by the
+// person), so nothing will clear it soon. Each node keeps its park's condition (clears_when). A cycle
+// with no way out has no root.
+//
+// Read only: the pass logs it against its NOTIFY line (compareLine), and desk-q's hold view reads its
+// walks (queueGraph). buildGraph is pure; loadBatches reads every batch from disk for it.
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import * as E from './desk-env.mjs';
+import { blockerThrough, holdsKept, parkKind, readQueue, settlesByScript } from './batch-state.mjs';
+import { listBatches } from './batches.mjs';
+import { restating } from './clears-when.mjs';
+import { blockersOf } from './queue-states.mjs';
+import { lookup, readRegister } from './not-now.mjs';
+import { DESK_STEP_KINDS } from './step-label.mjs';
+
+// A Launch Priority value or a label naming post-launch.
+const POST_LAUNCH = /\bpost[\s_-]?launch\b/i;
+// Park kinds desk clears by itself: a date, or a step desk runs.
+const DESK_KINDS = ['date', ...DESK_STEP_KINDS];
+// A tracker key (PROJ-123) names one ticket in every repo; an issue-<n> or a work id only within its own.
+const TRACKER_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+
+const OUTSIDE = '';
+const idOf = (batch, key) => `${batch}\t${key}`;
+
+// batches: [{ repo, batch, stateDir, q, register?: Map of not-now entries, triage?: (key) => record | null }].
+// `person`: the person's name as the tracker shows it, so an outside root assigned to them is theirs.
+// `prWhy(r, t)`: why a done ticket's open PR needs the person, or null (desk-q-model.mjs prWhy).
+// -> { nodes: Map(id -> node), roots: [root], rootsFrom(q, keys), reaches(q, from, key) }
+// A root: { id, key, repo, batch, outside, owner, dead, behind: Set of held node ids, count }.
+export function buildGraph(batches, { person = null, prWhy = null } = {}) {
+  const nodes = new Map();
+  const where = new Map(); // key -> [ids], in batch order
+  for (const b of batches) {
+    for (const [key, t] of Object.entries(b.q?.tickets ?? {})) {
+      const id = idOf(b.stateDir, key);
+      nodes.set(id, { id, key, repo: b.repo, batch: b.batch, stateDir: b.stateDir, t, b, waits: [], condition: t?.park?.clears_when ?? null });
+      where.set(key, [...(where.get(key) ?? []), id]);
+    }
+  }
+  const byState = new Map(batches.map((b) => [b.stateDir, b]));
+  // A key as seen from the batch at `stateDir`: its own ticket there (an archived one included, which
+  // the queue's tickets read through to), else the first batch of its repo holding it live, else (a
+  // tracker key only) the first of any repo, else outside: one node per tracker key, one per repo for
+  // any other key.
+  const resolveKey = (stateDir, key) => {
+    const own = idOf(stateDir, key);
+    if (nodes.has(own)) return own;
+    const b = byState.get(stateDir);
+    const archived = b?.q?.tickets?.[key];
+    if (archived) {
+      nodes.set(own, { id: own, key, repo: b.repo, batch: b.batch, stateDir, t: archived, b, waits: [], condition: null });
+      return own;
+    }
+    const shared = TRACKER_KEY.test(key);
+    const ids = where.get(key) ?? [];
+    const other = ids.find((id) => nodes.get(id).repo === b?.repo) ?? (shared ? ids[0] : undefined);
+    if (other) return other;
+    const out = idOf(shared ? OUTSIDE : `${OUTSIDE}${b?.repo ?? ''}\t`, key);
+    if (!nodes.has(out)) nodes.set(out, { id: out, key, repo: shared ? null : b?.repo ?? null, outside: true, waits: [], condition: null, seenFrom: [] });
+    return out;
+  };
+  for (const n of [...nodes.values()]) {
+    if (!holdsKept(n.t)) continue;
+    n.waits = blockersOf(n.t).map((k) => resolveKey(n.stateDir, k))
+      .filter((id) => nodes.get(id).stateDir !== n.stateDir || !blockerThrough(nodes.get(id).t));
+    for (const w of n.waits) if (nodes.get(w).outside) nodes.get(w).seenFrom.push(n);
+  }
+
+  const memo = new Map();
+  // The ids a chain of waits from `start` ends at, each id read once, so a dense graph stays linear.
+  // Those in `seen` to begin with are never roots.
+  const ends = (start, seen = new Set()) => {
+    const roots = new Set();
+    for (let edge = start; edge.length;) {
+      const next = [];
+      for (const id of edge) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const w = nodes.get(id)?.waits ?? [];
+        if (w.length) next.push(...w); else roots.add(id);
+      }
+      edge = next;
+    }
+    return roots;
+  };
+  const rootsOf = (id) => {
+    if (!memo.has(id)) memo.set(id, ends(nodes.get(id)?.waits ?? []));
+    return memo.get(id);
+  };
+
+  // Read on first use: desk-q's walks within one queue never need them.
+  let roots = null;
+  const allRoots = () => {
+    const rootMap = new Map();
+    for (const n of [...nodes.values()]) {
+      if (!n.waits.length) continue;
+      for (const r of rootsOf(n.id)) {
+        if (!rootMap.has(r)) rootMap.set(r, rootOf(nodes.get(r), batches, person, prWhy));
+        rootMap.get(r).behind.add(n.id);
+      }
+    }
+    return [...rootMap.values()].map((r) => ({ ...r, count: r.behind.size })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  };
+
+  return {
+    nodes,
+    get roots() { return (roots ??= allRoots()); },
+    // The keys a chain of waits from `keys` in queue `q`'s batch ends at, never `self`.
+    rootsFrom: (q, keys, self = null) => {
+      const s = stateOfQ(batches, q);
+      return new Set([...ends(keys.map((k) => resolveKey(s, k)), new Set(self == null ? [] : [idOf(s, self)]))].map((id) => nodes.get(id).key));
+    },
+    // Whether following waits from `from` in queue `q`'s batch reaches `key` there.
+    reaches: (q, from, key) => {
+      if (from === key) return true;
+      const s = stateOfQ(batches, q);
+      const target = idOf(s, key);
+      const seen = new Set();
+      const walk = (id) => {
+        if (id === target) return true;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return (nodes.get(id)?.waits ?? []).some(walk);
+      };
+      return walk(resolveKey(s, from));
+    },
+  };
+}
+const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUTSIDE;
+
+// A root node as the graph lists it.
+function rootOf(n, batches, person, prWhy) {
+  return { id: n.id, key: n.key, repo: n.repo ?? null, batch: n.batch ?? null, outside: !!n.outside,
+    owner: ownerOf(n, batches, person, prWhy), dead: deadOf(n, batches), behind: new Set() };
+}
+
+// Who makes a root's next move: 'desk' for one a worker, the merge driver, a pass or the decider moves
+// (running, queued, done with a PR that does not need the person, parked on a date, a desk step, a
+// condition a pass settles or one still to be restated), 'person' for one failed, parked on them, or
+// done with a PR that needs them (prWhy), and for one outside every batch its assignee as triage
+// recorded it ('person' where that is `person`, 'unassigned', or 'unknown' where no record read it).
+function ownerOf(n, batches, person, prWhy) {
+  if (n.outside) {
+    const a = blockerEntries(n, batches).map((e) => e.assignee).find((x) => x !== undefined);
+    if (a === undefined) return 'unknown';
+    if (a === null) return 'unassigned';
+    return person && a === person ? 'person' : a;
+  }
+  const t = n.t;
+  if (t?.state === 'failed') return 'person';
+  if (t?.state === 'done') return prWhy?.({ q: n.b.q }, t) ? 'person' : 'desk';
+  if (t?.state !== 'parked') return 'desk';
+  return DESK_KINDS.includes(parkKind(t)) || settlesByScript(t) || restating(t.park?.clears_when) ? 'desk' : 'person';
+}
+
+// The triage records' entries for an outside node's key, from each ticket held behind it.
+const blockerEntries = (n, batches) => (n.seenFrom ?? []).flatMap((h) => {
+  const rec = h.b.triage?.(h.key);
+  return (Array.isArray(rec?.blockers) ? rec.blockers : []).filter((e) => e?.key === n.key);
+});
+
+// The batches a node's key means the same ticket in: its own first, then its repo's, and every repo's
+// for a tracker key.
+const nearBatches = (n, batches) => [...new Set([n.b, ...batches.filter((b) => TRACKER_KEY.test(n.key) || b.repo === n.repo)])].filter(Boolean);
+
+// Why a root will not clear by itself, or null: { why: 'post-launch', from } where its own triage
+// record's priority or labels, or a held ticket's record of it as a blocker, name post-launch;
+// { why: 'put off', by, at } where its park's question is put off with the inputs it has now, as the
+// pass reads it (pass.mjs putOff).
+function deadOf(n, batches) {
+  const own = nearBatches(n, batches).map((b) => b.triage?.(n.key)).find(Boolean);
+  const entries = blockerEntries(n, batches);
+  const list = (x) => (Array.isArray(x) ? x : []);
+  const labels = [...list(own?.labels), ...entries.flatMap((e) => list(e.labels))].map(String);
+  const prio = [own?.priority, ...entries.map((e) => e.priority)].find((p) => p != null);
+  if (prio != null && POST_LAUNCH.test(String(prio))) return { why: 'post-launch', from: `priority ${prio}` };
+  const label = labels.find((l) => POST_LAUNCH.test(l));
+  if (label) return { why: 'post-launch', from: `label ${label}` };
+  const t = n.t;
+  if (t?.state === 'parked' && t.park?.question && n.b?.register) {
+    const r = lookup({ ok: true, entries: n.b.register }, { question: t.park.question, inputs: t.park.inputs ?? {} });
+    if (r.status === 'put_off') return { why: 'put off', by: r.entry.by ?? null, at: r.entry.at ?? null };
+  }
+  return null;
+}
+
+// Every batch of every configured repo read from disk, as buildGraph takes them. `own` ({ repo,
+// stateDir, q }) stands in for the batch read at `own.stateDir`, as a pass holds its queue in memory.
+// A queue that does not read is left out and named in `unread`.
+export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), own = null } = {}) {
+  const out = [], unread = [];
+  const ownDir = own ? resolve(own.stateDir) : null;
+  for (const slug of slugs) {
+    let list = [];
+    try { list = listBatches(slug); } catch (e) { unread.push(`${slug}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
+    for (const b of list) {
+      if (ownDir && resolve(b.state) === ownDir) continue;
+      if (!existsSync(b.queue)) continue;
+      let q;
+      try { q = readQueue(b.queue); } catch (e) { unread.push(`${b.queue}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
+      out.push(onDisk(slug, b.name, b.state, q));
+    }
+  }
+  if (own) out.unshift(onDisk(own.repo, own.batch ?? null, own.stateDir, own.q));
+  return { batches: out, unread };
+}
+function onDisk(repo, batch, stateDir, q) {
+  const reg = readRegister(stateDir);
+  const recs = new Map();
+  const triage = (key) => {
+    if (!recs.has(key)) {
+      let rec = null;
+      try { rec = JSON.parse(readFileSync(join(stateDir, 'triage', `${key}.json`), 'utf8')); } catch { /* none triaged here */ }
+      recs.set(key, rec);
+    }
+    return recs.get(key);
+  };
+  return { repo, batch, stateDir, q, register: reg.ok ? reg.entries : new Map(), triage };
+}
+
+// The graph of one queue alone, built once per queue object: desk-q's walks within a batch.
+const single = new WeakMap();
+export function queueGraph(q) {
+  if (!single.has(q)) single.set(q, buildGraph([{ repo: null, batch: null, stateDir: 'q', q }]));
+  return single.get(q);
+}
+
+// The pass's report-only line: the roots holding tickets of the batch at `stateDir`, or named by its
+// NOTIFY line (`notify`: pass/report.mjs heldRoots, [{ key, behind: Set }]), each with the count the
+// graph gives across every batch beside the one NOTIFY gives within this batch. null when neither has any.
+export function compareLine(graph, notify, stateDir) {
+  const own = graph.roots.filter((r) => [...r.behind].some((id) => graph.nodes.get(id)?.stateDir === stateDir));
+  const told = new Map(notify.map((r) => [r.key, r.behind.size]));
+  if (!own.length && ![...told.values()].some(Boolean)) return null;
+  // NOTIFY names keys of this batch's repo, so only roots that key can mean are summed.
+  const repo = [...graph.nodes.values()].find((n) => n.stateDir === stateDir)?.repo ?? null;
+  const byKey = new Map();
+  for (const r of graph.roots) if (TRACKER_KEY.test(r.key) || r.repo === repo) byKey.set(r.key, (byKey.get(r.key) ?? 0) + r.count);
+  const diffs = [];
+  for (const [key, n] of told) if ((byKey.get(key) ?? 0) !== n) diffs.push(`${key} graph ${byKey.get(key) ?? 0} / notify ${n}`);
+  for (const r of own) if (!told.has(r.key)) diffs.push(`${r.key} graph ${r.count} / not in notify (${r.owner}${r.dead ? `, dead: ${r.dead.why}` : ''})`);
+  const held = new Set(own.flatMap((r) => [...r.behind]));
+  const dead = own.filter((r) => r.dead).length;
+  return `WAIT-GRAPH (report only): ${own.length} root(s) hold ${held.size} ticket(s) across every batch${dead ? `, ${dead} dead` : ''}; against NOTIFY: ${diffs.length ? diffs.join(', ') : 'the same'}`;
+}

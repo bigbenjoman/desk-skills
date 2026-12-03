@@ -69,7 +69,7 @@ const ANSWERS = join(T, 'answers.log');
 writeFileSync(join(BIN, 'answer.mjs'), `import { appendFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 const require = createRequire(import.meta.url);
-appendFileSync(${JSON.stringify(ANSWERS)}, JSON.stringify({ args: process.argv.slice(2), queue: process.env.DESK_QUEUE }) + '\\n');
+appendFileSync(${JSON.stringify(ANSWERS)}, JSON.stringify({ args: process.argv.slice(2), queue: process.env.DESK_QUEUE, by: process.env.DESK_ASK_BY }) + '\\n');
 const launchctlPrint = ${launchctlPrint};
 const cp = require('node:child_process');
 const spawnSync = cp.spawnSync;
@@ -568,6 +568,27 @@ const { fixBrief, fixTask } = await import('../desk/bin/fix-tries.mjs');
 t('DS-323 AC2 the fix worker\'s briefing quotes the call, and its task is to carry it out', `${fixBrief(i1q).includes(`> ${call323}`)} ${/carry out the person's call on the review gaps of PR #71/.test(fixTask(i1q))} ${/leave the PR in draft/.test(fixTask(i1q))}`, 'true true true');
 t('DS-323 AC2 desk-q no longer counts it as needing you', N.collect({ word: 'iota' }).items.some((i) => i.t.key === 'I-1'), false);
 
+// ---- DS-1241 AC3: the decider's take on a PR's gaps (record answer --by decider) is marked as desk's, not the person's.
+put('dkr', { port: 3910, beat: 1, supervised: true, tickets: {
+  'D-1': draftPr(81, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the findings or gaps on #81' }),
+} });
+const dkState = join(env.HOME, '.desk-autopilot', 'acme__dkr');
+mkdirSync(join(dkState, 'tickets'), { recursive: true });
+const dkTicket = '# D-1\n\n## Decisions\n\n* 2026-12-01 Avi: AC1 stays as written\n';
+writeFileSync(join(dkState, 'tickets', 'D-1.md'), dkTicket);
+const call1241 = 'AC3: drop the two extra routes from this ticket, as the narrowing comment reads';
+t('DS-1241 AC3 --by takes decider only', `${here('record', 'dkr', 'D-1', 'answer', call1241, '--by', 'person').code} ${queueOf('dkr').tickets['D-1'].state}`, '11 done');
+const dkr = here('record', 'dkr', 'D-1', 'answer', call1241, '--by', 'decider');
+const dkLog = readFileSync(GH_LOG, 'utf8');
+const dkComment = dkLog.slice(dkLog.lastIndexOf('pr comment 81 --repo acme/dkr --body'));
+t('DS-1241 AC3 the PR comment says it is desk\'s take under autopilot-judgement, not the person\'s call', `${dkr.code} ${dkComment.includes("Desk's take on this PR's review gaps, not the person's call: the review's own recommendation, taken by the decider under config §3 autopilot-judgement")} ${dkComment.includes(`> ${call1241}`)} ${dkComment.includes("The person's call on this PR")}`, '0 true true false');
+t('DS-1241 AC3 answer.mjs is told the decider answered', `${answers().at(-1).by} ${answers().at(-1).args.join(' ')}`, `decider D-1 --all --decision ${call1241}`);
+t('DS-1241 AC3 the ticket\'s Decisions keep only the person\'s rulings: the decider\'s take is not written there', readFileSync(join(dkState, 'tickets', 'D-1.md'), 'utf8'), dkTicket);
+const d1q = queueOf('dkr').tickets['D-1'];
+t('DS-1241 AC3 its fix is marked as the decider\'s, and requeued for a worker on the PR', `${d1q.state} ${d1q.fix?.kind} ${d1q.fix?.by} ${d1q.fix?.answer === call1241}`, 'triaged gaps decider true');
+t('DS-1241 AC3 the fix worker\'s briefing and task name it as desk\'s take, not the person\'s ruling', `${fixBrief(d1q).includes("Desk took the review's own recommendation on them for the person, under config §3 autopilot-judgement")} ${fixBrief(d1q).includes('The person has ruled')} ${/carry out the call desk took for the person on the review gaps of PR #81/.test(fixTask(d1q))}`, 'true false true');
+t('DS-1241 AC3 the person\'s own answer still reads as theirs', `${fixBrief(i1q).includes('The person has ruled on them')} ${NY.prComment('x').startsWith("The person's call on this PR's review gaps")}`, 'true true');
+
 // ---- DS-327: a draft whose §4 Check builds build is running, or whose check was re-run after it, is not the person's.
 const flowsRed = [{ name: 'Flows image', status: 'completed', conclusion: 'failure' }, ...passed];
 put('flows', { port: 4777, beat: 1, supervised: true, tickets: {
@@ -883,10 +904,19 @@ const paused = { state: 'running', lane: 'A', stage: '4/9', usage_paused: { type
 put('lambda', { port: 4100, beat: 1, supervised: true, batch: { usage_hold: { since: minsAgo(20), type: 'seven_day', resets_at: wreset, preflight: 'L-3', paused: ['L-1', 'L-2'] } }, tickets: {
   'L-1': paused, 'L-2': paused, 'L-3': { state: 'triaged', lane: 'A' },
 } });
-const lambda = N.collect({ word: 'lambda' }).items;
-t('DS-344 AC5 a batch held on the usage limit is one item, and no ticket is one', lambda.map((i) => `${i.t.key} ${i.kind}`).join(), 'usage-limit usage');
-t('DS-344 AC5 its need names the limit and how many workers wait', /^held on the weekly usage limit until .+: nothing new starts, and 2 paused workers wait\. It carries on by itself once the limit lifts$/.test(lambda[0]?.need ?? ''), true);
-t('DS-344 AC5 it offers done and not-now, and done is recorded', `${lambda[0]?.actions.map((a) => a[0]).join()} ${N.record({ word: 'lambda', ticket: 'usage-limit', action: 'done' }).ok}`, 'done,not-now true');
+const lambdaC = N.collect({ word: 'lambda' });
+const lambda = lambdaC.items;
+t('DS-1300 AC1 a batch held on the usage limit is no item, and no ticket is one', lambda.length, 0);
+t('DS-344 AC5 its note names the limit and how many workers wait', /^held on the weekly usage limit until .+: nothing new starts, and 2 paused workers wait\. It carries on by itself once the limit lifts$/.test(lambdaC.usage[0]?.text ?? ''), true);
+const lambdaText = N.listText(lambdaC);
+t(`DS-1300 AC1 the list says nothing needs you, and when the hold lifts (${lambdaText})`, /^Nothing needs you in lambda\. Lifts by itself: held on the weekly usage limit until .+\.$/.test(lambdaText), true);
+t('DS-1300 AC3 desk-q\'s count agrees with needs-you\'s over the same state', `${N.needsCount(loadRepos().find((r) => r.name === 'lambda')).shown} ${lambda.filter((i) => !N.forSession(i)).length}`, '0 0');
+t('DS-1300 AC2 done on the hold is recorded', N.record({ word: 'lambda', ticket: 'usage-limit', action: 'done' }).ok, true);
+t('DS-1300 AC2 once done, the same hold is not shown again', N.collect({ word: 'lambda' }).usage.length, 0);
+put('lambda', { port: 4100, beat: 1, supervised: true, batch: { usage_hold: { since: minsAgo(1), type: 'seven_day', resets_at: wreset + 7 * 86400, paused: [] } }, tickets: {
+  'L-1': paused, 'L-2': paused, 'L-3': { state: 'triaged', lane: 'A' },
+} });
+t('DS-1300 AC2 a new hold, with a new reset time, is shown once more', N.collect({ word: 'lambda' }).usage.length, 1);
 // A repo pinned to a subscription since set off: its queued work starts nowhere, and that is one item.
 put('studia', { port: 4110, beat: 1, supervised: true, batch: { subscription_off: { since: minsAgo(5), email: 'ops@studia.example', login: 'work-2' } }, tickets: { 'S-1': { state: 'triaged', lane: 'A' } } });
 const studia = N.collect({ word: 'studia' }).items;
@@ -1151,6 +1181,16 @@ t('DS-410 AC1 a ready PR whose required check never runs on its base names the t
   `PR #111 is not green: required check "${LINT}" ${why410}. Re-running cannot help, as no run exists: add feat/E-1 (or a pattern such as feat/**) to the pull_request branches of the workflow that runs "${LINT}", a change to the repo; its next push then runs the check, and desk then merges it once its checks are green. | false`);
 t('DS-410 negative control: with no untriggered record it still says the check has not reported',
   u410['U-2']?.need, `PR #112 is not green: required check "${LINT}" has not reported. Fix that check, or §4 Required checks if it should not be required; desk then merges it once its checks are green.`);
+// DS-1318 AC1: a ready PR whose only missing required check is the review gate, which the pass sent to a
+// review try (applyFix and queue.mjs requeue leave it triaged, then running), is no item for the person.
+const GATE1318 = '🔐 Review gate';
+const ready1318 = (pr, more = {}) => ({ ...ready410(pr, null), pr_status: { ...ready410(pr, null).pr_status, base: 'main' }, ...more });
+const review1318 = (pr) => ({ try: 1, of: 2, pr, head: `h${pr}`, kind: 'rereview', ready: true, what: `review its head: its required "${GATE1318}" check has not reported at its head, and no desk-review verdict is there`, at: minsAgo(1) });
+put('tau1318', { port: 4720, beat: 1, supervised: true, merge: 'yes', required: [GATE1318],
+  tickets: { 'U-1': ready1318(116), 'U-2': ready1318(117, { state: 'triaged', fix: review1318(117) }), 'U-3': ready1318(118, { state: 'running', fix: review1318(118) }) } });
+const u1318 = Object.fromEntries(N.collect({ word: 'tau1318' }).items.map((i) => [i.t.key, i]));
+t('DS-1318 AC1 negative control: before the pass reads it, the missing gate is an item', u1318['U-1']?.need?.startsWith(`PR #116 is not green: required check "${GATE1318}" has not reported.`), true);
+t('DS-1318 AC1 once the pass sent it to a review worker, no person item while it waits to spawn or runs', 'U-2' in u1318 || 'U-3' in u1318, false);
 // DS-701: a check no workflow triggers on a base is settled per base, so PRs into two bases are two causes.
 const onBase701 = (pr, base) => ((x) => ({ ...x, pr_status: { ...x.pr_status, base } }))(ready410(pr, { [LINT]: why410 }));
 put('tau701', { port: 4710, beat: 1, supervised: true, merge: 'yes', required: [LINT], tickets: { 'U-1': onBase701(113, 'feat/E-1'), 'U-2': onBase701(114, 'feat/E-1'), 'U-3': onBase701(115, 'feat/E-2') } });
@@ -2451,6 +2491,37 @@ put('kappa687', { port: 5687, beat: 1, supervised: true, tickets: { 'K-7': { ...
     'K-8': gate687('K-8', { key: 'OPS-8', category: 'new', type: 'Task', summary: 'Apply the billing migration' }),
     'K-9': gate687('K-9', { key: 'OPS-9', category: 'new', type: 'Task', summary: 'Apply the search migration' }, 'build') } });
 t('DS-687 a merge-only gate triage called is no step item; a step called merge or build still is', N.collect({ word: 'kappa687' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key).sort().join(), 'step:OPS-8,step:OPS-9');
+// DS-1221: a merge_after key that is a ticket in any of the repo's batches is merge order, built by a
+// worker, so it is no step item; one parked there on a Person-step label no worker builds still is.
+{
+  const { labelPark } = BSs;
+  const stepPark = { question: labelPark({ labels: ['ben-step'] }, ['ben-step']) };
+  put('sigma1221', { port: 5221, beat: 1, supervised: true, stepLabels: 'ben-step', tickets: {
+    'SV-4163': { state: 'triaged', lane: 'A' },
+    'SV-4172': { state: 'triaged', lane: 'A', merge_after: 'SV-4163' },
+    'SV-4180': { state: 'triaged', lane: 'A', merge_after: 'SV-4190' },
+    'SV-4185': { state: 'triaged', lane: 'A', merge_after: 'SV-4170' },
+    'SV-4170': { state: 'parked', lane: 'A', park: stepPark },
+    'SV-4195': { state: 'triaged', lane: 'A', merge_after: 'SV-4199' } },
+    triage: { 'SV-4195': { blockers: [{ key: 'SV-4199', category: 'new', type: 'Story', summary: 'Add the export endpoint' }] } } });
+  const sq = join(env.DESK_HOME, 'repos', 'acme__sigma1221', 'batches', 'SB', 'queue.json');
+  const ss = join(env.HOME, '.desk-autopilot', 'acme__sigma1221', 'batches', 'SB');
+  mkdirSync(dirname(sq), { recursive: true });
+  mkdirSync(join(ss, 'orchestrators'), { recursive: true });
+  writeFileSync(sq, JSON.stringify({ version: 1, batch: 'sb-batch', base: 'feat/s', concurrency: 1, supervised: true, tickets: { 'SV-4190': { key: 'SV-4190', added_at: minsAgo(600), state: 'triaged', lane: 'A' } } }));
+  writeFileSync(join(ss, 'orchestrators', 'q.json'), JSON.stringify({ queue: sq, batch: 'sb-batch', pid: 1, at: minsAgo(1) }));
+  const steps = N.collect({ word: 'sigma1221' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key);
+  t('DS-1221 AC1+AC3 a ticket merging after a queued ticket of its batch lists no step item for it', steps.includes('step:SV-4163'), false);
+  t('DS-1221 AC1 nor after a ticket queued in another of the repo\'s batches', steps.includes('step:SV-4190'), false);
+  t('DS-1221 AC2 a ticket parked in the batch on a Person-step label is still a step item', steps.filter((k) => k !== 'step:SV-4199').join(), 'step:SV-4170');
+  // AC2: a merge_after key in no batch that is no step of the person's (a dropped code ticket) is offered as admit.
+  const adm = N.collect({ word: 'sigma1221' }).items.find((i) => i.t.key === 'step:SV-4199');
+  t('DS-1221 AC2 a code ticket in no batch is offered as admit, not as a step only you can take',
+    `${adm?.admit} ${adm?.actions.map((a) => a[0]).join()} ${/is in no batch, so nothing builds it, and one ticket waits to merge on it: SV-4195 \(not built yet\)\. Admit it with \/desk-admit SV-4199 in /.test(adm?.need)} ${/step only you can take/.test(adm?.need)}`,
+    'true admit,not-now true false');
+  const admAns = N.record({ word: 'sigma1221', ticket: 'step:SV-4199', action: 'admit' });
+  t('DS-1221 AC2 admit records nothing and names /desk-admit', `${admAns.ok} ${/Run \/desk-admit SV-4199 in /.test(admAns.line)}`, 'true true');
+}
 // A step two of the repo's batches wait on is still one item, naming the PRs in both.
 const kfq = join(env.DESK_HOME, 'repos', 'acme__kappa407', 'batches', 'KF', 'queue.json');
 const kfs = join(env.HOME, '.desk-autopilot', 'acme__kappa407', 'batches', 'KF');
@@ -3215,9 +3286,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const items = () => N.collect({ word: 'ds811' }).items;
   const keys = () => items().map((i) => i.t.key).sort().join();
   const i705 = items().find((i) => i.t.key === 'unpromoted:DS-705:DS-692');
-  t('DS-811 AC1 one held item for the hold, naming the base and its promotion PR, offering promote first then start',
-    `${i705?.kind} ${/^DS-705 is held behind DS-692 \("Adopt the lever"\), Done since \d{4}-\d\d-\d\d, whose code merged into feat\/DS-631-levers-auto-trial-adopt, not main\. No PR promotes feat\/DS-631-levers-auto-trial-adopt into main, so nothing lands it\. Promote feat\/DS-631-levers-auto-trial-adopt, or start DS-705 without DS-692/.test(i705?.need ?? '')} ${i705?.actions.map(([a]) => a).join()}`,
-    'held true promote,start,not-now');
+  t('DS-811 AC1 DS-1319 AC3 one held item for the hold, naming the base and its promotion PR, offering promote first, then onto the base, then start',
+    `${i705?.kind} ${/^DS-705 is held behind DS-692 \("Adopt the lever"\), Done since \d{4}-\d\d-\d\d, whose code merged into feat\/DS-631-levers-auto-trial-adopt, not main\. No PR promotes feat\/DS-631-levers-auto-trial-adopt into main, so nothing lands it\. Promote feat\/DS-631-levers-auto-trial-adopt, move DS-705 onto feat\/DS-631-levers-auto-trial-adopt, or start DS-705 without DS-692/.test(i705?.need ?? '')} ${i705?.actions.map(([a]) => a).join()}`,
+    'held true promote,onto,start,not-now');
+  t('DS-1319 AC3 onto says it moves the ticket onto the branch its blocker merged into',
+    i705?.actions.find(([a]) => a === 'onto')?.[2], 'moves DS-705 onto feat/DS-631-levers-auto-trial-adopt, where DS-692 merged, into the batch running there or one started there for it alone; its PR then targets feat/DS-631-levers-auto-trial-adopt, and that batch\'s next pass lifts the hold');
   t('DS-811 AC2 a blocker Done under a day lists nothing, and no held ticket is listed on its own', keys(), 'unpromoted:DS-705:DS-692,unpromoted:DS-707:DS-694,unpromoted:DS-708:DS-695');
   t('DS-811 AC5 listed again with nothing answered, it is still one item', items().filter((i) => i.t.key === 'unpromoted:DS-705:DS-692').length, 1);
   const before = readFileSync(GH_LOG, 'utf8');
@@ -3241,6 +3314,52 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const q708 = queueOf('ds811').tickets['DS-708'];
   t('DS-811 AC4 start lifts that hold and queues it', `${s.ok} ${q708.state} ${q708.held_by ?? null} ${q708.held_outside ?? null} ${q708.unpromoted ?? null} ${q708.freed_from}`, 'true triaged null null null DS-695');
   t('DS-811 AC4 and its item leaves the list', items().some((i) => i.t.key === 'unpromoted:DS-708:DS-695'), false);
+}
+
+// DS-1319 AC3: onto moves the held ticket onto the branch its blocker merged into: a batch is started
+// there for it alone, named after the branch and handed to the supervisor, and the standing queue lets
+// it go. The repo's origin is a local bare repo holding that branch. Without §3 autopilot-workers yes no
+// batch is started for it, as admit --base starts none.
+{
+  const BASE = 'feat/SV-4153-exit-survey';
+  const world = (name, grant, before = () => {}) => {
+    put(name, { port: { yes: 5319, ask: 5320 }[grant] ?? 5321, beat: 1, supervised: true, pattern: 'SV-[0-9]+', rows: grant ? { 'autopilot-workers': grant } : {}, tickets: {
+      'SV-4155': { state: 'parked', lane: 'A', held_by: 'SV-4154', held_outside: 'SV-4154', park: { question: 'held by orchestrator: blocked by SV-4154 — starts once SV-4154 is Done and on the base', since: minsAgo(3000) },
+        unpromoted: { 'SV-4154': { branch: BASE, pr: null, state: 'none', since: minsAgo(48 * 60) } } },
+    }, triage: { 'SV-4155': { ticket: 'SV-4155', lane: 'A', blockers: [{ key: 'SV-4154', category: 'done', resolution: 'Done', summary: 'The survey' }] } } });
+    const root = join(T, 'repos', name);
+    // A file URL whose path ends acme/<name>.git, so the repo's slug, read from its origin, stays acme__<name>.
+    const bare = join(T, 'origins', 'acme', `${name}.git`);
+    const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+    g('init', '-q', '--bare', bare);
+    g('-C', root, 'remote', 'set-url', 'origin', `file://localhost${bare}`);
+    g('-C', root, 'commit', '-q', '--allow-empty', '-m', 'init');
+    g('-C', root, 'push', '-q', 'origin', 'HEAD:refs/heads/main', `HEAD:refs/heads/${BASE}`);
+    const fq = join(env.DESK_HOME, 'repos', `acme__${name}`, 'batches', 'feat-SV-4153-exit-survey', 'queue.json');
+    before(fq);
+    const r = N.record({ word: name, ticket: 'unpromoted:SV-4155:SV-4154', action: 'onto' });
+    return { r, fq, moved: existsSync(fq) ? JSON.parse(readFileSync(fq, 'utf8')) : {} };
+  };
+  const { r, moved } = world('ds1319', 'yes');
+  t('DS-1319 AC3 onto moves it into a batch started on that branch for it alone, handed to the supervisor',
+    `${r.ok} ${moved.base} ${moved.epic ?? null} ${moved.supervised} ${Object.keys(moved.tickets ?? {}).join()} ${moved.tickets?.['SV-4155']?.held_outside}`,
+    `true ${BASE} null true SV-4155 SV-4154`);
+  t('DS-1319 AC3 and says so', /^ds1319 unpromoted:SV-4155:SV-4154: SV-4155 moved from the standing batch to batch feat-SV-4153-exit-survey: .*; batch feat-SV-4153-exit-survey was started on feat\/SV-4153-exit-survey for it and handed to the supervisor \(queue\.mjs transfer --base\); that batch's next pass lifts the hold on SV-4154 once it reads it on feat\/SV-4153-exit-survey\./.test(r.line), true);
+  t('DS-1319 AC3 the standing queue no longer holds it, and its item leaves the list',
+    `${queueOf('ds1319').tickets['SV-4155'] ?? null} ${N.collect({ word: 'ds1319' }).items.some((i) => i.t.key === 'unpromoted:SV-4155:SV-4154')}`, 'null false');
+  const no = world('ds1319b', 'ask');
+  t('DS-1319 onto starts no batch without §3 autopilot-workers yes, and leaves the ticket where it was',
+    `${no.r.ok} ${existsSync(no.fq)} ${queueOf('ds1319b').tickets['SV-4155']?.state} ${/onto refused: SV-4155 not moved onto feat\/SV-4153-exit-survey: no batch runs on feat\/SV-4153-exit-survey, and starting one without a plan approval needs config §3 autopilot-workers to be "yes" \(it is "ask"\)/.test(no.r.line)}`,
+    'false false parked true');
+  // A batch a --base start left on the branch unsupervised (that run cut off before it handed over) is
+  // taken over and handed to the supervisor, not joined as it is: no supervisor would run the ticket.
+  const cut = world('ds1319c', 'no', (fq) => {
+    mkdirSync(dirname(fq), { recursive: true });
+    writeFileSync(fq, `${JSON.stringify({ version: 1, batch: 'feat-SV-4153-exit-survey', base: BASE, tickets: {} })}\n`);
+  });
+  t('DS-1319 onto takes over a batch a cut-off start left unsupervised on the branch, and hands it to the supervisor',
+    `${cut.r.ok} ${cut.moved.supervised} ${Object.keys(cut.moved.tickets ?? {}).join()} ${/batch feat-SV-4153-exit-survey was left unsupervised by a cut-off start, taken over and handed to the supervisor/.test(cut.r.line)}`,
+    'true true SV-4155 true');
 }
 
 // DS-1102: a promotion PR that conflicts with its base or fails a check does not answer the promote

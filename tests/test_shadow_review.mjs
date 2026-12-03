@@ -1,6 +1,6 @@
 // suite: shadow review (every cloud verdict the pass takes is reviewed locally too, logged side by side, a missed P0/P1 holds the merge)
 // layer: L1
-// covers: desk/bin/shadow-review.mjs desk/bin/ticket-ledger.mjs desk/bin/review-threads.mjs desk/bin/pass.mjs
+// covers: desk/bin/shadow-review.mjs desk/bin/ticket-ledger.mjs desk/bin/review-threads.mjs desk/bin/pass.mjs desk/bin/spawn-order.mjs
 // runShadows() runs on a scratch HOME with a stub review worker: its spawn, end, review body, PR read,
 // post and ledger write are functions the test supplies. No process starts.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,6 +17,7 @@ mkdirSync(join(T, 'home'), { recursive: true });
 const S = await import('../desk/bin/shadow-review.mjs');
 const L = await import('../desk/bin/ticket-ledger.mjs');
 const { readVerdict } = await import('../desk/bin/review-threads.mjs');
+const { shadowFirstSlots, shadowFirstLine } = await import('../desk/bin/spawn-order.mjs');
 
 const SLUG = 'o-r';
 const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
@@ -320,6 +321,55 @@ for (let n = 1; n <= 10; n++) {
   w2.endedKeys.add(1973);
   await S.runShadows({ ...w2.deps, now: NOW + 2 * MIN });
   t('issue-1981 AC3 a P0 it finds after the merge is logged as a missed hold', w2.holds, [{ pr: 1973, outcome: 'missed', head: sha(1973) }]);
+}
+
+// DS-1240: a shadow review holding a merge takes a free local slot before a new ticket. A stubbed queue:
+// the repo's shadow-review.json, a ticket ready to start, and one local slot free.
+{
+  const slug = 'spawn-first';
+  const f = S.shadowFile(slug);
+  S.enroll(f, { ticket: 'DS-1', pr: 11, head: sha(11), body: body(sha(11)), now: NOW });
+  const items = () => S.shadowItems(slug);
+  const open = { prState: () => 'OPEN', now: NOW + MIN };
+  // AC1: its PR is held by it (round 1 not logged), so new tickets get one fewer slot and the review the free one.
+  const ahead = S.shadowAhead(items(), open);
+  t('DS-1240 AC1 the queued review holding its PR is the one ahead', ahead && [ahead.key, ahead.pr], ['shadow.DS-1', 11]);
+  t('DS-1240 AC1 the new ticket does not take the one free local slot', shadowFirstSlots(1, 1, ahead), 0);
+  t('DS-1240 AC1 with two free, the new ticket takes the other', shadowFirstSlots(2, 2, ahead), 1);
+  t('DS-1240 AC1 tickets capped below the review\'s room keep theirs', shadowFirstSlots(1, 3, ahead), 1);
+  t('DS-1240 AC1 no room for the review keeps nothing', shadowFirstSlots(2, 0, ahead), 2);
+  t('DS-1240 an unread PR still counts as held', !!S.shadowAhead(items(), { prState: () => null, now: NOW + MIN }), true);
+  // The review runShadows then starts is that same one, within the slot the tickets left.
+  const w2 = world();
+  w2.deps.slug = slug;
+  const attempts = shadowFirstSlots(1, 1, ahead);
+  const r = await S.runShadows({ ...w2.deps, now: NOW + MIN, room: () => (attempts >= 1 ? 'no room' : null) });
+  t('DS-1240 AC1 the review starts in the slot kept for it', r.started.map((i) => i.key), ['shadow.DS-1']);
+  // AC3: the pass names which review took the slot ahead of which ticket.
+  t('DS-1240 AC3 the line names the review and the ticket', shadowFirstLine(r.started[0], 'DS-9'),
+    'shadow.DS-1: shadow review of PR #11, holding its merge, took the free local slot ahead of DS-9');
+  // None is due while one runs: one shadow review at a time, so nothing more is kept.
+  t('DS-1240 none ahead while a review runs', S.shadowAhead(items(), open), null);
+}
+// AC2: a shadow review holding no merge (its PR merged or closed under it, or logged clean) keeps the normal order.
+{
+  const slug = 'spawn-normal';
+  const f = S.shadowFile(slug);
+  S.enroll(f, { ticket: 'DS-2', pr: 22, head: sha(22), body: body(sha(22)), now: NOW });
+  const items = () => S.shadowItems(slug);
+  for (const st of ['MERGED', 'CLOSED']) {
+    const ahead = S.shadowAhead(items(), { prState: () => st, now: NOW + MIN });
+    t(`DS-1240 AC2 a review of a ${st} PR is not ahead`, ahead, null);
+    t(`DS-1240 AC2 so the new ticket takes the free slot (${st})`, shadowFirstSlots(1, 1, ahead), 1);
+  }
+  t('DS-1240 AC2 no queued review: none ahead', S.shadowAhead({}, { prState: () => 'OPEN' }), null);
+  // A logged review with no hold is not queued, and holds nothing.
+  const logged = { 'DS-3#33': { ticket: 'DS-3', pr: 33, head: sha(33), key: 'shadow.DS-3', state: 'logged', round: 1, first: { head: sha(33) }, queued_at: new Date(NOW).toISOString() } };
+  t('DS-1240 AC2 a logged review with no hold is not ahead', S.shadowAhead(logged, { prState: () => 'OPEN' }), null);
+  // A later round queued under a standing hold holds the merge too.
+  const again = { 'DS-4#44': { ticket: 'DS-4', pr: 44, head: sha(45), key: 'shadow.DS-4', state: 'queued', round: 2, first: { head: sha(44) }, hold: { active: true, head: sha(44) }, queued_at: new Date(NOW).toISOString() } };
+  t('DS-1240 a later round under its hold is ahead', S.shadowAhead(again, { prState: () => 'OPEN' })?.key, 'shadow.DS-4');
+  t('DS-1240 AC2 one whose hold was lifted is not ahead', S.shadowAhead({ 'DS-4#44': { ...again['DS-4#44'], hold: { active: false } } }, { prState: () => 'OPEN' }), null);
 }
 
 // DS-1239: a P0 or P1 a shadow review finds on a PR merged before that review was logged is filed once

@@ -223,6 +223,27 @@ export function heldBy(items, pr) {
   return null;
 }
 
+// The review runShadows starts next: the oldest queued, or claimed `starting` by a crashed pass, where
+// none is busy. -> the item, or null
+export function nextDue(items, now = Date.now()) {
+  const list = Object.values(items ?? {});
+  if (list.some((i) => busy(i, now))) return null;
+  return list.filter((i) => i.state === 'queued' || i.state === 'starting').sort((a, b) => Date.parse(a.queued_at) - Date.parse(b.queued_at))[0] ?? null;
+}
+
+// The review that takes a free local slot ahead of a new ticket this pass (DS-1240, spawn-order.mjs
+// shadowFirstSlots): the one runShadows starts next, where it holds its PR's merge (heldBy) and that PR
+// is still open. `prState(pr)` is GitHub's state for it (OPEN, MERGED or CLOSED), or null where it
+// cannot be read: the merge driver holds it all the same, so an unread PR counts as held. A review
+// holding no merge (its PR merged or closed under it) waits for a slot the tickets leave, as before.
+// -> the item, or null
+export function shadowAhead(items, { now = Date.now(), prState = () => null } = {}) {
+  const due = nextDue(items, now);
+  if (!due || !heldBy(items, due.pr)) return null;
+  const st = prState(due.pr);
+  return st === 'MERGED' || st === 'CLOSED' ? null : due;
+}
+
 // How many of the repo's shadow reviews are running, claimed for recording, or part way through
 // starting, for the pass's worker counts. With `state`, only those whose worker was spawned into that
 // batch state folder (as levers-audit's auditsIn), for the per-batch person-use floor.
@@ -490,9 +511,7 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
   // The oldest queued review starts where none is busy. It is claimed `starting` under the lock, so a
   // sibling batch's pass on the same repo neither picks it nor starts another while it spawns.
   const next = withFile(file, (q) => {
-    const items = Object.values(q.items);
-    if (items.some((i) => busy(i, now))) return null;
-    const due = items.filter((i) => i.state === 'queued' || i.state === 'starting').sort((a, b) => Date.parse(a.queued_at) - Date.parse(b.queued_at))[0];
+    const due = nextDue(q.items, now);
     if (!due || room()) return null;
     Object.assign(due, { state: 'starting', starting_at: iso });
     return { ...due };
