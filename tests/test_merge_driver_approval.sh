@@ -135,6 +135,33 @@ check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is n
 check "DS-1216 a ticket the driver already moved is read Done by the pass, and not moved again" 'echo "$out" | grep -qF "T-31: PR #131 merged, already Done" && [ "$(grep -c "^transition T-31" "$T/jira-close.log")" = 1 ]'
 check "DS-1216 one the driver merged and left as it is, under a row since granted, is moved by the next pass" 'grep -qx "transition T-34 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-34")" = Done ]'
 
+# ---- DS-1320: an adopted PR's ticket goes to §4 Review state once the driver merges it ---------------
+# A worker's own PR moved its ticket at its Stage 8; an adopted one never had a worker, so the driver does.
+awk '{ print } /^\| `pr-ready`/ { print "| `jira-transition` | Move tickets | `yes` | `yes` |" } /^\| Done state/ { print "| In-progress state | `In Progress` |"; print "| Review state | `Review/QA` |" }' "$T/config-noclose.md" > "$T/config-adopt.md"
+sed -e 's/| `jira-transition` | Move tickets | `yes` | `yes` |/| `jira-transition` | Move tickets | `yes` | `ask` |/' "$T/config-adopt.md" > "$T/config-adopt-ask.md"
+SHA35=c555555555555555555555555555555555555555; SHA36=c666666666666666666666666666666666666666; SHA37=c777777777777777777777777777777777777777
+cat > "$T/prs.json" <<EOF
+{
+  "135": { "head": "fix/T-35", "base": "main", "sha": "$SHA35", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] },
+  "136": { "head": "fix/T-36", "base": "main", "sha": "$SHA36", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] },
+  "137": { "head": "fix/T-37", "base": "main", "sha": "$SHA37", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] }
+}
+EOF
+q init merge-adopt
+# Queue tickets join the batch, so T-36 is queued only for the loops whose jira-transition is ask.
+for k in T-35 T-37; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+q set T-35 adopted=true adopted_ticket=true
+printf 'To Do' > "$T/jira-status/T-35"; printf 'To Do' > "$T/jira-status/T-36"; rm -f "$T/jira-status/T-37" "$T/state/asks.json"
+: > "$T/merges.log"; : > "$T/jira-close.log"
+aloop(){ out=$(DESK_CONFIG="$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$2" 2>&1); rc=$?; }
+aloop "$T/config-adopt.md" T-35; aloop "$T/config-adopt.md" T-35
+check "DS-1320 AC1: an adopted PR's To Do ticket is moved to Review/QA by its transition, read back and logged" '[ "$(merged)" = 135 ] && grep -qx "transition T-35 32" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-35")" = Review/QA ] && echo "$out" | grep -qF "#135 T-35 adopted, moved from To Do to Review/QA (read back; §3 jira-transition)"'
+aloop "$T/config-adopt.md" T-37; aloop "$T/config-adopt.md" T-37
+check "DS-1320: a worker's own PR is not moved by the driver (its Stage 8 moved it)" '[ "$(merged)" = "135 137" ] && ! grep -q "transition T-37" "$T/jira-close.log" && ! echo "$out" | grep -q "T-37 adopted"'
+q add T-36 Bug A; q set T-36 branch=fix/T-36 state=done result.pr=136 adopted=true adopted_ticket=true
+aloop "$T/config-adopt-ask.md" T-36; aloop "$T/config-adopt-ask.md" T-36
+check "DS-1320 AC2: with jira-transition not yes, nothing is moved and needs-you lists the move" '[ "$(merged)" = "135 137 136" ] && ! grep -q "transition T-36" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-36")" = "To Do" ] && jq -e ".asks[] | select(.text | contains(\"T-36 (an adopted PR\") and contains(\"is still To Do\") and contains(\"desk-jira transition T-36\"))" "$T/state/asks.json" >/dev/null && echo "$out" | grep -qF "#136 T-36 adopted, left in To Do: config §3 jira-transition is \"ask\", so the move to Review/QA is on needs-you"'
+
 # ---- #1709: with Tracker none, a merged issue-<n> ticket's issue closes where its keyword did not ----
 awk '{ print } /^\| `pr-ready`/ { print "| `gh-issue-close` | Close a merged ticket issue | `yes` | `yes` |" }' "$T/config.md" > "$T/config-issue.md"
 SHA41=d111111111111111111111111111111111111111; SHA42=d222222222222222222222222222222222222222
