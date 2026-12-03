@@ -532,12 +532,16 @@ import {
   markFailed as markHealthFailed,
 } from './health.mjs';
 import {
+  REGISTRY as HOST_REGISTRY,
   actionRecord,
   admitRequest,
   handleRequest,
   hostActionAsk,
   hostActionPark,
   parseHostActions,
+  parseSmokeTier,
+  spendLedger,
+  ticketCallFacts,
 } from './host-actions.mjs';
 import { readInstalled } from './installed.mjs';
 import {
@@ -617,6 +621,7 @@ import {
 } from './logins.mjs';
 import {
   PAUSED_LOGIN_MOVE_KEY,
+  SPEND_CEILING_KEY,
   overrideWhy,
   pausedLoginMoveOn,
   setSizingRows,
@@ -3368,7 +3373,16 @@ for (const t of Object.values(queue().tickets)) {
   if (DRY) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
   if (actionRecord(HOST_DIR, t.key, c.head, c.handler)) { toPerson(`host action ${c.handler} already ran at ${String(c.head).slice(0, 9)}`); continue; }
   if (hostRow.errors.length) { report.clears.push(`${t.key}: host action ${c.handler} waits for config §4 Host actions to parse: left parked`); continue; }
-  const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params }, { enabled: hostRow.ids, dir: HOST_DIR });
+  // A paid call (capability capped-call) is checked against its ticket's text and §4 Smoke tier, and
+  // reserves its cents in the spend ledger before its key is resolved (host-actions.mjs handleRequest).
+  let paid = {};
+  if (HOST_REGISTRY.get(c.handler)?.capability === 'capped-call') {
+    let text;
+    try { text = cloudTicketText(t.key); } catch (e) { toPerson(`host action ${c.handler} did not run: its ticket text could not be read (${e.message})`); continue; }
+    paid = { ticket: ticketCallFacts(text), smokeTier: parseSmokeTier(E.configValues('smoke-tier')),
+      spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
+  }
+  const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params }, { enabled: hostRow.ids, dir: HOST_DIR, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);

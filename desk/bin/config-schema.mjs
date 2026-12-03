@@ -843,6 +843,7 @@ export const ROWS = Object.freeze([
   l('check-builds', '4', 'Check builds', 'operator-check', ['Flows image: ./scripts/ensure-flows-image.sh']),
   l('live-reads', '4', 'Live reads', 'live-read', ['gateway-models: ./scripts/fetch-gateway-models.sh staging']),
   l('host-actions', '4', 'Host actions', 'host-action', ['none'], dflt(['none'])),
+  l('smoke-tier', '4', 'Smoke tier', 'text', ['anthropic/claude-haiku-5-5'], dflt(['none'])),
   l('pre-merge-steps', '4', 'Pre-merge steps', 'operator-check', ["Check portal schema mirror: apply the PR's migrations to staging first"]),
   l('evidence-workflow', '4', 'Evidence workflow', 'text', ['pr-evidence.yml']),
   l('worker-workflows', '4', 'Worker workflows', 'text', ['e2e-manual.yml -f environment=staging -f suite=all']),

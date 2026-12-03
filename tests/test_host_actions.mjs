@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
-  runHandler, handleRequest, logFile, actionRecord,
+  runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier,
 } from '../desk/bin/host-actions.mjs';
 import { saveFixture } from '../desk/bin/live-read.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
@@ -25,7 +25,18 @@ writeFileSync(join(code, 'echo.mjs'), 'console.log(JSON.stringify(process.argv.s
 writeFileSync(join(code, 'whoami.mjs'), 'console.log(JSON.stringify({ cwd: process.cwd(), keys: Object.keys(process.env).sort(), token: process.env.FAKE_TOKEN ?? null }));\n');
 const FAKE = ['fake', 'token', 'not-a-secret'].join('-');
 const echo = { id: 'fixture-echo', capability: 'read', bins: ['node'], params: { text: { type: 'string', max: 500 } }, run: (p) => ({ bin: 'node', args: [join(code, 'echo.mjs'), p.text] }) };
-const cred = { id: 'fixture-cred', capability: 'capped-call', bins: ['node'], params: { n: { type: 'integer', min: 1, max: 3 } }, run: (p) => ({ bin: 'node', args: [join(code, 'whoami.mjs'), String(p.n)], env: { FAKE_TOKEN: FAKE } }) };
+// A paid call's parameters (DS-1176): what every capped-call request names, and a call in the smoke tier.
+const CALL_SCHEMA = { model: { type: 'string' }, max_tokens: { type: 'integer', min: 1, max: 100000 }, purpose: { type: 'string' }, cents: { type: 'integer', min: 1, max: 1000 } };
+const CALL = { model: 'm-smoke', max_tokens: 100, purpose: 'record', cents: 5 };
+// A stub spend ledger: grants every reservation (or refuses with `refused`), and records what was asked.
+const stubLedger = (refused = null) => {
+  const l = { reserved: [], settled: [] };
+  l.reserve = (cents) => { l.reserved.push(cents); return refused ? { refused } : { id: `sp-${l.reserved.length}`, cents }; };
+  l.settle = (id, cents) => { l.settled.push([id, cents]); return { id, cents }; };
+  return l;
+};
+const paidOpts = (extra = {}) => ({ smokeTier: ['m-smoke'], spend: stubLedger(), ...extra });
+const cred = { id: 'fixture-cred', capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: { n: { type: 'integer', min: 1, max: 3 }, ...CALL_SCHEMA }, run: (p) => ({ bin: 'node', args: [join(code, 'whoami.mjs'), String(p.n)], env: { FAKE_TOKEN: FAKE } }) };
 const reg = createRegistry([echo, cred]);
 
 t('desk ships no production handler yet', j(REGISTRY.ids()), '[]');
@@ -83,8 +94,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('AC3 at harvest a request failing the schema is refused, and logged with the definition\'s capability',
     j([h.error, logOf(hdir).map((l) => [l.key, l.head, l.handler, l.capability, l.outcome, l.why])]),
     j(['handler fixture-cred parameter n is over 3', [['HA-3', 'h3h', 'fixture-cred', 'capped-call', 'refused', 'handler fixture-cred parameter n is over 3']]]));
-  const ok = admitRequest({ ...hostActionPark('host action fixture-cred {"n": 2}'), key: 'HA-3', head: 'h3i' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
-  t('a request that checks out is admitted with its checked params, and nothing more is logged', j([ok.error ?? null, ok.params, logOf(hdir).length]), j([null, { n: 2 }, 1]));
+  const ok = admitRequest({ ...hostActionPark(`host action fixture-cred ${j({ n: 2, ...CALL })}`), key: 'HA-3', head: 'h3i' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
+  t('a request that checks out is admitted with its checked params, and nothing more is logged', j([ok.error ?? null, ok.params, logOf(hdir).length]), j([null, { n: 2, ...CALL }, 1]));
   const unparsed = admitRequest({ ...hostActionPark('host action fixture-cred {"n": 2'), key: 'HA-3', head: 'h3j' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
   t('a park whose parameters do not parse is refused and logged', `${unparsed.error.includes('not one closed JSON object')} ${logOf(hdir).at(-1)?.outcome}`, 'true refused');
 }
@@ -156,17 +167,17 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   process.env.NODE_PATH = worker;
   process.env.PATH = `${worker}:${process.env.PATH}`;
   let r;
-  try { r = handleRequest({ key: 'HA-5', head: 'h5', handler: 'fixture-cred', params: { n: 2 } }, { enabled: ['fixture-cred'], dir, registry: reg, deskCode: code }); }
+  try { r = handleRequest({ key: 'HA-5', head: 'h5', handler: 'fixture-cred', params: { n: 2, ...CALL } }, { enabled: ['fixture-cred'], dir, registry: reg, deskCode: code, ...paidOpts() }); }
   finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
   const seen = JSON.parse(r.out);
   t('AC5 the credential handler ran with its credential', `${r.ok} ${seen.token === FAKE}`, 'true true');
   t('AC5 in a fresh folder the pass owns, never a repo path', realpathSync(seen.cwd).startsWith(realpathSync(dir)), true);
-  t('AC5 with only the fixed environment: no NODE_OPTIONS, NODE_PATH or inherited PATH', j(seen.keys.filter((k) => !['__CF_USER_TEXT_ENCODING'].includes(k))), j(['FAKE_TOKEN', 'HOME', 'LANG', 'PATH']));
+  t('AC5 with only the fixed environment: no NODE_OPTIONS, NODE_PATH or inherited PATH', j(seen.keys.filter((k) => !['__CF_USER_TEXT_ENCODING'].includes(k))), j(['DESK_SPEND_RESERVATION', 'FAKE_TOKEN', 'HOME', 'LANG', 'PATH']));
   t('AC5 so nothing from the worker tree was loaded', existsSync(join(worker, 'PWNED')), false);
 
   const fromTree = { ...cred, id: 'fixture-tree', run: () => ({ bin: 'node', args: [join(worker, 'run.mjs')], env: { FAKE_TOKEN: FAKE } }) };
   t('AC5 a node run of a script outside desk\'s installed code is refused', spawnRefusal(fromTree, fromTree.run(), code)?.includes('not a script in desk\'s installed code'), true);
-  const rr = runHandler(fromTree, {}, { dir: join(dir, 'tree'), deskCode: code });
+  const rr = runHandler(fromTree, {}, { dir: join(dir, 'tree'), deskCode: code, reservation: { id: 'sp-tree' } });
   t('AC5 and never runs', `${rr.code} ${existsSync(join(worker, 'PWNED'))}`, 'null false');
   const opt = { ...cred, id: 'fixture-opt', run: () => ({ bin: 'node', args: ['--require', evil, join(code, 'whoami.mjs')] }) };
   t('AC5 a node option before the script is refused', spawnRefusal(opt, opt.run(), code)?.includes('not a script in desk\'s installed code'), true);
@@ -213,26 +224,118 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   writeFileSync(join(code, 'leak.mjs'), "const v = process.env.GW_KEY ?? ''; console.log(JSON.stringify({ v })); console.log(Buffer.from(v).toString('base64')); console.error(`got ${v}`); process.exit(Number(process.argv[2]));\n");
   const calls = [];
   const resolveSecret = (id) => { calls.push(id); return id === 'desk/gateway' ? { value: SECRET } : { error: 'ResourceNotFoundException' }; };
-  const leak = (id, ref, extra = {}) => ({ id, capability: 'capped-call', bins: ['node'], params: { code: { type: 'integer', min: 0, max: 3 } }, secrets: { GW_KEY: ref },
+  const leak = (id, ref, extra = {}) => ({ id, capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: { code: { type: 'integer', min: 0, max: 3 }, ...CALL_SCHEMA }, secrets: { GW_KEY: ref },
     run: (p) => ({ bin: 'node', args: [join(code, 'leak.mjs'), String(p.code)] }), ...extra });
   const sreg = createRegistry([leak('fixture-secret', 'resolve:secretsmanager:desk/gateway'), leak('fixture-missing', 'resolve:secretsmanager:desk/missing')]);
-  const opts = { enabled: ['fixture-secret', 'fixture-missing'], dir, registry: sreg, deskCode: code, resolveSecret };
-  admitRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 0 } }, opts);
-  handleRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 9 } }, opts);
+  const opts = { enabled: ['fixture-secret', 'fixture-missing'], dir, registry: sreg, deskCode: code, resolveSecret, ...paidOpts() };
+  admitRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 0, ...CALL } }, opts);
+  handleRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 9, ...CALL } }, opts);
   t('DS-1144 AC5 nothing is resolved while a request is only checked, or when it is refused', j(calls), '[]');
-  const ok = handleRequest({ key: 'HA-S', head: 'hs1', handler: 'fixture-secret', params: { code: 0 } }, opts);
+  const ok = handleRequest({ key: 'HA-S', head: 'hs1', handler: 'fixture-secret', params: { code: 0, ...CALL } }, opts);
   t('DS-1144 AC5 the secret resolves as the handler runs, into its environment', `${ok.ok} ${j(calls)} ${JSON.parse(ok.out.split('\n')[0]).v}`, 'true ["desk/gateway"] [secret desk/gateway]');
   t('DS-1144 AC5 its value, base64 form included, is not in what it printed', ok.out.includes(SECRET) || ok.out.includes(Buffer.from(SECRET).toString('base64')), false);
-  const bad = handleRequest({ key: 'HA-S', head: 'hs2', handler: 'fixture-secret', params: { code: 2 } }, opts);
+  const bad = handleRequest({ key: 'HA-S', head: 'hs2', handler: 'fixture-secret', params: { code: 2, ...CALL } }, opts);
   t('DS-1144 AC5 a failed run\'s error names the secret by id, never its value', bad.error, 'handler fixture-secret exited 2: got [secret desk/gateway]');
   const files = [logFile(dir), join(dir, 'HA-S-hs1-fixture-secret.json'), join(dir, 'HA-S-hs2-fixture-secret.json'), ok.outFile];
   t('DS-1144 AC5 nor is it in the run log, the records or the saved output', files.some((f) => readFileSync(f, 'utf8').includes(SECRET)), false);
-  const missing = handleRequest({ key: 'HA-S', head: 'hs3', handler: 'fixture-missing', params: { code: 0 } }, opts);
+  const missing = handleRequest({ key: 'HA-S', head: 'hs3', handler: 'fixture-missing', params: { code: 0, ...CALL } }, opts);
   t('DS-1144 AC5 a secret that does not resolve runs nothing, naming its id', `${missing.ok} ${missing.error} ${missing.outFile}`, 'false handler fixture-missing could not resolve secret desk/missing: ResourceNotFoundException null');
   const fromRun = { ...echo, id: 'fixture-ref-run', run: () => ({ bin: 'node', args: [join(code, 'echo.mjs')], env: { GW_KEY: 'resolve:secretsmanager:desk/gateway' } }) };
   t('DS-1144 AC5 a run returning a reference itself is refused: only the definition names a secret', spawnRefusal(fromRun, fromRun.run(), code), 'handler fixture-ref-run returned a secret reference from its run; a secret is named only in its definition\'s secrets');
   t('DS-1144 AC5 and a definition with a reference that is not resolve:secretsmanager:<id> is refused',
     (() => { try { createRegistry([leak('fixture-bad-ref', 'resolve:vault:x')]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-bad-ref secret "GW_KEY" is not NAME: resolve:secretsmanager:<id>');
+}
+
+// DS-1176: a paid call is checked against its ticket and the smoke tier, reserves its cost, and only then
+// is handed the repo's test key, in that one call's environment.
+{
+  writeFileSync(join(code, 'paid.mjs'), 'console.log(JSON.stringify({ key: process.env.TEST_KEY ? "[set]" : null, reservation: process.env.DESK_SPEND_RESERVATION ?? null, args: process.argv.slice(2) }));\n');
+  const KEY = ['sk', 'ant', 'test', 'only', '00112233'].join('-');
+  const order = [];
+  const keys = { 'desk/test-key': KEY, 'desk/live': ['sk', 'live', '1234567890abcdef'].join('_'), 'desk/stripe': ['rk', 'abc', '1234567890abcdef'].join('_'),
+    'desk/stripe-test': ['sk', 'test', '1234567890abcdef'].join('_'), 'acme/prod/gateway': KEY, 'desk/json': JSON.stringify({ gw: KEY, pay: ['sk', 'live', 'abcdef1234567890'].join('_') }) };
+  const resolveSecret = (id) => { order.push(`resolve ${id}`); return keys[id] ? { value: keys[id] } : { error: 'ResourceNotFoundException' }; };
+  const paid = (id, ref = 'desk/test-key', extra = {}) => ({ id, capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: CALL_SCHEMA, secrets: { TEST_KEY: `resolve:secretsmanager:${ref}` },
+    run: (p) => ({ bin: 'node', args: [join(code, 'paid.mjs'), p.model, String(p.max_tokens)] }), ...extra });
+  const defs = [paid('p-call'), paid('p-live', 'desk/live'), paid('p-stripe', 'desk/stripe'), paid('p-stripe-test', 'desk/stripe-test'), paid('p-prod', 'acme/prod/gateway'), paid('p-json', 'desk/json'),
+    paid('p-eval', 'desk/test-key', { class: 'eval' }), paid('p-voice', 'desk/test-key', { class: 'voice' }), paid('p-unpriced', 'desk/test-key', { priced: false })];
+  const preg = createRegistry(defs);
+  const dir = scratch('host-paid-');
+  let n = 0;
+  const call = (handler, params = {}, extra = {}) => {
+    const spend = extra.spend ?? stubLedger();
+    const tracked = { reserve: (c) => { order.push(`reserve ${c}`); return spend.reserve(c); }, settle: (i, c) => spend.settle(i, c) };
+    const r = handleRequest({ key: 'HA-P', head: `hp${n++}`, handler, params: { ...CALL, ...params } },
+      { enabled: preg.ids(), dir, registry: preg, deskCode: code, resolveSecret, smokeTier: ['m-smoke'], ticket: {}, ...extra, spend: tracked });
+    return { r, spend };
+  };
+
+  order.length = 0;
+  const { r: granted, spend: g } = call('p-call');
+  const seen = JSON.parse(granted.out);
+  t('DS-1176 AC1 with a granted reservation the call runs with the test key in its environment', `${granted.ok} ${seen.key} ${seen.reservation}`, 'true [set] sp-1');
+  t('DS-1176 AC1 the reservation is taken before the key is resolved', j(order), j(['reserve 5', 'resolve desk/test-key']));
+  t('DS-1176 AC1 and the key is in no other process: not the pass\'s own environment', Object.values(process.env).includes(KEY), false);
+  t('DS-1176 AC1 a call that ran leaves its settling to the handler', j(g.settled), '[]');
+
+  order.length = 0;
+  const bare = runHandler(paid('p-bare'), CALL, { dir: join(dir, 'bare'), deskCode: code, resolveSecret });
+  t('DS-1176 AC2 a paid handler run with no reservation is refused and given no key', `${bare.code} ${bare.error} ${j(order)}`,
+    'null handler p-bare makes a paid call and has no spend reservation, so it was given no key and nothing ran []');
+  const { r: denied } = call('p-call', {}, { spend: stubLedger('voicepa\'s monthly budget is $0') });
+  t('DS-1176 AC2 a reservation the ledger refuses resolves no key, and comes back as the spend ask', `${denied.ok} ${denied.spend} ${order.some((o) => o.startsWith('resolve'))}`, 'false voicepa\'s monthly budget is $0 false');
+  t('DS-1176 AC2 which names the budget to the person', hostActionAsk('p-call', denied), 'host action p-call stopped on the spend budget, so no paid call was made: voicepa\'s monthly budget is $0');
+  const none = handleRequest({ key: 'HA-P', head: 'hp-none', handler: 'p-call', params: CALL }, { enabled: preg.ids(), dir, registry: preg, deskCode: code, resolveSecret, smokeTier: ['m-smoke'] });
+  t('DS-1176 AC2 with no ledger to reserve in, it is refused', `${none.ok} ${none.error.includes('no spend ledger')}`, 'false true');
+
+  for (const [h, why] of [['p-live', 'secret desk/live holds a production key'], ['p-stripe', 'secret desk/stripe holds a payments key that is not a test key'],
+    ['p-prod', 'secret acme/prod/gateway is named as a production key'], ['p-json', 'secret desk/json holds a production key']]) {
+    const { r, spend } = call(h);
+    t(`DS-1176 AC3 ${h}: refused, nothing ran, and its reservation settled at nothing`, `${r.ok} ${r.error} ${r.outFile} ${j(spend.settled)}`, `false handler ${h} refused, so nothing ran: ${why} null [["sp-1",0]]`);
+  }
+  t('DS-1176 AC3 a payments test key is handed over', call('p-stripe-test').r.ok, true);
+
+  const capped = call('p-call', { max_tokens: 4000 }).r;
+  t('DS-1176 AC4 a ticket naming no model has max_tokens over 1024 capped at 1024', `${capped.ok} ${JSON.parse(capped.out).args[1]} ${capped.capped}`, 'true 1024 true');
+  t('DS-1176 AC4 and the cap is logged', logOf(dir).at(-1)?.capped, 1024);
+  t('DS-1176 AC4 1024 itself is kept', JSON.parse(call('p-call', { max_tokens: 1024 }).r.out).args[1], '1024');
+  t('DS-1176 AC4 a ticket naming its model keeps the max_tokens asked for', JSON.parse(call('p-call', { model: 'm-big', max_tokens: 4000 }, { ticket: { model: 'm-big' } }).r.out).args.join(' '), 'm-big 4000');
+
+  const { r: off, spend: offSpend } = call('p-call', { model: 'm-big' });
+  t('DS-1176 AC5 a model outside the smoke tier, with no model on the ticket, is refused and reserves nothing',
+    `${off.ok} ${off.error} ${offSpend.reserved.length}`, 'false host action p-call refused: model m-big is outside config §4 Smoke tier (m-smoke), and the ticket names no model 0');
+  t('DS-1176 AC5 an empty smoke tier refuses every model', call('p-call', {}, { smokeTier: [] }).r.error.includes('outside config §4 Smoke tier (none)'), true);
+  t('DS-1176 AC5 a ticket naming another model refuses this one', call('p-call', { model: 'm-big' }, { ticket: { model: 'm-other' } }).r.error.includes('neither the ticket\'s model m-other'), true);
+
+  const { r: replay, spend: rSpend } = call('p-call', { purpose: 'check' });
+  t('DS-1176 AC6 a call that is not recording a fixture, on a ticket with no live criterion, is refused with a replay hint',
+    `${replay.ok} ${/Replay the recorded fixture \(host-p-call\.json\)/.test(replay.error)} ${rSpend.reserved.length}`, 'false true 0');
+  t('DS-1176 AC6 refresh is a fixture purpose', call('p-call', { purpose: 'refresh' }).r.ok, true);
+  t('DS-1176 AC6 a ticket with a live-behaviour criterion may call', call('p-call', { purpose: 'check' }, { ticket: { live: true } }).r.ok, true);
+
+  for (const h of ['p-eval', 'p-voice', 'p-unpriced']) {
+    order.length = 0;
+    const { r, spend } = call(h, {}, { spend: stubLedger() });
+    t(`DS-1176 AC7 ${h} raises one ask whatever the budgets say, reserving and resolving nothing`, `${r.ok} ${!!r.ask} ${spend.reserved.length} ${order.length}`, 'false true 0 0');
+    t(`DS-1176 AC7 ${h}'s ask is what the person sees`, hostActionAsk(h, r), `${r.ask}: say whether to make it`);
+  }
+  t('DS-1176 AC7 an always-ask call is logged as asked, and recorded at its head', `${logOf(dir).at(-1)?.outcome} ${actionRecord(dir, 'HA-P', `hp${n - 1}`, 'p-unpriced')?.error === logOf(dir).at(-1)?.why}`, 'asked true');
+
+  const bad = (d) => { try { createRegistry([paid('p-x', 'desk/test-key', d)]); return 'made'; } catch (e) { return e.message; } };
+  t('DS-1176 a paid handler with no class is refused', bad({ class: undefined }).startsWith('handler p-x makes a paid call of class undefined'), true);
+  t('DS-1176 one not saying whether its provider is priced is refused', bad({ priced: undefined }).includes('priced: true or false'), true);
+  t('DS-1176 one without the call parameters is refused', bad({ params: {} }), 'handler p-x makes a paid call, so it takes parameter model of type string');
+
+  // The ticket's facts, read from its text as desk-jira prints it or as a ticket file holds it.
+  const jira = 'summary : x\n\nh2. Acceptance criteria\n# AC1: Given a live call, then it records.\n\nh2. Verification\n* Manual: a live run\n';
+  t('DS-1176 a criterion about live behaviour is read from the criteria section', j(ticketCallFacts(jira)), j({ model: null, live: true }));
+  t('DS-1176 live outside the criteria does not count', ticketCallFacts('h2. Acceptance criteria\n# AC1: records a fixture\nh2. Verification\n* live run\n').live, false);
+  t('DS-1176 no criteria section reads as no live criterion', ticketCallFacts('a live call please').live, false);
+  t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(ticketCallFacts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
+    j({ model: 'anthropic/claude-haiku-5-5', live: true }));
+  const tier = ROWS.find((r) => r.id === 'smoke-tier');
+  t('DS-1176 the §4 Smoke tier row defaults to none, which allows no model', `${j(tier.default)} ${j(parseSmokeTier(tier.default))}`, '["none"] []');
+  t('DS-1176 and lists one model id per span', j(parseSmokeTier(['m-smoke', 'anthropic/claude-haiku-5-5'])), j(['m-smoke', 'anthropic/claude-haiku-5-5']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

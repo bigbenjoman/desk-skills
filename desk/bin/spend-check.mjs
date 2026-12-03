@@ -11,6 +11,8 @@
 //   { "voicepa": { "gateway": { "keyFile": "~/.config/desk/keys/voicepa-gateway" } },
 //     "ai-agents": { "bedrock": { "profile": "ai-agents-test" } } }
 // gateway reads the AI Gateway spend report for the key in keyFile (`api_key_id=self`) for yesterday;
+// its `apiKeyId`, `teamId` and `tokenSecret` (the Secrets Manager id of a Vercel access token), where
+// set, are what `desk-env drift` reads the key's provider-side budget with (desk-env.mjs gatewayBudgetDrift);
 // bedrock reads Cost Explorer for the profile, Bedrock's usage only, for the day before yesterday:
 // Cost Explorer runs a day behind, and AWS says some of a day's data comes later than 24 hours
 // (LAG_DAYS). A repo with a source, or with ledger rows yesterday, is due once a UTC day; one with rows
