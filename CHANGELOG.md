@@ -3,6 +3,7 @@
 One line for each pull request that adds or changes a behaviour setting in `desk/bin/behaviours.mjs`
 (README, "Shipping changes"), newest first: the day, the setting and what it does.
 
+- 2026-12-02 `gh-call-log` (machine, off when unset): `desk-env machine set gh-call-log=on` sends every gh a supervisor tick, pass, merge driver or worker runs through a wrapper that adds a line to the machine's GitHub call log (caller, role, token identity, REST or GraphQL), read with `desk-gh calls`; off runs the real gh directly.
 - 2026-12-01 `pushed-cloud` (off when unset): with no local slot free and a cloud session free, a handoff or fix try of an `auto` ticket whose branch is pushed with nothing unpushed runs in a new cloud session from that branch (#1964).
 - 2026-12-01 `shadow-review` (repo, on: a fix): every cloud PR is also reviewed locally with the codex cross-check before it merges, not only the first 10, and is held until that review is logged; `off` enrolls no new cloud PR.
 - 2026-12-01 `cloud-auto-mode`: cloud sessions start with `--permission-mode auto`, so they run in Auto rather than Accept edits; on by default as a fix, and §3b "Cloud sessions start in Auto" `off` starts them in the default mode (#1976).
