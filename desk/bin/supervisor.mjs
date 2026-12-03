@@ -128,7 +128,7 @@ import { outAt, pushClaim } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
-import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, plist, unitQuote } from './installed.mjs';
+import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -264,17 +264,12 @@ function install(interval, reload = false) {
     // The tick leaves the merge driver behind it; launchd would otherwise kill it when the tick exits.
     AbandonProcessGroup: true,
   };
-  const text = plist(job);
-  const file = plistPath(slug);
-  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded(slug)) {
+  const r = loadLaunchd(job, plistPath(slug), { loaded: () => loaded(slug), reload });
+  if (r.error) die(r.error);
+  if (!r.changed) {
     console.log(`supervisor: ${label(slug)} is already installed and loaded, unchanged (every ${interval}s, log ${join(state, 'supervisor.log')})`);
     return;
   }
-  mkdirSync(AGENTS, { recursive: true });
-  if (loaded(slug)) launchctl('bootout', `${domain()}/${label(slug)}`);
-  writeFileSync(file, text);
-  const r = launchctl('bootstrap', domain(), file);
-  if (r.status !== 0) die(`launchctl bootstrap ${domain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}`);
   console.log(`supervisor: installed ${label(slug)}: a pass every ${interval}s and at login for a batch handed over at Stage 4 (queue.mjs set-batch supervised=true); log ${join(state, 'supervisor.log')}`);
 }
 

@@ -7,7 +7,7 @@
 //   node mirror.mjs wait <repo> --since <n> [--timeout <s>]
 //                                           wait for the repo's sequence number to pass <n>: { seq, changed };
 //                                           exit 1 when the timeout (60s) passed first
-//   node mirror.mjs install | uninstall     the service (service.mjs); run-by.mjs ensure installs it
+//   node mirror.mjs install                 the service (service.mjs); run-by.mjs ensure installs it
 // <repo> is a slug (owner__name) or owner/name.
 //
 // Each cycle (a minute), for each repo: one conditional read of its open-PR list, which GitHub answers
@@ -15,8 +15,8 @@
 // for every open PR, 100 to a page. A snapshot is due on the daemon's first cycle (it reconciles the
 // repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
 // says it changed, and otherwise every SNAPSHOT_IDLE_MS. A 304 with nothing running counts every
-// stored PR as fetched then. A snapshot that changes any PR's fingerprint bumps the repo's sequence
-// number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
+// stored PR as fetched then. A snapshot that changes any stored PR, or the open set, bumps the repo's
+// sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
 // its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
 // profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
 // code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs).
@@ -28,7 +28,7 @@ import { ghCallPath } from '../gh-calls.mjs';
 import { parseHttp } from '../base-red.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
-import { install, uninstall } from './service.mjs';
+import { install } from './service.mjs';
 
 export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
@@ -125,6 +125,7 @@ const failure = (a) => (a.json?.errors?.length ? a.json.errors.map((e) => e.mess
 function moreThreads(owner, name, number, cursor, ctx) {
   let unresolved = 0, calls = 0;
   for (let after = cursor; after;) {
+    if (!bucketOpen(ctx, 'graphql')) return { unresolved, complete: false, calls };
     const a = answerOf(ctx.run(['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]));
     calls++;
     noteRate(ctx, a.rate, 'graphql');
@@ -139,11 +140,13 @@ function moreThreads(owner, name, number, cursor, ctx) {
   return { unresolved, complete: true, calls };
 }
 
-// One snapshot of a repo's open PRs. -> { prs, calls, cost } | { error }
+// One snapshot of a repo's open PRs, every request held to the graphql bucket. -> { prs, calls, cost } | { error }
 export function snapshot(owner, name, ctx) {
   const nodes = [];
   let calls = 0, cost = 0;
   for (let after = null, first = true; first || after; first = false) {
+    // A page that empties the bucket stops the snapshot: a part of the open PRs is never stored.
+    if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost };
     const a = answerOf(ctx.run(['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name)}`, ...(after ? ['-f', `after=${after}`] : [])]));
     calls++;
     noteRate(ctx, a.rate, 'graphql');
@@ -166,7 +169,8 @@ export function snapshot(owner, name, ctx) {
 function store(ctx, write) {
   try { write(); return true; } catch (e) { ctx.failed.push(e); return false; }
 }
-const fingerprints = (prs) => JSON.stringify(Object.entries(prs?.prs ?? {}).map(([n, p]) => [n, p.fingerprint]).sort());
+// What a waiter is woken for: any stored PR's value, the open set included.
+const contents = (prs) => JSON.stringify(Object.entries(prs?.prs ?? {}).map(([n, p]) => [n, JSON.stringify(p.value)]).sort());
 
 function cycleRepo({ slug, ghRepo }, ctx) {
   const { root, now } = ctx;
@@ -195,6 +199,9 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       const prs = {};
       for (const pr of snap.prs) prs[pr.number] = { value: pr, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(pr) };
       const next = { at, prs };
+      // The sequence moves before the PRs are written: a write lost between the two wakes a waiter
+      // early, and the next snapshot moves it again, so no change goes unannounced.
+      if (contents(had) !== contents(next) && !store(ctx, () => S.bumpSeq(slug, root))) return;
       if (!store(ctx, () => S.writePrs(slug, next, root))) return;
       snapped = true;
       repo.snapshot_at = at;
@@ -203,7 +210,6 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       repo.running = snap.prs.some(running);
       // The list's new ETag is kept only once a snapshot has read what changed.
       if (list?.status === 200 && list.etag) repo.etag = list.etag;
-      if (fingerprints(had) !== fingerprints(next)) store(ctx, () => S.bumpSeq(slug, root));
     }
   }
   // An unchanged list with no check running: every stored PR is as it was, so it counts as fetched now.
@@ -229,13 +235,14 @@ export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 }
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-// The daemon: a cycle every CYCLE_MS over every configured repo while the machine profile's row is on.
-// Exits 0 once desk's installed commit moves (the service starts it again on the new code), and 1
-// when another daemon is already running. `once` stops after one cycle (tests).
+// The daemon: a cycle every CYCLE_MS over every configured repo while the machine profile's row is on,
+// read again each cycle. Exits 0 once desk's installed commit moves (the service starts it again on the
+// new code), and 1 when another daemon is already running. `once` stops after one cycle (tests).
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, rand = Math.random, clock = Date.now, sleep = pause,
-  on = () => E.machineBehaviour(BEHAVIOUR).value === 'on', repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
+  on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
+  repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
-  if (was && was.pid !== process.pid && S.alive(was.pid)) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
+  if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
   const startedAt = new Date(clock()).toISOString(), version = commit();
   process.env.DESK_GH_ROLE = 'mirror';
   log(`the mirror daemon started (pid ${process.pid})`);
@@ -273,12 +280,12 @@ if (isMain) {
       const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs: timeout * 1000 });
       console.log(JSON.stringify(r));
       process.exitCode = r.changed ? 0 : 1;
-    } else if (cmd === 'install' || cmd === 'uninstall') {
-      const r = cmd === 'install' ? install() : uninstall();
+    } else if (cmd === 'install') {
+      const r = install();
       console.log(JSON.stringify(r));
       process.exitCode = r.ok ? 0 : 1;
     } else {
-      console.error('usage: mirror.mjs run | read <repo> <pr> | wait <repo> --since <n> [--timeout <s>] | install | uninstall');
+      console.error('usage: mirror.mjs run | read <repo> <pr> | wait <repo> --since <n> [--timeout <s>] | install');
       process.exitCode = 2;
     }
   } catch (e) { console.error(`mirror: ${e.message}`); process.exitCode = 1; }

@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { ghCallPath } from './gh-calls.mjs';
-import { supervisorLabel, backend, systemctl } from './run-by.mjs';
+import { supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
@@ -48,6 +48,19 @@ function plistValue(v, pad) {
 }
 export function plist(job) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
+}
+// Writes launchd job `job` to `file` and loads it in place of any loaded copy, or leaves it as it is
+// when the file already holds that definition and `loaded()` says it is loaded (unless `reload`).
+//   -> { changed } | { error }
+export function loadLaunchd(job, file, { loaded, reload = false }) {
+  const text = plist(job);
+  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded()) return { changed: false };
+  mkdirSync(AGENTS, { recursive: true });
+  if (loaded()) spawnSync('launchctl', ['bootout', `${launchdDomain()}/${job.Label}`], { encoding: 'utf8' });
+  writeFileSync(file, text);
+  const r = spawnSync('launchctl', ['bootstrap', launchdDomain(), file], { encoding: 'utf8' });
+  if (r.status !== 0) return { error: `launchctl bootstrap ${launchdDomain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}` };
+  return { changed: true };
 }
 // A value inside a systemd unit's double quotes: systemd reads C escapes there and % as a specifier.
 export const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;

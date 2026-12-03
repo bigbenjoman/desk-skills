@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import * as E from '../desk-env.mjs';
-import { writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
+import { alive, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
 
 // The daemon's cadence: a cycle a minute; a repo's snapshot every cycle while any of its PRs has a
 // check running, else every SNAPSHOT_IDLE_MS or when its open-PR list changes.
@@ -60,18 +60,21 @@ export function fingerprint(pr) {
   return `${String(pr?.head_sha ?? '').slice(0, 12)}.${short(checks)}.${short(reviews)}.${short(threads)}`;
 }
 
-// Whether `pid` names a live process.
-export function alive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+// A daemon that has marked no cycle for this long is gone, whatever its pid now names: a pid left in
+// mirror.json from before a reboot may belong to another process.
+export const HELD_MS = 10 * CYCLE_MS;
+// Whether mirror.json's record `m` is a daemon running now: its pid live and its last cycle recent.
+export function daemonRunning(m, { now = Date.now(), live = alive } = {}) {
+  if (!m || !Number.isInteger(m.pid) || m.pid <= 0 || !live(m.pid)) return false;
+  return now - Date.parse(m.cycle_at) <= HELD_MS;
 }
 
 // Why the mirror's copy of a repo is not fresh, or null when it is: no daemon running, one idle
 // because the machine profile has it off, or one that has not snapshotted the repo since it started
 // (a daemon's first snapshot of each repo reconciles it).
-export function repoStale(slug, { root = mirrorRoot(), live = alive } = {}) {
+export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const m = readMirror(root), r = readRepo(slug, root);
-  if (!m || !live(m.pid)) return 'no mirror daemon is running';
+  if (!daemonRunning(m, { now, live })) return 'no mirror daemon is running';
   if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
   if (!r?.snapshot_at || Date.parse(r.snapshot_at) < Date.parse(m.started_at)) return 'the mirror has not reconciled this repo since it started';
   return null;
@@ -84,7 +87,7 @@ export function readPr(slug, number, { root = mirrorRoot(), now = Date.now(), li
   const p = readPrs(slug, root)?.prs?.[String(number)];
   if (!p) return null;
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
-  const why = repoStale(slug, { root, live }) ??(age * 1000 > STALE_MS ? `fetched ${age}s ago, over ${STALE_MS / 1000}s` : null);
+  const why = repoStale(slug, { root, now, live }) ?? (age * 1000 > STALE_MS ? `fetched ${age}s ago, over ${STALE_MS / 1000}s` : null);
   return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint };
 }
 

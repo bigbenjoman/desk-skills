@@ -3,11 +3,11 @@
 // ensure installs it beside a repo's supervisor; the daemon itself stays idle while the machine
 // profile's `github-mirror` row is off, so installing it turns nothing on.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { AGENTS, plist, unitDir, unitQuote } from '../installed.mjs';
+import { AGENTS, loadLaunchd, unitDir, unitQuote } from '../installed.mjs';
 import { backend, launchdDomain, systemctl } from '../run-by.mjs';
 import { mirrorRoot } from './store.mjs';
 
@@ -72,31 +72,8 @@ export function install() {
     if (r.status !== 0) return { ok: false, error: `systemctl --user enable/restart ${MIRROR_LABEL}.service failed: ${(r.stderr || r.stdout || '').trim()}` };
     return { ok: true, installed: true, line: `installed ${MIRROR_LABEL}; log ${job.log}` };
   }
-  const file = mirrorPlistPath(), text = plist(launchdJob(job));
-  const loaded = serviceLoaded();
-  if (loaded && existsSync(file) && readFileSync(file, 'utf8') === text) return { ok: true, installed: false, line: `${MIRROR_LABEL} is already installed and loaded, unchanged` };
-  mkdirSync(AGENTS, { recursive: true });
-  if (loaded) launchctl('bootout', `${launchdDomain()}/${MIRROR_LABEL}`);
-  writeFileSync(file, text);
-  const r = launchctl('bootstrap', launchdDomain(), file);
-  if (r.status !== 0) return { ok: false, error: `launchctl bootstrap ${launchdDomain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}` };
+  const r = loadLaunchd(launchdJob(job), mirrorPlistPath(), { loaded: serviceLoaded });
+  if (r.error) return { ok: false, error: r.error };
+  if (!r.changed) return { ok: true, installed: false, line: `${MIRROR_LABEL} is already installed and loaded, unchanged` };
   return { ok: true, installed: true, line: `installed ${MIRROR_LABEL}; log ${job.log}` };
-}
-
-//   -> { ok, line } | { ok: false, error }
-export function uninstall() {
-  if (backend() === 'systemd') {
-    const had = existsSync(mirrorUnitPath());
-    if (had) systemctl('disable', '--now', `${MIRROR_LABEL}.service`);
-    rmSync(mirrorUnitPath(), { force: true });
-    if (had) systemctl('daemon-reload');
-    return { ok: true, line: had ? `removed ${MIRROR_LABEL}` : `${MIRROR_LABEL} was not installed` };
-  }
-  const had = existsSync(mirrorPlistPath());
-  if (serviceLoaded()) {
-    const r = launchctl('bootout', `${launchdDomain()}/${MIRROR_LABEL}`);
-    if (r.status !== 0) return { ok: false, error: `launchctl bootout ${launchdDomain()}/${MIRROR_LABEL} failed: ${(r.stderr || r.stdout || '').trim()}` };
-  }
-  rmSync(mirrorPlistPath(), { force: true });
-  return { ok: true, line: had ? `removed ${MIRROR_LABEL}` : `${MIRROR_LABEL} was not installed` };
 }
