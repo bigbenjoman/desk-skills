@@ -46,17 +46,6 @@ probe leak_script script; probe leak_home home; probe leak_log log; probe tidy s
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" -c user.email=t@example.com -c user.name=t commit -q -m init
 export PROBE="$T"
 
-# The two HOME checks need the guard to read a driver's HOME. Where it cannot (a macOS host whose ps -E
-# hides the fake driver's environment), they skip; on a host with /proc a failed read is a failure.
-( HOME="$T/homeprobe" "$T/bin/merge-driver.sh" </dev/null >/dev/null 2>&1 & echo $! > "$T/homeprobe.pid" )
-HOME_VISIBLE=; i=0
-while [ $i -lt 50 ] && [ -z "$HOME_VISIBLE" ]; do
-  [ "$(_sd_home "$(cat "$T/homeprobe.pid")")" = "$T/homeprobe" ] && HOME_VISIBLE=1 || { sleep 0.1; i=$((i + 1)); }
-done
-kill "$(cat "$T/homeprobe.pid")" 2>/dev/null
-HOME_SKIP="this host's ps -E cannot read the fake driver's environment"
-[ -n "$HOME_VISIBLE" ] || ! [ -d /proc/$$ ] || check "AC2: the guard can read a fake driver's HOME on a host with /proc" ''
-
 out=$(bash "$R/tests/run.sh" -j 1 test_tidy.sh 2>&1); rc=$?
 check "AC1: a suite whose EXIT trap runs stop_drivers passes, and its driver is gone" '[ $rc -eq 0 ] && ! alive tidy'
 
@@ -65,21 +54,17 @@ check "AC2: a driver left running from a script in the suite's temp dir fails th
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "FAIL a merge-driver.sh the suite started outlived it" && printf "%s\n" "$out" | grep -q "failed suites: test_leak_script.sh"'
 check "AC2: and the guard stopped it" '! alive leak_script'
 
-if [ -n "$HOME_VISIBLE" ]; then
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_home.sh 2>&1); rc=$?
 check "AC2: a driver left running with its HOME in the suite's temp dir fails the run, and is stopped" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_home'
-else echo "SKIP AC2: a driver left running with its HOME in the suite's temp dir ($HOME_SKIP)"; fi
 
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_log.sh 2>&1); rc=$?
 check "AC2: a driver left running with its log in the suite's temp dir fails the run, and is stopped" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_log'
 
-if [ -n "$HOME_VISIBLE" ]; then
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_once.sh 2>&1); rc=$?
 check "AC2: a suite that leaks on its first run only is not retried as a flake: the run fails" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "failed suites: test_leak_once.sh" && ! printf "%s\n" "$out" | grep -q "^flaked" && [ "$(wc -l < "$T/leak_once.runs")" -eq 1 ] && ! alive leak_once'
-else echo "SKIP AC2: a suite that leaks on its first run only ($HOME_SKIP)"; fi
 
 # A driver nothing ties to a suite's temp dir is not that suite's, so the guard leaves it running.
 ( HOME="$T/home" "$T/bin/merge-driver.sh" </dev/null >/dev/null 2>&1 & echo $! > "$T/other.pid" )
