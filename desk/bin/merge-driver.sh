@@ -1266,7 +1266,7 @@ const { tickets, heads, unread } = repoOwners(listBatches().filter((b) => exists
 if (unread.length) { console.error(`the queue ${unread.join(', ')} cannot be read, so which PRs its tickets own is unknown`); process.exit(3); }
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
 // An empty standing batch on this base runs its own loop this sweep too (merge-driver-repo.sh), which tries
-// the PRs its queue records as no ticket's: those are left to it, so no PR is tried twice in one sweep.
+// the PRs its queue records as unowned: those are left to it, so no PR is tried twice in one sweep.
 let theirs = new Set();
 if (standingLoop) {
   const q = readQueue(standingQueue);
