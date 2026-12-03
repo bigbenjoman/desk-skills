@@ -67,21 +67,30 @@ export function benchStanding(model, rows) {
 }
 
 // Why a model that passed the bench may not be drawn now for its allowance, or null.
-export function allowanceWhy(model, standing, { ledger = ledgerPath(), settings = null, plansOf = loadPlans, env = process.env, now = Date.now() } = {}) {
+export function allowanceWhy(model, standing, opts) {
+  return allowanceCheck(model, standing, opts)?.why ?? null;
+}
+
+// The same check, saying whether the allowance is full or could not be read.  -> null | { why, unreadable }
+export function allowanceCheck(model, standing, { ledger = ledgerPath(), settings = null, plansOf = loadPlans, env = process.env, now = Date.now() } = {}) {
+  const cannot = (why) => ({ why, unreadable: true });
   const vendor = armVendor({ model });
-  if (vendor !== GO) return `${vendor} has no allowance guard desk can read`;
+  if (vendor !== GO) return cannot(`${vendor} has no allowance guard desk can read`);
   let s = settings;
-  try { s ??= quotaSettings(); } catch (e) { return e.message; }
+  try { s ??= quotaSettings(); } catch (e) { return cannot(e.message); }
   // The bench's own spelling of the model, so the ledger is read under the key the bench wrote.
   const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
   const l = goLimit(plansOf(standing.report.plans), arm);
   const account = accountFor(GO, env, arm);
-  if (l.why) return `the allowance of ${account.name} cannot be read: ${l.why}`;
-  return goGate({ account, use: goUse(readLedger(ledger), account, l.limit, now), settings: s });
+  if (l.why) return cannot(`the allowance of ${account.name} cannot be read: ${l.why}`);
+  const use = goUse(readLedger(ledger), account, l.limit, now);
+  const why = goGate({ account, use, settings: s });
+  return why ? { why, unreadable: !!use.unknown } : null;
 }
 
 // A check of lever values, reading its files once: (value) -> null where the value may be drawn, else
-// { kind: 'bench' | 'endpoint' | 'allowance', why }. A value naming no endpoint model is always null.
+// { kind: 'bench' | 'endpoint' | 'allowance', why }, an allowance that could not be read carrying
+// `unreadable: true`. A value naming no endpoint model is always null.
 // `endpointWhy` (value) -> why | null, where given, is why a worker could not start on its endpoint
 // (worker-endpoint.mjs: its key file missing or open to others), checked once its bench row passed.
 export function endpointGate({ rows = null, results = resultsPath(), endpointWhy = null, ...opts } = {}) {
@@ -93,8 +102,9 @@ export function endpointGate({ rows = null, results = resultsPath(), endpointWhy
       read ??= readResults(results);
       const st = benchStanding(value, read);
       const ep = st.passed && endpointWhy ? endpointWhy(value) : null;
-      const why = st.passed && !ep ? allowanceWhy(value, st, opts) : null;
-      memo.set(value, !st.passed ? { kind: 'bench', why: `waiting on the bench: ${st.why}` } : ep ? { kind: 'endpoint', why: ep } : why ? { kind: 'allowance', why } : null);
+      const a = st.passed && !ep ? allowanceCheck(value, st, opts) : null;
+      memo.set(value, !st.passed ? { kind: 'bench', why: `waiting on the bench: ${st.why}` } : ep ? { kind: 'endpoint', why: ep }
+        : a ? { kind: 'allowance', why: a.why, ...(a.unreadable ? { unreadable: true } : {}) } : null);
     }
     return memo.get(value);
   };
