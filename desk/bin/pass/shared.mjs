@@ -42,6 +42,9 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+// The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or
+// null: how both Done steps pick the move.
+export const transitionTo = (list, state) => (list ?? []).find((x) => sameState(x.to, state)) ?? null;
 
 // How long a base sync waits for the preview-build slot before it claims the next free unit
 // (pass/batch-base.mjs), as desk-q's note on the wait says.
