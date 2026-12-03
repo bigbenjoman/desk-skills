@@ -133,9 +133,13 @@ Per repo, because the email, Jira account and even the GitHub handle can differ 
 | `read-transcripts` | Your Claude Code session history (`~/.claude/projects`), for the check-out | `yes` | `TODO` |
 | `read-calendar` | Your Google Calendar events and meeting notes in your Gmail, for the check-out | `yes` | `TODO` |
 | `read-slack-own` | Your own Slack messages in DMs and private channels, for the check-out | `ask` | `TODO` |
+| `sentry-read` | Sentry issues and events in §4 Sentry projects, read with the §4 Sentry token file | `ask` | `TODO` |
 
 Declining `read-others` weakens the ownership guards: cleanup and clearance must read a PR to
 know it is *not* yours.
+`sentry-read` is read by `desk-env sentry api <path>`, which hands the token to curl at `yes`, and
+at `ask` only outside an autopilot worker with `--approved`, passed once you have said yes; unset or
+anything else reads as `no`. With §4 Sentry org `none` it is `no`.
 
 ### Jira
 
@@ -210,6 +214,7 @@ protection is `none`, nothing on GitHub stops a red merge, so `pr-merge-green` a
 | `worker-web-read` | Let a worker search the web and read public pages (WebSearch, WebFetch), so a public figure or a site's terms is looked up rather than parked for you | `ask` | `TODO` |
 | `worker-workflow-dispatch` | Let a worker start a §4 Worker workflows entry on its own branch (`gh workflow run <file>.yml --ref <its branch> -f …`), exactly as listed; never on the default branch or a batch base. Also the §4 Evidence workflow for its own PR, as the pass starts it (`gh workflow run <file>.yml --ref <default branch> -f pr=<n>`), through `evidence.mjs dispatch`, which runs it only for its branch's own open PR; `gh workflow enable` or `disable` stays refused | `ask` | `TODO` |
 | `worker-preview-db` | Let a worker run §4 Preview database for its own open PR when that PR adds a migration (`preview-db.mjs up <its branch> <n>`): a database branch named after the PR branch, the PR's migrations and seed applied to it, an override for that preview branch only, and a rebuild of that preview; the pass deletes the database branch and the override once the PR merges or closes. Never a shared, staging or production database or value | `ask` | `TODO` |
+| `investigator-run` | Start a headless investigator session for a Sentry issue that matches §3b Sentry anomaly rule, at most §3b Investigations per day; it reads the issue (needs `sentry-read`) and may create a ticket | `ask` | `TODO` |
 
 `autopilot-worker-mode` values: `dontAsk + generated allow-list` (workers are launched with
 `--setting-sources ""`, so your own Claude Code settings, including any broad `Bash(*)` allow, never
@@ -259,6 +264,9 @@ checks. A refused admit is in the run's log with its reason, and desk-q's line s
 handing it to you. At `worker-workflow-dispatch` `yes` a worker that starts a run parks with
 `AUTOPILOT_PARK_CLEARS_WHEN: run <id> completed`, and the first pass after the run finishes
 requeues it with the run's conclusion.
+`investigator-run` starts nothing short of `yes`, unset included, and nothing while `sentry-read`,
+any §4 Sentry row, §3b Sentry anomaly rule or §3b Investigations per day is unset, `none` or `0`.
+With §4 Sentry org `none` it is `no`.
 
 ### Local and shared state
 
@@ -341,6 +349,9 @@ These are not oversights. Editing them to `yes` changes nothing; the skills refu
 | Codex review | `finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600` | `TODO` (read only with the `codex` lever on in Phase 0 levers: `<role>=<model>:<effort>` for the codex `finder` and `refuter`, and `timeout=<seconds>` for every call, in one backtick span. `desk-codex` passes each role's model and effort to codex itself, so ~/.codex/config.toml's own are never used, and ends a call still running at the timeout, which the review records as a dead seat. An effort is `minimal`, `low`, `medium`, `high` or `xhigh`; anything else is refused, naming it. A role or the timeout left out keeps the value shown here. `risky=<effort>` added to the span is the finder's effort on a diff that touches a Codex risky paths glob (below), e.g. `finder=gpt-6.1-sol:low risky=medium` for a low read everywhere else; left out, it is the finder's own effort. Unset is `none`, the same) |
 | Codex risky paths | `none` | `TODO` (read only with the `codex` lever on in Phase 0 levers: globs of the paths where a deeper codex read pays, one per backtick span, e.g. `` `src/billing/**` `` `` `prisma/migrations/` ``, or `none`. Globs match as Append-only paths' do: `**` crosses directories, a trailing `/` is the whole directory, a name with no `/` matches at any depth. When the reviewed diff touches one, the codex finder runs at the Codex review row's `risky` effort, and the review's results file records the file that chose it; otherwise it runs at the finder's own effort. An item with a space, an absolute path or a `..` is refused, naming it. Unset is `none`: every diff runs at the finder's effort) |
 | Intake query | `none` | `TODO` (a Jira query, e.g. `project = ABC AND labels = autopilot AND statusCategory = "To Do"`, or `none`: every 15 minutes the supervisor triages the new tickets it finds and admits each one a worker can take straight into the running batch, starting one if none is live, with no plan approval; only where §3 `autopilot-workers` is `yes`. Lane C or D, a blocking lint finding, open questions, size L or XL, and a blocker outside the batch go to the check-in digest instead. Unset is `none`) |
+| Sentry anomaly rule | `none` | `TODO` (a Sentry issue search query, then the least events and users a matching issue must have, in one span as `<query>; events >= <n>; users >= <n>`, e.g. `is:unresolved level:error; events >= 20; users >= 3`; or `none`. An issue in §4 Sentry projects and environment that matches the query and reaches both counts is an anomaly, which §3 `investigator-run` investigates. Unset is `none`) |
+| Investigations per day | `3` | `TODO` (a whole number: the most investigator sessions §3 `investigator-run` starts in a day, across this repo's Sentry projects; `0` starts none. Unset is `0`) |
+| Investigator labels | `sentry` | `TODO` (labels each ticket an investigator creates carries, one span each, e.g. `` `sentry` `autopilot` ``; or `none` for none beyond the ticket's own. Unset is `none`) |
 | Triage concurrency | `1` | `TODO` (how many tickets `/desk-admit` triages at once, each admitted as soon as it and its blockers in the call are triaged; at `1`, triages run in the order given, and a ticket behind another in the call is admitted after the last triage; at most the machine profile's worker cap, and 1 while available memory is under the Spawn gate's start or usage pacing holds spawns. Unset, `TODO` or anything but a whole number is `1`, and so is `0`) |
 | Propose candidates for a free slot | `off` | `TODO` (`on`, or `off`: at `on`, while the standing batch the supervisor runs has a slot free and nothing ready to take it, each pass lists what could be admitted, as `desk/bin/candidates.mjs` does: §4 Jira project's unassigned, unstarted Bugs and self-contained Tasks by §4 Priority, after the person's own (those assigned to §1 Jira account id, else the signed-in Jira user), which the pass names as ready to admit at `off` too, a ticket already on the default branch shown as such and not offered, one an open PR by anyone but §1 GitHub handle names left out naming the PR and its author, one only the person's own open PR names offered flagged with that PR and the `queue.mjs adopt <KEY> <n> --filed` that takes it in on it, and one missing its Acceptance criteria or Design section, or naming a file a PR merged in the last 7 days changed, flagged. Read at most every 30 minutes. It lists only: `/desk-admit` admits, or the pass under the next row. Only with §4 Tracker `jira`. Unset is `off`) |
 | Admit candidates for a free slot | `off` | `TODO` (`on`, or `off`: at `on`, with the row above `on` too, a pass that lists candidates admits one itself, at most one a run and every 30 minutes at most, at normal position, through the same checks as `/desk-admit`. It takes the first candidate in the list's order with no flag, every blocker Done with its code on the batch's base, and no PR naming it merged into another branch; a candidate the admit then refuses (an open question, a lane that needs a person, a failed lint) is passed over for a day. One unassigned is assigned to you where §3 `jira-assign-self` is `yes`. desk-q's repo screen shows the last run: what it admitted, and each candidate refused with why. Unset is `off`) |
@@ -499,6 +510,19 @@ such thing.
 | Vercel | `TODO` (team slug, then one span per project, `` `<app>: <project id>` ``; or `none`) |
 | Slack channels | `TODO` (channels relevant to this repo, or `none`) |
 | Check-out destination | `TODO` (where `/desk-checkout` drafts go: a Slack channel, a file path, or `none`) |
+
+### Sentry
+
+Where this repo's production errors are reported, for the investigator (§3 `sentry-read`,
+`investigator-run`). With any row here unset or `none`, nothing reads Sentry. `desk-env sentry` says
+what it read and why Sentry is off.
+
+| Field | Value |
+|---|---|
+| Sentry org | `TODO` (the organization slug, as in `https://<org>.sentry.io`, e.g. `acme`; or `none`: this repo has no Sentry) |
+| Sentry projects | `TODO` (project slugs, one span each, e.g. `` `voicepa-web` `voicepa-api` ``; or `none`) |
+| Sentry environment | `TODO` (the environment issues are read from, e.g. `production`; or `none`) |
+| Sentry token file | `TODO` (a file only you can read holding a Sentry auth token with the `event:read` scope alone, e.g. `~/.config/desk/repos/<slug>/sentry-token`: the path, never the token. A file that is missing, empty or readable by anyone else leaves Sentry off, and `desk-env sentry` says which. The token reaches curl only on stdin: `desk-env sentry api <path>` runs curl and hands it the token as a config on its stdin) |
 
 ### People, by role
 
