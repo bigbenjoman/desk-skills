@@ -1,5 +1,5 @@
 // suite: model router launch evidence (one versioned line per start attempt, read beside the worker's init)
-// layer: L1
+// layer: L2
 // covers: desk/bin/model-router-evidence.mjs
 // Synthetic state directories: a triage record holding ticket text and paths, launch attempts ended at each
 // outcome, worker logs with and without an init event, a runs.jsonl start from before the evidence, and a
