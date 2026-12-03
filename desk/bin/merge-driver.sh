@@ -2132,8 +2132,7 @@ while true; do
     offline_record
     idle_pause "$LOOP_MARK" loop "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; continue
   fi
-  # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
-  IDLE_RUN=0; outcome 11
+  idle_reset; outcome 11
 
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
