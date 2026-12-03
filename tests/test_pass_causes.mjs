@@ -100,7 +100,8 @@ t('DS-1192 AC5 every waiting action written out by hand names a cause', j(hits(/
 // session, and an abandoned cloud session's head is dropped once its new writer starts, so no later
 // pass can put it on watch or record its late push again.
 {
-  const causeOf = (re) => /sayWait\('([a-z-]+)'/.exec(src['pass.mjs'].split('\n').find((l) => re.test(l)) ?? '')?.[1] ?? null;
+  // Every pass source, not pass.mjs alone: a phase moved into pass/ (local starts are in pass/start-local.mjs) keeps its causes.
+  const causeOf = (re) => /sayWait\('([a-z-]+)'/.exec(Object.values(src).flatMap((s) => s.split('\n')).find((l) => re.test(l)) ?? '')?.[1] ?? null;
   t('DS-1192 a fixtures copy that throws is said as a step, since nothing copies them again',
     causeOf(/its fixtures could not be copied into/), 'step');
   t('DS-1192 an unread PR in the Decisions check is said as a step, since nothing compares them again',

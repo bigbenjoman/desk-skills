@@ -104,10 +104,14 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
-//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--drop <pr>]  write
+//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--replace-base <branch>] [--keep-base <branch>]… [--keep-batch] [--drop <pr>]  write
 //     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
-//     line, each with its `pr`; none removes the record. --keep, for a loop that read only some PRs: its
-//     entries are added to the record's runs, which stay. --drop: a PR that merged, whose runs go
+//     line, each with its `pr` (and the light loop's `base`); none removes the record. --keep, for a loop
+//     that read only some PRs: its entries are added to the record's runs, which stay, but those of the
+//     --replace-base branch, which a light loop that read every PR into it replaces. --keep-base with
+//     --keep, a light loop's: only the runs of the bases named stay, and the batch loop's (no base) only
+//     with --keep-batch, so a base or batch no loop runs any more is not kept fresh by another's. --keep-base,
+//     without --keep: a batch loop's full read, which keeps only the runs of each light loop's base it names. --drop: a PR that merged, whose runs go
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -504,7 +508,7 @@ export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
     const labels = o.labels.join(', ');
     if (!by.has(labels)) by.set(labels, { labels, runs: [] });
     const r = by.get(labels);
-    if (!r.runs.some((x) => x.pr === o.pr && x.check === o.name)) r.runs.push({ pr: o.pr ?? null, check: o.name, runId: o.runId ?? null, since: o.since });
+    if (!r.runs.some((x) => x.pr === o.pr && x.check === o.name)) r.runs.push({ pr: o.pr ?? null, check: o.name, runId: o.runId ?? null, since: o.since, ...(o.base ? { base: o.base } : {}) });
   }
   const runners = [...by.values()].map((r) => {
     r.runs.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
@@ -1093,11 +1097,19 @@ if (isMain) {
       if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file> [--keep]');
       let seen = [];
       try { seen = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { seen = []; }
-      if (rest.includes('--keep')) {
+      const keep = rest.includes('--keep');
+      const keepBases = rest.flatMap((a, i) => (a === '--keep-base' && rest[i + 1] ? [rest[i + 1]] : []));
+      if (keep || keepBases.length) {
         let was = null;
         try { was = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { /* none kept */ }
+        const replaced = optOf(rest, '--replace-base');
+        const keepBatch = rest.includes('--keep-batch');
+        const kept = (u) => (u.base ? keepBases.includes(u.base) : keepBatch);
         for (const r of Array.isArray(was?.runners) ? was.runners : []) {
-          for (const u of r.runs ?? []) seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', ') });
+          for (const u of r.runs ?? []) {
+            if (keep ? (replaced && u.base === replaced) || (keepBases.length && !kept(u)) : !keepBases.includes(u.base)) continue;
+            seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', '), ...(u.base ? { base: u.base } : {}) });
+          }
         }
       }
       const drop = optOf(rest, '--drop');

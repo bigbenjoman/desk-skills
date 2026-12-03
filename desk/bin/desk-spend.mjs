@@ -21,8 +21,11 @@
 // between two writes can record the overrun without its freeze (a standalone freeze {repo, day} line is
 // still read). A settled reservation counts at its actual cost. One not settled within
 // UNSETTLED_MS counts at its reserved size, and a late settle never lowers it: an expiry can never free budget that was really spent. An actual cost
-// over FREEZE_RATIO times its reservation freezes the repo for the rest of the day. Days and months are
-// UTC, as provider usage is. Budgets are never raised by desk.
+// over FREEZE_RATIO times its reservation freezes the repo for the rest of the day. The daily drift check
+// (spend-check.mjs) writes check {repo, day, ledger, provider | why, freeze?: {repo, day, reason: 'drift'}}:
+// a day's ledger total against provider usage, freezing the repo for the rest of the check's day when they
+// differ by more than DRIFT_CENTS. Days and months are UTC, as provider usage is. Budgets are never raised
+// by desk.
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -33,6 +36,7 @@ import { SPEND_CEILING_KEY, benchSettingError } from './machine.mjs';
 
 export const UNSETTLED_MS = 30 * 60 * 1000;
 export const FREEZE_RATIO = 1.5;
+export const DRIFT_CENTS = 50;
 export const REFUSED_EXIT = 3;
 export const REFUSED_PREFIX = 'desk-spend: refused: ';
 
@@ -87,9 +91,14 @@ export function reservations(events, now = Date.now()) {
   });
 }
 
-const freezeOf = (e) => (e.kind === 'freeze' ? e : e.kind === 'settle' ? e.freeze : null);
-export const frozenToday = (events, repo, now = Date.now()) =>
-  events.some((e) => { const f = freezeOf(e); return !!f && f.repo === repoName(repo) && f.day === utcDay(now); });
+const freezeOf = (e) => (e.kind === 'freeze' ? e : e.kind === 'settle' || e.kind === 'check' ? e.freeze : null);
+// The repo's freeze for the day of `now`, or null; a drift freeze ranks first, as its reason is the one
+// that needs looking into.
+export function freezeToday(events, repo, now = Date.now()) {
+  const found = events.map(freezeOf).filter((f) => !!f && f.repo === repoName(repo) && f.day === utcDay(now));
+  return found.find((f) => f.reason === 'drift') ?? found[0] ?? null;
+}
+export const frozenToday = (events, repo, now = Date.now()) => !!freezeToday(events, repo, now);
 
 // A settled cost may be a fraction of a cent. Settle records it rounded up to a whole UNITS_PER_CENT unit
 // (a token-priced cost such as 0.01851 cents is kept as 0.0186: spend is never under-counted), so totals
@@ -141,7 +150,9 @@ export function ceilingCents(raw) {
 export function refusal({ repo, cents, events, now = Date.now(), rows = SPEND_ROWS, ceiling }) {
   const name = repoName(repo);
   const row = spendRow(name, rows);
-  if (frozenToday(events, name, now)) return `${name} is frozen for the rest of ${utcDay(now)} (UTC): a call cost over ${FREEZE_RATIO} times its reservation`;
+  const frozen = freezeToday(events, name, now);
+  if (frozen?.reason === 'drift') return `${name} is frozen for the rest of ${utcDay(now)} (UTC): spend drift: ${frozen.detail}`;
+  if (frozen) return `${name} is frozen for the rest of ${utcDay(now)} (UTC): a call cost over ${FREEZE_RATIO} times its reservation`;
   if (row.daily == null) return `${name}'s spend row has no daily brake`;
   if (row.monthly == null) return `${name}'s spend row has no monthly budget`;
   if (row.monthly === 0) return `${name}'s monthly budget is $0`;
@@ -199,16 +210,72 @@ export function settle({ id, cents: actual, dir = spendDir(), now = () => Date.n
   }, { waitMs: 30_000 });
 }
 
+// What `repo`'s reservations made on UTC `day` count at `now`, in cents.
+export function dayCents(events, repo, day, now = Date.now()) {
+  const name = repoName(repo);
+  const u = reservations(events, now).filter((r) => r.repo === name && utcDay(r.at) === day).reduce((n, r) => n + units(r.counts), 0);
+  return u / UNITS_PER_CENT;
+}
+
+// The drift checks recorded on the UTC day of `now`, the last per repo and compared day.
+export function checksToday(events, now = Date.now()) {
+  const by = new Map();
+  for (const e of events) if (e.kind === 'check' && utcDay(e.at) === utcDay(now)) by.set(`${e.repo} ${e.day}`, e);
+  return [...by.values()];
+}
+
+// The drift checks recorded in the 24 hours up to `now`, the last per repo and compared day: a check made
+// in the afternoon (UTC) still reaches the next morning's digest.
+export function recentChecks(events, now = Date.now()) {
+  const by = new Map();
+  for (const e of events) {
+    const at = e.kind === 'check' ? Date.parse(e.at) : NaN;
+    if (at <= now && at > now - 24 * 60 * 60 * 1000) by.set(`${e.repo} ${e.day}`, e);
+  }
+  return [...by.values()];
+}
+
+// Records the drift check of `repo` for UTC `day` under the ledger lock: `ledger` and `provider` in cents,
+// or `why` the provider usage could not be read. Drift over DRIFT_CENTS freezes the repo for the rest of
+// the day of `now`, in the same line; unread usage freezes nothing. A repo and day already checked
+// today keep that check. -> the check event, with `recorded` false when it was already there.
+export function recordCheck({ repo, day, ledger, provider = null, why = null, dir = spendDir(), now = () => Date.now() }) {
+  mkdirSync(dir, { recursive: true });
+  return withDirLock(lockDir(dir), () => {
+    const file = ledgerFile(dir);
+    const at = now();
+    const name = repoName(repo);
+    const had = checksToday(readLedger(file), at).find((c) => c.repo === name && c.day === day);
+    if (had) return { ...had, recorded: false };
+    const drift = provider == null ? null : Math.round(units(provider) - units(ledger)) / UNITS_PER_CENT;
+    const over = drift != null && Math.abs(drift) > DRIFT_CENTS;
+    const detail = over ? `on ${day} the ledger counted ${dollars(ledger)} and the provider ${dollars(provider)}, ${dollars(Math.abs(drift))} apart, over ${dollars(DRIFT_CENTS)}` : null;
+    const rec = { kind: 'check', repo: name, day, ledger, ...(provider == null ? { provider: null, why: String(why ?? 'provider usage was not read') } : { provider, drift }),
+      at: new Date(at).toISOString(), ...(over ? { freeze: { repo: name, day: utcDay(at), reason: 'drift', detail } } : {}) };
+    append(file, rec);
+    return { ...rec, recorded: true };
+  }, { waitMs: 30_000 });
+}
+
+// The digest's line for drift check `c`: both figures and the drift, or that the day is unverified.
+export function checkLine(c) {
+  if (c.provider == null) return `${c.repo}: spend on ${c.day} unverified: the ledger counted ${dollars(c.ledger)} and provider usage could not be read (${c.why})`;
+  const drift = `${dollars(Math.abs(c.drift))} ${c.drift < 0 ? 'under' : c.drift > 0 ? 'over' : 'apart'}`;
+  return `${c.repo}: spend on ${c.day}: the ledger counted ${dollars(c.ledger)} and the provider ${dollars(c.provider)}, drift ${drift}${c.freeze ? `, more than ${dollars(DRIFT_CENTS)}: frozen for ${c.freeze.day}` : ''}`;
+}
+
 // The digest's lines, one per repo with ledger rows this month: month-to-date against its monthly
-// budget and today against its daily brake.
+// budget and today against its daily brake; then one per drift check recorded in the last 24 hours.
 export function digestLines(events, now = Date.now(), rows = SPEND_ROWS) {
   const { repos } = totals(events, now);
-  return Object.keys(repos).sort().map((name) => {
+  const lines = Object.keys(repos).sort().map((name) => {
     const t = repos[name];
     const row = spendRow(name, rows);
     const brake = row.daily == null ? 'no daily brake set' : dollars(row.daily);
     return `${name}: ${dollars(t.month)} of ${dollars(row.monthly ?? 0)} this month; ${dollars(t.today)} of ${brake} today${frozenToday(events, name, now) ? ' (frozen today)' : ''}`;
   });
+  const checks = recentChecks(events, now).sort((a, b) => a.repo.localeCompare(b.repo) || a.day.localeCompare(b.day));
+  return [...lines, ...checks.map(checkLine)];
 }
 
 async function main(argv) {
