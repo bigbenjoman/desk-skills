@@ -1,6 +1,6 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes, verdictPushes } from '../desk/bin/pass/report.mjs';
 import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
@@ -545,6 +545,10 @@ const vsnap = (tickets, fields = {}) => {
     j([['hold:acme__w:H-1:a1b2c3d4e5f60718', true]]));
   t('DS-1157 AC4 a kept push is not shown as pushed', j(decideVerdictLines({ push: [...red, pushes[0]], out: [], footer: [], idle: false, queue: { tickets: {} } })
     .filter((a) => a.type === 'line' && String(a.line).startsWith('PUSH: ')).length), '1');
+  const vp = verdictPushes([...red, pushes[0]]);
+  t('DS-1157 AC4 the JSON verdict\'s push lists only what may be sent, so a reader that knows only push never sends a kept one',
+    j(vp.push.map((p) => [p.key, p.keep ?? null])), j([[pushes[0].key, null]]));
+  t('DS-1157 AC4 a kept push\'s key is listed under push_keep alone', j(vp.push_keep), j(['hold:acme__w:H-1:a1b2c3d4e5f60718']));
   const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });
   t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
     j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));

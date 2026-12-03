@@ -339,6 +339,14 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
   });
 }
 
+// The JSON verdict's `push` and `push_keep` from everything the pass pushes: `push` holds only what may
+// be sent, and `push_keep` the keys of `keep` pushes, which a reader keeps among those it sent only if it
+// already sent them. A reader that knows only `push` so never sends a kept one as green.
+export const verdictPushes = (all) => ({
+  push: all.filter((p) => !p.keep),
+  push_keep: all.filter((p) => p.keep).map((p) => p.key),
+});
+
 // The verdict's opening line, and what is pushed now rather than shown in the session (a park reading
 // production broken, whatever it waits on, and heldGreenPushes), given the snapshot verdictOf takes
 // plus `slug` and `isRepair`. An idle batch still holding a park a pass settles is not finished: the

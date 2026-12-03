@@ -792,6 +792,7 @@ import {
   recordLine,
   unexplainedFinding,
   verdictOf,
+  verdictPushes,
   whyIdle,
 } from './pass/report.mjs';
 import {
@@ -1245,7 +1246,7 @@ function verdict(status, message, fields = {}) {
   }
   const code = CODES[status];
   if (AS_JSON) {
-    console.log(JSON.stringify({ status, code, message, waiting: [], parked: [], notify: code === EXIT.SHOW_PERSON, push: [], release_due: [], stuck: [], on_park: [], ...fields }));
+    console.log(JSON.stringify({ status, code, message, waiting: [], parked: [], notify: code === EXIT.SHOW_PERSON, push: [], push_keep: [], release_due: [], stuck: [], on_park: [], ...fields }));
   } else if (status === 'error') console.error(message);
   else console.log(message);
   return code;
@@ -10823,6 +10824,6 @@ if (late.length) {
 }
 // exitCode, not exit(): a long report to a pipe must flush before the process ends.
 process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : status, lines.join('\n'), {
-  waiting, parked, push, release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
+  waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
 });
