@@ -172,6 +172,10 @@
 #                                            A feature base is read by §4 Base checks where that
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
+#   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
+#                                            queued 15 minutes with no online runner for it in the
+#                                            repo's runner.json: nothing merges, logged as "merges
+#                                            paused: …", until a later check finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -458,7 +462,7 @@ log(){
     *$'\n'*) ;;
     '#'[0-9]*' '*) key="${msg%% *}"; key="${key#\#}" ;;
     'epic PR #'[0-9]*' '*) key="${msg#epic PR \#}"; key="${key%% *}" ;;
-    'draft (still reviewing): '*|'no ready batch PRs'*|'HOLDING on red '*|'base state unknown on '*|'base unreadable on '*) key=loop ;;
+    'draft (still reviewing): '*|'no ready batch PRs'*|'HOLDING on red '*|'base state unknown on '*|'base unreadable on '*|'merges paused: '*) key=loop ;;
   esac
   case "$key" in loop) ;; *[!0-9]*) key="" ;; esac
   if [ -n "$key" ] && [ -n "$SAID" ] && said "$key" "$msg"; then return 0; fi
@@ -2133,6 +2137,15 @@ while true; do
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
   if [ -n "$unread" ]; then offline_record --keep; pause 120; continue; fi
+  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
+  # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
+  # 30 minutes old (RUNNER_HOLD_MS).
+  # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
+  # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always
+  # sets DESK_EXITS_DIR. A pause here reads no PR either, so it keeps the offline-runner record as it
+  # stands too.
+  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
+  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
     if [ -z "$ready" ]; then offline_record --keep; pause 120; continue; fi
