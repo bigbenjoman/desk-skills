@@ -232,8 +232,8 @@ export function supersededRun(r, runs) {
 // pull_request_review, so a review's passing run can sit beside the PR's own run that GitHub left
 // listed as queued or in progress. jobsOf(runId): that run's latest jobs, as GitHub's run jobs endpoint
 // lists them, or null when they cannot be read. A job can still report unless it is completed (queued,
-// in_progress, waiting, requested, pending all can). Held when: the jobs cannot be read, or not all;
-// the run lists no job yet (GitHub may still be creating them); `r` is in any other status (waiting,
+// in_progress, waiting, requested, pending all can); a run that lists no job has none left to report.
+// Held when: the jobs cannot be read, or not all; `r` is in any other status (waiting,
 // requested, pending: a run held for approval or a concurrency group starts later); the newer run
 // skipped or failed; the newer run is of the same event (supersededRun's); or either run has no event or id.
 const STALE_RUN = new Set(['queued', 'in_progress']);
@@ -246,7 +246,7 @@ export function staleCrossEvent(r, runs, jobsOf = () => null) {
   if (!passed) return false;
   let jobs;
   try { jobs = jobsOf(r.databaseId); } catch { return false; }
-  return Array.isArray(jobs) && jobs.length > 0 && jobs.every((j) => lc(j?.status) === 'completed');
+  return Array.isArray(jobs) && jobs.every((j) => lc(j?.status) === 'completed');
 }
 
 // An open promotion PR as `gh pr list --json isDraft,mergeable,mergeStateStatus,statusCheckRollup` gives

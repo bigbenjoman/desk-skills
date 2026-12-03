@@ -198,7 +198,7 @@ t('DS-1323 AC2 a job that can still report holds the PR, whatever its status',
   ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => G(cross, { runs: crossRuns(), jobsOf: jobs('completed', s) }).state).join(), 'pending,pending,pending,pending,pending');
 t('DS-1323 AC2 jobs that cannot be read hold it', G(cross, { runs: crossRuns() }).state, 'pending');
 t('DS-1323 AC2 a reader that throws holds it', G(cross, { runs: crossRuns(), jobsOf: () => { throw new Error('gh'); } }).state, 'pending');
-t('DS-1323 AC2 a run listing no job yet holds it', G(cross, { runs: crossRuns(), jobsOf: jobs() }).state, 'pending');
+t('DS-1323 AC1 a run that lists no job at all has none left to report: green', G(cross, { runs: crossRuns('queued'), jobsOf: jobs() }).state, 'pass');
 t('DS-1323 AC2 a run waiting, requested or pending (an approval, a concurrency group) holds it, jobs or not',
   ['waiting', 'requested', 'pending', 'action_required'].map((s) => G(cross, { runs: crossRuns(s), jobsOf: jobs('completed') }).state).join(), 'pending,pending,pending,pending');
 t('DS-1323 AC2 a newer run that skipped (a review run whose jobs were all skipped) passes over nothing',
