@@ -9,6 +9,9 @@
 // needs-you (asks.mjs). A PR not adopted, or a ticket not on Jira, prints nothing.
 //
 //   adopted-move.mjs <KEY> --pr <n> [--state <dir>]   (the state defaults to desk-env's)
+//   adopted-move.mjs <KEY> --move-to <state>          moves KEY by the transition whose target is <state>
+//                                                     (shared.mjs transitionTo), else by <state> as a
+//                                                     transition's name; merge-driver.sh jira_move's one rule
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -16,6 +19,7 @@ import * as E from './desk-env.mjs';
 import { readQueueAt, attachArchive, everyTicket } from './queue-store.mjs';
 import { addAsk } from './asks.mjs';
 import { adoptedMove, parseStatus, parseTransitions } from './pass/review-move.mjs';
+import { transitionTo } from './pass/shared.mjs';
 
 const last = (s) => String(s ?? '').trim().split('\n').pop();
 const sh = (cmd, args) => {
@@ -46,6 +50,16 @@ export function adoptedWrapUp({ key, pr, ticket, perm, review, done, inProgress,
   return { lines, asks };
 }
 
+// Moves <key> to <state> by the transition whose target is that state, else by <state> as a
+// transition's name, with `run` (cmd, args). → { ok, out }: the transition's own result.
+export function moveTo({ key, state, run = sh }) {
+  const h = jiraHandlers(run);
+  const list = h.transitions({ key });
+  const to = list.ok ? transitionTo(list.list, state) : null;
+  const r = run('desk-jira', ['transition', key, to?.id ?? state]);
+  return { ok: r.ok, out: `${r.out}${r.err}` };
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
@@ -54,6 +68,13 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   const take = (flag) => { const at = args.indexOf(flag); return at < 0 ? undefined : args.splice(at, 2)[1]; };
+  const moveState = take('--move-to');
+  if (moveState !== undefined) {
+    if (args.length !== 1 || !moveState.trim()) { console.error('usage: adopted-move.mjs <KEY> --move-to <state>'); process.exit(2); }
+    const r = moveTo({ key: args[0], state: moveState });
+    process.stdout.write(r.out);
+    process.exit(r.ok ? 0 : 1);
+  }
   const pr = take('--pr');
   const state = take('--state') || E.stateDir();
   const [key] = args;
