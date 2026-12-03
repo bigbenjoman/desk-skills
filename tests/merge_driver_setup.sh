@@ -241,7 +241,8 @@ merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
 SD="$T/state/merge-driver"
 
 # The fake desk-jira that moves tickets: each ticket's status in jira-status/<key>, In Progress until a
-# transition moves it (by name, by the id 31 of its transition to Done, as the pass moves it, or by 32 to Review/QA); its web links in jira-links/<key> (none without one). A search finds no other ticket.
+# transition moves it (by name, by the id 31 of its transition to Done, as the pass moves it, or by 32 to Review/QA;
+# with $T/jira-transitions, by the ids that file lists and the states they lead to); its web links in jira-links/<key> (none without one). A search finds no other ticket.
 stub_jira_close(){
   mkdir -p "$T/jira-status" "$T/jira-links"
   cat > "$T/stub/desk-jira" <<EOF
@@ -250,8 +251,9 @@ printf '%s\n' "\$*" >> "$T/jira-close.log"
 f="$T/jira-status/\$2"
 case "\$1" in
   get) st="In Progress"; [ -f "\$f" ] && st="\$(cat "\$f")"; jq -n --arg s "\$st" '{fields: {status: {name: \$s}}}' ;;
-  transition) to="\$3"; [ "\$to" = 31 ] && to=Done; [ "\$to" = 32 ] && to=Review/QA; printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
-  transitions) printf '31\tClose\t-> Done\n32\tReview\t-> Review/QA\n' ;;
+  transitions) if [ -f "$T/jira-transitions" ]; then cat "$T/jira-transitions"; else printf '31\tClose\t-> Done\n32\tReview\t-> Review/QA\n'; fi ;;
+  transition) to="\$3"; if [ -f "$T/jira-transitions" ]; then to="\$(awk -F'\t' -v w="\$3" '\$1 == w { sub(/^-> /, "", \$3); print \$3 }' "$T/jira-transitions")"; to="\${to:-\$3}"; elif [ "\$to" = 31 ]; then to=Done; elif [ "\$to" = 32 ]; then to=Review/QA; fi
+    printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
   comments) exit 0 ;;
   comment) echo "commented \$2" ;;
   api) k="\${2#api/2/issue/}"
