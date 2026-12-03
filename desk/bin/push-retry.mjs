@@ -2,7 +2,8 @@
 // A worker's push, retried while GitHub answers with a 5xx. A worker's Bash call stops at ten
 // minutes, so one run stays inside that and a second run, `--more`, carries on with the long waits:
 //   node push-retry.mjs [--more] [-u | --set-upstream | --force-with-lease[=<branch>:<sha>]] origin <branch>
-// Exit 0 pushed; 75 GitHub still answers 5xx; 76 the preview-build slot is taken; anything else is
+// Exit 0 pushed; 75 GitHub still answers 5xx; 76 the preview-build slot is taken; 77 the repository's
+// rules or hooks turned it down (it prints the park, naming the rule's message and each file); anything else is
 // git's own refusal, never retried.
 // Each run takes the preview-build slot first (desk-env preview-slot: a push starts a preview build
 // where §4 Vercel names a team, and builds on a shared builder kill each other), waiting for none: a
@@ -98,6 +99,48 @@ export function refusalLine(out) {
   return (failed ?? s.split('\n').map((l) => l.trim()).find(Boolean) ?? '').trim();
 }
 
+// A push the repository's own rules refused: a ruleset (GH013), the size limit (GH001), branch
+// protection or another pre-receive check. No retry gets one through, so the worker parks once
+// with the remote's message and each file it names. → { reason, lines, files } or null. `reason` is
+// git's bracketed one; `lines` the remote's own, its `remote:` and `error:` prefixes and trace ids cut.
+const RULE_REJECTED = /^\s*! \[remote rejected\] \S+ -> \S+ \(([^)]*(?:hook declined|rule|declined)[^)]*)\)\s*$/i;
+const REMOTE = /^remote:(?: (.*))?$/;
+const BIG_FILE = /^File (\S+) is [\d.]+ [KMG]B; this exceeds/;
+const PATH_FIELD = /^(?:-\s*)?path: (\S+?)(?::\d+)?$/i;
+const VIOLATIONS = /^Found \d+ (?:violations?|paths?|files?):?$/i;
+export function ruleRefusal(out) {
+  const s = String(out ?? '');
+  if (HOOK_FAILED.test(s) || transientPush(s)) return null;
+  const all = s.split('\n');
+  const reason = all.map((l) => RULE_REJECTED.exec(l)?.[1]).find(Boolean);
+  if (!reason) return null;
+  const said = all.map((l) => REMOTE.exec(l)).filter(Boolean).map((m) => m[1] ?? '');
+  const lines = said.map((l) => l.trim().replace(/^error: /, '')).filter((l) => l && !/^Trace: /.test(l));
+  const files = [];
+  const add = (f) => { if (f && !files.includes(f)) files.push(f); };
+  let listing = false;
+  for (const raw of said) {
+    const l = raw.trim().replace(/^error: /, '');
+    const big = BIG_FILE.exec(l)?.[1] ?? PATH_FIELD.exec(l)?.[1];
+    if (big) { add(big); continue; }
+    if (VIOLATIONS.test(l)) { listing = true; continue; }
+    // A rule's list: its indented entries, up to the next rule (`- …`) or an unindented line.
+    if (listing && l && (!/^\s/.test(raw) || l.startsWith('- '))) listing = false;
+    if (listing && l) add(l.split(/\s+/)[0]);
+  }
+  return { reason, lines: lines.length ? lines : [reason], files };
+}
+
+// The park a rule refusal records: the remote's message, then each file it names. Its lead is how the
+// pass knows the park (ruleParked): a push it must not make again, whatever the remote's lines say.
+const RULE_PARK_LEAD = "the repository's rules turned down the push of";
+export function ruleParkLine(refusal, branch) {
+  const files = refusal.files.length ? `; file${refusal.files.length > 1 ? 's' : ''}: ${refusal.files.join(', ')}` : '';
+  return `AUTOPILOT_PARK: ${RULE_PARK_LEAD} ${branch}, so it was not retried: ${refusal.lines.join(' / ')}${files}`;
+}
+export const ruleParked = (question) => String(question ?? '').replace(/’/g, "'").toLowerCase().includes(RULE_PARK_LEAD);
+export const RULE_EXIT = 77;
+
 // A push that never got an answer: no network, or a remote that could not be reached. A 4xx is an
 // answer, and so is git's "Could not read from remote", which also follows a revoked SSH key.
 const UNREACHED = /^(?:ssh: |fatal: (?:unable to access (?!.*The requested URL returned error)|the remote end hung up))/m;
@@ -164,6 +207,12 @@ async function tryPush({ more, push, waits, began }, { git, sleep, now, say }) {
     if (r.status === 0) return 0;
     if (!transientPush(r.out)) {
       if (hookEnvFailure(r.out)) say(`push-retry: ${refusalLine(r.out)}`);
+      const rule = ruleRefusal(r.out);
+      if (rule) {
+        say(`push-retry: the repository's rules turned this push down (${rule.reason}). No retry gets it through: fix the file or the rule. Park once, with:`);
+        say(ruleParkLine(rule, push.at(-1)));
+        return RULE_EXIT;
+      }
       return r.status || 1;
     }
     const secs = waits[tries - 1];

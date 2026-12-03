@@ -60,6 +60,24 @@ listed or the person's session between its answers (approximate; an answer from 
 and the next round to its first stage marker, cache reads and writes apart. A step that cannot be read
 whole, a killed worker's, is marked incomplete, never 0.
 
+**Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
+then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
+(`~/.desk-autopilot/spend/ledger.jsonl`) covers every check and the write, so no race or multi-call
+command spends past a limit. A reservation is refused, naming the limit, past the repo's per-call limit,
+its daily brake (a quarter of its budget), its monthly budget, or this computer's monthly ceiling (the
+machine profile's `spend-ceiling-usd`; unset refuses all). A repo with no budget gets $0. A reservation
+left unsettled for 30 minutes counts at its reserved size, and a call costing over 1.5 times its
+reservation freezes its repo for the rest of the UTC day. Once a UTC day, from 12:00 UTC, the
+supervisor's drift check (`spend-check.mjs run`) compares each repo's ledger total for yesterday (the
+day before for Bedrock, which Cost Explorer reports late) with what its provider says its test key
+spent (`<spend dir>/sources.json` names a `gateway` key file or a `bedrock` profile per repo): over
+$0.50 apart freezes the repo for the rest of the day, and a reservation is refused for spend drift;
+usage that cannot be read freezes nothing and the digest says the day is unverified. When a paid host
+action is refused, the pass hands the park to the person with one ask naming the budget, and never
+runs that action again at that head. The check-in digest shows each repo's month and day against its
+budget and brake, and each drift check made in the last 24 hours with both figures. Desk never
+raises a budget, and its own model usage is not counted here.
+
 **Which model each worker runs on is config §3b "Worker models".** At `default` (also when the row
 is absent) no `--model` is passed and every worker runs on the session default. At
 `standard=<model> high=<model>`, `pass.mjs` picks a tier per ticket at spawn: a lane A or E ticket
@@ -96,6 +114,14 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 `MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
+
+**Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
+(`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
+and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
+projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-evidence.mjs <KEY>`
+prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
+and starts from before the evidence existed as historical, their routes `unknown`.
+`DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

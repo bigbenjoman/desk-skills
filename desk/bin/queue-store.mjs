@@ -177,6 +177,8 @@ export function archivable(q, key) {
   // A merged PR's criteria its review left for after the merge that the pass has not made follow-on
   // steps yet: an append it skipped is owed to the next pass, so the ticket stays.
   if (!closed && postMergeUnmade(t)) return false;
+  // A Done move the merge driver held is the pass's to make (pass/done-when.mjs), on a live ticket.
+  if (!closed && t.done_when === 'due') return false;
   if ([q.batch, q.spine, q.epic].includes(key)) return false;
   return !Object.values(q.tickets).some((o) => o?.key !== key && (blockersOf(o).includes(key) || HOLD_FIELDS.some((f) => keys(o?.[f]).includes(key))));
 }

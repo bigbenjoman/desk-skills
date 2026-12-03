@@ -433,7 +433,7 @@ install_release() {
       mkdir -p "$(dirname "$STAGE/$rel")"
       cp "$SRC/desk/$rel" "$STAGE/$rel"
     done < <(release_files)
-    chmod +x "$STAGE"/bin/*
+    chmod +x "$STAGE"/bin/* "$STAGE"/bin/gh-shim/gh
     release_files > "$STAGE/release-files"
     carry_own bin "$keep"
     carry_own templates

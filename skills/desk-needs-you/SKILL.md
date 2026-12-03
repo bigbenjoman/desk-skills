@@ -48,7 +48,7 @@ for start, discard or an edit, and its children wait behind it. At its next tick
 starts the feature batch on start, applies an edit and starts it, or on discard removes the batch
 and frees the children. An edit it cannot apply cleanly
 comes back as a new `plan` item naming why), `triage`
-(open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch), `stopped` (a worker gave up), `pr`
+(open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch, or move it `onto` that branch), `stopped` (a worker gave up), `pr`
 (an unmerged PR only the user's step on GitHub moves; one closed unmerged recommends `drop`),
 `worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
 outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here in a browser.

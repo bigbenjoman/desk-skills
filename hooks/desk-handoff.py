@@ -231,7 +231,7 @@ def family(model):
 
 def load_default_1m_since():
     """The oldest version of each family whose default window is 1M, with no [1m]: desk's
-    bin/model-windows.json, which handoff-report.mjs reads too. Unreadable, no model is 1M by default."""
+    bin/model-windows.json, which model-windows.mjs reads too. Unreadable, no model is 1M by default."""
     try:
         with open(os.path.join(DESK_HOME, "bin", "model-windows.json")) as f:
             return {k: tuple(v) for k, v in json.load(f)["default_1m_since"].items()}

@@ -49,9 +49,13 @@
 #           A slot whose lock file a live run holds with no lease (an older wrapper) counts as held.
 #           An unreadable store or a failing broker falls back to the lock files, saying so once.
 # In every mode the grant line names the commit of the release that took the slot (`release`).
-# The lease is owned by this script's pid, which execs into the command (on WSL into locked-run.mjs,
-# which runs it as a child to measure it), or by the command's pid where the mkdir fallback runs it as
-# a child, so it is held exactly as long as the command runs.
+# The lease is owned by this script's pid, which execs into the command (for test, tsc and light into
+# locked-run.mjs, which runs it as a child to keep its run record), or by the command's pid where the
+# mkdir fallback runs it as a child, so it is held exactly as long as the command runs.
+#
+# Each test, tsc or light run has a run record with a deadline (test-runs.mjs), which the pass reads
+# (pass/deadlines.mjs): queued as it starts to wait, running once its command starts, and closed with
+# its exit status and duration when the command exits.
 #
 # Every wait is logged in the lease log (leases.mjs), in every mode: a queued line as a run starts to
 # wait, then a grant line (the lease's own where a lease is taken) or a gave-up line, each with the
@@ -146,14 +150,22 @@ case "$name" in
   install)  lock="$dir/desk-install.lock" ;;
   *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;;
 esac
-# An autopilot worker's command runs with no key in its environment (env-secrets.mjs names them): a
-# test it runs builds its environment from this one, and only fixed privileged handlers hold keys. An
-# install keeps the registry tokens it needs (--keep-runtime). A listing that fails refuses the run.
-if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ]; then
+# An autopilot worker's command, and every format, codegen, build or test command desk starts itself
+# (DESK_NO_KEYS=1: baseline.mjs runItem, setup-worktree.sh for a worker), runs with no key in its
+# environment (env-secrets.mjs names them): a test builds its environment from this one, and only fixed
+# privileged handlers hold keys. An install keeps the registry tokens it needs (--keep-runtime). A
+# listing that fails refuses the run.
+if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] || [ "${DESK_NO_KEYS:-}" = 1 ]; then
   keep=; [ "$name" != install ] || keep=--keep-runtime
   keys="$(node "$here/env-secrets.mjs" names $keep </dev/null)" \
     || { echo "with-lock.sh: could not list the key variables to clear, so not running the command" >&2; exit 2; }
   while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$keys"
+  # A cloud SDK with no profile or credentials path set reads the user's default files (~/.aws,
+  # gcloud's, Azure's, kubectl's) or the instance metadata, so its lookup is pointed at nothing instead.
+  # This only stops the SDK finding them: code that opens one by its path can still read it, until the
+  # command runs in a filesystem sandbox (deferred).
+  export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+    CLOUDSDK_CONFIG=/dev/null AZURE_CONFIG_DIR=/dev/null KUBECONFIG=/dev/null
 fi
 [ -n "$lock" ] || exec "$@"
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added
@@ -163,17 +175,31 @@ case "$name" in test|tsc|light)
   while IFS= read -r -d '' x; do bounded+=("$x"); nb=$((nb + 1)); done < <(node "$here/locked-run.mjs" bound "$name" -- "$@" </dev/null)
   [ "$nb" -gt 0 ] && set -- "${bounded[@]}" ;;
 esac
-# On WSL a test or tsc run is measured: its command runs as locked-run.mjs's child, which logs the
-# guest's memory peak once it exits (DESK_RUN_PEAK=on or off overrides the kernel check).
+# The command as the run's record names it (test-runs.mjs).
+run_words="$*"
+# A test, tsc or light run's command runs as locked-run.mjs's child, which keeps the run's record
+# (test-runs.mjs) as running and then closed with its exit status. On WSL a test or tsc run is also
+# measured: locked-run.mjs logs the guest's memory peak once it exits (DESK_RUN_PEAK=on or off
+# overrides the kernel check).
 measure=()
-case "$name" in test|tsc)
-  peak="${DESK_RUN_PEAK:-}"
-  [ -n "$peak" ] || { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && peak=on; }
-  [ "$peak" = on ] && measure=(node "$here/locked-run.mjs" run "$name" --) ;;
+case "$name" in test|tsc|light)
+  peak=""
+  if [ "$name" != light ]; then
+    peak="${DESK_RUN_PEAK:-}"
+    [ -n "$peak" ] || { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && peak=on; }
+  fi
+  measure=(node "$here/locked-run.mjs" run "$name")
+  [ "$peak" = on ] && measure+=(--peak)
+  measure+=(--) ;;
 esac
+# The record is this wrapper's, named by its pid, whichever process ends up running the command.
+export DESK_RUN_RECORD="$$"
 # A measured run's locked-run.mjs hands fd 9 on to the command only when this shell holds it (flock).
+# A run outside its class's slots (the express lane, or a job token) says so for its record.
+unset DESK_RUN_POOL
 run_cmd() {
   if [ -n "${measure[*]+x}" ] && { : >&9; } 2>/dev/null; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  [ -z "${lane:-}" ] || export DESK_RUN_POOL="$lane"
   exec ${measure[@]+"${measure[@]}"} "$@"
 }
 # An autopilot worker's test run keeps its temporary files on disk, never in a tmpfs /tmp: its TMPDIR is
@@ -251,11 +277,12 @@ if [ "$name" = light ] && [ "$(node "$here/job-token.mjs" lever 2>/dev/null)" = 
          export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))"
          # Given back before run.sh's suites ask for theirs. A release that fails leaves it held by this
          # pid, run.sh once it execs, where a suite could wait on it until run.sh ends: so run.sh then
-         # takes none, and runs in the light slot below, as with the row off.
+         # takes none, and runs in the light slot below, as with the row off. Its record is in the job
+         # pool only on the paths that run on job tokens.
          watch_caller
-         [ -n "$per_suite" ] && node "$here/job-token.mjs" release "$token" --pid "$$" >/dev/null </dev/null && exec "$@"
+         [ -n "$per_suite" ] && node "$here/job-token.mjs" release "$token" --pid "$$" >/dev/null </dev/null && { export DESK_RUN_POOL=job; run_cmd "$@"; }
          export TEST_JOB_TOKENS=held
-         [ -n "$per_suite" ] || exec "$@"
+         [ -n "$per_suite" ] || { export DESK_RUN_POOL=job; run_cmd "$@"; }
        fi ;;
     # The line every lock's give-up prints, which the pre-push hook reads as the box being busy.
     75) echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s (no job token came free)" >&2; exit 75 ;;
@@ -267,8 +294,15 @@ fi
 case "$name" in test|tsc) wdir="$dir/desk-test.waiting" ;; *) wdir="$dir/desk-$name.waiting" ;; esac
 queued=""; w=""
 waited_s() { if [ -n "$w" ]; then echo "$w"; elif [ -n "$queued" ]; then echo $((SECONDS - t0)); else echo 0; fi; }
-# Logs this run's queued, grant or gave-up line ($1), saying nothing whatever happens.
-note() { node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${lane:+--lane "$lane"} </dev/null >/dev/null 2>&1 || true; }
+# Logs this run's queued, grant or gave-up line ($1), saying nothing whatever happens. A queued one
+# names the command, for the run's record.
+note() {
+  if [ "$1" = queued ]; then
+    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" -- "$run_words" </dev/null >/dev/null 2>&1 || true
+  else
+    node "$here/slot-lease.mjs" note "$1" "$name" --pid "$$" --waited "$(waited_s)" ${lane:+--lane "$lane"} </dev/null >/dev/null 2>&1 || true
+  fi
+}
 # This wrapper's process start time as leases.mjs startTimes reads it and admit-ledger.mjs startStamp
 # writes it (/proc's starttime, else ps's lstart in UTC), which the marker holds so a reader tells a
 # later process given its pid from it; empty where it does not read.
@@ -535,6 +569,7 @@ held
 # Run the command as a child (explicit <&0: a background job would otherwise get /dev/null) and
 # record its pid beside ours, so the lock counts as held while either is alive — a SIGKILLed wrapper
 # must not free the lock under a suite that is still running.
+[ -z "$lane" ] || export DESK_RUN_POOL="$lane"
 ${measure[@]+"${measure[@]}"} "$@" <&0 &
 child=$!
 echo "$$ $child" > "$ldir/pid"
