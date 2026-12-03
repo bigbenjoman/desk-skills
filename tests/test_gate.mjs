@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
+import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -272,6 +272,74 @@ const wfGh = (args) => {
 const readWf = readWorkflows({ repo: 'o/r', ref: 'abc', run: wfGh });
 t('DS-410 readWorkflows reads the yaml files at the ref, leaving out one it cannot read', JSON.stringify(readWf.map((w) => w.file)), JSON.stringify(['.github/workflows/ci.yml']));
 t('DS-410 readWorkflows reads nothing when the directory cannot be listed', readWorkflows({ repo: 'o/r', ref: 'x', run: () => { throw new Error('404'); } }).length, 0);
+
+// DS-1331: workflow files are read once per repo and commit. The listing gives each file's blob SHA.
+{
+const SHA_A = 'a'.repeat(40), SHA_B = 'b'.repeat(40), BLOB_CI = '1'.repeat(40), BLOB_LINT = '2'.repeat(40);
+const wfDir = scratch('gate-workflows-');
+const wfCachePath = join(wfDir, 'workflows.json');
+const wfCalls = [];
+const blobs = { [SHA_A]: [BLOB_CI, BLOB_LINT], [SHA_B]: [BLOB_CI, '3'.repeat(40)] };
+const wfApi = (args) => {
+  wfCalls.push(args.join(' '));
+  const listing = /contents\/\.github\/workflows\?ref=(.+)$/.exec(args[1]);
+  const [ci, lint] = listing ? blobs[listing[1]] ?? blobs[SHA_A] : [];
+  if (listing) return `${ci} .github/workflows/ci.yml\n${lint} .github/workflows/lint.yml`;
+  return ciYml('[main]');
+};
+const wfRead = (ref, o = {}) => readWorkflows({ repo: 'O/R', ref, run: wfApi, cache: workflowsCache(() => wfDir), commit: (r) => (r === 'feat/x' ? SHA_A : r), ...o });
+const first = wfRead(SHA_A);
+const firstCalls = wfCalls.length;
+const again = wfRead(SHA_A);
+t('DS-1331 AC1 the first read at a commit reads the listing and each file', firstCalls, 3);
+t('DS-1331 AC1 a second read at the same commit, from a newly opened cache, makes no GitHub call', wfCalls.length, firstCalls);
+t('DS-1331 AC1 and gives the same files', JSON.stringify(again), JSON.stringify(first));
+t('DS-1331 AC1 the entry is keyed by repo and commit', Object.hasOwn(JSON.parse(readFileSync(wfCachePath, 'utf8')), `workflows:o/r@${SHA_A}`), true);
+wfCalls.length = 0;
+wfRead(SHA_B);
+t('DS-1331 a new commit reads its listing and only the file whose blob changed', wfCalls.length, 2);
+wfCalls.length = 0;
+const viaBranch = wfRead('feat/x');
+t('DS-1331 AC2 a branch is read at the commit it resolves to, with no GitHub call', JSON.stringify([wfCalls.length, viaBranch.length]), JSON.stringify([0, 2]));
+const gitCalls = [];
+const fakeGit = (args) => { gitCalls.push(args.join(' ')); return `${SHA_A}\trefs/heads/feat/x\n${SHA_B}\trefs/heads/feat/x-2\n`; };
+t('DS-1331 AC2 refCommit resolves a branch with git ls-remote on origin', refCommit('O/R', 'feat/x', { url: 'git@github.com:o/r.git\n', git: fakeGit }), SHA_A);
+t('DS-1331 AC2 by git alone', gitCalls.join('; '), 'ls-remote origin refs/heads/feat/x');
+t('DS-1331 AC2 a full SHA is its own commit, with no git call', refCommit('o/r', SHA_B.toUpperCase(), { url: 'https://github.com/o/r', git: () => { throw new Error('called'); } }), SHA_B);
+t('DS-1331 AC2 negative control: an origin that is another repo resolves nothing', refCommit('o/r', 'feat/x', { url: 'https://github.com/o/other.git', git: fakeGit }), null);
+t('DS-1331 AC2 negative control: a branch not on origin resolves nothing', refCommit('o/r', 'feat/none', { url: 'https://github.com/o/r', git: fakeGit }), null);
+t('DS-1331 AC2 negative control: an unreadable origin resolves nothing', refCommit('o/r', 'feat/x', { url: null, git: fakeGit }), null);
+wfCalls.length = 0;
+wfRead('feat/unresolved', { commit: () => null });
+wfRead('feat/unresolved', { commit: () => null });
+t('DS-1331 an unresolved branch is read as it is, each time, as before', JSON.stringify([wfCalls.length, wfCalls[0]]), JSON.stringify([6, 'api repos/O/R/contents/.github/workflows?ref=feat%2Funresolved --jq .[] | select(.type == "file") | "\\(.sha) \\(.path)"']));
+// AC3: an entry that does not read as one, then a cache file that is not JSON.
+const kept = JSON.parse(readFileSync(wfCachePath, 'utf8'));
+kept[`workflows:o/r@${SHA_A}`].value = 'garbage';
+writeFileSync(wfCachePath, JSON.stringify(kept));
+wfCalls.length = 0;
+const reread = wfRead(SHA_A);
+t('DS-1331 AC3 an unreadable entry is read again', JSON.stringify([wfCalls.length > 0, JSON.stringify(reread) === JSON.stringify(first)]), JSON.stringify([true, true]));
+t('DS-1331 AC3 and rewritten', Array.isArray(JSON.parse(readFileSync(wfCachePath, 'utf8'))[`workflows:o/r@${SHA_A}`].value), true);
+writeFileSync(wfCachePath, '{ not json');
+wfCalls.length = 0;
+wfRead(SHA_A);
+const rewritten = wfCalls.length;
+wfRead(SHA_A);
+t('DS-1331 AC3 an unreadable cache file is read again, rewritten, and then serves the next read', JSON.stringify([rewritten, wfCalls.length]), JSON.stringify([3, 3]));
+// A read that left a file out keeps no listing, so the next read tries that file again.
+const failing = (args) => { if (args.at(-1).includes('lint.yml')) throw new Error('HTTP 500'); return wfApi(args); };
+const fresh = scratch('gate-workflows-part-');
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: failing, cache: workflowsCache(() => fresh) });
+wfCalls.length = 0;
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: workflowsCache(() => fresh) });
+t('DS-1331 a partial read keeps no listing: the next read lists again and reads only the file it missed', wfCalls.length, 2);
+const noDir = () => workflowsCache(() => { throw new Error('no state'); });
+wfCalls.length = 0;
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
+t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCalls.length, 6);
+}
 
 // A base cut before main added 'feat/**' to the trigger: the head's copy and the base's copy lack it,
 // main's has it.

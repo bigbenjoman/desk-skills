@@ -33,7 +33,7 @@ import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
 import { runsState, FAILED } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
-import { execGit } from './remote-git.mjs';
+import { originIs, lsRemoteTip } from './remote-git.mjs';
 import { openCache } from './read-cache.mjs';
 import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
@@ -518,21 +518,7 @@ export function condGet(path, pick, cache = null, run = ghRun, jq = null) {
 }
 const SHA = /^[0-9a-f]{40}$/;
 export const jobIdFrom = (url) => /\/job\/(\d+)/.exec(String(url ?? ''))?.[1] ?? null;
-// Whether this checkout's origin is `repo`, so its branches are the ones base-red reads. The URL is
-// read as desk-env reads it (ownerRepoFromUrl), an ssh host alias included.
-const originUrl = () => { const r = spawnSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout : null; };
-export const originIs = (repo, url = originUrl()) => url != null && E.ownerRepoFromUrl(url)?.toLowerCase() === String(repo).toLowerCase();
-// The SHA `branch` points at on origin, read with git rather than the REST API, which a driver loop
-// would otherwise spend a core call on every time. Null when it cannot be read.
-export function lsRemoteTip(branch, run = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })) {
-  let out;
-  try { out = String(run(['ls-remote', 'origin', `refs/heads/${branch}`])); } catch { return null; }
-  for (const line of out.split('\n')) {
-    const [sha, ref] = line.trim().split(/\s+/);
-    if (ref === `refs/heads/${branch}` && SHA.test(sha ?? '')) return { sha };
-  }
-  return null;
-}
+export { originIs, lsRemoteTip };
 // The gh-side projections condGet sends, each a subset of the REST body in its own shape.
 export const COMMIT_JQ = '{sha, parents: ((.parents // [])[:1] | map({sha}))}';
 export const RUNS_JQ = '{check_runs: (.check_runs | if type == "array" then map({name, status, conclusion, details_url, html_url}) else null end)}';
