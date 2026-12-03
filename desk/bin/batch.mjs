@@ -35,7 +35,7 @@ import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promoted
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
-import { admissionRefusal } from './gate.mjs';
+import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
 import { auditsIn } from './levers-audit.mjs';
 import { readRecords as readPreviewDbs } from './preview-db.mjs';
@@ -85,7 +85,7 @@ function start(epic, branch, { noEpic = false } = {}, slug = E.repoSlug()) {
   // Unread config or repo: nothing to check, as an unread workflow refuses nothing.
   let required = [], repo = null;
   try { required = [].concat(E.configValues('required-checks') ?? []).filter((c) => c && !E.isNone(c)); if (required.length) repo = E.ghRepo(); } catch { /* unread */ }
-  const never = admissionRefusal(branch, { required, defaultBranch: defaultBranch(), repo });
+  const never = admissionRefusal(branch, { required, defaultBranch: defaultBranch(), repo, cache: workflowsCache(E.cacheDir) });
   if (never) refuse(`no batch started for ${epic}: ${never}`);
   const failed = queueCmd(epic, ['init', epic]);
   if (failed) throw new Error(`queue.mjs init ${epic} failed: ${failed}`);
@@ -233,6 +233,8 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // is not idle while one is owed (batch-state.mjs batchIdle), so a pass adds them, and they are stamped
   // above on a later tick.
   const owedSteps = last || empty ? rows.filter(postMergeUnmade) : [];
+  // And one whose Done move the merge driver held: only this batch's pass makes it (pass/done-when.mjs).
+  const owedDone = last || empty ? rows.filter((t) => t.done_when === 'due') : [];
   const stamped = [];
   for (const t of follows.filter((x) => !x.promoted_at)) {
     const r = mark(b, t.key, `promoted_at=${promotedAt(q, t) ?? mergedAt(p) ?? now.toISOString()}`);
@@ -293,6 +295,7 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // Every ticket left behind has moved or been parked by now, so a batch kept for follow-on steps runs
   // nothing more.
   if (follows.length || owedSteps.length) return { ...none, lines: [...lines, ...(moved.length ? [`archive: batch ${b.name} ${movedText}and waits on follow-on steps`] : [])] };
+  if (owedDone.length) return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits on its pass to move ${owedDone.map((t) => t.key).join(', ')} to Done`] };
   // A preview database a worker made (preview-db.mjs) is deleted only by this batch's pass, from the
   // record in its state folder: archiving would move the record where no pass reads it, and the
   // database branch and its preview override would be left. The batch is not idle while one is left,

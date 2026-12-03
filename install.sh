@@ -433,7 +433,7 @@ install_release() {
       mkdir -p "$(dirname "$STAGE/$rel")"
       cp "$SRC/desk/$rel" "$STAGE/$rel"
     done < <(release_files)
-    chmod +x "$STAGE"/bin/*
+    chmod +x "$STAGE"/bin/* "$STAGE"/bin/gh-shim/gh
     release_files > "$STAGE/release-files"
     carry_own bin "$keep"
     carry_own templates
@@ -1081,12 +1081,13 @@ case "$rc" in
     ;;
 esac
 
-# Context handoff: one script on five events. Past config §2 "Handoff at context %" (default 45) the
+# Context handoff: one script on six events. Past config §2 "Handoff at context %" (default 45) the
 # session finishes its step and writes .handoffs/<date>.md; after /clear or a compaction the next
 # session is told to read it. With CLAUDE_AUTOCOMPACT_PCT_OVERRIDE set, the session compacts on its own
-# instead of asking for /clear. Silent in repos with no desk config.
+# instead of asking for /clear. On SessionEnd it lists the items queued for an interactive session
+# (browser reads) that the session did not take. Silent in repos with no desk config.
 HANDOFF_HOOK="$CLAUDE_DIR/hooks/desk-handoff.py"
-HANDOFF_EVENTS="UserPromptSubmit PostToolUse Stop SessionStart PreCompact"
+HANDOFF_EVENTS="UserPromptSubmit PostToolUse Stop SessionStart PreCompact SessionEnd"
 install_file "$SRC/hooks/desk-handoff.py" "$HANDOFF_HOOK"
 chmod +x "$HANDOFF_HOOK"
 wrote "hook     ~/.claude/hooks/desk-handoff.py (script only; registering it is asked)"
@@ -1100,7 +1101,8 @@ case "$rc" in
     note "Registers one hook on $HANDOFF_EVENTS. In a repo with a desk config, once the"
     note "context passes §2 'Handoff at context %' (default 45, 0 turns it off; a 1M window has its own row) it asks the session to"
     note "finish its step and write .handoffs/<date>.md, blocks the end of that turn once until it is"
-    note "written, and after /clear or a compaction tells the next session to read it. Other hooks are kept."
+    note "written, and after /clear or a compaction tells the next session to read it. When a session ends it"
+    note "lists the browser reads queued for an interactive session that it did not take. Other hooks are kept."
     if PROMPT_ID=hook-handoff confirm "Register the context handoff in ~/.claude/settings.json (backed up first)?"; then
       backup_settings
       if handoff_hook apply; then ok "registered"; else warn "could not write ~/.claude/settings.json"; fi
