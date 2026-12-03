@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { TicketLink } from './frame.jsx';
-import { ticketAt, ticketPath } from './routes.js';
+import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
 import { clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 import { WorkerLive } from './workers.jsx';
@@ -70,9 +70,10 @@ export function stateLine(t) {
 
 const external = (url) => () => window.desk?.openExternal?.(url);
 const BTN = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-[13px] font-medium hover:bg-muted';
+const BTN_XS = 'inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
 const LINK = 'rounded-sm text-[12.5px] font-medium text-foreground underline-offset-3 hover:underline';
 
-function Header({ t, tab, go, base }) {
+function Header({ t, tab, go, base, answer }) {
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
@@ -90,9 +91,12 @@ function Header({ t, tab, go, base }) {
         </span>
       </div>
       {t.title && <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.title}</h1>}
-      <p data-state-line="" className={`rounded-r-md border-l-3 px-3.5 py-2 text-sm leading-[21px] ${RULE[line.tone]}`}>
-        <b className="font-semibold">{line.lead}</b>{line.rest ? ` ${line.rest}` : ''}
-      </p>
+      <div className={`flex items-center gap-3 rounded-r-md border-l-3 px-3.5 py-2 ${RULE[line.tone]}`}>
+        <p data-state-line="" className="min-w-0 grow text-sm leading-[21px]">
+          <b className="font-semibold">{line.lead}</b>{line.rest ? ` ${line.rest}` : ''}
+        </p>
+        {answer && line.tone === 'needs' && <button type="button" className={BTN_XS} onClick={answer}>Answer in Inbox</button>}
+      </div>
       <nav aria-label="Ticket" className="flex gap-4 text-[13px]">
         {tabs.map(([id, label, to]) => (
           <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}
@@ -360,10 +364,11 @@ function JiraIssue({ issue, asOf, refresh }) {
   );
 }
 
-function JiraTab({ t, get, base }) {
+function JiraTab({ t, get, base, answer }) {
   const [read, refresh] = useRead(get, `${base}/jira`, (m) => ({ state: 'error',
     text: m === null ? `The server didn't answer, so ${t.key} can't be read from Jira.` : m || `${t.key} can't be read from Jira.` }), [t.key]);
   const url = read?.issue?.url ?? (t.jira_browse ? `${t.jira_browse}${t.key}` : null);
+  const approve = answer && isJiraWrite(t.approve);
   return (
     <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
       {!read && <p role="status" className="m-0 text-[13px] text-muted-fg">Reading {t.key} from Jira…</p>}
@@ -378,7 +383,12 @@ function JiraTab({ t, get, base }) {
       )}
       {read?.state === 'ok' && <JiraIssue issue={read.issue} asOf={read.as_of} refresh={refresh} />}
       <PendingWrite approve={t.approve} />
-      {url && read?.state !== 'none' && <span><button type="button" className={BTN} onClick={external(url)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button></span>}
+      {(approve || (url && read?.state !== 'none')) && (
+        <span className="flex gap-2">
+          {approve && <button type="button" className={BTN} onClick={answer}>Approve in Inbox</button>}
+          {url && read?.state !== 'none' && <button type="button" className={BTN} onClick={external(url)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button>}
+        </span>
+      )}
     </div>
   );
 }
@@ -386,7 +396,7 @@ function JiraTab({ t, get, base }) {
 const TABS = ['overview', 'live', 'pr', 'jira'];
 // /t/<repo>/<KEY>[/live|/pr|/jira]: <repo> is the snapshot's repos[].name. Live is the Workers screen's
 // live view of its worker (workers.jsx WorkerLive), under this header.
-export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
+export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const { repo: name = '', key = '', tab = 'overview' } = ticketAt(path) ?? {};
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
@@ -394,11 +404,13 @@ export function TicketPage({ path, go, snapshot, get = (u, o) => fetch(u, o), Ev
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!t || t.key !== key) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
   const base = ticketPath(name, key);
+  // Opens this ticket's item in the Inbox, drawn only once the Inbox route exists.
+  const answer = routes.inbox ? () => go(inboxItemPath(repo.slug, key)) : null;
   return (
     <div className="flex min-h-full flex-col">
-      <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} />
+      <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} />
       {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
-        : tab === 'jira' ? <JiraTab t={t} get={get} base={api} />
+        : tab === 'jira' ? <JiraTab t={t} get={get} base={api} answer={answer} />
           : tab === 'live' ? <WorkerLive key={`${repo.slug}/${key}`} embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
             : <Overview t={t} go={go} />}
     </div>

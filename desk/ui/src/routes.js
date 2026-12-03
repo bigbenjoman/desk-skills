@@ -43,6 +43,10 @@ export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
 
+// Where a ticket's Inbox item opens, for a repo whose slug is `slug`: the Inbox selects its production
+// break first, then its parked item, then any of its items (inbox.jsx).
+export const inboxItemPath = (slug, key) => `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(key)}/parked`;
+
 // The ticket page `path` is, as { repo, key, tab }, or null where it is not one: ticketPath read back.
 export function ticketAt(path) {
   const [, t, repo, key, tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
