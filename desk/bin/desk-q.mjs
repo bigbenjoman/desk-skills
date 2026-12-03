@@ -924,8 +924,8 @@ export function interactive({
     const lost = d.sub?.source === 'unknown email';
     const undoes = lost ? `No undo: ${was} isn't signed in here.` : 'u undoes.';
     const said = o.value === 'default'
-      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved to its config as | Subscription | default |.`
-      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved to its config as | Subscription | ${o.value} |. Pick Default to unpin.`;
+      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
+      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
     const back = lost ? null : { args: ['set', d.slug, was], run: subscriptionWith,
       said: was === 'default' ? `${d.name} follows the default again.` : `${d.name} is pinned to ${was} again.` };
     saveLogin(['set', d.slug, o.value], said, back, subscriptionWith);
