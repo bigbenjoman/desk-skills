@@ -583,9 +583,13 @@ LIST_RAW="$SD/open-prs.loop.json"; LIST_DEPENDABOT="$SD/open-prs.dependabot.json
 VERDICT_SECS="${MERGE_DRIVER_VERDICT_SECS:-1800}"
 case "$VERDICT_SECS" in ''|*[!0-9]*) echo "FAIL: MERGE_DRIVER_VERDICT_SECS is '$VERDICT_SECS' — want a whole number of seconds" >&2; exit 2 ;; esac
 CONFIG_FILE="$(node "$DESK_ENV_MJS" where 2>/dev/null | sed -n "s/^CONFIG='\(.*\)'\$/\1/p")"
-# The config the gate reads: the repo's file, and DESK_CONFIG_FILE's rows where it is set.
+# The config the gate reads: the repo's file, and DESK_CONFIG_FILE's rows where it is set (its ~/
+# expanded, as desk-env reads it). `unread` where neither could be read, and no verdict is reused on it.
 config_tag(){
-  { [ -f "$CONFIG_FILE" ] && cksum < "$CONFIG_FILE" && { [ -z "${DESK_CONFIG_FILE:-}" ] || cksum < "$DESK_CONFIG_FILE"; }; } 2>/dev/null || echo unread
+  local cf="${DESK_CONFIG_FILE:-}" tag
+  cf="${cf/#\~/$HOME}"
+  tag=$( { { [ ! -f "$CONFIG_FILE" ] || cksum < "$CONFIG_FILE"; } && { [ -z "$cf" ] || cksum < "$cf"; }; } 2>/dev/null ) || tag=""
+  echo "${tag:-unread}"
 }
 # pr_state <n> -> one JSON line, nothing where no list holds a head and checks for #n.
 pr_state(){
@@ -603,7 +607,7 @@ reused_verdict(){
   local f="$SD/verdict-$1.json"
   [ "$VERDICT_SECS" -gt 0 ] && [ -n "$2" ] && [ -f "$f" ] || return 1
   jq -er --argjson s "$2" --argjson now "$(date +%s)" --argjson max "$VERDICT_SECS" \
-    'select(.state == $s and ($s.queued | not) and ($now - .at) < $max and .g.sha == $s.sha)
+    'select(.state == $s and ($s.queued | not) and $s.cfg != "unread" and ($now - .at) < $max and .g.sha == $s.sha)
      | "\(.g | tojson)\t\(.at | strftime("%H:%MZ"))"' "$f" 2>/dev/null
 }
 # keep_verdict <n> <state> <gate json>: kept only where it was read at the head the list gave, and every
