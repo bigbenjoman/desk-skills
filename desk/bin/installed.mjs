@@ -25,6 +25,7 @@ import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
+import { ghCallPath } from './gh-calls.mjs';
 import { agentLoaded, supervisorLabel, backend, systemctl } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -257,10 +258,14 @@ function runningDrivers(root) {
 
 // The update runs from any shell, perhaps one that worked another repo's batch, so the restarted
 // driver keeps none of its per-repo values: the repo's own config and queue decide them, as they do
-// for the supervisor's driver. An inherited DESK_DEFAULT_BRANCH would have it watch another base.
+// for the supervisor's driver. An inherited DESK_DEFAULT_BRANCH would have it watch another base. Like the
+// supervisor's, it runs gh through the GitHub call log's wrapper where the machine profile turns it on,
+// with the background role (gh-calls.mjs).
 export function driverEnv(env = process.env) {
   const out = E.otherRepoEnv(env);
   for (const k of E.PER_REPO_ENV) delete out[k];
+  out.PATH = ghCallPath(out.PATH, E.machineBehaviour);
+  out.DESK_GH_ROLE = 'background';
   return out;
 }
 
