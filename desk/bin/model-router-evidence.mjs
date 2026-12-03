@@ -15,10 +15,13 @@
 // session with no such event has an unknown effective model, whatever was attempted. A start recorded
 // before this evidence existed (a runs.jsonl line with no launch line) is not read as a fresh local
 // build, and its routes stay unknown.
+// Run by hand, `node model-router-evidence.mjs <TICKET>` prints that ticket's launch evidence as read.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readTriage } from './batch-state.mjs';
+import { SAFE_ID, stateDir } from './desk-env.mjs';
 import { PROJECTION_VERSION, project, validProjection } from './model-router-classify.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { readLogFile } from './harvest.mjs';
@@ -28,9 +31,10 @@ export const EVIDENCE_VERSION = 1;
 export const MAX_LINE_BYTES = 2048;
 export const MAX_FILE_BYTES = 1 << 20;
 export const UNKNOWN = 'unknown';
-export const KINDS = Object.freeze(['fresh', 'fix', 'resumed']);
+// `fresh` only for pass.mjs's startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
+export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
 export const OUTCOMES = Object.freeze(['spawned', 'no_login', 'usage_limit', 'preflight_failed', 'memory_held', 'not_recorded', 'spawn_refused']);
-export const FALLBACKS = Object.freeze(['model_rejected', 'endpoint_refused']);
+const FALLBACKS = Object.freeze({ model: 'model_rejected', endpoint: 'endpoint_refused' });
 
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]/-]{0,79}$/;
 const REVISION = /^[0-9a-f]{8,64}$/;
@@ -50,7 +54,7 @@ export function caseOf(state, t) {
 }
 
 // The fallback a preflight made, as a code.  -> null | one of FALLBACKS
-export const fallbackOf = (pre) => (!pre?.fellBack ? null : pre.fellBackWhy ? 'endpoint_refused' : 'model_rejected');
+export const fallbackOf = (pre) => (!pre?.fellBack ? null : pre.fellBackWhy ? FALLBACKS.endpoint : FALLBACKS.model);
 
 // One line appended, or false where it was not.
 export function append(state, key, line) {
@@ -146,4 +150,13 @@ export function launchEvidence(state, key) {
       effective: init ?? UNKNOWN, init: init === undefined ? UNKNOWN : 'confirmed' };
   });
   return { launches, historical };
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  const key = process.argv[2];
+  if (!key || !SAFE_ID.test(key) || process.argv.length > 3) { console.error('usage: model-router-evidence.mjs <TICKET>'); process.exit(2); }
+  console.log(JSON.stringify(launchEvidence(stateDir(), key), null, 2));
 }

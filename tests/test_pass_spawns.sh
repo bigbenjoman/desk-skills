@@ -3159,5 +3159,11 @@ check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the
   'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
 check "DS-1259 AC5 an endpoint refusal is recorded as a code, never its reason in words, which names a path" \
   '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"default\",\"endpoint_refused\"]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
+# A ticket with a draft PR behind it that starts at Stage 0 again is no fresh local build.
+q set WM-6 state=done session_id=null
+q add WM-7; q set WM-7 state=triaged lane=A branch=feat/WM-7 draft_pr=97
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1259 AC3 a Stage 0 start with a draft PR behind it is recorded as restarted, not fresh" \
+  '[ "$(launch WM-7 "[.kind, .outcome]")" = "[\"restarted\",\"spawned\"]" ]'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

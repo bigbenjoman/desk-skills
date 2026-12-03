@@ -7733,13 +7733,15 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const briefPath = writeBrief(t, wt, resumed.brief, { notes: true, migrateFailed });
 
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
-  const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : 'fresh', configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
+  const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
-  if (started.noLogin) { launch.end('no_login'); continue; }
-  if (started.wait) { launch.end('usage_limit'); break; }
+  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
+  if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
+  if (started.wait) { launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.

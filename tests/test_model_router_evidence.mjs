@@ -5,12 +5,15 @@
 // outcome, worker logs with and without an init event, a runs.jsonl start from before the evidence, and a
 // sink that cannot be written. The pass's own calls are covered in test_pass_spawns.sh.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
-import { join } from 'node:path';
-import { EVIDENCE_VERSION, MAX_LINE_BYTES, evidencePath, launchAttempt, launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { EVIDENCE_VERSION, MAX_LINE_BYTES, append, evidencePath, launchAttempt, launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { PROJECTION_VERSION } from '../desk/bin/model-router-classify.mjs';
 import { scratch } from './scratch.mjs';
 
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'model-router-evidence.mjs');
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
 
@@ -55,7 +58,7 @@ t('AC5 a start with a known triage revision carries the pilot projection and its
   l1.pilot, { projection_version: PROJECTION_VERSION, projection: { issue_type: 'story', size_band: 'M', planned_files: '2', coverage: 'none recorded', open_questions: '1' } });
 const raw = readFileSync(evidencePath(S, 'EV-1'), 'utf8');
 t('AC5 no ticket text, file path or key file reaches the evidence', SECRET.filter((s) => raw.includes(s)), []);
-t('AC5 every line is within the line bound', raw.trim().split('\n').every((x) => Buffer.byteLength(x) < MAX_LINE_BYTES), true);
+t('AC5 a line over the line bound is not written', [append(S, 'EV-9', { type: 'launch', v: EVIDENCE_VERSION, attempt: 'a', pad: 'x'.repeat(MAX_LINE_BYTES) }), existsSync(evidencePath(S, 'EV-9'))], [false, false]);
 launchAttempt(S, { key: 'EV-2' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'sess-9' });
 launchAttempt(S, { key: 'EV-3' }, { kind: 'fresh', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'sess-10' });
 t('AC5 with no revision (an old triage record, or none) there is neither revision nor projection',
@@ -92,6 +95,12 @@ e = launchEvidence(S, 'EV-1');
 t('AC3 a fix try and a round resumed at a later stage are recorded, and are not fresh local builds',
   e.launches.slice(-2).map((l) => [l.kind, l.fresh_local]), [['fix', false], ['resumed', false]]);
 t('AC3 only the fresh attempts read as fresh local builds', e.launches.filter((l) => l.fresh_local).length, 4);
+launchAttempt(S, { key: 'EV-1' }, { kind: 'restarted', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'rst-1' });
+t('AC3 a Stage 0 restart with a PR or session behind it is recorded as such, not as a fresh local build',
+  launchEvidence(S, 'EV-1').launches.slice(-1).map((l) => [l.kind, l.fresh_local]), [['restarted', false]]);
+const cli = spawnSync(process.execPath, [CLI, 'EV-1'], { env: { ...process.env, DESK_AUTOPILOT_STATE: S }, encoding: 'utf8' });
+t('AC2 run by hand it prints the ticket\'s evidence as read', [cli.status, JSON.parse(cli.stdout || '{}').launches?.[0]?.effective], [0, 'claude-sonnet-5-5']);
+t('and refuses a key that is not one', spawnSync(process.execPath, [CLI, '../x'], { encoding: 'utf8' }).status, 2);
 writeFileSync(join(S, 'workers', 'EV-4.launch.jsonl'), `${JSON.stringify({ type: 'launch', v: 99, attempt: 'x', kind: 'fresh' })}\nnot json\n`);
 t('AC3 a line of another version, or not JSON, is not read', launchEvidence(S, 'EV-4'), { launches: [], historical: [] });
 
