@@ -859,6 +859,7 @@ export const ROWS = Object.freeze([
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
+  v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),
