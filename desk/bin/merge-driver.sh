@@ -178,7 +178,9 @@
 # refused merge writes `failed`, never `merged`. Then `queue.mjs merged <TICKET>` records merged_at on the ticket and its line in <state>/eta-history.jsonl,
 # and puts the merge time beside the ticket's first ship estimate in <state>/eta.jsonl. Where §4 Tracker
 # is jira and §3 jira-close-own-merged is yes, a ticket with no other PR still open on its key, by
-# anyone, is then moved to §4 Done state and read back; this is the only close anywhere in the batch.
+# anyone, is then moved to §4 Done state and read back. A PR merged into a batch base, or any merge
+# where §4 Done when is production, is marked done_when=due instead (with production, moved to §4
+# Review state), and the pass makes the Done move once it reaches the default branch or production.
 # A PR adopted with its ticket (queue.mjs adopt or takeover) whose ticket is left To Do or in §4
 # In-progress state is then moved to §4 Review state under §3 jira-transition, as a worker's Stage 8
 # moves its own, and read back; where that row is not yes the move goes on needs-you (adopted-move.mjs).
@@ -389,6 +391,10 @@ TRACKER="$(desk_cfg tracker 2>/dev/null | tr 'A-Z' 'a-z' || true)"
 JIRA_CREATE_PERM="$(desk_perm jira-create)"
 CLOSE_PERM="$(desk_perm jira-close-own-merged)"
 DONE_STATE="$(desk_cfg done-state 2>/dev/null || true)"
+REVIEW_STATE="$(desk_cfg review-state 2>/dev/null || true)"
+TRANSITION_PERM="$(desk_perm jira-transition)"
+# §4 Done when (done-when.mjs): merge, or production, where a pass makes the Done move once it ships.
+DONE_WHEN="$(node "$DESK_RUN_BIN/done-when.mjs" mode 2>/dev/null || echo merge)"
 SIZE_FIELD="$(desk_cfg jira-size-field 2>/dev/null || true)"
 # §4 Clean review verdict: the verdict at a head that settles the desk-review threads opened before it.
 # Read here, before the cd below, so it comes from the snapshot taken in this directory.
@@ -969,12 +975,14 @@ flaky_ticket(){
   fi
 }
 
-# close_merged <n> <key>: once #n has merged, its ticket goes to §4 Done state where §3
-# jira-close-own-merged is yes and no other PR on the key is still open, by anyone, on any base; read
-# back after. #n itself never counts, so a listing that still shows it open cannot hold the ticket back.
-# Nothing else in the batch closes a ticket. A failure is logged and never undoes the merge.
+# close_merged <n> <key> [<onto default: yes|no>]: once #n has merged, its ticket goes to §4 Done state
+# where §3 jira-close-own-merged is yes and no other PR on the key is still open, by anyone, on any base;
+# read back after. #n itself never counts, so a listing that still shows it open cannot hold the ticket
+# back. A PR merged into a batch base, or any merge with §4 Done when at production, is held instead
+# (hold_done), and the pass makes the Done move (pass/done-when.mjs). A failure is logged and never
+# undoes the merge.
 close_merged(){
-  local n="$1" key="$2" open st out
+  local n="$1" key="$2" onto="${3:-yes}" open st out
   if [ "$(node "$DESK_ENV_MJS" ticket-kind "$key" 2>/dev/null)" = issue ]; then close_ticket_issue "$n" "$key"; return 0; fi
   [ "$TRACKER" = jira ] && [ "$(node "$DESK_ENV_MJS" ticket-kind "$key" 2>/dev/null)" = tracker ] || return 0
   if [ "$CLOSE_PERM" != yes ]; then log "#$n $key left as it is: config §3 jira-close-own-merged is $CLOSE_PERM"; return 0; fi
@@ -986,12 +994,45 @@ close_merged(){
   if [ -n "$open" ]; then log "#$n $key left as it is: $open still open on the key"; return 0; fi
   st=$(desk-jira get "$key" --json 2>/dev/null | jq -r '.fields.status.name // empty')
   if [ "$st" = "$DONE_STATE" ]; then log "#$n $key already $DONE_STATE"; close_issues "$n" "$key"; return 0; fi
-  if ! out=$(desk-jira transition "$key" "$DONE_STATE" 2>&1); then
+  if [ "$onto" != yes ] || [ "$DONE_WHEN" = production ]; then hold_done "$n" "$key" "$onto" "$st"; return 0; fi
+  if ! out=$(jira_move "$key" "$DONE_STATE" 2>&1); then
     log "#$n $key not moved to $DONE_STATE: $(printf '%s' "$out" | head -1) — move it by hand"; return 0
   fi
   st=$(desk-jira get "$key" --json 2>/dev/null | jq -r '.fields.status.name // empty')
   if [ "$st" = "$DONE_STATE" ]; then log "#$n $key moved to $DONE_STATE (read back; §3 jira-close-own-merged)"; close_issues "$n" "$key"
   else log "#$n $key transition sent but it reads ${st:-unreadable}, not $DONE_STATE — check it by hand"; fi
+}
+# hold_done <n> <key> <onto default> <status>: the ticket is marked done_when=due on the queue for the
+# pass, and with §4 Done when at production moved to §4 Review state under §3 jira-transition; read back.
+hold_done(){
+  local n="$1" key="$2" why out st
+  if [ "$3" != yes ]; then why="it merged into $BASE_BRANCH, so it is Done once the promotion PR takes it to the default branch"
+  else why="config §4 Done when is production, so it is Done once a deployment record shows it live on production"; fi
+  if node "$Q" set "$key" done_when=due >/dev/null 2>&1; then log "#$n $key not moved to $DONE_STATE: $why"
+  else log "#$n $key not moved to $DONE_STATE ($why), and the hold could not be recorded on the queue — move it by hand once it ships"; fi
+  [ "$DONE_WHEN" = production ] || return 0
+  case "$REVIEW_STATE" in ''|TODO*|none) return 0 ;; esac
+  [ "$4" = "$REVIEW_STATE" ] && return 0
+  if [ "$TRANSITION_PERM" != yes ]; then log "#$n $key left in ${4:-its state}: config §3 jira-transition is $TRANSITION_PERM, so it is not moved to $REVIEW_STATE"; return 0; fi
+  if ! out=$(jira_move "$key" "$REVIEW_STATE" 2>&1); then
+    log "#$n $key not moved to $REVIEW_STATE: $(printf '%s' "$out" | head -1)"; return 0
+  fi
+  st=$(desk-jira get "$key" --json 2>/dev/null | jq -r '.fields.status.name // empty')
+  if [ "$st" = "$REVIEW_STATE" ]; then log "#$n $key moved to $REVIEW_STATE (read back; §4 Done when is production)"
+  else log "#$n $key transition sent but it reads ${st:-unreadable}, not $REVIEW_STATE — check it by hand"; fi
+}
+# holds_done <key> <onto default>: whether close_merged would hold the ticket's Done move (hold_done)
+# rather than make it, judged before the merge is recorded so the hold goes on the queue first and no
+# pass archives the merged ticket in between. close_merged's own checks still run after.
+holds_done(){
+  { [ "$2" != yes ] || [ "$DONE_WHEN" = production ]; } && [ "$TRACKER" = jira ] && [ "$CLOSE_PERM" = yes ] \
+    && [ "$(node "$DESK_ENV_MJS" ticket-kind "$1" 2>/dev/null)" = tracker ] \
+    && case "$DONE_STATE" in ''|TODO*|none) false ;; *) true ;; esac
+}
+# jira_move <key> <state>: moves <key> by the transition that leads to <state>, as desk-jira transitions
+# lists them, else by <state> as a transition's name: the pass's pick (adopted-move.mjs --move-to).
+jira_move(){
+  node "$DESK_RUN_BIN/adopted-move.mjs" "$1" --move-to "$2"
 }
 # adopted_move <n> <key>: an adopted PR's ticket (queue.mjs adopt or takeover, with its ticket) never had
 # a worker's Stage 8 move it to §4 Review state, so once #n has merged it is moved there from To Do or
@@ -1857,6 +1898,8 @@ EOF_RESOLVE
     fi
     # The merge time on the ticket, and its line in the eta history (the epic PR's on the queue's
     # promotion, which releases what waits on the epic). A failure here never undoes the merge.
+    # A child merged into a batch base is not on the default branch until its promotion PR merges.
+    local onto; onto=$(printf '%s' "$g" | jq -r 'if .base == .defaultBranch then "yes" else "no" end')
     if [ -n "$EPIC_KEY" ]; then
       # Its merge commit gates its children's production steps (needs-you.mjs gateHeld), whatever the merge method.
       view=$(gh pr view "$n" --repo "$REPO" --json mergedAt,mergeCommit 2>/dev/null)
@@ -1880,13 +1923,14 @@ EOF_RESOLVE
       # at the head it was pinned to, onto the base GitHub shows (this driver's base where unread).
       IFS="$TAB" read -r mat head pbase < <(gh pr view "$n" --repo "$REPO" --json mergedAt,headRefName,baseRefName -q '"\(.mergedAt)\t\(.headRefName)\t\(.baseRefName)"' 2>/dev/null)
       case "$mat" in 0001-*) mat= ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;; *) mat= ;; esac
+      holds_done "$key" "$onto" && node "$Q" set "$key" done_when=due >/dev/null 2>&1
       if rec=$(node "$Q" merged "$key" ${mat:+"$mat"} --pr "$n" ${head:+--head "$head"} --head-sha "$sha" --base "${pbase:-$BASE_BRANCH}" --by "$MERGER" 2>&1); then log "#$n $(printf '%s' "$rec" | paste -sd ';' -)"
       else log "#$n merge time not recorded: $(printf '%s' "$rec" | tail -1)"; fi
     fi
     lease_free "$n"
     [ -n "$waived" ] && flaky_ticket "$n" "$sha" "$g" "${key:-no ticket}" "$waived"
     # The epic is never transitioned: its close-out is the orchestrator's. A PR no ticket owns has none.
-    [ -n "$EPIC_KEY$TICKETLESS" ] || { close_merged "$n" "$key"; adopted_move "$n" "$key"; }
+    [ -n "$EPIC_KEY$TICKETLESS" ] || { close_merged "$n" "$key" "$onto"; adopted_move "$n" "$key"; }
     return 0
   fi
   node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "$(printf '%s' "$out" | tail -1)" --repo "$REPO" >/dev/null 2>&1

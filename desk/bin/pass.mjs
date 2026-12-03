@@ -93,6 +93,7 @@ import {
   describeCrash,
   doneOnPr,
   epicBatch,
+  epicChildren,
   epicDue,
   failedWhy,
   gitHeld,
@@ -123,6 +124,7 @@ import {
   planPark,
   prParkWaits,
   prStatusOf,
+  promotionPr,
   readQueue,
   readTriage,
   shippedSet,
@@ -137,6 +139,7 @@ import {
   withLeaseInput,
 } from './batch-state.mjs';
 import {
+  lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
   prState as batchPrState,
@@ -378,6 +381,7 @@ import {
   raisedBy,
   ruleOn,
 } from './dispute-judge.mjs';
+import { doneWhen } from './done-when.mjs';
 import {
   considered,
   devDirsIn,
@@ -698,6 +702,7 @@ import {
   handoffRequeueOn,
   mergeRecheck,
 } from './pass/deadlines.mjs';
+import { decideDoneWhen } from './pass/done-when.mjs';
 import {
   PACE_HELD,
   decideEligibility,
@@ -891,7 +896,11 @@ import {
   spawnedPid,
   workerLabel,
 } from './port-lease.mjs';
-import { postMergeWatch } from './post-merge.mjs';
+import {
+  postMergeWatch,
+  prMergedAt,
+  readPostMerge,
+} from './post-merge.mjs';
 import { prReads } from './pr-reads.mjs';
 import {
   DELETE_STEP_MS,
@@ -968,6 +977,7 @@ import {
   mergedNaming,
   parkRecommends,
   prTitleIn,
+  prsNaming,
   pushPark,
   recommendedAnswer,
   takeable,
@@ -1017,6 +1027,7 @@ import {
   trialFromLedger as shadowTrial,
   wanted as shadowWanted,
 } from './shadow-review.mjs';
+import { shipTimes } from './ship-times.mjs';
 import {
   FALLBACK_SLOT_HOURS,
   deferringOrder,
@@ -7601,7 +7612,8 @@ for (const t of Object.values(queue().tickets)) {
   report.advanced.push(`${t.key} follow-on for after PR #${pr} merges → ticket comment`);
 }
 
-// The tracker reads and writes the tracker steps and the Done step share.
+// The tracker reads and writes the tracker steps and the Done steps share: a ticket's status, its
+// transitions with the state each leads to, and a move by transition id or name.
 const TRACKER_HANDLERS = {
   ...PHASE_HANDLERS,
   'post-once': (a) => postOnce(a.key, a.mark, a.body),
@@ -8238,6 +8250,25 @@ runSteps({
   report,
 });
 
+// What both Done steps (the tracker Done step and the done when step) read and write beside the tracker:
+// the PRs still open on a key, and the GitHub issues a Done ticket links, closed.
+const DONE_HANDLERS = {
+  ...TRACKER_HANDLERS,
+  // As the merge driver's close_issues: each line linked-issues.mjs prints is the pass's, by the ticket.
+  'close-issues': (a) => {
+    const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
+    for (const l of r.out.split('\n').filter((x) => x.trim())) out.push(`${a.key} ${l}`);
+  },
+  // Every PR open on the key, by anyone, on any base, but the merged one, as the merge driver lists them:
+  // its branch or title names the key.
+  'open-prs': (a) => {
+    try {
+      const list = prsNaming(GH_REPO, 'open', a.key, { fields: 'title', inTitle: true, search: false, limit: 500 });
+      return { ok: true, prs: list.filter((p) => Number(p.number) !== Number(a.pr)).map((p) => p.number) };
+    } catch (e) { return { ok: false, prs: [], out: lastLine(String(e?.stderr || e?.message || e)) }; }
+  },
+};
+
 // ---- a merged tracker ticket's Done step ----------------------------------
 // The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
 // outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done.
@@ -8250,25 +8281,14 @@ runSteps({
     move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
     done: String(E.configValue('done-state') ?? '').trim(), review: String(E.configValue('review-state') ?? '').trim(),
     inProgress: String(E.configValue('in-progress-state') ?? '').trim(),
+    // A move §4 Done when holds is handed to the done when step below, as is every one while it is unread.
+    mode: (() => { try { return doneWhen(E.configValue); } catch { return 'unread'; } })(),
+    child: !!queue().base && queue().base !== REPO_DEFAULT,
   }),
   decide: decideTrackerDone,
   handlers: {
-    ...TRACKER_HANDLERS,
+    ...DONE_HANDLERS,
     out: (a) => out.push(a.line),
-    // As the merge driver's close_issues: each line linked-issues.mjs prints is the pass's, by the ticket.
-    'close-issues': (a) => {
-      const r = shOut('node', [join(BIN, 'linked-issues.mjs'), a.key, '--repo', GH_REPO]);
-      for (const l of r.out.split('\n').filter((x) => x.trim())) out.push(`${a.key} ${l}`);
-    },
-    // Every PR open on the key, by anyone, on any base, but the merged one: its title or branch names the key.
-    'open-prs': (a) => {
-      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--search', a.key, '--limit', '100', '--json', 'number,title,headRefName']);
-      if (!r.ok) return { ok: false, prs: [], out: lastLine(r.out) };
-      let list;
-      try { list = JSON.parse(r.out || '[]'); } catch { return { ok: false, prs: [], out: 'gh gave no JSON' }; }
-      const re = new RegExp(keyPattern(a.key));
-      return { ok: true, prs: list.filter((p) => p?.number !== a.pr && re.test(`${p.title ?? ''} ${p.headRefName ?? ''}`)).map((p) => p.number) };
-    },
     ask: (a) => {
       try { addAsk(E.repoStateOf(STATE), a.text); sayWait('step', `${a.key}: ${a.text}; on needs-you`); }
       catch (e) { sayWait('step', `${a.key}: ${a.text}; it could not be put on needs-you (${lastLine(e.message)})`); }
@@ -9400,8 +9420,38 @@ if (!DRY && readHistory(STATE) === null) {
   const built = buildHistory({ state: STATE, queue: queue(), mergedPrs: () => ghMergedPrs(GH_REPO) });
   out.push(`eta history built: ${describeHistory(built).split('\n').join('; ')}`);
 }
-// Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs).
-if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: DEFAULT_BRANCH, cwd: MAIN }); if (pm) out.push(pm); }
+// Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs). The repo's
+// default branch, not a named batch's base: a child is read there once its promotion has merged.
+if (!DRY) { const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN }); if (pm) out.push(pm); }
+// The Done move the merge driver held, once the merge reached the default branch or production
+// (pass/done-when.mjs decideDoneWhen).
+runSteps({
+  name: 'done when',
+  snapshot: () => {
+    const qq = queue();
+    let records = null;
+    const ships = (t, pr) => shipTimes(records ??= readPostMerge(STATE), t.key, pr);
+    // Read wrong, a production hold could be moved at its merge, so an unread row moves nothing.
+    let mode;
+    try { mode = doneWhen(E.configValue); } catch (e) { out.push(`done when: not run, config §4 Done when could not be read (${lastLine(String(e?.message ?? e))})`); return { tickets: {} }; }
+    return {
+      tickets: qq.tickets, dry: DRY, now: new Date().toISOString(), mode,
+      tracker: onTracker(),
+      close: E.permission('jira-close-own-merged'), closeRow: E.permissionKey('jira-close-own-merged'),
+      done: String(E.configValue('done-state') ?? '').trim(),
+      // The promotion after the merge of its current PR, not its first: a reworked child waits for its own.
+      child: !!qq.base && qq.base !== REPO_DEFAULT, landed: (t, pr) => promotionPr(qq, { merged_at: prMergedAt(t, pr) }), ships,
+      // No promotion PR is to come: the feature batch's last has merged, or the epic PR merged with every
+      // child through and none merged since.
+      finished: lastPromotionRecorded(qq) || (epicBatch(qq) && !!qq.promotion?.merged_at && epicChildren(qq).every(childDone) && !epicDue(qq)),
+      // As decidePromotion opens one (featureMode, epicOn): a batch with neither records no promotion.
+      promotes: qq.feature === true || epicBatch(qq), base: qq.base ?? null,
+    };
+  },
+  decide: decideDoneWhen,
+  handlers: DONE_HANDLERS,
+  report,
+});
 // A merge red on a lane that runs only after merge is re-run once and judged for a revert (revert-first.mjs).
 if (!DRY) {
   try {
