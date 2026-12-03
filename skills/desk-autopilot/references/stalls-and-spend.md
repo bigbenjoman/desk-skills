@@ -115,6 +115,14 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
+**Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
+(`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
+and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
+projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-evidence.mjs <KEY>`
+prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
+and starts from before the evidence existed as historical, their routes `unknown`.
+`DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
+
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
 passed. On, `spawn-worker.sh` passes the effort the row names for how the session starts: `0`, `3` to

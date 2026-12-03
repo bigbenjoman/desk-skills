@@ -653,6 +653,7 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
+import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
   heldPutOff,
@@ -1172,6 +1173,7 @@ import {
   buildGraph,
   compareLine,
   loadBatches,
+  reportCycles,
 } from './wait-graph.mjs';
 import {
   capValue,
@@ -7428,17 +7430,23 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     : null;
   const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, migrateFailed });
 
+  // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
+  const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
+  const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
-  if (started.noLogin) continue;
-  if (started.wait) break;
+  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
+  if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
+  if (started.wait) { launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, session });
   if (pre.failure) {
+    ended('preflight_failed');
     logPreflight(t.key, pre.cost);
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
     markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
@@ -7449,6 +7457,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // ticket after it, since the same share fits no better for them this pass.
   const memWhy = memHeld(t.key);
   if (memWhy) {
+    ended('memory_held');
     logPreflight(t.key, pre.cost);
     sayWait('slot', `${t.key}: ${memWhy}; it and the tickets after it wait for the next pass, but for one that starts in a cloud session`);
     memStop = true;
@@ -7488,7 +7497,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
       ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
   });
   if (recorded === 'held') logPreflight(t.key, pre.cost);
-  if (recorded !== true) continue;
+  // Held for a conversation or refused by the queue, the round was not recorded running: nothing starts.
+  if (recorded !== true) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
   // late push (lateCloudPush below).
@@ -7511,6 +7521,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
+  ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true'] });
     continue;
@@ -10350,13 +10361,18 @@ runPhase({
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
 });
-// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line.
+// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line, and
+// each cycle once, recorded as reported once the verdict is printed.
+let cycleReport = null;
 try {
   const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
   let person = null;
   try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-  const l = compareLine(buildGraph(graphBatches, { person, prWhy }), heldRoots(qEnd, needsYou), STATE);
+  const graph = buildGraph(graphBatches, { person, prWhy });
+  const l = compareLine(graph, heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
+  cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
+  lines.push(...cycleReport.lines);
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
@@ -10620,3 +10636,4 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   waiting, parked, push, release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
 });
+try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
