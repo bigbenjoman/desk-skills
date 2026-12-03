@@ -162,11 +162,13 @@ if (prompt.startsWith('Reply with exactly one word: MODEL_OK')) {
 }
 // The preflight's reply, as one json result carrying its cost and turns with --output-format json, as
 // the real CLI writes it. While T/preflight-text exists it replies in plain text: a result with no cost.
-// The usage probe: refused at the weekly limit while T/probe-429 exists, as a real call is.
+// The usage probe: refused at the weekly limit while T/probe-429 exists, as a real call is. The
+// rejection names no reset time, so the hold lifts on the next probe that succeeds: a known reset is
+// not probed before it (usage-probe.mjs).
 if (prompt === 'Reply with: ok') {
   fs.appendFileSync(T + '/calls.log', 'claude probe\n');
   if (fs.existsSync(T + '/probe-429')) {
-    console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: Math.floor(Date.now() / 1000) + 86400 } }));
+    console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day' } }));
     console.log(JSON.stringify({ type: 'result', is_error: true, api_error_status: 429, api_error: 'usage_limit_reached', result: "You've hit your weekly limit" }));
     process.exit(1);
   }
