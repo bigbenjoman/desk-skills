@@ -54,18 +54,20 @@
 // shadow), read on a running worker's open progress wait: a worker that has written nothing but waiting
 // (output_at, which the advance step keeps) and made no progress for STALL_RESTART_FACTOR times its
 // progress deadline, with no lock wait or test run inside its deadline and no suite wait the advance
-// step holds, reads as hung. At shadow one would-restart line is said, once per wait, and it is left
+// step holds, reads as hung. At shadow one would-restart line is said, once per hang, and it is left
 // running; at on it is restarted (`restart`): stopped, parked as wedged with its stage as its last
-// round, and requeued, so its next session resumes there, once per head commit (`stall_restarts`,
-// { <head>: when }). Hung again at a head it was restarted at, it is not restarted twice: its NOT
-// PROGRESSING line goes to the person, naming the restart, while the wait stays open. Each step is a
-// line in the state directory's stall-restart.jsonl (`restart-log`), to read against its session log.
+// round, and requeued, so its next session resumes there (from Stage 3 on; before it, Stage 0), once
+// per head commit (`stall_restarts`, { <head>: when }). Hung again at a head it was restarted at, it is
+// not restarted twice: its NOT PROGRESSING line goes to the person, naming the restart, while the wait
+// stays open. A pass whose session registry did not read checks none. Each step is a line in the state
+// directory's stall-restart.jsonl (`restart-log`), to read against its session log.
 //
 // The snapshot: { tickets (the queue's, as the pass read them for this step), at (the pass's time, ISO),
 // dry, slotHeld ({ <key>: [the tickets holding the slots] } for each pending handoff the spawn loop
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
 // running ticket's files hold back), handoffRequeue (config §3b "Requeue an unstarted handoff" on; unset
-// is off), stallRestart (config §3b "Restart a hung worker": off, shadow or on; unset is shadow), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
+// is off), stallRestart (config §3b "Restart a hung worker": off, shadow or on; unset is shadow), registryRead (whether
+// the session registry read this pass; false holds every restart check), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
 // keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState } }, GitHub's answer read again
 // this pass for each ticket mergeRecheck names; a read that failed is left out), testRuns (every open
 // run record, each with `alive`, test-runs.mjs openRuns) }. The actions are the shared `set` and
@@ -76,10 +78,12 @@
 // `restart-log` {entry}: a line for stall-restart.jsonl.
 import { basename } from 'node:path';
 import { set, say, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
+import { requeueStage } from '../handoff.mjs';
 import { toHandoff } from './eligibility.mjs';
 import { prStatusOf, slotWaitWords, collisionWaitWords } from '../batch-state.mjs';
 import { UNKNOWN_LIMIT_MS, unknownSpell, freshMergeRef } from '../undraft.mjs';
 import { mergeWords } from '../base-red.mjs';
+import { revertFirstMode } from '../revert-first.mjs';
 import { QUEUE_DEFAULT_MS, RUN_DEFAULT_MS } from '../test-runs.mjs';
 import { SLOTS } from '../leases.mjs';
 import { prInConflict } from '../fix-tries.mjs';
@@ -327,9 +331,6 @@ const orphanLine = (t, r) => `${t.key}: ORPHANED TEST RUN — its ${r.cls} run (
 // ---- the restart check -----------------------------------------------------------------------------
 // How many progress deadlines a worker writes nothing but waiting before it reads as hung.
 export const STALL_RESTART_FACTOR = 2;
-const RESTART_MODES = Object.freeze(['off', 'shadow', 'on']);
-// The row's mode as the pass passes it: off, shadow or on, and anything else (unset) shadow.
-export const restartModeOf = (v) => (RESTART_MODES.includes(v) ? v : 'shadow');
 // The key a ticket's restart is kept under: the head its worktree was last read at.
 const headKey = (t) => (t.progress_sha && typeof t.progress_sha === 'object' && t.progress_sha.head) || 'unread';
 const short = (sha) => (sha === 'unread' ? 'an unread head' : String(sha).slice(0, 9));
@@ -354,13 +355,23 @@ export function hungFor(t, waits, at) {
 
 // What the restart check does for ticket `t` at `at`, with `mode`, its waits as nextWaits left them and
 // `dry`: -> { waits (with the progress wait marked, where it acted), actions }.
-function restartCheck(t, waits, at, mode, dry) {
+function restartCheck(t, waits, at, mode, dry, registryRead = true) {
   const none = { waits, actions: [] };
-  if (mode === 'off') return none;
+  // With the session registry unread, its output clock may be stale: left for the next pass, as the
+  // advance step leaves a wedged worker.
+  if (mode === 'off' || !registryRead) return none;
   const hung = hungFor(t, waits, at);
-  if (!hung) return none;
+  if (!hung) {
+    // Not hung now: a later hang in the same wait is a new one, said and logged again.
+    const p = waits.progress;
+    if (!p?.would_restart && !p?.restart_held) return none;
+    const { would_restart: _w, restart_held: _h, ...rest } = p;
+    return { waits: { ...waits, progress: rest }, actions: [] };
+  }
   const w = waits.progress;
   const stage = String(t.stage ?? '?');
+  // Where its requeue starts again: the stage it hung at from Stage 3 on, else Stage 0 (handoff.mjs).
+  const from = requeueStage({ ...t, last_round: { stage } })?.stage ?? '0';
   const head = headKey(t);
   const what = `its worker at Stage ${stage} has written nothing but waiting, and made no stage change, commit or push, for ${hung.mins} minutes, since ${hung.since}, ` +
     `past ${STALL_RESTART_FACTOR} times its ${progressMs(stage) / MIN}-minute progress deadline, with no test run inside its deadline`;
@@ -375,12 +386,12 @@ function restartCheck(t, waits, at, mode, dry) {
   }
   if (mode === 'shadow') {
     if (w.would_restart) return none;
-    const line = `${t.key}: WOULD RESTART — stall-restart (shadow): ${what}. Desk leaves it running; at on it would be stopped and requeued from Stage ${stage}, once at head ${short(head)}`;
+    const line = `${t.key}: WOULD RESTART — stall-restart (shadow): ${what}. Desk leaves it running; at on it would be stopped and requeued to start again at Stage ${from}, once at head ${short(head)}`;
     return { waits: { ...waits, progress: { ...w, would_restart: at } }, actions: [say(t.key, 'stalled', line), ...(dry ? [] : [{ type: 'restart-log', entry: entry('would-restart') }])] };
   }
-  const line = `${t.key}: restarted — ${what}: stopped (session ${t.session_id ?? 'unrecorded'}) and requeued from Stage ${stage}, once at head ${short(head)} (stall-restart)`;
+  const line = `${t.key}: restarted — ${what}: stopped (session ${t.session_id ?? 'unrecorded'}) and requeued to start again at Stage ${from}, once at head ${short(head)} (stall-restart)`;
   if (dry) return { waits, actions: [say(t.key, 'recovered', `${line} (dry run: not restarted)`)] };
-  const question = `wedged — ${what}, worker stopped by stall-restart (session ${t.session_id ?? 'unrecorded'}) and requeued from Stage ${stage}. ` +
+  const question = `wedged — ${what}, worker stopped by stall-restart (session ${t.session_id ?? 'unrecorded'}) and requeued to start again at Stage ${from}. ` +
     `If it is still parked, requeue it with queue.mjs requeue ${t.key} (desk-autopilot's orchestrator-recovery.md); never resume the session by hand, which would run it without the worker sandbox`;
   const sets = [`stall_restarts=${JSON.stringify({ ...(t.stall_restarts ?? {}), [head]: at })}`,
     `last_round=${JSON.stringify({ stage, question: `stopped by stall-restart: ${what}`, at })}`];
@@ -390,7 +401,7 @@ function restartCheck(t, waits, at, mode, dry) {
 export function decideDeadlines(snap) {
   const actions = [];
   const runs = snap.testRuns ?? [];
-  const mode = restartModeOf(snap.stallRestart);
+  const mode = revertFirstMode(snap.stallRestart);
   for (const t of Object.values(snap.tickets)) {
     // A record whose process has gone is closed as orphaned, and said once it is: nobody's, a test lock note.
     for (const r of runsOf(t, runs).filter((x) => !x.alive)) {
@@ -401,7 +412,7 @@ export function decideDeadlines(snap) {
       { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, runs, answer: snap.mergeAnswers?.[t.key] ?? null });
     const { lines, held, requeues, logs } = swept;
     // A hung worker (the restart check): its line, or its restart, once the waits' own lines are said.
-    const check = restartCheck(t, swept.waits, snap.at, mode, snap.dry);
+    const check = restartCheck(t, swept.waits, snap.at, mode, snap.dry, snap.registryRead !== false);
     const { waits } = check;
     // An escalated wait is made the person's; one held by full slots or a file's budget waits on a slot.
     for (const line of lines) actions.push(waitOn(t.key, 'step', line));

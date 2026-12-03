@@ -1,7 +1,7 @@
 // suite: pass phase: deadlines (each wait a ticket is in, with its deadline, escalated once past it)
 // layer: L1
 import { runPhase } from '../desk/bin/pass/run-phase.mjs';
-import { decideDeadlines, mergeRecheck, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait, handoffRequeueOn, STALL_RESTART_FACTOR, restartModeOf, hungFor } from '../desk/bin/pass/deadlines.mjs';
+import { decideDeadlines, mergeRecheck, nextWaits, waitsOf, WAITS, EVIDENCE_PROGRESS_MS, BASE_RED_MS, baseRedWait, OUTAGE_MS, outageWait, handoffRequeueOn, STALL_RESTART_FACTOR, hungFor } from '../desk/bin/pass/deadlines.mjs';
 import { SUITE_WAIT_CEILING_MS } from '../desk/bin/pass/shared.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { UNKNOWN_LIMIT_MS } from '../desk/bin/undraft.mjs';
@@ -39,13 +39,13 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 // makes it: recorded in `restarted`, its sets and its wait written, its line said under recovered; a
 // restart-log entry is kept in `logged`.
 // -> { actions, lines (the waiting lines), waits (the lines that are nobody's), stalled, recovered, requeued, failed, closed, restarted, logged }
-function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false, testRuns, noClose = false, stallRestart } = {}) {
+function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false, testRuns, noClose = false, stallRestart, registryRead } = {}) {
   const report = causedReport({ failed: [], waiting: [], waits: [], stalled: [], recovered: [] });
   const requeued = [], closed = [], restarted = [], logged = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
   const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } };
   const actions = runPhase({
-    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers, testRuns, stallRestart }), decide: decideDeadlines, report,
+    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers, testRuns, stallRestart, registryRead }), decide: decideDeadlines, report,
     handlers: {
       set: write,
       // As pass.mjs's: a waiting line on the list its cause says.
@@ -471,19 +471,23 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const all = (tickets, from, to, opts) => { const out = []; for (let m = from; m <= to; m += 5) out.push(pass(tickets, m, opts)); return out; };
 
   t('the restart reads twice the progress deadline', STALL_RESTART_FACTOR, 2);
-  t('unset, or anything else, is shadow', j([restartModeOf(undefined), restartModeOf('bogus'), restartModeOf('on'), restartModeOf('off')]), j(['shadow', 'shadow', 'on', 'off']));
 
   // AC1: at shadow, one would-restart line, and the worker is left running.
   const a = running('A');
   const runs = all([a], 5, 120, { stallRestart: 'shadow' });
   const said = runs.flatMap((r) => r.stalled);
   t('AC1 at shadow, one would-restart line once past twice the deadline',
-    j(said), j([`A: WOULD RESTART — stall-restart (shadow): its worker at Stage 3/9 has written nothing but waiting, and made no stage change, commit or push, for 90 minutes, since ${at(0)}, past 2 times its 45-minute progress deadline, with no test run inside its deadline. Desk leaves it running; at on it would be stopped and requeued from Stage 3/9, once at head ${HEAD.slice(0, 9)}`]));
+    j(said), j([`A: WOULD RESTART — stall-restart (shadow): its worker at Stage 3/9 has written nothing but waiting, and made no stage change, commit or push, for 90 minutes, since ${at(0)}, past 2 times its 45-minute progress deadline, with no test run inside its deadline. Desk leaves it running; at on it would be stopped and requeued to start again at Stage 3, once at head ${HEAD.slice(0, 9)}`]));
   t('AC1 not before twice the deadline', runs.findIndex((r) => r.stalled.length), (90 - 5) / 5);
   t('AC1 and it is left running: no restart, its state unchanged', j([runs.flatMap((r) => r.restarted).length, a.state, a.stall_restarts ?? null]), j([0, 'running', null]));
   t('AC1 one would-restart entry in the log, naming its session and head', j(runs.flatMap((r) => r.logged).map((e) => [e.kind, e.mode, e.session, e.head, e.quiet_since])),
     j([['would-restart', 'shadow', 'sid-A', HEAD, at(0)]]));
   t('AC1 nothing goes to the person', runs.flatMap((r) => r.lines).length, 0);
+  // Real output ends the hang; silent again for twice the deadline, it is a second hang, said again.
+  a.output_at = at(125);
+  const later = all([a], 125, 215, { stallRestart: 'shadow' });
+  t('AC1 a second hang in the same wait, after real output, is said and logged again',
+    j([later.findIndex((r) => r.stalled.length), later.flatMap((r) => r.stalled).length, later.flatMap((r) => r.logged).map((e) => e.quiet_since)]), j([(215 - 125) / 5, 1, [at(125)]]));
 
   // AC2: at on, the worker is stopped, requeued from its last stage, and the digest's line names it.
   const b = running('B');
@@ -494,7 +498,9 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('AC2 its last round is its stage, so the requeue resumes there', j([b.last_round?.stage, b.last_round?.at]), j(['3/9', at(90)]));
   t('AC2 its restart is kept against its head', j(b.stall_restarts), j({ [HEAD]: at(90) }));
   t('AC2 its line names it', j(on.flatMap((r) => r.recovered)), j([made[0]?.line]));
-  t('AC2 the line says stopped and requeued, once at its head', /^B: restarted — .*: stopped \(session sid-B\) and requeued from Stage 3\/9, once at head a{9} \(stall-restart\)$/.test(made[0]?.line), true);
+  t('AC2 the line says stopped and requeued, once at its head', /^B: restarted — .*: stopped \(session sid-B\) and requeued to start again at Stage 3, once at head a{9} \(stall-restart\)$/.test(made[0]?.line), true);
+  const early = passes([running('B1', { stage: '2/9' })], 5, 90, { stallRestart: 'on' }).restarted[0];
+  t('AC2 one hung before Stage 3 says it starts again at Stage 0, where its requeue resumes', [early?.line, early?.question].every((x) => /requeued to start again at Stage 0[,.]/.test(x)), true);
   t('AC2 the entry it logs is a restart', made[0]?.entry.kind, 'restart');
   t('AC2 a dry run says it and restarts nothing', /\(dry run: not restarted\)$/.test(passes([running('B2')], 5, 90, { stallRestart: 'on', dry: true }).recovered[0]), true);
 
@@ -530,6 +536,12 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   for (let m = 5; m <= 240; m += 5) { g.output_at = at(m - 1); out.push(pass([g], m, { stallRestart: 'on' })); }
   t('AC5 real output but no stage or commit progress: never restarted, no would-restart line', j([out.flatMap((r) => r.restarted).length, out.flatMap((r) => r.stalled).filter((l) => /RESTART/.test(l))]), j([0, []]));
   t('AC5 though it is still said NOT PROGRESSING once, as before', out.flatMap((r) => r.waits).filter((l) => /NOT PROGRESSING/.test(l)).length, 1);
+
+  // A pass whose session registry did not read holds the check: its output clock may be stale.
+  const u = running('U');
+  const unread = all([u], 5, 120, { stallRestart: 'on', registryRead: false });
+  t('with the registry unread nothing is said, logged or restarted', j([unread.flatMap((r) => r.stalled), unread.flatMap((r) => r.logged), unread.flatMap((r) => r.restarted), u.stall_restarts ?? null]), j([[], [], [], null]));
+  t('and the next pass that reads it restarts it', pass([u], 125, { stallRestart: 'on' }).restarted.length, 1);
 
   // Off reads nothing.
   const o = running('O');

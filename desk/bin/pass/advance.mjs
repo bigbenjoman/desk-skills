@@ -206,8 +206,9 @@ export function* decideAdvance(s) {
     ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
   // When it last wrote anything but waiting (a heartbeat, a wait call, harness bookkeeping): the restart
   // check (pass/deadlines.mjs hungFor) reads a worker with nothing else for twice its deadline as hung.
-  // Only for a live worker still at work: one that has ended is the exit handling's.
-  const output = wrote && live && !hungOver && !waiting && !done && !handoff && !reboot && !park ? [`output_at=${new Date(s.now).toISOString()}`] : [];
+  // Only for a worker still at work: one that has ended is the exit handling's. With the registry unread,
+  // as progressOf does, any output counts, so a working worker never reads as hung for want of a read.
+  const output = wrote && (live || !registry.read) && !hungOver && !waiting && !done && !handoff && !reboot && !park ? [`output_at=${new Date(s.now).toISOString()}`] : [];
   const lockHeld = lockWait === 'suite' || lockWait === 'lock';
   if (hungOver) {
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));

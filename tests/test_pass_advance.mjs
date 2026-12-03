@@ -379,6 +379,8 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1105 AC1 nor waiting on its suite, the lever on or off', j([outAt(advance(waiting('L-9', [beat(30)]), { 'suite-wait': 'suite' })),
     outAt(advance(waiting('L-9b', [beat(30)], { lockAware: false }), { 'suite-wait': 'suite' }))]), j([[], []]));
   t('DS-1105 AC1 nor a hung call past its ceiling', j(outAt(advance(waiting('L-10', [beat(1830)]), { 'suite-wait': 'suite' }))), '[]');
+  t('DS-1105 AC5 with the registry unread, real output still moves it on', j(outAt(advance({ ...waiting('L-11', [beat(30), call('x5', 'git diff')]), registry: registryView({ why: 'claude agents failed' }) }))),
+    j([`output_at=${new Date(NOW).toISOString()}`]));
 
   const s4 = waiting('L-4', [beat(30), beat(60)], { stage: '5/9', mins: 91 });
   t('DS-1091 AC4 a Stage 5 worker only waiting for 90 minutes, with a test child alive, is not flagged', flagged(s4, advance(s4, { 'suite-wait': 'suite' })), false);

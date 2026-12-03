@@ -52,8 +52,9 @@ and a line in the check-in digest; the same rule is not pushed again in that sta
 **A worker hung past twice its progress deadline is restarted once per head** (`pass/deadlines.mjs`,
 config §3b "Restart a hung worker"). One that has written nothing but waiting, with no progress and
 no test run inside its deadline, for twice its deadline is, at `on`, stopped, parked as wedged and
-requeued from the stage it hung at, with a line in the check-in digest; at `shadow` (the default) the
-pass only says it would. Hung again at the same head, it is not restarted: its NOT PROGRESSING line goes
+requeued from the stage it hung at (Stage 0 if it hung before Stage 3), with a line in the check-in
+digest; at `shadow` (the default) the pass only says it would, once per hang. A worker it cannot stop
+is neither parked nor requeued. Hung again at the same head, it is not restarted: its NOT PROGRESSING line goes
 to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
 against their session logs before setting `on`.
 
