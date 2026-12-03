@@ -11,13 +11,17 @@
 //      but one a newer completed run of its workflow for the same event superseded (supersededRun),
 //      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
-// The merge is then pinned to that commit with `--match-head-commit <sha>`. The merge driver (`gate.mjs
-// pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
+// The merge is then pinned to that commit with `--match-head-commit <sha>`. Every desk merge path (the
+// merge driver and a session through `gate.mjs pr`, desk-clearance through evaluateGate) also waits for
+// each §4 Merge extra checks check to complete with success on that commit, and none arms GitHub's
+// auto-merge while that row names a check (autoMergeHold): auto-merge waits only for required checks.
 //
 // Library:
 //   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
+//   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
+//     branch protection does not require, or null when there are none
 //     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
 //     since <time>; repairState: the state with them (and their runs) left out, which a red-base
 //     repair merges on (merge-driver.sh)
@@ -87,9 +91,12 @@
 //     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
+//     autoMergeHold (autoMergeHold's why, or null: a session arms no auto-merge and the driver disarms one),
 //     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
 //     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
-//     autoMerge, holdsApply, unevaluated: why }
+//     autoMerge, holdsApply, autoMergeHold, unevaluated: why }
+//   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
+//     why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge --auto`
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -217,7 +224,7 @@ export function latestPerCheck(checks) {
 // gh writes a time GitHub has not set as the zero time, 0001-01-01.
 export const ghTime = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 // A PR's statusCheckRollup as its pr_status keeps the checks (pass.mjs readPrStatus): the latest run of each.
-export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion,
+export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion,
   started: ghTime(c.startedAt), completed: ghTime(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null,
   ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
 
@@ -491,7 +498,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     }
   }
   // 1b. Merge extra checks: each present, completed with success (skipped does not pass).
-  const ext = new Set(extra.filter((n) => !required.includes(n)));
+  const ext = extraOnly(required, extra);
   for (const n of ext) {
     const hits = checks.filter((c) => c.name === n);
     if (!hits.length) { pending.push(n); reasons.push(`merge extra check "${n}" has not reported`); continue; }
@@ -533,6 +540,19 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     : state;
   return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
+
+// Why no desk path arms GitHub's auto-merge on a PR, or null. Auto-merge merges once the checks branch
+// protection requires have passed, so a §4 Merge extra check it does not require would be merged past
+// while still queued: with one named, the PR is undrafted and left to the merge driver, which merges it
+// once evaluateGate passes it.
+export function autoMergeHold({ required = [], extra = [] } = {}) {
+  const ext = [...extraOnly(required, extra)];
+  if (!ext.length) return null;
+  return `§4 Merge extra checks names ${ext.map((n) => `"${n}"`).join(', ')}, which GitHub's auto-merge does not wait for: the merge waits for ${ext.length === 1 ? 'that check' : 'those checks'} to pass on the head`;
+}
+// The §4 Merge extra checks branch protection does not require: the ones evaluateGate holds a merge for
+// and auto-merge would merge past.
+const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(required ?? []).includes(n)));
 
 // The checks no §4 row names (required, advisory, merge extra) whose latest run is queued, never
 // started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
@@ -1089,7 +1109,7 @@ if (isMain) {
       // its auto-merge, logs it not evaluated and reads it again next loop.
       if (owned.files == null && holds.length) {
         console.log(JSON.stringify({ number: pr.number, sha: pr.headRefOid, base: pr.baseRefName, autoMerge: !!pr.autoMergeRequest,
-          holdsApply: pr.baseRefName === defaultBranch, unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
+          holdsApply: pr.baseRefName === defaultBranch, autoMergeHold: autoMergeHold({ required, extra }), unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
       } else {
         const filesOk = owned.files != null;
         const files = owned.files ?? [];
@@ -1107,9 +1127,15 @@ if (isMain) {
           holds: held.map((h) => ({ glob: h.glob, why: h.why, routine: h.routine ?? null, files: h.files.slice(0, 5), count: h.files.length })),
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
+          autoMergeHold: autoMergeHold({ required, extra }),
           waiver, files: filesOk ? files : null,
         }));
       }
+    } else if (cmd === 'may-arm') {
+      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a check.
+      const { required, extra } = await loadConfigLists();
+      const why = autoMergeHold({ required, extra });
+      if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');

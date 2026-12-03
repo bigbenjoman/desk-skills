@@ -24,7 +24,10 @@ Before each merge, from freshly derived state:
    something else. Unstacked: the render prints the exact pinned command for each ready PR,
    `gh pr merge <n> --repo <§0 GitHub repo> --<method> --match-head-commit <head>`; run that one,
    after confirming step 3's SHA is still that head (or leave armed auto-merge, armed with the same
-   `--match-head-commit`, to fire).
+   `--match-head-commit`, to fire). While §4 Merge extra checks names a check, the render lists a PR
+   only once each has passed on its head, names the one it waits on in the PR's note, and prints
+   **DISARM** for any PR with auto-merge armed: GitHub's auto-merge would merge past that check, so
+   never arm or leave it armed there (`gh pr merge <n> --disable-auto`, recorded as `disarmed`).
    **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
    another session never race one PR and who merged it is on record. Before merging or arming:
    `node ~/.claude/desk/bin/merge-log.mjs claim <n> <head> --by "session <your session name>"`. When
