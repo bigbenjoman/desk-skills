@@ -166,6 +166,7 @@ import {
   shownState,
   staleReleaseLines,
   stateStamp,
+  stillNumbered,
   supervisorState,
   supplierPageParts,
   supplierParts,
@@ -190,6 +191,7 @@ import {
 import { pageState } from './levers-refresh.mjs';
 import {
   CODES_ON,
+  GO,
   KIND_LABEL,
   REVIEWS_ON,
   defaultLogin,
@@ -544,7 +546,7 @@ export function interactive({
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? 'c use for coding · r use for reviews · ' : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -955,17 +957,28 @@ export function interactive({
     if (!(coding ? CODES_ON : REVIEWS_ON).includes(s.tool)) { msg = `${s.name} can't be chosen for ${role}: desk can't ${coding ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet.`; return; }
     if (s.no) { msg = `${s.name} can't be chosen for ${role}: desk won't use it until it is signed in again.${x.fix ? ' y copies the command that signs it in.' : ''}`; return; }
     const was = screen?.defaults?.[role] ?? null;
-    const finishing = was ? `; ${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : '';
-    const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}. ${s.running} worker${s.running === 1 ? '' : 's'} started on it${finishing}. u undoes.`;
-    // A found folder the file does not list has no number yet, so it goes through its tool's default.
+    // A count desk does not keep (a Codex or Go row's workers) is left out rather than read as 0.
+    const counts = [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
+      was?.running != null ? `${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : null].filter(Boolean);
+    const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}.${counts.length ? ` ${counts.join('; ')}.` : ''} u undoes.`;
+    // A found folder the file does not list has no number yet, so it goes through its tool's default. A
+    // number another terminal has since given to another subscription is not written to.
     const args = s.n != null ? ['default', role, String(s.n)] : null;
-    const back = was && { args: was.n != null ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.n != null ? subscriptionWith : loginsWith,
+    if (args && !stillNumbered(s)) { msg = `The subscriptions changed since this screen was drawn, so ${s.name} was not chosen. Look again, then press ${coding ? 'c' : 'r'}.`; return; }
+    // The undo names the old default by kind and name, which a later renumbering cannot move.
+    const back = was && { args: was.tool === GO ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.tool === GO ? subscriptionWith : loginsWith,
       said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
     if (args) saveLogin(args, said, back, subscriptionWith);
     else saveLogin(['default', x.login.tool, x.login.name], said, back);
   }
   // x: the login removed from this computer's subscriptions, unless it is the default or a repo runs on it.
+  // An OpenCode Go subscription goes by its number (desk-env subscription remove), which refuses one that
+  // holds a role and keeps its key file.
   function removeKey(x) {
+    if (x.sub?.tool === GO) {
+      if (x.sub.n != null) saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions. Its key file is kept.`, null, subscriptionWith);
+      return;
+    }
     const l = x.login, label = loginLabel(l);
     if (x.use?.isDefault) { msg = `${label} is the ${l.tool === 'codex' ? 'reviews' : 'coding'} default. Choose another for ${l.tool === 'codex' ? 'reviews with r' : 'coding with c'} first.`; return; }
     const on = x.use?.pinned ?? [];
@@ -1286,7 +1299,7 @@ export function interactive({
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
       // sign-in command to copy, so a new selection there is a new screen.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
-    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
+    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub && !(str === 'r' && newer)))) usageKey(str, rows[sel]); // r restarts while a newer release waits, as its banner says
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
     else if (newsTab() && str === 'o') optInKey(rows[sel]);

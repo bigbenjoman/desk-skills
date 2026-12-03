@@ -178,7 +178,7 @@ import {
   slugOf,
   spawnGate,
   subscriptionsPath,
-  benchGoKeyFile,
+  readSubs,
 } from './desk-env.mjs';
 import {
   auditViews,
@@ -274,10 +274,8 @@ import {
   whereOf,
 } from './levers-refresh.mjs';
 import {
-  CODES_ON,
   GO,
   KIND_LABEL,
-  REVIEWS_ON,
   claudeAccount,
   claudeJsonPath,
   codexAccount,
@@ -295,8 +293,8 @@ import {
   subscriptionRoles,
   toolDefault,
   untrustedRepos,
-  withBenchGo,
 } from './logins.mjs';
+import * as Logins from './logins.mjs';
 import { goUsageBySubscription } from './go-usage.mjs';
 import {
   HOME_PINNED_LINES_KEY,
@@ -3251,20 +3249,25 @@ function usageTable(repos, now, checked = null) {
   // checkout, as the pass does (pass.mjs fallbackUsable).
   let fallbackUntrusted = false;
   if (fallbackAt[0] < 100) try { fallbackUntrusted = untrustedRepos(uses.fallback, repoCheckouts().filter((r) => follows(r.slug))).length > 0; } catch { /* unreadable: as trusted */ }
-  const { go, all } = numberRows(repos, claude, codex, now);
-  return { claude, codex, go, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug) };
+  const all = numberRows(repos, claude, codex, now);
+  return { claude, codex, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or
 // null when the file cannot be read.
 function listedSubs() {
-  try { return withBenchGo(readSubscriptions(subscriptionsPath()), benchGoKeyFile()); } catch { return null; }
+  try { return readSubs(Logins); } catch { return null; }
+}
+// Whether the file still gives row `sub` (loginRow's) its number, so a write by that number reaches it.
+export function stillNumbered(sub) {
+  const subs = listedSubs();
+  return !!subs && numbered(subs).some((s) => s.n === sub.n && s.tool === sub.tool && s.dir === sub.login.dir);
 }
 // Every row of the one table, in `desk-env subscription list`'s order: each Claude and Codex row given its
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
 // subscription as a row of its own with its reading (go-usage.mjs), and each row's `pins`, the repos
 // whose coding or reviews a Repos table row pins to it. A Claude row's coding pins are its `use.pinned`,
-// which read each repo's Subscription row as well.   -> { go, all }
+// which read each repo's Subscription row as well.   -> rows, by number
 function numberRows(repos, claude, codex, now) {
   const subs = listedSubs();
   const list = subs ? numbered(subs) : [];
@@ -3282,7 +3285,7 @@ function numberRows(repos, claude, codex, now) {
     x.pins = { coding: x.tool === 'claude' ? x.use?.pinned ?? [] : pinnedTo(x.n, 'coding'), reviews: pinnedTo(x.n, 'reviews') };
     return x;
   });
-  return { go, all: all.sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9)) };
+  return all.sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9));
 }
 
 // A Claude subscription's limit while it holds: a batch's usage hold on it, else a window its newest
@@ -3386,7 +3389,7 @@ const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [x.model.repl
 // "#6 Go Plus (ben@example.com)"; `parts` gives the first two and the account apart.
 const subAccount = (x) => (x.tool === GO ? x.login.account ?? x.login.name : loginLabel(x.login));
 const subParts = (x) => [`${x.n != null ? `#${x.n} ` : ''}${planText(x)}`, subAccount(x)];
-export const subName = (x) => { const [a, b] = subParts(x); return `${a} (${b})`; };
+const subName = (x) => { const [a, b] = subParts(x); return `${a} (${b})`; };
 // A WORKERS cell: blank with none running.
 const subWorkers = (w) => (w == null || (!w.local && !w.cloud) ? ['', null] : workersCell(w));
 // The login a second folder on one account repeats (the check's `sameAs`), or null: a not set up folder
@@ -3407,7 +3410,8 @@ const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.na
 // A row's id: a Claude or Codex login's by its account check key, an OpenCode Go subscription's by its key file.
 const rowId = (x) => (x.tool === GO ? `sub ${GO} ${x.login.dir}` : `login ${checkKey(x.tool, x.login.configDir)}`);
 // A subscription's row. `cols` is usageCols' widths. `sub` is what c and r need: its number, name, whether
-// it is each role's default, the workers on it, and why desk won't use it, if it won't.
+// it is each role's default, the workers on it (null where desk does not count them), and why desk won't
+// use it, if it won't.
 export function loginRow(x, now, cols = usageCols(null)) {
   const no = unusable(x);
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
@@ -3420,7 +3424,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : 0, no };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`

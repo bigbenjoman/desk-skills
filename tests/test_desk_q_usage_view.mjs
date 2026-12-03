@@ -370,7 +370,7 @@ await S.press('r');
 f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
 t('DS-1280 AC7 r on codex alt makes it the reviews default, the coding default unchanged',
   `${ruleIn('codex', 'alt')} ${ruleIn('codex', 'codexmain')} ${ruleIn('claude', 'personal')}`, 'default unused default');
-t('DS-1280 AC7 the same kind of line names it', said(f).includes('✓ Reviews now use #5 Codex (alt). 0 workers started on it; 0 are finishing on #4 Codex (codexmain). u undoes.'), true);
+t('DS-1280 AC7 the same kind of line names it, with no worker counts as desk keeps none for Codex', said(f).includes('✓ Reviews now use #5 Codex (alt). u undoes.'), true);
 t('DS-1280 AC7 and the view shows it', `${reviewsOf(f, 'alt')} | ${reviewsOf(f, 'codexmain')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○ | ◉ all');
 S.done();
 // spare pinned to its account (DS-528), as desk-q pins a found folder.
