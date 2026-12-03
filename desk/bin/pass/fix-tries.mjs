@@ -247,9 +247,10 @@ export function* decideRefunds(s) {
   }
 }
 
-// How the report names a try: "capture try", "extra review try", "protected files try 1 of 2".
+// How the report names a try: "capture try", "diagnosis try", "extra review try", "protected files try 1 of 2".
 export function tryLabel(f) {
   if (f.kind === 'capture') return 'capture try';
+  if (f.kind === 'diagnosis') return 'diagnosis try';
   if (f.extra) return `extra ${f.kind === 'rereview' ? 'review' : 'fix'} try`;
   return `${f.kind === 'rereview' ? 'review' : f.kind === 'protected' ? 'protected files' : 'fix'} try ${f.try} of ${f.of}${f.escalate ? ` (${ESCALATIONS[f.escalate]})` : ''}`;
 }
@@ -504,6 +505,18 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     const rv = review();
     if (rv?.call === 'requeue') return rv;
   }
+  // A head a fix try pushed CI-first (atHead `owed`) with no clean verdict gets its review try before the
+  // feedback route: desk's own threads from the earlier review are settled only by a verdict at this head
+  // (readThreads), so a feedback wait or try first would wait on a review nothing sends.
+  if (feedback && !externalPassed(p.checks, s.stateChecks)) {
+    const at = atHead();
+    if (at?.owed && !at.clean) {
+      const rv = review();
+      // The threads the last try answered (answeredOpen reads them from the current try) go with the review
+      // try, so once it is done they still wait on their reviewer rather than going to a feedback try.
+      if (rv?.call === 'requeue') return t.fix?.answered?.length ? { ...rv, fix: { ...rv.fix, answered: t.fix.answered } } : rv;
+    }
+  }
   // A thread a fix try's commit answered (answerAddressed), with nothing newer on it, waits on its
   // reviewer's re-review at the head: no try is spent on it, and it is no stuck reason. Only once every
   // thread left is so answered does the PR wait; any other goes to its feedback try as before.
@@ -514,6 +527,15 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
     return { call: 'wait', answered: true, why: `${answered.length === 1 ? 'its open thread' : `its ${answered.length} open threads`} (${answered.map((x) => x.text).join('; ')}) ${answered.length === 1 ? 'was' : 'were'} answered by fix try ${t.fix.try}'s commit, so it waits on ${who.length ? who.join(' and ') : 'the reviewer'}'s re-review at ${String(p.head).slice(0, 12)}` };
   }
   const ff = feedback ? feedbackFix(t, { pr: n, head: p.head, decision: fb.decision, threads: open }) : null;
+  // A stuck feedback route on a head a fix try pushed CI-first still holds the merge for that head's review
+  // where no clean verdict is at it (`review_owed`, read by the pass's sentNow): resolving the threads, or the
+  // reviewer clearing their request, would leave the head unreviewed. With a clean verdict there, it does not,
+  // nor where an outside reviewer's state check passed at the head: the merge driver takes that as its review.
+  if (ff?.call === 'stuck') {
+    if (externalPassed(p.checks, s.stateChecks)) return ff;
+    const at = atHead();
+    return at?.owed && !at.clean ? { ...ff, review_owed: true } : ff;
+  }
   if (ff) return ff;
   // Gaps only the person can settle wait on their call, whatever the checks or the merge grant say.
   const gaps = fb.review ? personGapsCall(fb.review, { judgement, workerMay: s.workerMay, settled: reads.settled }) : null;

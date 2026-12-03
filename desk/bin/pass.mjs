@@ -446,6 +446,7 @@ import {
   adoptedCall,
   awaitsAcceptance,
   baseSpells,
+  ciReviewOwed,
   confirmMergeable,
   diffHunks,
   emptySevenTry,
@@ -466,6 +467,7 @@ import {
   rebuildPush,
   redraftable,
   resumesAtSeven,
+  reviewOwedHold,
   stageSevenConflictPark,
   staleChecks,
   stuckLessHeld,
@@ -3632,7 +3634,7 @@ for (const t of Object.values(queue().tickets)) {
   const fc = fixClass(c.fix, t);
   q('set', t.key, `fix=${JSON.stringify({ ...c.fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`);
   const rq = qRun(['requeue', t.key]);
-  if (!rq.ok) { q('set', t.key, 'fix=null'); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); continue; }
+  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); continue; }
   report.recovered.push(`${t.key}: ${said}: requeued for a worker on the PR to post the review's verdict again with it accepted`);
 }
 
@@ -9382,6 +9384,9 @@ function triageTitle(key) {
 function fixReads(t, s, dirty, dirtyFiles) {
   const n = s.pr;
   const { baseMerge, behind } = baseMoves(t, s.head);
+  // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
+  // to the person even where a fix try left it owing a review (reviewOwedHold).
+  const seenClean = (r) => { if (r?.clean && r.head) cleanNow.add(`${t.key}@${r.head}`); return r; };
   const ctx = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: GH_REPO, base: DEFAULT_BRANCH, ...gateLists(), ...clearsRows, stateChecks: stateRow.checks,
@@ -9412,18 +9417,28 @@ function fixReads(t, s, dirty, dirtyFiles) {
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
     // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
-    verdict: (payload, carry, scope) => readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }),
+    verdict: (payload, carry, scope) => seenClean(readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) })),
+    // Read where the merge driver waits on a verdict, or where a fix try pushed the head CI-first and so owes
+    // it a review (ciReviewOwed), merge grant or none: `owed` marks the latter.
     atHead: (payload, carry, scope) => {
-      if (!localReviewSet(E.configValue('local-review')) || !E.mergeGrant(queue()).by) return null;
-      const r = readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) });
+      if (!localReviewSet(E.configValue('local-review'))) return null;
+      const owed = !E.mergeGrant(queue()).by && ciReviewOwed(t, s.head);
+      if (!owed && !E.mergeGrant(queue()).by) return null;
+      const r = seenClean(readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
       if (r?.location) recordVerdict(t.key, n, r.head, r.location);
       if (r?.location === 'cloud') enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, conflictHandle));
-      return r;
+      return r && owed ? { ...r, owed: true } : r;
     },
   };
 }
 // An outside gate reviewer's reads and the PRs waiting on it, this pass (gate-reviewer.mjs).
 const externalSeen = [], externalWaits = [];
+// The ready PRs' tickets the fix tries step sent back to a worker this pass ('review' or 'fix'), or found
+// stuck on a head a fix try pushed CI-first and no review try could review ('stuck', ciReviewOwed): a
+// green one is not put to the person to merge while that try is still to run, or with that head unreviewed.
+const sentNow = new Map();
+// `<key>@<head>` for each ready PR this pass read a clean verdict at (fixReads' seenClean).
+const cleanNow = new Set();
 {
   const fixTicket = (k) => undrafted.find((e) => e.t.key === k);
   runSteps({
@@ -9454,7 +9469,18 @@ const externalSeen = [], externalWaits = [];
         const { t } = fixTicket(a.key);
         return a.call.call === 'build' ? startCheckBuild(t, a.pr, a.head, a.call, null, true) : rerunBuilt(t, a.pr, a.head, a.call, null, true);
       },
-      apply: (a) => applyFix(fixTicket(a.key).t, a.pr, a.head, a.call),
+      apply: (a) => {
+        const { t } = fixTicket(a.key);
+        // A stuck call from the feedback route (feedbackFix: `feedback`) holds the merge for the head's review
+        // only where feedbackCall read that review still owed and not clean (`review_owed`): ciReviewOwed reads
+        // the try history alone, so a clean verdict already at the head leaves it to the feedback's own line.
+        // Any other stuck call on an owed head is the review's.
+        const owed = a.call.call === 'stuck' && (a.call.feedback === true ? a.call.review_owed === true : ciReviewOwed(t, a.head));
+        const r = applyFix(t, a.pr, a.head, a.call);
+        if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind === 'rereview' ? 'review' : 'fix');
+        else if (owed) sentNow.set(a.key, 'stuck');
+        return r;
+      },
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
       judge: judgeDispute,
@@ -9700,12 +9726,12 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
   q('set', t.key, `fix=${JSON.stringify({ ...f, at: PASS_AT })}`, ...pairs.map(([k, v]) => `${k}=${v ?? 'null'}`));
   const rq = requeue ? qRun(['requeue', t.key]) : { ok: true };
   if (!rq.ok) {
-    q('set', t.key, 'fix=null', ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
+    q('set', t.key, `fix=${prevFix ? JSON.stringify(prevFix) : 'null'}`, ...pairs.map(([k]) => `${k}=${t[k] ?? 'null'}`));
     sayWait('rerun', `${t.key}: STUCK — PR #${n} ${f.what}, and its fix try could not be requeued (${rq.out.split('\n').pop()})`);
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
 }
@@ -10071,8 +10097,30 @@ if (!merger.driver && undrafted.length) {
       sayWait('priority', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after the PR of ${firsts.join(', ')} (merge order): do not merge it yet; the pass that reads that PR merged lifts the hold and puts it to you to merge`);
       continue;
     }
-    if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED') {
-      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`);
+    // A head a fix try pushed CI-first still owes its desk review whatever route the fix tries step took:
+    // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
+    // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
+    // next pass reads the head again and sends its review try, so the wait is not the person's.
+    const sent = sentNow.get(t.key);
+    const owed = !sent && reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks });
+    // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
+    // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
+    // is said as its own hold.
+    if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED' && sent !== 'stuck') {
+      const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`
+        : owed ? ', and a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head'
+          : `, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`;
+      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
+      continue;
+    }
+    // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
+    if (sent) {
+      if (sent === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+      else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
+      continue;
+    }
+    if (owed) {
+      sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
       continue;
     }
     sayWait('step', `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): merge it yourself${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);

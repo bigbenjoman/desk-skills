@@ -76,7 +76,7 @@ import * as E from './desk-env.mjs';
 import { grantPush } from './batch-state.mjs';
 import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
-import { wrappersFile } from './desk-lines.mjs';
+import { envFileRels, wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
 import { parseRecipe } from './preview-db.mjs';
@@ -255,7 +255,7 @@ const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMa
 // worktree's copy holds no key already (copy-env.sh). A Bash read outside the directories a worker is
 // granted, the main checkout included, is refused by Claude Code itself, a recursive one too.
 // `.env.example` and the like stay readable to the Read tool: they hold no values.
-const ENV_FILES = cfgList('env-files').map((p) => p.trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
+const ENV_FILES = envFileRels(cfgList('env-files'));
 const envDeny = (dirs) => [
   ...ENV_FILE_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
   ...ENV_FILES.flatMap((rel) => dirs.map((d) => `Read(${abs(`${d}/${rel}`)})`)),
@@ -452,6 +452,10 @@ if (mode === 'triage') {
     // canvases directory, so the worker commits it on its branch, and `copies` names where each linked
     // claude.ai artifact's copy is. Not `write`, which takes any folder.
     ...BIN_FORMS.flatMap((b) => [' save', ' status', ' check', ' copies'].flatMap((s) => [`Bash(${b}/desk-design.mjs${s}:*)`, `Bash(node ${b}/desk-design.mjs${s}:*)`])),
+    // A review try's saved finding checks (fix-tries.mjs --verify), settled in this worktree before any
+    // model review: it reads each text assertion's file and runs no command, listing each test or command
+    // check for the worker to run in a form these rules allow.
+    ...BIN_FORMS.map((b) => `Bash(node ${b}/fix-tries.mjs --verify:*)`),
     // Its own handoff briefing, written as JSON from flags, for this ticket only. Run bare, since
     // `node *..*` below refuses a criterion or a git range holding `..`.
     ...BIN_FORMS.map((b) => `Bash(${b}/handoff.mjs write ${T} *)`),
