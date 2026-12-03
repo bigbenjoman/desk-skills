@@ -247,7 +247,8 @@
 #                                the pause after a loop with no ready PR: the first, doubled on
 #                                each such loop in a row up to the most (defaults 60 and 600), and how
 #                                often within it the driver looks for a worker's exit or an undraft by the
-#                                pass, either of which ends it (default 60); each a whole number of
+#                                pass, either of which ends it (a sweep's at most once every 2 minutes)
+#                                (default 60); each a whole number of
 #                                seconds above 0. After a merge it waits 30s, and with ready PRs still
 #                                waiting on CI 120s, or until the soonest confirmation hold ends
 #   MERGE_DRIVER_UNKNOWN_SECS=<n>  how long a ready PR may have no mergeability answer before its one
@@ -2141,8 +2142,7 @@ while true; do
     offline_record
     idle_pause "$LOOP_MARK" loop "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; continue
   fi
-  # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
-  IDLE_RUN=0; outcome 11
+  idle_reset; outcome 11
 
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
