@@ -19,10 +19,12 @@ let n = 0;
 const fresh = (p) => { const d = join(S, `${p}${n++}`); mkdirSync(d, { recursive: true }); return d; };
 const profileText = (rows) => `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n${Object.entries(rows).map(([k, v]) => `| \`${k}\` | \`${v}\` | test |`).join('\n')}\n`;
 const machine = (rows) => { const p = join(S, `machine-${n++}.md`); writeFileSync(p, profileText(rows)); return p; };
-// A PATH with no flock(1), so the mkdir fallback runs wherever this does.
+// A PATH with no flock(1), so the mkdir fallback runs wherever this does. Each tool is linked as its
+// executable (`type -P`, never a shell builtin's bare name): a light run's command runs as
+// locked-run.mjs's child, which finds `true` only as a file on PATH.
 const noFlock = fresh('bin');
 for (const tool of ['bash', 'sh', 'node', 'git', 'mkdir', 'cat', 'rm', 'mv', 'find', 'sleep', 'dirname', 'ps', 'true', 'pwd', 'sysctl']) {
-  const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+  const at = spawnSync('bash', ['-c', `type -P ${tool}`], { encoding: 'utf8' }).stdout.trim();
   if (at.startsWith('/')) symlinkSync(at, join(noFlock, tool));
 }
 const hasFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).status === 0;

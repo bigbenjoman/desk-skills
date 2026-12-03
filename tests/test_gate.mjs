@@ -627,6 +627,13 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-924 a run a stale holder file names by a reused pid is not', slot(61), false);
   t('DS-924 a run a test or light flock(1) runs as its child is in its slot, though no file names it', [slot(42), slot(81)].join(','), 'true,true');
   t('DS-924 a waiting flock, a run beside the holders and an unlisted pid are not', [slot(51), slot(70, [...light, ...execd]), slot(99), inSlot(12, { procs: null, holders: new Set([12]) })].join(','), 'false,false,false,false');
+  // DS-1173: the wrapper execs into locked-run.mjs, which the holder file names, and runs the command as
+  // its child; a child of a holder that is not locked-run.mjs, or of a stale one, is not in a slot.
+  const run = [{ pid: 90, ppid: 1, args: 'node /h/.claude/desk/bin/locked-run.mjs run test -- bash tests/related.sh' }, { pid: 91, ppid: 90, args: 'bash tests/related.sh' },
+    { pid: 92, ppid: 1, args: 'bash tests/run.sh' }, { pid: 93, ppid: 92, args: 'bash tests/related.sh' }];
+  const runSlot = (pid, stamp) => inSlot(pid, { procs: run, holders: new Set([90, 92]), ages: new Map([[90, 60], [92, 60]]), stamps: new Map([[90, stamp], [92, now - 30000]]), now });
+  t('DS-1173 a command a current holder\'s locked-run.mjs runs is in its slot; a plain holder\'s child or a stale locked-run.mjs\'s is not',
+    [runSlot(91, now - 30000), runSlot(93, now - 30000), runSlot(91, now - 600000)].join(','), 'true,false,false');
 }
 // DS-909 AC12: with the slot kind on, a suite holds a slot lease and leaves no holder file, and the pass
 // reads the worktree as it did from the holder file with the kind off.

@@ -142,15 +142,18 @@ try {
   {
     const cmd = nodeSleep(60_000);
     const r = background(lockRun(cmd)); held.push(r);
-    // with-lock.sh runs its command once it holds the lock (exec'd into its pid where it has flock, a
-    // child of it, or of locked-run.mjs exec'd into it, where not): wait for that, not a fixed time.
-    // Its steps before the lock name the command too (locked-run.mjs bound, slot-lease.mjs take), so
-    // only a process whose whole command line is the command's is the command.
-    const isCmd = (p) => [p.pid, p.ppid].includes(r.c.pid) && p.args === cmd.join(' ');
+    // with-lock.sh runs its command once it holds the lock, as locked-run.mjs's child (DS-1173: it
+    // keeps the run's record): locked-run.mjs is exec'd into with-lock.sh's pid where it has flock, and
+    // a child of with-lock.sh in the mkdir fallback (macOS). Wait for that, not a fixed time. Its steps
+    // before the lock name the command too (locked-run.mjs bound, slot-lease.mjs take), so only a
+    // process whose whole command line is the command's is the command.
+    const lockedRun = (rows, pid) => rows.some((q) => q.pid === pid && q.ppid === r.c.pid && /locked-run\.mjs run /.test(q.args));
+    const isCmd = (p, rows) => p.args === cmd.join(' ') && ([p.pid, p.ppid].includes(r.c.pid) || lockedRun(rows, p.ppid));
     const at = Date.now();
     let rows = runProcs(r);
-    for (let i = 0; i < 150 && !rows.some(isCmd); i++) { await sleep(100); rows = runProcs(r); }
-    const ready = { started: rows.some(isCmd), since: new Date(at).toISOString(), ms: Date.now() - at, rows: rows.map(row) };
+    const seen = () => rows.some((p) => isCmd(p, rows));
+    for (let i = 0; i < 150 && !seen(); i++) { await sleep(100); rows = runProcs(r); }
+    const ready = { started: seen(), since: new Date(at).toISOString(), ms: Date.now() - at, rows: rows.map(row) };
     // A poll that ran out is a failure of its own, not a silent fall-through into the wait.
     if (!t('AC1 the command is running before the wait', ready.started, true)) console.log(JSON.stringify({ commandSeen: ready }, null, 1));
     const w = wait(r.out, ['--max', '1']);
