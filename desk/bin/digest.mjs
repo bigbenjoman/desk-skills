@@ -26,6 +26,7 @@ import {
 } from './ask-ledger.mjs';
 import {
   ageingText,
+  browserRead,
   heldBehindOf,
   isHeld,
   leftToPass,
@@ -350,6 +351,8 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       if (leftToPass(t, maxMs)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
+      // A browser read or design snapshot waits for the next interactive session (needs-you queued), unpushed.
+      if (browserRead(t.park?.question)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
       if (parkClaim({ slug: r.slug, stateDir: r.state }, t, register)) continue;
       const l = parkPutOff(register, t);

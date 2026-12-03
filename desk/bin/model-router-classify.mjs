@@ -13,6 +13,8 @@
 // Every field is required once shadow is on; an unknown field, a wrong type or a missing deadline or
 // request limit is a skip, never a default. The approval must name this module's provider, origin and
 // projection version, and is read again just before the send and before the response is used.
+// shares_quota_with_workers true lets key_file be the workers' OpenCode Go key, with request_limit_per_day
+// bounding the router's share; false is refused when it is that key.
 //
 // Every call returns one typed result, and appends one audit line holding only codes:
 //   { status: 'skipped', reason }        nothing was sent (SKIP below)
@@ -174,13 +176,14 @@ export function authorise(dir = usageDir()) {
   if (b !== undefined && !only(b, BILLING)) return { skip: 'settings_invalid' };
   if (b?.limits_verified !== true) return { skip: 'billing_unverified' };
   if (b.overage !== false) return { skip: 'overage_enabled' };
-  if (b.shares_quota_with_workers !== false) return { skip: 'quota_shared' };
+  if (typeof b.shares_quota_with_workers !== 'boolean') return { skip: 'quota_shared' };
   if (typeof s.key_file !== 'string' || !s.key_file.trim()) return { skip: 'settings_invalid' };
   const keyFile = resolve(dirname(path), expandHome(s.key_file));
   let k;
   try { k = readKey(keyFile); } catch { return { skip: 'key_unreadable' }; }
   if (k.why) return { skip: 'key_unreadable' };
-  const shared = sharesWorkerKey(keyFile, k.key, dir);
+  // A key declared shared with the workers is bounded by request_limit_per_day; one declared not shared must not be.
+  const shared = b.shares_quota_with_workers ? null : sharesWorkerKey(keyFile, k.key, dir);
   if (shared) return { skip: shared };
   return { settings: s, key: k.key };
 }

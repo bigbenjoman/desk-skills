@@ -172,6 +172,10 @@
 #                                            A feature base is read by §4 Base checks where that
 #                                            row names any; one with no run of them on its tip 30
 #                                            minutes on merges as before, logging that it has no CI
+#   - a self-hosted runner is missing        the pass's health check (health.mjs runner) recorded a job
+#                                            queued 15 minutes with no online runner for it in the
+#                                            repo's runner.json: nothing merges, logged as "merges
+#                                            paused: …", until a later check finds one online
 # The one red that merges is a written waiver: every failing check is named in §4 Known flaky checks,
 # none is a §4 Required check (merging past one is a bypass, and §3 merge-bypass is never), the PR's
 # files touch none of the paths the row gives for it, each is still red after two reruns the driver
@@ -459,7 +463,7 @@ log(){
     *$'\n'*) ;;
     '#'[0-9]*' '*) key="${msg%% *}"; key="${key#\#}" ;;
     'epic PR #'[0-9]*' '*) key="${msg#epic PR \#}"; key="${key%% *}" ;;
-    'draft (still reviewing): '*|'no ready batch PRs'*|'HOLDING on red '*|'base state unknown on '*|'base unreadable on '*) key=loop ;;
+    'draft (still reviewing): '*|'no ready batch PRs'*|'HOLDING on red '*|'base state unknown on '*|'base unreadable on '*|'merges paused: '*) key=loop ;;
   esac
   case "$key" in loop) ;; *[!0-9]*) key="" ;; esac
   if [ -n "$key" ] && [ -n "$SAID" ] && said "$key" "$msg"; then return 0; fi
@@ -562,15 +566,31 @@ prs(){
 # when GitHub could not be read. An empty reviewDecision is not an approval. <key> is the PR's ticket: on
 # a cloud ticket's own PR the login that opened it counts with VERDICT_BY, as in head_verdict.
 feedback(){ # feedback <n> [<key>]
-  gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null \
-    | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" ${2:+--pr "$1" --ticket "$2"} 2>/dev/null
+  threads_raw "$1" | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" ${2:+--pr "$1" --ticket "$2"} 2>/dev/null
 }
 # Whether a clean review stands at the head, as review-threads.mjs readVerdict says (one JSON line).
 # Nothing when GitHub could not be read. <key> is the PR's ticket, whose pin gives the review-reuse lever,
 # and on a cloud ticket's own PR the login that opened it counts with VERDICT_BY.
 head_verdict(){ # head_verdict <n> [<base>] [<key>]
-  gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null \
-    | node "$THREADS" verdict --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --base "${2:-$BASE_BRANCH}" --pr "$1" ${3:+--ticket "$3"} 2>/dev/null
+  threads_raw "$1" | node "$THREADS" verdict --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --base "${2:-$BASE_BRANCH}" --pr "$1" ${3:+--ticket "$3"} 2>/dev/null
+}
+# The PR's THREADS_QUERY payload is sent to GitHub once per PR per loop: try_pr clears it, threads_load
+# reads it (in the shell itself, not in $( ), or what it read is lost), and feedback, stale_approval and
+# head_verdict take it from threads_raw. A failed read is kept as failed, so the PR's later reads that
+# loop say they could not read it rather than send the query again.
+THREADS_PR=""; THREADS_RAW=""; THREADS_OK=""
+threads_load(){ # threads_load <n>
+  [ "$THREADS_PR" = "$1" ] && return 0
+  THREADS_PR="$1"; THREADS_OK=""
+  THREADS_RAW=$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null) && THREADS_OK=1
+  return 0
+}
+# threads_raw <n>: the payload threads_load read for <n>, failing where that read failed. One not loaded
+# for <n> is read here, though in $( ) that read is not kept.
+threads_raw(){
+  threads_load "$1"
+  [ -n "$THREADS_OK" ] || return 1
+  printf '%s' "$THREADS_RAW"
 }
 # Prints true once GitHub has resolved the thread.
 resolve_thread(){
@@ -882,8 +902,8 @@ stale_approval(){
   STALE=""
   reds=$(printf '%s' "$3" | jq -r '.gate.stateFailing[]? | select((.kind == "approval" or .kind == "verdict") and .startedAt != null) | "\(.name)\t\(.runId // "")\t\(.jobId // "")\t\(.startedAt)\t\(.listed // .kind)"')
   [ -n "$reds" ] || return 0
-  ap=$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null \
-    | node "$THREADS" approved --clean "$CLEAN_ROW" 2>/dev/null) \
+  threads_load "$1"
+  ap=$(threads_raw "$1" | node "$THREADS" approved --clean "$CLEAN_ROW" 2>/dev/null) \
     || { log "#$1 could not read its approvals, so its red state check is not weighed for a rerun"; return 0; }
   [ "$(printf '%s' "$ap" | jq -r .head)" = "$2" ] || return 0
   at=$(printf '%s' "$ap" | jq -r '.at // empty'); by=$(printf '%s' "$ap" | jq -r '.by // empty')
@@ -1605,6 +1625,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # A Dependabot PR has no ticket either: it takes the gate of a desk PR no ticket owns, with its bump checked too.
   DEPENDABOT_PR=""; if [ "${3:-}" = dependabot ]; then DEPENDABOT_PR=1; owner="a Dependabot PR"; fi
   TICKETLESS=""; if [ "${3:-}" = ticketless ] || [ -n "$DEPENDABOT_PR" ]; then TICKETLESS=1; key=""; fi
+  THREADS_PR=""
   # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
   backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
@@ -1686,6 +1707,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   fi
 
   if [ -n "$FEEDBACK_STRICT" ]; then
+    threads_load "$n"
     fb=$(feedback "$n" "$key")
     if [ -z "$fb" ]; then log "#$n could not read review state — not merging it this loop"; return 1; fi
     decision=$(printf '%s' "$fb" | jq -r .decision)
@@ -1843,6 +1865,7 @@ EOF_RESOLVE
     log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
     return 1
   elif [ -n "$REVIEW_HOLD" ]; then
+    threads_load "$n"
     verdict=$(head_verdict "$n" "$want" "$key")
     if [ -z "$verdict" ]; then log "#$n could not read its review verdict — not merging it this loop"; return 1; fi
     if [ "$(printf '%s' "$verdict" | jq -r --arg sha "$sha" '.clean == true and .head == $sha')" != true ]; then
@@ -2124,6 +2147,15 @@ while true; do
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
   if [ -n "$unread" ]; then offline_record --keep; pause 120; continue; fi
+  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
+  # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
+  # 30 minutes old (RUNNER_HOLD_MS).
+  # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so
+  # this reads the file health.mjs writes whatever the state folder's path holds. desk_load_paths always
+  # sets DESK_EXITS_DIR. A pause here reads no PR either, so it keeps the offline-runner record as it
+  # stands too.
+  runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
+  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
     if [ -z "$ready" ]; then offline_record --keep; pause 120; continue; fi

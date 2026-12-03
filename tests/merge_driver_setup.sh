@@ -232,6 +232,17 @@ cat > "$T/stub/sleep" <<'EOF'
 echo "$*" >> "$FAKE_SLEEPS"
 kill -TERM "$PPID"
 EOF
+# This sleep, first on PATH, lets the driver loop on: after loop <n> it runs $T/between.<n> where there is
+# one, and it stops the driver after loop $FAKE_LOOPS.
+mkdir -p "$T/loopstub"
+cat > "$T/loopstub/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_SLEEPS"
+n=$(wc -l < "$FAKE_SLEEPS" | tr -d ' ')
+if [ -x "$FAKE_BETWEEN.$n" ]; then "$FAKE_BETWEEN.$n"; fi
+if [ "$n" -ge "$FAKE_LOOPS" ]; then kill -TERM "$PPID"; fi
+EOF
+chmod +x "$T/loopstub/sleep"
 # pass.mjs runs beside the driver: the fake registry has no live session.
 printf '#!/bin/sh\necho "[]"\n' > "$T/stub/claude"
 chmod +x "$T/stub/gh" "$T/stub/sleep" "$T/stub/claude"

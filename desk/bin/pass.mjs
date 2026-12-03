@@ -607,7 +607,7 @@ import {
 } from './lock-holds.mjs';
 import { reclaimOrphans } from './lock-orphans.mjs';
 import {
-  checkLogin,
+  checkLogin as checkLoginNow,
   cloudStartPark,
   loginEnv,
   readSubscriptions,
@@ -643,6 +643,7 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
+import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
   heldPutOff,
@@ -1152,6 +1153,8 @@ import {
 import {
   loginProbeLog,
   noReadingProbeDue,
+  noteLimit,
+  noteSignIn,
   probeDue,
   probeShared,
   usageDir,
@@ -1161,6 +1164,7 @@ import {
   buildGraph,
   compareLine,
   loadBatches,
+  reportCycles,
 } from './wait-graph.mjs';
 import {
   capValue,
@@ -1500,8 +1504,8 @@ const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
 
 // The usage limit, any of them (usage-limit.mjs). A worker never gives up on one: the batch holds
 // every spawn and resume, and a worker that ended its session at the limit stays running, paused, until
-// the limit lifts: at its reset time, or sooner when the one probe call a held pass makes succeeds, as
-// it does once the person switches subscription. A paused worker whose session is still live is quiet,
+// the limit lifts: at its reset time, or, for a limit that names none, when the one probe call a held
+// pass makes succeeds. A paused worker whose session is still live is quiet,
 // not wedged, until LIMIT_GRACE_MS after the reset; then the stall check runs as before.
 // The probe runs on the login the hold is on, its reading kept as that login's (usage-probe.mjs): a
 // worker's login is the one its session lives in, and a preflight's the one it ran on.
@@ -1535,7 +1539,12 @@ const probeOnce = (login = OWN_LOGIN) => {
   if (!PROBES.has(k)) PROBES.set(k, probeShared({ login }));
   return PROBES.get(k);
 };
-const lifted = (l, login) => (l.resetsAt != null && Date.now() >= l.resetsAt * 1000) || probeOnce(login).ok;
+// A limit with a known reset time lifts at that time, and no probe is made of it before then; one with
+// none lifts once the probe succeeds.
+const lifted = (l, login) => (l.resetsAt != null ? Date.now() >= l.resetsAt * 1000 : probeOnce(login).ok);
+// A login's sign-in check, kept as its signed-out mark (usage-probe.mjs noteSignIn): no probe is made of
+// a login marked signed out until a check finds it signed in again.
+const checkLogin = (login) => noteSignIn(login, checkLoginNow(login));
 // The limits that hold this pass's spawns: each paused worker's, and the batch's own from a preflight
 // the limit refused (the queue's usage_hold).
 const usageHolds = [];
@@ -1581,14 +1590,17 @@ function fallbackUsable(full = null) {
     untrusted: () => cloudUntrusted(FALLBACK_LOGIN), reading: () => loginReading(FALLBACK_LOGIN) });
 }
 // What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
-// what that login has still to answer for this checkout.
-function recordFallback(call) {
+// what that login has still to answer for this checkout. Work moved there because the default is at its
+// limit (`full`, defaultFull's answer, not only past the switch share) notes that limit for the default's
+// probe (usage-probe.mjs noteLimit), as the workers it moves were what kept the default from being probed.
+function recordFallback(call, full) {
   if (call.line) (call.held ? report.stalled : report.advanced).push(call.line);
   const gap = call.line && call.on === 'fallback' ? cloudUntrusted(FALLBACK_LOGIN) : null;
   if (gap) sayWait('step', `fallback login: ${gap.why}. Run this once in a terminal: ${gap.fix}`);
   if (!DRY && call.record !== undefined) q('set-batch', `login_fallback=${JSON.stringify(call.record)}`);
+  if (!DRY && call.on === 'fallback' && full?.full && !full.share) noteLimit(DEFAULT_LOGIN, full.limit);
 }
-recordFallback(FALLBACK);
+recordFallback(FALLBACK, FALLBACK.full);
 let ON_FALLBACK = FALLBACK.on === 'fallback';
 // Only a limit on the login new sessions start on holds the batch. One on another login, where a worker
 // started before the subscription changed or on the default before the fallback took over, holds that
@@ -1607,12 +1619,15 @@ function fallbackPaced() {
   const p = usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day });
   return p.hold && !p.bad ? `is past its usage pacing headroom (${String(p.line).replace(/^usage: /, '')})` : null;
 }
+// Whether this pass may still try the fallback: there is one, new work is not on it yet, and no try
+// was made this pass.
+const mayFallBack = () => !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
 function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
-  if (!FALLBACK_LOGIN || ON_FALLBACK || FALLBACK.held || midPassTried) return false;
+  if (!mayFallBack()) return false;
   midPassTried = true;
   const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
   const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null });
-  recordFallback(call);
+  recordFallback(call, full);
   if (call.on !== 'fallback') return false;
   ON_FALLBACK = true;
   REPO_LOGIN = FALLBACK_LOGIN;
@@ -3150,7 +3165,7 @@ runSteps({
     const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: !FALLBACK_LOGIN && pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: FALLBACK_LOGIN ? ON_FALLBACK : pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), canFallBack: mayFallBack(), fallbackLogin: mayFallBack() ? FALLBACK_LOGIN : null, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -3173,18 +3188,22 @@ runSteps({
       const head = `${a.key} requeued: `;
       const line = r.out.split('\n').find((l) => l.startsWith(head));
       if (line && !r.ok) report.failed.push(`${a.key}: moved off login ${a.from.name ?? a.from.dir} to a fresh session, but its worktree's work was not committed: look at it before its next worker starts (${line.slice(head.length)})`);
+      // The worker was what kept its login from being probed: its known reset is noted for the login it
+      // left, so desk-q's probe and a pass's wait for it (usage-probe.mjs probeHeld).
+      if (line && a.limit) noteLimit(a.from, a.limit);
       if (line) return line.slice(head.length);
       report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
       return null;
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
     lifted: (a) => lifted(a.limit, a.login),
+    // A limit holding the default moves new work to the fallback, where the fallback can take it; the
+    // workers paused on the default then move to fresh sessions there.
+    'fall-back': (a) => (fallBackMidPass(a.limit) ? REPO_LOGIN : null),
     'usage-hold': (a) => { USAGE_HOLD = a.hold; },
   },
   report,
 });
-// A worker found paused at the default's limit moves new work to the fallback rather than holding it.
-if (USAGE_HOLD && fallBackMidPass(USAGE_HOLD)) USAGE_HOLD = null;
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
@@ -5617,8 +5636,10 @@ let baseWt = null;
 // next sync, which refuses a worktree holding anything, must reach the merge again to report it.
 const dropTryMerge = (path, last) => { if (cleanedTry(last)) dropUnpushed({ path, base: BASE }); };
 // The ref a try's unpushed commits are kept on: a merge try's by its place in base_fix's tries, a check
-// try's by its PR and try number, since a sync drops the merge tries before it and keeps it.
-const keptRef = (n, x) => `refs/desk/base-fix/${BASE_FIX_KEY}/${x?.kind === 'checks' ? `checks-${x.pr}-${x.try}` : n}`;
+// try's by its PR and try number, since a sync drops the merge tries before it and keeps it. A check try
+// ended at a usage limit on a login new work moved off (usage_moved) leaves its number to the try that
+// takes its head over, so its ref adds its place in the tries.
+const keptRef = (n, x) => `refs/desk/base-fix/${BASE_FIX_KEY}/${x?.kind === 'checks' ? `checks-${x.pr}-${x.try}${x.usage_moved ? `-moved-${n}` : ''}` : n}`;
 // What the base worktree holds of its own, which a try started there would have dropped with its own
 // when it ends: uncommitted changes, or commits origin's base does not have. null when it holds neither.
 function baseWtHolds(path) {
@@ -5634,7 +5655,7 @@ function endTry(outcome, path, extra = {}) {
   recordEpicFindings(join(STATE, 'logs', `${BASE_FIX_KEY}.log`));
   const n = bf.tries.length;
   const last = bf.tries[n - 1];
-  const kept = !DRY && path && cleanedTry(last) ? keepUnpushed({ path, base: BASE, ref: keptRef(n, last) }) : null;
+  const kept = !DRY && path && cleanedTry(last) ? keepUnpushed({ path, base: BASE, ref: keptRef(n, { ...last, ...extra }) }) : null;
   bf = { tries: bf.tries.map((x, i) => (i === n - 1 ? { ...x, outcome, ...extra, ...(kept ? { kept } : {}) } : x)), running: null, port: null, ...(bf.start ? { start: bf.start } : {}) };
   if (DRY) return;
   q('set-batch', `base_fix=${JSON.stringify(bf)}`);
@@ -5777,6 +5798,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
       landed: (a) => sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${a.sha}`], quiet) === '0',
       'end-try': (a) => {
+        if (a.left && !DRY) noteLimit(a.left.login, a.left.limit);
         const sid = bf?.running;
         endTry(a.outcome, a.path, a.extra);
         recordBaseStopRow(BASE_FIX_KEY, sid, { outcome: a.outcome, extra: a.extra, reaped: a.reaped === true });
@@ -7377,17 +7399,23 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     : null;
   const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, migrateFailed });
 
+  // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
+  const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
+  const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
-  if (started.noLogin) continue;
-  if (started.wait) break;
+  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
+  if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
+  if (started.wait) { launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, session });
   if (pre.failure) {
+    ended('preflight_failed');
     logPreflight(t.key, pre.cost);
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
     markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
@@ -7398,6 +7426,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // ticket after it, since the same share fits no better for them this pass.
   const memWhy = memHeld(t.key);
   if (memWhy) {
+    ended('memory_held');
     logPreflight(t.key, pre.cost);
     sayWait('slot', `${t.key}: ${memWhy}; it and the tickets after it wait for the next pass, but for one that starts in a cloud session`);
     memStop = true;
@@ -7433,7 +7462,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
     // that session (pass/shared.mjs fixInCloud).
     ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
-  if (!recorded) continue;
+  if (!recorded) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
   // late push (lateCloudPush below).
@@ -7456,6 +7485,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
+  ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true'] });
     continue;
@@ -10309,13 +10339,18 @@ runPhase({
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
 });
-// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line.
+// The wait graph over every batch of every repo, report only: its roots against the NOTIFY line, and
+// each cycle once, recorded as reported once the verdict is printed.
+let cycleReport = null;
 try {
   const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
   let person = null;
   try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-  const l = compareLine(buildGraph(graphBatches, { person, prWhy }), heldRoots(qEnd, needsYou), STATE);
+  const graph = buildGraph(graphBatches, { person, prWhy });
+  const l = compareLine(graph, heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
+  cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
+  lines.push(...cycleReport.lines);
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
@@ -10579,3 +10614,4 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   waiting, parked, push, release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
 });
+try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
