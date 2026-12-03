@@ -1110,6 +1110,8 @@ export function loads(path, text, { importsOnly = false } = {}) {
     if (importsOnly) return [...out, ...joins.filter((q) => q[0] === '..' && q.length > 1).map((q) => q.join('/'))].join('\n');
     for (const q of joins) out.push(q.join('/'));
     for (const m of code.matchAll(/new URL\(\s*(['"`])([^'"`]+)\1\s*,\s*import\.meta\.url/g)) out.push(m[2]);
+    // Python's f-string path under a directory variable: f"{DESK_BIN}/x.mjs".
+    if (/\.py$/.test(path)) for (const m of code.matchAll(/\bf(['"])\{[A-Za-z_][\w.]*\}\/([\w.@-]+(?:\/[\w.@-]+)*)\1/g)) out.push(m[2]);
     return out.join('\n');
   }
   for (const l of t.split('\n')) {
