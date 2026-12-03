@@ -461,6 +461,7 @@ import {
   stuckLessHeld,
   unrunFields,
   withFinish,
+  withVerdictHead,
 } from './fix-tries.mjs';
 import {
   FOLLOW_TIMEOUT_MS,
@@ -492,6 +493,7 @@ import {
   staleTriggers,
   stateFailing,
   untriggeredChecks,
+  workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import {
@@ -8057,9 +8059,11 @@ function readPrStatus(n) {
     checks, at: new Date().toISOString(),
   };
 }
-// The workflows at a ref (a head sha or a branch), read once a pass.
+// The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
+// (gate.mjs workflowsCache).
 const workflowsAt = (ref) => cached(`workflows:${ref}`, () => readWorkflows({
   repo: GH_REPO, ref, run: (args) => { const r = shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; },
+  cache: workflowsCache(E.cacheDir),
 }));
 // The required checks a PR's workflows, read at its head, never run on its base (gate.mjs
 // untriggeredChecks), split by whether the base's copy or the default branch's runs them (staleTriggers).
@@ -8176,8 +8180,15 @@ const LEDGER_ON = !DRY && ledgerOn();
 const LEDGER_AT = ledgerTarget(QUEUE_FILE);
 // A desk-format verdict read at PR pr's head `head`, with where it was reviewed (`cloud` or `local`,
 // undraft.mjs verdictReadAt), recorded once per PR and head in the ticket ledger (verdict_read).
-function recordVerdict(key, pr, head, location) {
-  if (!LEDGER_ON || !key || pr == null || !head || !location) return;
+// `carried`: the verdict was posted at an older head and carried to this one.
+function recordVerdict(key, pr, head, location, carried = false) {
+  if (!key || pr == null || !head || !location) return;
+  // One posted at the head is kept on the ticket too, ledger or none, so no review try is sent to that head
+  // (fix-tries.mjs reviewTry); a carried one is not, since a gate may still need one posted there.
+  const t = DRY || carried ? null : queue().tickets?.[key];
+  const heads = t ? withVerdictHead(t, pr, head) : null;
+  if (heads) q('set', key, `verdict_heads=${JSON.stringify(heads)}`);
+  if (!LEDGER_ON) return;
   try {
     ledgerAppend(LEDGER_AT.repoDir, [{ id: `verdict_read:${key}:${pr}:${head}`, type: 'verdict_read', batch: LEDGER_AT.batch, key, data: { pr: Number(pr), head_sha: head, location } }],
       // Never the first event to name a batch: it waits for a pass after the seed (verdictHeld).
@@ -8642,7 +8653,7 @@ const UNDRAFT_HANDLERS = {
     return shOut('gh', ['pr', 'edit', String(a.pr), '--repo', GH_REPO, '--body-file', '-'], { input: next, stdio: ['pipe', 'pipe', 'pipe'] });
   },
   'verdict-read': (a) => {
-    recordVerdict(a.key, a.pr, a.head, a.location);
+    recordVerdict(a.key, a.pr, a.head, a.location, !!a.carried);
     if (a.location === 'cloud') enrollShadow(a.key, a.pr, a.head, a.reviews, a.handle ?? conflictHandle, a.base);
   },
   'record-carry': (a) => recordCarry(STATE, a.t.key, { head: a.head, from: a.from, reviews: a.reviews, handle: a.handle ?? conflictHandle }),
@@ -9124,7 +9135,7 @@ function fixReads(t, s, dirty, dirtyFiles) {
       const owed = !E.mergeGrant(queue()).by && ciReviewOwed(t, s.head);
       if (!owed && !E.mergeGrant(queue()).by) return null;
       const r = seenClean(readVerdict(payload, { handle: verdictHandle(t, n, conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
-      if (r?.location) recordVerdict(t.key, n, r.head, r.location);
+      if (r?.location) recordVerdict(t.key, n, r.head, r.location, !!r.carried);
       if (r?.location === 'cloud') enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, conflictHandle));
       return r && owed ? { ...r, owed: true } : r;
     },

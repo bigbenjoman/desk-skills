@@ -33,9 +33,11 @@
 //     that map split by whether the base's or the default branch's copy of the workflows runs each check
 //   baseUntriggered(required, base, { branches, atBase, atDefault, defaultBranch }) -> { <check>: <why> }
 //     at a batch's admission, the required checks no copy runs on PRs into base from those branches
-//   admissionRefusal(base, { required, branches, defaultBranch, repo, run }) -> why or null
+//   admissionRefusal(base, { required, branches, defaultBranch, repo, run, cache }) -> why or null
 //     that check against the workflows on GitHub, worded as a refused epic admission or batch start
-//   readWorkflows({ repo, ref, run }) -> [{ file, text }] the repo's .github/workflows at ref
+//   readWorkflows({ repo, ref, run, cache }) -> [{ file, text }] the repo's .github/workflows at ref,
+//     read once per commit where `cache` (workflowsCache(E.cacheDir)) is given
+//   refCommit(repo, ref) -> sha or null   a branch's tip on origin, by git ls-remote
 //   normaliseRollup(nodes)   statusCheckRollup / GraphQL context nodes -> checks
 //   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk runs: <command>]`
 //                            -> [{ glob, path, key, why, routine }]
@@ -118,7 +120,7 @@ import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.
 import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
-import { execGit } from './remote-git.mjs';
+import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, ROUTINE_MARK, NO_REASON } from './config-schema.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
@@ -365,28 +367,75 @@ export function baseUntriggered(required, base, { branches = [], atBase = [], at
 // Why no child PR into `base` could ever go green, or null: baseUntriggered over the workflows the base
 // and the default branch hold on GitHub, as the line a refused admission or batch start prints. Both
 // epic paths ask it before any worker starts: batch.mjs start (no child branch yet) and startEpic once
-// its children are triaged. run: gh's runner, as readWorkflows takes it.
-export function admissionRefusal(base, { required = [], branches = [], defaultBranch = 'main', repo, run = gh } = {}) {
+// its children are triaged. run and cache: as readWorkflows takes them.
+export function admissionRefusal(base, { required = [], branches = [], defaultBranch = 'main', repo, run = gh, cache = null } = {}) {
   if (!required.length || !repo) return null;
-  const at = (ref) => readWorkflows({ repo, ref, run });
+  const at = (ref) => readWorkflows({ repo, ref, run, cache });
   const never = baseUntriggered(required, base, { branches: [...new Set(branches)], atBase: at(base), atDefault: base === defaultBranch ? [] : at(defaultBranch), defaultBranch });
   const names = Object.keys(never);
   if (!names.length) return null;
   return `${names.length === 1 ? 'a required check does' : 'required checks do'} not run on PRs into ${base}, so no child PR could go green: ${names.map((n) => `"${n}" ${never[n]}`).join('; ')}. Add ${base} (or a pattern such as feat/**) to the pull_request branches of ${names.length === 1 ? 'that workflow' : 'those workflows'}, then admit the epic again`;
 }
 
+// A commit's workflow files never change, so readWorkflows keeps them this long: long only so that the
+// cache file does not grow for ever.
+const WORKFLOWS_TTL_MS =30 * 24 * 60 * 60 * 1000;
+const COMMIT = /^[0-9a-f]{40}$/i;
+// The cache readWorkflows keeps in the directory dir() names (desk-env cacheDir), or one that keeps
+// nothing when it names none or throws.
+export function workflowsCache(dir) {
+  let d = null;
+  try { d = dir(); } catch { /* no state dir: nothing kept */ }
+  return openCache(d ? join(d, 'workflows.json') : null);
+}
+
+// The commit `ref` names: itself when it is a full SHA, else the tip of that branch on origin, read with
+// git ls-remote rather than a GitHub API call, and only where this checkout's origin is `repo`. Null
+// when it cannot be read. url and git: originIs's and lsRemoteTip's, for tests.
+export function refCommit(repo, ref, { url, git } = {}) {
+  if (COMMIT.test(String(ref))) return String(ref).toLowerCase();
+  return originIs(repo, url) ? lsRemoteTip(ref, git)?.sha.toLowerCase() ?? null : null;
+}
+
 // The repo's workflow files at ref, as untriggeredChecks reads them. run(ghArgs) returns gh's stdout
 // and throws on failure; a file that cannot be read is left out, and so are all of them when the
 // directory cannot be listed.
-export function readWorkflows({ repo, ref, run }) {
-  const at = `?ref=${encodeURIComponent(ref)}`;
-  let paths;
-  try { paths = String(run(['api', `repos/${repo}/contents/.github/workflows${at}`, '--jq', '.[] | select(.type == "file") | .path'])).split('\n').filter((p) => /\.ya?ml$/.test(p)); }
-  catch { return []; }
+// cache (workflowsCache): ref is resolved to its commit (refCommit), and the commit's file list is kept
+// as `workflows:<repo>@<sha>` and each file's text under its blob SHA, so a second read at that commit
+// makes no GitHub call, and one at a new commit reads only the files that changed. A ref that cannot be
+// resolved is read as it is, and nothing is kept; so is a read that left any file out. An entry that does
+// not read as one is read again and written afresh. commit(ref): refCommit's answer, for tests.
+export function readWorkflows({ repo, ref, run, cache = null, commit = (r) => refCommit(repo, r) }) {
+  const sha = cache ? commit(ref) : null;
+  const r = String(repo).toLowerCase();
+  const listKey = sha && `workflows:${r}@${sha}`;
+  const blobKey = (blob) => `workflow-blob:${r}@${blob}`;
+  const text = (blob) => { const t = blob ? cache.get(blobKey(blob)) : undefined; return typeof t === 'string' ? t : null; };
+  const kept = listKey ? cache.get(listKey) : undefined;
+  if (Array.isArray(kept) && kept.every((f) => typeof f?.file === 'string' && COMMIT.test(f.blob ?? '') && text(f.blob) != null)) {
+    return kept.map((f) => ({ file: f.file, text: text(f.blob) }));
+  }
+  const at = `?ref=${encodeURIComponent(sha ?? ref)}`;
+  let listed;
+  try {
+    listed = String(run(['api', `repos/${repo}/contents/.github/workflows${at}`, '--jq', '.[] | select(.type == "file") | "\\(.sha) \\(.path)"']))
+      .split('\n').map((l) => { const m = /^([0-9a-f]{40}) (.+)$/i.exec(l); return m ? { blob: m[1].toLowerCase(), file: m[2] } : { blob: null, file: l }; })
+      .filter((f) => /\.ya?ml$/.test(f.file));
+  } catch { return []; }
   const out = [];
-  for (const file of paths) {
-    try { out.push({ file, text: String(run(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${file.split('/').map(encodeURIComponent).join('/')}${at}`])) }); }
-    catch { /* unread: its checks count as running */ }
+  let whole = true;
+  for (const { blob, file } of listed) {
+    const had = listKey ? text(blob) : null;
+    if (had != null) { out.push({ file, text: had }); continue; }
+    try {
+      const t = String(run(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${file.split('/').map(encodeURIComponent).join('/')}${at}`]));
+      out.push({ file, text: t });
+      if (listKey && COMMIT.test(blob)) cache.set(blobKey(blob), t, { ttl: WORKFLOWS_TTL_MS });
+    } catch { whole = false; /* unread: its checks count as running */ }
+  }
+  if (listKey) {
+    if (whole && listed.every((f) => COMMIT.test(f.blob))) cache.set(listKey, listed, { ttl: WORKFLOWS_TTL_MS });
+    cache.save();
   }
   return out;
 }
@@ -982,10 +1031,12 @@ if (isMain) {
       // base behind the default branch has not yet been given the trigger for.
       if (gate.state === 'absent') {
         const branch = pr.headRefName ?? null;
-        const atHead = untriggeredChecks(required, pr.baseRefName, readWorkflows({ repo, ref: pr.headRefOid, run: gh }), { branch });
+        const cache = workflowsCache(E.cacheDir);
+        const at = (ref) => readWorkflows({ repo, ref, run: gh, cache });
+        const atHead = untriggeredChecks(required, pr.baseRefName, at(pr.headRefOid), { branch });
         if (Object.keys(atHead).length) {
           const s = staleTriggers(atHead, pr.baseRefName, { branch, defaultBranch,
-            atBase: readWorkflows({ repo, ref: pr.baseRefName, run: gh }), atDefault: readWorkflows({ repo, ref: defaultBranch, run: gh }) });
+            atBase: at(pr.baseRefName), atDefault: at(defaultBranch) });
           gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
         }
       }
