@@ -269,6 +269,8 @@ export const REASON_CODES = Object.freeze({
   frozen_second_revert: 'the lever was reverted a second time in this repo, so it is frozen there',
   no_figure_yet: 'a guardrail has no figure yet, so the maximum sample holds rather than reverts',
   revert_no_figure: 'the lever was reverted on a guardrail with no figure, so that revert no longer counts',
+  revert_held_no_bound: 'a guardrail read worse than its margin but its interval has no upper bound, so the lever is held and Ben decides',
+  trip_held: 'a single event tripped the lever, which is not firm enough to turn it off, so it is held and Ben decides',
   audit_recorded: 'a blind audit of a merged PR was recorded',
   audit_p0: 'a blind audit found a P0 in a merged PR drawn on for the lever',
   state_unreadable: 'the repo\'s lever log could not be read, so its tickets cannot be assigned arms',

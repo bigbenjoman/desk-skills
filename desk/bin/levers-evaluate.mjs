@@ -500,6 +500,8 @@ const voidedBy = (e) => (e?.kind === 'transition' && OFF_STATES.includes(e.to) ?
 // A guardrail with no figure: none to divide by, or no rows to measure. It never stands in the way of
 // an adopt as a failure does.
 const noFigure = (g) => g.est == null && ['too_early', 'no_data'].includes(g.status);
+// A breach read off an interval with both ends: the only kind a revert may rest on.
+const boundedBreach = (g) => Number.isFinite(g.est) && Number.isFinite(g.lo90) && Number.isFinite(g.hi90);
 
 // How many times repo log `events` have reverted `lever` (an evaluation's transition or a trip), and the
 // state its next revert goes to: a lever already reverted once is frozen instead. A void revert does
@@ -569,7 +571,13 @@ export function decide({ state, n, minN, maxN, mechanism, cost, time = null, gua
 
   const breached = state === 'reverted' ? [] : guardrails.filter((g) => g.status === 'breached');
   if (breached.length && smaller >= R.revert_min_per_arm) {
-    const g = breached[0];
+    // A breach whose interval has no bound is a point estimate: a revert rests on a figure with both
+    // ends, so with none the lever holds and a needs-you item names the guardrail (raiseHeldBreach).
+    const g = breached.find(boundedBreach);
+    if (!g) {
+      const loose = breached[0];
+      return hold('revert_held_no_bound', `${guardMetric(loose.name)} reads worse than its margin (${fig(loose.est)} against ${loose.margin}) but its 90% interval has no upper bound (${fig(loose.lo90)} to ${fig(loose.hi90)}), so the lever is not reverted on it (${sample})`, `a bounded interval for ${loose.name}, or your call`);
+    }
     const why = `${guardMetric(g.name)} worse than its margin with ${Math.round(g.p_worse * 100)}% probability (${fig(g.est)} against ${g.margin}, 90%: ${fig(g.lo90)} to ${fig(g.hi90)}) at ${sample}`;
     if (cooling) return hold('change_cooldown', `would revert (${why}), but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
     return { decision: 'revert', to: revertTo, reason_code: guardCode(g.name), reason: why, next: next(null) };
@@ -793,8 +801,8 @@ export function evaluate({
       const share = shareOf(r.log.events, [lever], now);
       const versions = [...new Set(used.flatMap((x) => (x.start_records ?? []).map((st) => st.claude_version)).filter(Boolean))].sort();
       const range = commitRange(used);
-      const append = (event) => {
-        const e = appendWith(r.slug, () => event);
+      const append = (event, unless = null) => {
+        const e = appendWith(r.slug, () => (unless && !unless(read(r.slug).events) ? null : event));
         if (e) written.events.push(e);
         return e;
       };
@@ -839,6 +847,12 @@ export function evaluate({
               reason: frozenText(lever, r.name, d.reason) });
           }
         }
+      }
+      // A breach held for want of a bounded interval asks Ben once for each guardrail in this run of the state.
+      if (d.reason_code === 'revert_held_no_bound') {
+        const held = guardrails.find((g) => g.status === 'breached' && !boundedBreach(g));
+        append({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'revert_held_no_bound', at, ...evidence, guardrail: held?.name ?? null, state_id: s.id ?? null,
+          reason: `${lever} in ${r.name} was not turned off: ${d.reason}. Keep it on trial, or turn it off?` }, (events) => !events.some((x) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'revert_held_no_bound' && x.guardrail === (held?.name ?? null) && (x.state_id ?? null) === (s.id ?? null)));
       }
       lines.push({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, mechanism, cost, time, guardrails,

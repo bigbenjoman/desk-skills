@@ -645,8 +645,11 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const last = changesBy.get(r.slug).get(lever);
         const tripped = last?.kind === 'trip' && Date.parse(last.at) > Date.parse(e.at) ? last : null;
+        const state = tripped ? tripped.to : e.state ?? null;
+        // The time it went off is its latest change into an off state, never the evaluation that read it later.
+        const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? last.at : null;
         return {
-          repo: r.name, state: tripped ? tripped.to : e.state ?? null, ...(tripped ? { turned_off_at: tripped.at } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
+          repo: r.name, state, ...(offAt ? { turned_off_at: offAt } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,

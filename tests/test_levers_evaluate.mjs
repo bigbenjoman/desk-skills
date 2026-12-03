@@ -451,7 +451,7 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   t('DS-644 AC2 no lever change since the last digest, no Levers section', leversOf(readFileSync((await dig(36)).page, 'utf8')), null);
 
   // A hard trip in another repo, and the adopt overridden off and the revert on.
-  applyTrips({ slug: TRIPS, trips: [{ lever: 'wrappers', trip: 'post-merge-revert', ticket: 'T-900', file: join(stateOf(TRIPS), 'post-merge.jsonl'), line: 3, why: 'its PR #9 was reverted after merging', from: 'trial' }], now: NOW + 40 * HOUR });
+  applyTrips({ slug: TRIPS, trips: [{ lever: 'wrappers', trip: 'audit-p0', ticket: 'T-900', file: join(stateOf(TRIPS), 'post-merge.jsonl'), line: 3, why: 'its PR #9 was reverted after merging', defect: 'a P0', from: 'trial' }], now: NOW + 40 * HOUR });
   t('DS-644 AC3 a trip is a decision too, naming its ticket', decisionsOf(TRIPS).map((d) => [d.lever, d.category, d.chose, d.ticket]), [['wrappers', 'engineering', 'off', 'T-900']]);
   t('DS-644 an override takes only on or off', [override({ slug: A1, id: d1.id, choice: 'maybe', dir, list }).ok, eventsOf(A1, 'override').length], [false, 0]);
   const o1 = override({ slug: A1, id: d1.id, choice: 'off', dir, list, now: new Date(NOW + 41 * HOUR) });
@@ -468,7 +468,7 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   const page3 = (await dig(60)).page;
   const l3 = leversOf(readFileSync(page3, 'utf8'));
   t('DS-644 AC9 a hard-trip revert names the trip and the ticket',
-    l3?.find((l) => l.includes('in trips')), `- [ ] reverted wrappers in trips on a hard trip, post-merge-revert on T-900: its PR #9 was reverted after merging (${join(stateOf(TRIPS), 'post-merge.jsonl')}:3) · id \`${decisionsOf(TRIPS)[0].id}\` · override: \`node ${join(BIN, 'digest.mjs')} override ${TRIPS} ${decisionsOf(TRIPS)[0].id} on\``);
+    l3?.find((l) => l.includes('in trips')), `- [ ] reverted wrappers in trips on a hard trip, audit-p0 on T-900: its PR #9 was reverted after merging (${join(stateOf(TRIPS), 'post-merge.jsonl')}:3) · id \`${decisionsOf(TRIPS)[0].id}\` · override: \`node ${join(BIN, 'digest.mjs')} override ${TRIPS} ${decisionsOf(TRIPS)[0].id} on\``);
   t('DS-644 each override is listed too', l3?.filter((l) => l.startsWith('- overridden ')), [`- overridden wrappers off in adopts by ben (decision \`${d1.id}\`)`, `- overridden wrappers on in breach by ben (decision \`${d2.id}\`)`]);
 
   // A lever log with an unreadable line is one admission would not read, so it takes no override.
@@ -516,7 +516,7 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   // A trip stamped after the override's own time, written to the log first: the override still holds.
   const RACE = 'acme__race';
   mkdirSync(stateOf(RACE), { recursive: true });
-  applyTrips({ slug: RACE, trips: [{ lever: 'wrappers', trip: 'post-merge-revert', ticket: 'T-901', file: join(stateOf(RACE), 'post-merge.jsonl'), line: 1, why: 'reverted', from: 'trial' }], now: NOW + 100 * HOUR });
+  applyTrips({ slug: RACE, trips: [{ lever: 'wrappers', trip: 'audit-p0', ticket: 'T-901', file: join(stateOf(RACE), 'post-merge.jsonl'), line: 1, why: 'reverted', defect: 'a P0', from: 'trial' }], now: NOW + 100 * HOUR });
   const [dr] = decisionsOf(RACE);
   const raced = override({ slug: RACE, id: dr.id, choice: 'on', dir, list: [...list, entry(RACE)], now: new Date(NOW + 99 * HOUR) });
   t('DS-644 an override written after a later-stamped trip is not replayed before it',
@@ -571,7 +571,15 @@ t('the rule: a cost interval reaching 1.05 does not adopt', decide({ ...base, ..
 t('the rule: a guardrail only watching does not adopt', decide({ ...base, ...good, guardrails: [ok, { status: 'watching' }] }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a lever with no registered minimum never adopts', decide({ ...base, ...good, mechanism: { ...good.mechanism, min_benefit: null, p_benefit: null } }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a breach below the revert floor holds', decide({ ...base, ...good, n: { on: DECISION_RULE.revert_min_per_arm - 1, off: 20 }, guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 1 }] }).reason_code, 'below_min_sample');
-t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).reason_code, 'freeze');
+{
+  // DS-1327 AC1: a breach read off an interval with no upper bound holds the lever instead of reverting it.
+  const n40 = { on: 20, off: 23 };
+  const loose = decide({ ...base, ...good, n: n40, guardrails: [{ name: 'ci-reds', est: 5.75, lo90: 2.1, hi90: null, margin: 1.25, p_worse: 0.95, status: 'breached' }] });
+  t('DS-1327 AC1 a breach with no upper bound holds, naming the guardrail', [loose.decision, loose.to, loose.reason_code, /CI reds|ci reds|ci-reds|5\.75/i.test(loose.reason)], ['hold', null, 'revert_held_no_bound', true]);
+  const firm = decide({ ...base, ...good, n: n40, guardrails: [{ name: 'ci-reds', est: 5.75, lo90: 2.1, hi90: 9.4, margin: 1.25, p_worse: 0.95, status: 'breached' }] });
+  t('DS-1327 AC1 a breach with both bounds still reverts', [firm.decision, firm.to], ['revert', 'reverted']);
+}
+t('the rule: frozen trials hold',decide({ ...base, ...good, frozen: true }).reason_code, 'freeze');
 
 // ---- DS-646: the quality-risk layer adopts on audit evidence, and a pair of kept levers is tried together ----------------
 {
@@ -962,7 +970,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('AC2 one with no benefit at the maximum still reverts, for that', [noBenefit.decision, noBenefit.reason_code], ['revert', 'no_benefit_max_sample']);
   t('AC5 a revert reason never says null', /null/.test(noBenefit.reason), false);
   const breach = decide({ ...base, ...good, guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: null }] });
-  t('AC5 a breach with a missing bound reads no figure yet', [breach.decision, /null/.test(breach.reason), /to no figure yet\)/.test(breach.reason)], ['revert', false, true]);
+  t('AC5 a breach with a missing bound holds (DS-1327), and reads no figure yet', [breach.decision, /null/.test(breach.reason), /to no figure yet\)/.test(breach.reason)], ['hold', false, true]);
 
   // AC4: a revert logged on a guardrail with no estimate raises one needs-you item, and no longer counts.
   const voidRevert = (slug) => append(slug, { kind: 'transition', lever: 'failure-class', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1',
