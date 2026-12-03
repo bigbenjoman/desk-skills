@@ -507,7 +507,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const runningIn = rec('D', { state: 'running', started_at: at(60), run_deadline: at(105) });
   const busy = all([d], 5, 100, { stallRestart: 'shadow', testRuns: [runningIn] });
   t('AC3 a running run inside its running deadline: no would-restart line', j(busy.flatMap((r) => r.stalled)), '[]');
-  t('AC3 a run past its deadline no longer holds it', passes([d], 105, 110, { stallRestart: 'shadow', testRuns: [runningIn] }).stalled.some((l) => /WOULD RESTART/.test(l)), true);
+  t('AC3 a run past its deadline no longer holds it', pass([d], 105, { stallRestart: 'shadow', testRuns: [runningIn] }).stalled.some((l) => /WOULD RESTART/.test(l)), true);
   const s = running('S', { suite_wait_since: T0 + 60 * 60000 });
   t('AC3 a suite wait the advance step holds holds it too', passes([s], 5, 100, { stallRestart: 'on' }).restarted.length + (s.stall_restarts ? 1 : 0), 0);
 
