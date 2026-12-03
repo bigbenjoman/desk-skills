@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst } from './scope_sections.mjs';
+import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, BASH32_PR_SLOW } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -102,6 +102,12 @@ t('DS-1312 AC1 a shell change runs its shell suites under bash 3.2', [decide(M('
 t('DS-1312 AC2 a change with no shell script plans no bash 3.2 suite, at any scope', [decide(M('desk/bin/lock.mjs'), map).bash32, decide(M('README.md'), map).bash32, decide(M('tests/test_pass.mjs'), map).bash32, decide([], map).bash32], [[], [], [], []]);
 t('DS-1312 a change to the bash 3.2 lane wiring alone runs the bash 3.2 suites', [decide(M('.github/actions/bash32/action.yml'), map).bash32, decide(M('.github/workflows/tests.yml'), map).bash32, decide(M('.github/workflows/nightly-macos.yml'), map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh'], []]);
 t('DS-1312 a full scope with a shell change runs every shell suite; a deleted script counts', [decide(M('install.sh'), map).bash32, decide([{ status: 'D', path: 'desk/bin/gone.sh' }], map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
+{
+  // AC3: a pull request's bash 3.2 lane leaves the suites too slow under bash 3.2 to the push to main.
+  const stree = { ...tree, 'tests/test_pass_spawns.sh': '# suite: pass: spawns\n"$SRC/desk/bin/drive.sh"' };
+  const smap = buildMap(Object.keys(stree), (p) => stree[p]);
+  t('DS-1312 AC3 a pull request plans no BASH32_PR_SLOW suite under bash 3.2, a push to main does', [[...BASH32_PR_SLOW], decide(M('desk/bin/drive.sh'), smap).suites.includes('test_pass_spawns.sh'), decide(M('desk/bin/drive.sh'), smap).bash32, decide(M('install.sh'), smap).bash32, fullScope(smap, '--full').bash32], [['test_pass_spawns.sh'], true, ['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh', 'test_pass_spawns.sh']]);
+}
 // A suite that replays other suites claims them with a covers: glob, and nothing they name.
 const replay = { ...tree, 'tests/test_replay.sh': '# suite: replay\n# covers: tests/test_d*.sh\nbash compare.sh' };
 const rmap = buildMap(Object.keys(replay), (p) => replay[p]);
@@ -750,11 +756,11 @@ try {
   writeFileSync(out, '');
   const gh = spawnSync(process.execPath, [join(R, 'tests/scope_sections.mjs'), '--files', '.github/workflows/tests.yml', '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
   const lines = execFileSync('cat', [out], { encoding: 'utf8' }).split('\n');
-  t('cli --github-output writes scope, reason, suites, shells, bash32', [gh.status, lines[0], lines[2] === `suites=${listed.join(' ')}`, lines[3].startsWith('shells='), lines[4] === `bash32=${listed.filter((s) => s.endsWith('.sh')).join(' ')}`], [0, 'scope=full', true, true, true]);
+  t('cli --github-output writes scope, reason, suites, shells, bash32', [gh.status, lines[0], lines[2] === `suites=${listed.join(' ')}`, lines[3].startsWith('shells='), lines[4] === `bash32=${listed.filter((s) => s.endsWith('.sh') && !BASH32_PR_SLOW.has(s)).join(' ')}`], [0, 'scope=full', true, true, true]);
   writeFileSync(out, '');
   spawnSync(process.execPath, [join(R, 'tests/scope_sections.mjs'), '--full', '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
   const fullB32 = readFileSync(out, 'utf8').split('\n').find((l) => l.startsWith('bash32='))?.slice(7).split(' ') ?? [];
-  t('DS-1312 cli --full plans every shell suite for bash 3.2', [fullB32.length > 0, fullB32.every((s) => /^test_.*\.sh$/.test(s)), fullB32.length === listed.filter((s) => s.endsWith('.sh')).length], [true, true, true]);
+  t('DS-1312 cli --full plans every shell suite for bash 3.2', [fullB32.length > 0, fullB32.every((s) => /^test_.*\.sh$/.test(s)), fullB32.length === listed.filter((s) => s.endsWith('.sh')).length, fullB32.includes('test_pass_spawns.sh')], [true, true, true, true]);
 
   // ---- a worktree's untracked files ---------------------------------------------------------------
   // A desk resume file or a desk-review run's scratch files, left untracked, are not the change.

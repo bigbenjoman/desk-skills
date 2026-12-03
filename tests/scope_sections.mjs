@@ -870,16 +870,22 @@ export function parseNameStatus(text) {
 // chosen suites claim (every one when the scope is full).
 // `bash32` is the chosen tests/test_*.sh suites, which tests.yml runs again under bash 3.2, where the
 // change adds, edits, renames or deletes a shell script or the bash 3.2 lane's own wiring (BASH32_WIRING),
-// and none otherwise. With no change to read (--full, a push to main) it is every shell suite.
+// and none otherwise. With no change to read (--full, a push to main) it is every shell suite; a pull
+// request's leaves out BASH32_PR_SLOW.
 // With `l3Direct` (tests/related.sh's local runs; CI never sets it), an L3 suite that claims a changed
 // file only through what loads it, never directly, does not run: it is in `ci`, left for CI, which still
 // runs it before merge. One changed file the suite does claim directly runs it.
-const shSuites = (suites) => suites.filter((s) => s.endsWith('.sh'));
+// Shell suites a pull request's bash 3.2 lane leaves to the push to main and the macOS nightly: each
+// alone, under bash 3.2, outlasts the Linux shards by more than the 3 minutes DS-1312 AC3 allows the
+// lane. CI run 47200319855: test_pass_spawns.sh took 867 s under bash 3.2 (534 s on Linux), against
+// 9.6 minutes for the Linux shards' slowest suites.
+export const BASH32_PR_SLOW = new Set(['test_pass_spawns.sh']);
+const shSuites = (suites, pr = false) => suites.filter((s) => s.endsWith('.sh') && !(pr && BASH32_PR_SLOW.has(s)));
 // Not shell scripts, but a change to them changes how the bash 3.2 shards run, so it runs them.
 const BASH32_WIRING = (p) => p.startsWith('.github/actions/bash32/') || p === '.github/workflows/tests.yml';
-export const fullScope = (map, reason, bash32 = true) => {
+export const fullScope = (map, reason, bash32 = true, pr = false) => {
   const suites = map.suites.map((s) => s.file);
-  return { scope: 'full', reason, suites, shells: [...map.shells].sort(), bash32: bash32 ? shSuites(suites) : [] };
+  return { scope: 'full', reason, suites, shells: [...map.shells].sort(), bash32: bash32 ? shSuites(suites, pr) : [] };
 };
 export function decide(changes, map, { l3Direct = false, byName = false } = {}) {
   const all = map.suites.map((s) => s.file);
@@ -891,7 +897,7 @@ export function decide(changes, map, { l3Direct = false, byName = false } = {}) 
   // A deleted script is not in the map, so its extension stands in for the shebang read.
   const isShell = (p) => !!p && (map.shells.has(p) || /\.(sh|bash)$/.test(p) || BASH32_WIRING(p));
   const shellChange = changes.some((c) => isShell(c.path) || isShell(c.from));
-  const full = (reason) => fullScope(map, reason, shellChange);
+  const full = (reason) => fullScope(map, reason, shellChange, true);
   if (!changes.length) return { scope: 'none', reason: 'nothing changed', suites: [...ALWAYS], shells: [], bash32: [] };
   const gone = changes.find((c) => c.status === 'D' || c.status === 'R');
   if (gone) return full(gone.status === 'D' ? `${gone.path} was deleted` : `${gone.from} was renamed to ${gone.path}`);
@@ -937,7 +943,7 @@ export function decide(changes, map, { l3Direct = false, byName = false } = {}) 
   const ci = all.filter((s) => left.has(s) && !pick.has(s));
   const claimed = [...map.claims].filter(([, by]) => [...by].some((s) => pick.has(s))).map(([p]) => p);
   const reason = `${changes.length} changed file(s) reach ${suites.length} of ${all.length} suites${ci.length ? `, and ${ci.length} L3 suite(s) only through imports, left for CI` : ''}${narrowed.length ? `, narrowed on the changed names in ${narrowed.join('; ')}` : ''}${kept.length ? `, not narrowed by name in ${kept.join('; ')}` : ''}`;
-  return { scope: 'some', reason, suites, shells: shellsOf([...changes.map((c) => c.path), ...suites.map((s) => `tests/${s}`), ...claimed]), bash32: shellChange ? shSuites(suites) : [], ...(l3Direct ? { ci } : {}), ...(byName ? { narrowed } : {}) };
+  return { scope: 'some', reason, suites, shells: shellsOf([...changes.map((c) => c.path), ...suites.map((s) => `tests/${s}`), ...claimed]), bash32: shellChange ? shSuites(suites, true) : [], ...(l3Direct ? { ci } : {}), ...(byName ? { narrowed } : {}) };
 }
 
 // What a script loads into its own process (ES imports, static or `import()`, and shell `source` / `.`
