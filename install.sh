@@ -856,7 +856,7 @@ if [ -d "$SRC/desk/bin" ]; then
   mkdir -p "$HOME/.local/bin"
   ENV_SHIM="$(mktemp)"
   printf '#!/usr/bin/env bash\n# Installed by desk-skills install.sh: the per-repo config resolver.\nexec node "%s" "$@"\n' \
-    "$DESKDIR/bin/desk-env.mjs" > "$ENV_SHIM"
+    "$DESKDIR/bin/desk-env-cli.mjs" > "$ENV_SHIM"
   install_file "$ENV_SHIM" "$HOME/.local/bin/desk-env"; rm -f "$ENV_SHIM"
   chmod +x "$HOME/.local/bin/desk-env"
   ok "desk-env -> ~/.local/bin (desk-env where: which repo config applies here)"
@@ -1211,7 +1211,7 @@ esac
 for ledger in "$CONFIG_ROOT"/repos/*/harness-rules.json; do
   [ -f "$ledger" ] || continue
   slug="$(basename "$(dirname "$ledger")")"
-  root="$(DESK_CONFIG="$(dirname "$ledger")/config.md" node "$DESKDIR/bin/desk-env.mjs" get repo-root 2>/dev/null || true)"
+  root="$(DESK_CONFIG="$(dirname "$ledger")/config.md" node "$DESKDIR/bin/desk-env-cli.mjs" get repo-root 2>/dev/null || true)"
   if [ -z "$root" ] || [ ! -d "$root" ]; then
     warn "$slug: its §2 Primary repo root is not a directory, so its retired allow rules were not checked (run /desk-setup there)"
     continue
@@ -1403,12 +1403,12 @@ for c in "$CONFIG_ROOT"/repos/*/config.md; do
   slug="$(basename "$(dirname "$c")")"
   # The rows that still need an answer, as desk-env reads them (desk-env unset): no value of their own,
   # none from the machine profile and no schema default. A TODO in a note is not one.
-  todos="$(DESK_CONFIG="$c" node "$DESKDIR/bin/desk-env.mjs" unset 2>/dev/null | grep -c . || true)"
+  todos="$(DESK_CONFIG="$c" node "$DESKDIR/bin/desk-env-cli.mjs" unset 2>/dev/null | grep -c . || true)"
   if [ "${todos:-0}" -gt 0 ]; then warn "$slug: $todos unanswered fields (run /desk-setup in that repo)"
   else ok "$slug"; fi
   # A user-level skill (a vendored one this install links, say) with the name of a skill the repo
   # ships itself can load in place of the repo's copy. Read-only; each pair goes in the summary.
-  root="$(DESK_CONFIG="$c" node "$SRC/desk/bin/desk-env.mjs" get repo-root 2>/dev/null || true)"
+  root="$(DESK_CONFIG="$c" node "$SRC/desk/bin/desk-env-cli.mjs" get repo-root 2>/dev/null || true)"
   [ -n "$root" ] && [ -d "$root" ] || continue
   pairs="$(bash "$SRC/skills/desk-setup/bin/user-skill-copies.sh" "$root" 2>/dev/null | grep '^  WARN  user-level ' | sed 's/^  WARN  user-level //' || true)"
   [ -n "$pairs" ] || continue

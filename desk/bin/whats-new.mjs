@@ -66,7 +66,7 @@ export function detailText(r) {
   return `${r.name}, shipped ${r.shipped}: ${r.what}.\n${where} Here it reads ${r.value}, from ${r.source}.`;
 }
 
-const DESK_ENV = join(dirname(fileURLToPath(import.meta.url)), 'desk-env.mjs');
+const DESK_ENV = join(dirname(fileURLToPath(import.meta.url)), 'desk-env-cli.mjs');
 export const optInArgs = (name) => ['machine', 'set', `${name}=on`];
 
 // What an opt-in's write did, read back from the profile it wrote: `r` is the desk-env machine set

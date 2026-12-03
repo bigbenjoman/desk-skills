@@ -235,7 +235,20 @@ import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { treeStatus } from './untracked.mjs';
 import { PERMISSION_KEYS, CONFIG_ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS } from './config-schema.mjs';
 import {
-  DESK_ENV_IMPORTS_PLACEHOLDER,
+  DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
+  addTemplateRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
+  binDir, branchProblem, checkIds, checkSections, commandPrefix, concurrencyLimits, configDrift, configPathHint, configPathOrNull,
+  configRepoRoot, configRows, configValue, configValues, configuredRepos, costsPath, credsDir, currentRepo, defaultBranch, deskConfigRoot,
+  driftLines, driftValues, fallbackAt, finderModel, forcedIn, forcedLine, getJson, ghRepoSettings, git, gitAuthor, githubGrantDrift,
+  harmRecord, harmSample, harmStep, harmThresholds, heavyProcesses, leverOn, leverStates, leverValue, levers, leversFrozen, lightLockSlots,
+  lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
+  parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
+  readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
+  repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
+  setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
+  testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
+  usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLogTail, workerModels, worktreesDir,
+  writeHarmRecord, writeWithBackup, wslOrNot, wslconfigPath,
 } from './desk-env.mjs';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
