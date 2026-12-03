@@ -1512,6 +1512,11 @@ function defaultBranchFrom() {
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
 export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+// desk's own source checkout, as install.sh records it, or null.
+export function sourceCheckout() {
+  if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
+  try { return readFileSync(join(deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
+}
 export const binDir = () => join(deskHome(), 'bin');
 // The bin a running script starts desk's other scripts from: the release folder it was loaded from
 // (node loads a script by its real path), so an install mid-run never mixes two releases. Paths shown

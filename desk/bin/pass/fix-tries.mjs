@@ -52,8 +52,10 @@
 //   external-seen {key, pr, head, login, reviewedAtHead, last}   an outside reviewer's review read on a ready PR
 //   external-wait {key, pr, head, login, line}   the PR waits on that reviewer: `line` is its report line, which
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
+//   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding
+//                                       (dispute-judge.mjs ruleOn), or null where none was made
 import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
-import { reviewerGated, set, say, waitOn } from './shared.mjs';
+import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
 import { FAILED, externalPassed } from '../gate.mjs';
@@ -422,7 +424,7 @@ function* heldTry(t, p, s) {
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, gate: true };
   const atHead = !!fb && fb.head === p.head;
   const review = atHead ? fb.gateReview ?? fb.review : null;
-  const worked = review ? findingsFix(t, p, s, { ...fb, review }, reads) ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
+  const worked = review ? (yield* findingsFix(t, p, s, { ...fb, review }, reads, review === fb.gateReview)) ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
   // The hold is recorded, and listed, only where nothing goes to the PR's findings.
   yield { type: 'gate-hold', key: t.key, on: !worked };
   if (!atHead) return;
@@ -448,10 +450,15 @@ function mergeOnlyOf(fb, reads, { carry, scope, mergedOnly }) {
     return !!(v && !v.clean && !v.settle && !v.person && v.cleanAt && mergedOnly?.(v.cleanAt));
   })());
 }
-// The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready.
-function findingsFix(t, p, s, fb, reads) {
-  const comments = () => reads.comments(fb.review.id);
-  const rf = reviewFix(t, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled });
+// The review fix a ready PR's review at its head that is not clean gets (reviewFix), marked ready, with
+// the disputes its last try made on findings the review still lists ruled on (judgeDisputes). `gate`
+// marks a §4 Gate reviewer's review.
+function* findingsFix(t, p, s, fb, reads, gate = false) {
+  // Read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
+  let read;
+  const comments = () => (read ??= { got: reads.comments(fb.review.id) }).got;
+  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled });
+  const rf = yield* judgeDisputes(t, fixFor(t), { pr: p.pr, head: p.head, body: fb.review.body, gate, dry: s.dry, refix: fixFor });
   return rf?.call === 'requeue' ? { ...rf, fix: { ...rf.fix, ready: true } } : rf;
 }
 
@@ -476,7 +483,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
   if (fb.review) {
-    const rf = findingsFix(t, p, s, fb, reads);
+    const rf = yield* findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
   }
   const moves = reads.moves();
@@ -485,7 +492,8 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   const mergeOnly = mergeOnlyOf(fb, reads, moves);
   // A red verdict state check with no unclean review at the head to fix: a review worker posts one. So
   // does a green PR the driver would hold for want of a clean verdict, where a driver may merge.
-  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
+  // verdict: the verdict at the head whatever waits on it, for a review gate that never reported there.
+  const review = () => verdictTry(t, p, { ...s.gate, stateChecks: s.stateChecks, settled: !!fb.review, resolvedNow: settled, atHead, verdict: () => reads.verdict?.(fb.payload, carry, scope) ?? null, external, clean: s.clean ?? null, waived, base: s.base, baseMerge, mergeOnly });
   const feedback = s.feedbackFirst && (fb.left.length || fb.decision === 'CHANGES_REQUESTED');
   // A head that merges from the base alone moved since its last clean verdict owes a review
   // of the head first: the threads the stale verdict leaves open are the ones it settled, so they go to

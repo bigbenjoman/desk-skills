@@ -14,12 +14,13 @@
 // stderr with exit 1; pass.mjs runs this for every unfinished ticket whose record has no `epic` key.
 //
 // Adds, for a tracker key:
-//   blockers     [{key, category, summary, type, resolution?, resolved?, assignee?, labels?}] — "is blocked by" (Blocks)
+//   blockers     [{key, category, summary, type, resolution?, resolved?, assignee?, labels?, priority?}] — "is blocked by" (Blocks)
 //                links, with the blocker's status category, summary and issue type, a Done one's
 //                resolution (name, null when none is set, absent when it could not be read) and resolution
 //                date (`resolved`, ISO, null when none is set, absent when it could not be read), an open one's assignee (display name,
 //                null when unassigned, absent when it could not be read), and its labels where §4
-//                Person-step labels or Person-input labels names any, less any to its own epic (its parent epic or the
+//                Person-step labels or Person-input labels names any, an open one's priority (§4 Priority's field,
+//                absent when unset or not read: the wait graph reads post-launch from it), less any to its own epic (its parent epic or the
 //                batch's), which can never be Done before it
 //   own_epic_blockers  [key] — those links to its own epic, ignored; absent when there are none
 //   other_links  how many links of another type (not Blocks, not Relates) were ignored
@@ -92,6 +93,8 @@ function setBlockers(rec, issue, fieldsOf = getFields) {
     const who = !f || typeof f !== 'object' ? undefined : f.assignee == null ? null : f.assignee.displayName;
     if (who === null || typeof who === 'string') b.assignee = who;
     if (labelled && Array.isArray(f?.labels)) b.labels = f.labels.map(String);
+    const prio = f && typeof f === 'object' ? asText(f[priorityField()]) : null;
+    if (prio) b.priority = prio;
   }
   rec.blockers = blockers;
   if (own.length) rec.own_epic_blockers = own;
@@ -147,7 +150,7 @@ if (process.argv[2] === '--blockers') {
   if (!links.ok) notRead(links.why);
   const issues = links.issues;
   const wanted = [...new Set([...recs].flatMap(([key, { rec }]) => (issues.has(key) ? blockersToRead(rec, issues.get(key)) : [])))];
-  const details = wanted.length ? searchIssues(wanted, ['resolution', 'resolutiondate']) : { ok: true, issues: new Map() };
+  const details = wanted.length ? searchIssues(wanted, ['resolution', 'resolutiondate', ...(pField === 'priority' ? [] : [pField])]) : { ok: true, issues: new Map() };
   if (!details.ok) notRead(`their blockers' search failed: ${details.why}`);
   for (const [key, { path, rec }] of recs) {
     const issue = issues.get(key);
