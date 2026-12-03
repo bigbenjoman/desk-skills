@@ -105,6 +105,16 @@ jobs:
         run: |
           # shellcheck disable=SC2086  # repo paths, one per word
           bash tests/bash32_check.sh $SHELLS
+      # Built (or restored) once here for the bash 3.2 shards, which wait for this job: six shards each
+      # building it on a cold cache took 2 to 21 minutes apiece (run 47200319855). A failed build fails
+      # nothing here; each shard then builds its own and fails there if it cannot.
+      - name: Build bash 3.2 for the shards
+        if: always() && needs.plan.outputs.bash32 != ''
+        continue-on-error: true
+        timeout-minutes: 8
+        uses: ./.github/actions/bash32
+        with:
+          on-path: 'false'
 
   shard:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
@@ -171,10 +181,11 @@ jobs:
   # The chosen shell suites run under bash 3.2.57 (.github/actions/bash32), so a script using a bash 4+
   # feature at run time fails its suite here as it would on a Mac. Skipped when the plan lists none: a
   # change that touches no shell script nor this lane's wiring. CPU budgets are the Linux shards' to enforce.
+  # It waits for the bash 3.2 job, which builds bash 3.2 once, but runs whether or not that job passed.
   bash32_shard:
     name: bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }}
-    needs: plan
-    if: needs.plan.outputs.bash32 != ''
+    needs: [plan, bash32]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bash32 != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
