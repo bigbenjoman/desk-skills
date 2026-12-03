@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -17,7 +17,7 @@ import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -652,6 +652,10 @@ t('issue-1552 AC1 a checks try lists the red checks to fix and those to leave', 
 t('issue-1552 AC1 it says to push to the same branch and open no new PR', fm.includes('push to that same branch: open no new PR'), true);
 const rm = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', verdict: 'P1=1', findings: [{ sev: 'P1', text: 'x leaks' }], gaps: ['AC2 unmet'] } });
 t('issue-1552 AC1 a review try lists its findings and gaps', rm.includes('- P1: x leaks') && rm.includes('- AC2 unmet') && rm.includes('`P1=1`'), true);
+t('issue-1923 AC1 a cloud review try is told to dispute a finding in a PR comment', rm.includes(CLOUD_DISPUTE_LINE) && CLOUD_DISPUTE_LINE.includes('in a PR comment posted before your last push') && CLOUD_DISPUTE_LINE.includes('AUTOPILOT_DISPUTE: {"finding"'), true);
+const um = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [{ sev: 'P1', text: 'x leaks' }], upheld: [{ finding: 'P1: x leaks', reasoning: 'it does leak at a.ts:3', judge: 'codex' }] } });
+t('issue-1923 AC1 and the findings a judge upheld are quoted with its reasoning, not to be disputed again', um.includes('- P1: x leaks\n  > it does leak at a.ts:3') && um.includes('may not be disputed again'), true);
+t('issue-1923 a try with no findings says nothing of disputes', cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix }).includes('AUTOPILOT_DISPUTE'), false);
 t('issue-1552 AC3 every try ends with a push, an empty commit where no code changes, as only a moved head reads it done', [fm, rm].every((m) => m.includes('always end it with a push') && m.includes('git commit --allow-empty')), true);
 const fb = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'feedback', threads: [{ id: 'T1', text: 'rename it' }, { body: true, text: 'add a test' }] } });
 t('issue-1552 AC1 a feedback try lists its threads and body findings apart', fb.includes('Its unresolved review threads:\n\n- rename it') && fb.includes('Findings in the review body:\n\n- add a test'), true);
@@ -914,4 +918,36 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     '0 true true true ["2026-11-29T01:00:00.000Z"]');
 }
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
+// ---- issue-1974: an idle cloud session with nothing pushed is nudged once, then parked ----------
+{
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  const ago = (m) => new Date(now - m * 60_000).toISOString();
+  const win = 20 * 60_000;
+  const at1974 = (o) => cloudIdleNudge({ windowMs: win, now, started: ago(25), ...o });
+  t('issue-1974 AC4 an idle session with no push past the window gets one nudge', at1974({}), 'nudge');
+  t('issue-1974 AC4 inside the window it is left alone', at1974({ started: ago(10) }), null);
+  t('issue-1974 AC4 once nudged it gets no second nudge inside the next window', at1974({ nudged: ago(5) }), 'wait');
+  t('issue-1974 AC4 a second window with no push raises the needs-you park', at1974({ nudged: ago(21) }), 'park');
+  t('issue-1974 a session that pushed its branch is left to the ETA retry', at1974({ pushed: true, nudged: ago(60) }), null);
+  t('issue-1974 a window of 0 turns it off', at1974({ windowMs: 0 }), null);
+  t('issue-1974 an unrecorded start is never nudged', at1974({ started: null }), null);
+  const idle = idleSessions('widgets-ticket-K-1, session_abc');
+  t('issue-1974 an idle session matches by its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_x' }), true);
+  t('issue-1974 an idle session matches by its id', sessionIdle(idle, { name: 'other', session: 'session_abc' }), true);
+  t('issue-1974 a session not named idle does not match', sessionIdle(idle, { name: 'widgets-ticket-K-2', session: 'session_y' }), false);
+  t('issue-1974 AC4 with no --cloud-idle a session is running, so left alone', sessionIdle(idleSessions(undefined), { name: 'widgets-ticket-K-1', session: 'session_x' }), false);
+  const gone = [{ key: 'K-1', name: 'widgets-ticket-K-1', session: 'session_old' }];
+  t('issue-1974 AC4 a requeued ticket\'s new running session is not named idle by its abandoned namesake', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_new' }, gone), false);
+  t('issue-1974 its own id still names it idle then', sessionIdle(idleSessions('session_new'), { name: 'widgets-ticket-K-1', session: 'session_new' }, gone), true);
+  t('issue-1974 its own row on the archive list does not block its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_old' }, gone), true);
+  const row = 'Nudge an idle cloud session after (minutes)';
+  t('issue-1974 AC1 the window row is unset: 20 minutes', cloudNudgeWindow(null, row).ms, 20 * 60_000);
+  t('issue-1974 AC1 the window row set: its minutes', cloudNudgeWindow('`45`', row).ms, 45 * 60_000);
+  t('issue-1974 AC1 the window row none: off', cloudNudgeWindow('none', row).ms, 0);
+  t('issue-1974 AC1 a window row that does not read is the default, said', cloudNudgeWindow('soon', row).bad?.includes('want a whole number of minutes') && cloudNudgeWindow('soon', row).ms === 20 * 60_000, true);
+  t('issue-1974 AC1 the nudge names the next step: carry on, or push and a draft PR with the blocker', ['carry on', 'open the draft PR', 'the blocker in its body'].every((x) => CLOUD_NUDGE_MSG.includes(x)), true);
+  t('issue-1974 AC3 the brief says never to end a turn waiting on a background command', prompt.includes('never end your turn while a background command is still running') && prompt.includes('in the foreground'), true);
+  t('issue-1974 AC5 the nudge and the brief line name no repo or person', /widgets|acme|ticket-|@/.test(`${CLOUD_NUDGE_MSG}\n${CLOUD_FOREGROUND}`), false);
+}
+
 process.exit(fails ? 1 : 0);

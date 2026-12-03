@@ -177,6 +177,10 @@ sloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-
 sloop; sloop
 check "DS-407 AC2: a clean, green PR whose ticket waits on the person's step is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until the person.s step KAN-729 is Done in Jira"'
 check "DS-407 AC2: and it is not left for a person to merge by hand"     '[ "$(qf T-61 .merge_blocked)" = null ]'
+# DS-1221 AC1: a merge_after key that is a ticket of the batch still holds the merge, worded as merge order.
+q add T-60 Story A; q set T-61 merge_after=T-60
+sloop; sloop
+check "DS-1221 AC1: a green PR merging after a ticket of its batch is held as merge order, not the person's step" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#161 green at f11111111, HELD until T-60 is done (merge order: another ticket'"'"'s code)" && ! echo "$out" | grep -q "person.s step T-60"'
 q set T-61 merge_after=null
 sloop; sloop
 check "DS-407 AC3: once the step is lifted, it merges with no other answer, pinned to its head" '[ "$(merged)" = 161 ] && grep -qx "161 main $SHA61" "$T/merges.log"'

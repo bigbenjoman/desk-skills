@@ -104,7 +104,10 @@ const SPAN = /^(\d+)([dhm]) (\d\d?)([hms])$/;
 const MINUTES = /^(\d+)(?:m| minutes?)$/;
 const isSpan = (t) => SPAN.test(t) || MINUTES.test(t);
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-const TMP = /(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp)\/(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}/g;
+// A scratch dir a run made: in a suite's own temporary directory under tests/run.sh's run dir
+// (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's.
+const SCRATCH = String.raw`\/(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
+const TMP = new RegExp(String.raw`(?:(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
 // The machine's memory as the pass read it, a process id, and a repo slug hashed from its scratch path.
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
 const PID = /\b(pid:? |"pid":\s*)\d+/g;
@@ -148,7 +151,9 @@ function normalizer(roots) {
 // digits, and no time the pass prints has 9, 12 or 40 digits.
 // The id the pass hashes from its own start time into an evidence fix's key (`evidence-fix-<id>`,
 // `fix-<id>.md`) is treated the same way, digits or not: each tree's pass started at a different time.
-// So is a lease id (`L-<id>`, ten random hex characters): about one in 110 is all digits.
+// So is a lease id (`L-<id>`, ten random hex characters): about one in 110 is all digits. So is the
+// red spell a base repair's key ends in (`base-red-<branch>-<YYYYMMDDHHMMSS>`, desk-env.mjs baseRedKey),
+// as test_pass_fixes.sh keys it from a time it works out from the clock.
 // Ports are treated the same way: two runs take different free ports, but two tickets given one port
 // on one tree and two on the other still differ. A port a stale lease held was picked by an earlier
 // pass, from what was free on the machine then, so whether it is one of this run's ports differs
@@ -160,7 +165,7 @@ function normalizer(roots) {
 // What is shown of a difference names each tree's SHAs and ports by the order they first appear in
 // (renamer), and within text the pass cut short, by that text alone (<SHA?1>). A stale lease's port is
 // named among stale-lease ports only (<LEASE1>), so one port where the other tree had two shows.
-const SHA = /\b(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40}|[0-9a-f]{12}|[0-9a-f]{9}|(?<=\bfix-)[0-9a-f]{8}|(?<=\bL-)[0-9a-f]{10})\b(?!…)|\b[0-9a-f]{1,40}(?=…)/g;
+const SHA = /\b(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}|[0-9a-f]{40}|[0-9a-f]{12}|[0-9a-f]{9}|(?<=\bfix-)[0-9a-f]{8}|(?<=\bL-)[0-9a-f]{10}|(?<=\bbase-red-[A-Za-z0-9._-]*-)\d{14})\b(?!…)|\b[0-9a-f]{1,40}(?=…)/g;
 function namer(tag) {
   const seen = new Map();
   return {
