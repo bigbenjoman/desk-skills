@@ -220,13 +220,13 @@ export const ENTRIES = Object.freeze({
     preconditions: [],
   },
   // A ticket's red checks and review findings get fix tries while each makes progress, up to a ceiling
-  // of 6 (fix-tries.mjs budgetSpent), in place of the fixed caps. Pinned on by hand, never trialled, until
-  // the escalation steps and the replay proof (issue-1922 parts 2 and 3) land.
+  // of 6 (fix-tries.mjs budgetSpent), in place of the fixed caps, a stalled try escalated by its kind
+  // (escalationStep, issue-1924). Pinned on by hand, never trialled, until the replay proof (part 3) lands.
   'progress-budget': {
     layer: 'low-risk', trialled: false,
     mechanism: metric('fix tries and parks per ticket', null),
     trips: [POST_MERGE_REVERT, ownStepError('the pass')],
-    code: [code('desk/bin/fix-tries.mjs')],
+    code: [code('desk/bin/fix-tries.mjs'), code('desk/bin/diagnose.mjs')],
     preconditions: [],
   },
 });

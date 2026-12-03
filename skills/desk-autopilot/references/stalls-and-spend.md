@@ -60,6 +60,18 @@ listed or the person's session between its answers (approximate; an answer from 
 and the next round to its first stage marker, cache reads and writes apart. A step that cannot be read
 whole, a killed worker's, is marked incomplete, never 0.
 
+**Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
+then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
+(`~/.desk-autopilot/spend/ledger.jsonl`) covers every check and the write, so no race or multi-call
+command spends past a limit. A reservation is refused, naming the limit, past the repo's per-call limit,
+its daily brake (a quarter of its budget), its monthly budget, or this computer's monthly ceiling (the
+machine profile's `spend-ceiling-usd`; unset refuses all). A repo with no budget gets $0. A reservation
+left unsettled for 30 minutes counts at its reserved size, and a call costing over 1.5 times its
+reservation freezes its repo for the rest of the UTC day. When a paid host action is refused, the pass
+hands the park to the person with one ask naming the budget, and never runs that action again at that
+head. The check-in digest shows each repo's month and day against its budget and brake. Desk never
+raises a budget, and its own model usage is not counted here.
+
 **Which model each worker runs on is config §3b "Worker models".** At `default` (also when the row
 is absent) no `--model` is passed and every worker runs on the session default. At
 `standard=<model> high=<model>`, `pass.mjs` picks a tier per ticket at spawn: a lane A or E ticket
@@ -227,6 +239,14 @@ The report's cost table shows a cloud worker's session URL and its wall time fro
 PR, and its tokens as "unknown (cloud)" and its cost as "cost unknown (cloud)". Claude Code reports
 no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one. desk-q's
 Costs view (and `--json costs`) lists each queued cloud ticket the same way, with its session URL.
+A ticket's per-ticket row (`phase0-report.mjs --per-ticket`) says where it ran (`location`) and holds
+its tokens by kind (fresh input, output, cache reads, cache writes) with the model that ran most of
+them; a cloud ticket's are null with the reason beside them, never 0, and the pass records the same
+on each cloud session it ends. `desk-q cloud-vs-local [--days <n>]` compares the two per repo over
+the tickets admitted in the window (7 days) that a session or worker ran for: tickets merged, tokens
+per merged ticket, median hours from admission to merge, fix tries per ticket and park rate. A cloud
+ticket leaves no worker log, so without the ticket ledger its park rate counts only the tickets
+parked now, marked `(now only)`.
 Its Timeline and By-day views date a cloud ticket with the local ones and put `cloud ·` before its
 title. Nothing reads a cloud session's state back, so a session that stopped on "Claude Code hit an
 error" looks the same as a quiet one: no PR and no push. Past its start plus the ticket's ETA, with
@@ -251,7 +271,11 @@ the login it started on, which new work may have moved off at its limit. Either 
 ended in the repo's `cloud-archived.json` with its branch's head on origin then. A fix try for a live
 session whose login is not the one new work starts on, and is at or past the switch to the fallback
 (its limit with no fallback), is not sent to it: the session is recorded abandoned, and the try goes to
-a new writer once it is archived. Each line for a message sent to a cloud session names its login. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
+a new writer once it is archived. A try held only on that archive for more than 30 minutes (from the
+later of the session's abandon and the try's queueing) runs on this computer once a local slot is free,
+and the pass says so in one line; the session stays on needs-you's archive list, no longer as the
+person's step. One that may go only to the cloud (cloud-able while you're using this computer) keeps
+waiting. Each line for a message sent to a cloud session names its login. desk-q's Costs view lists the sessions ended in the last week, each `ended`, `end
 failed`, `pushed after` or `abandoned`. A pass that sees the branch move past that head within the week records
 the push. A session recorded abandoned while a fix try's new writer works its PR is watched the
 same way from the head that writer started at, and a move that is not the writer's is recorded as
@@ -270,6 +294,21 @@ cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that 
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
 that session is listed for a new reason, such as a push after it. A clean end is kept 30 days, then
 recorded as archived, so no pass ends that session again.
+
+An idle session with nothing pushed is caught sooner (issue-1974). A session that ends its turn
+waiting on a background command pauses, and nothing wakes it when the command ends, so the brief
+tells it to run long commands in the foreground. The pass cannot read a session's state, so in a
+session-run batch at Worker location `cloud`, run each pass as `pass.mjs --json --cloud-idle
+<id>,<id>`, naming each of the batch's cloud sessions that `ListAgents` shows idle, by its session id
+where it shows one, else by its name (`<repo>-ticket-<KEY>`). A name is not matched while an older
+session of that ticket, given up on, waits on the archive list, since it shares the name. One named
+idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after (minutes)" (unset is
+20) past its start, is sent one nudge: carry on, or push and open a draft PR naming the blocker
+(`cloud.nudged_at`, and a pass line says so). Still idle with nothing pushed that long after the
+nudge, its session is recorded abandoned and listed for archiving, as `queue.mjs stop` does, and its
+ticket is parked as a **stuck cloud start** with its session link, which puts it on needs-you;
+`queue.mjs requeue <KEY>` starts it again in a new session. A session not named idle is left alone,
+and the supervisor's passes name none.
 
 **The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
 computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held
