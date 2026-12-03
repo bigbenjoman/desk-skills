@@ -61,6 +61,10 @@ import {
   newHoldPrs,
   stalledPrs as stalledOf,
 } from './desk-q-model.mjs';
+import {
+  digestLines as spendLines,
+  readLedger,
+} from './desk-spend.mjs';
 import { unreadableFollowOn } from './harvest.mjs';
 import {
   SIGNIN_STALL,
@@ -464,7 +468,10 @@ const buildLeversPage = () => {
 // The page: every repo with something to answer or something taken, questions first.
 // The weekly maintenance window's notes are the computer's, not a repo's, so they head the page, and so
 // do the lever changes, which end on the Levers page's link.
-export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], levers = [], leversPage = leversPageUrl() }) {
+// Paid test calls are this computer's ledger too (desk-spend.mjs): one line per repo with ledger rows
+// this month, shown on every page that has them and never counted as something to answer.
+const spendSection = (spend) => (spend.length ? ['## Spend on paid test calls', '', ...spend.map((l) => `- ${l}`), ''] : []);
+export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl() }) {
   const nq = groups.reduce((n, g) => n + g.questions.length, 0);
   const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
   const nc = groups.reduce((n, g) => n + (g.checks?.length ?? 0), 0);
@@ -490,7 +497,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nb = groups.filter((g) => g.base).length;
   const nst = groups.filter((g) => g.stops).length;
   if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst) {
-    lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '');
+    lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '', ...spendSection(spend));
     return footer();
   }
   lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}.`, '');
@@ -499,6 +506,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
     lines.push('');
   }
+  lines.push(...spendSection(spend));
   if (nl) {
     lines.push('## Levers', '');
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
@@ -692,7 +700,9 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       if (why) levers.push({ slug: null, line: `the Levers page could not be rebuilt, so it may be out of date: ${why}`, open: false });
     }
     const page = join(dir, `${name}.md`);
-    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, levers }));
+    let spend;
+    try { spend = spendLines(readLedger()); } catch (e) { spend = [`the spend ledger could not be read: ${e.message}`]; }
+    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers }));
     const nq = groups.reduce((n, g) => n + g.questions.length, 0);
     const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
     const nc = groups.reduce((n, g) => n + g.checks.length, 0);
