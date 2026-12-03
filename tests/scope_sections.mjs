@@ -869,12 +869,14 @@ export function parseNameStatus(text) {
 // `shells` is the shell scripts to syntax-check under bash 3.2: the changed ones and those the
 // chosen suites claim (every one when the scope is full).
 // `bash32` is the chosen tests/test_*.sh suites, which tests.yml runs again under bash 3.2, where the
-// change adds, edits, renames or deletes a shell script, and none where it touches none. With no change
-// to read (--full, a push to main) it is every shell suite.
+// change adds, edits, renames or deletes a shell script or the bash 3.2 lane's own wiring (BASH32_WIRING),
+// and none otherwise. With no change to read (--full, a push to main) it is every shell suite.
 // With `l3Direct` (tests/related.sh's local runs; CI never sets it), an L3 suite that claims a changed
 // file only through what loads it, never directly, does not run: it is in `ci`, left for CI, which still
 // runs it before merge. One changed file the suite does claim directly runs it.
 const shSuites = (suites) => suites.filter((s) => s.endsWith('.sh'));
+// Not shell scripts, but a change to them changes how the bash 3.2 shards run, so it runs them.
+const BASH32_WIRING = (p) => p.startsWith('.github/actions/bash32/') || p === '.github/workflows/tests.yml';
 export const fullScope = (map, reason, bash32 = true) => {
   const suites = map.suites.map((s) => s.file);
   return { scope: 'full', reason, suites, shells: [...map.shells].sort(), bash32: bash32 ? shSuites(suites) : [] };
@@ -887,7 +889,7 @@ export function decide(changes, map, { l3Direct = false, byName = false } = {}) 
   const kept = []; // BY_NAME modules not narrowed, and why
   const shellsOf = (paths) => [...new Set(paths.filter((p) => map.shells.has(p)))].sort();
   // A deleted script is not in the map, so its extension stands in for the shebang read.
-  const isShell = (p) => !!p && (map.shells.has(p) || /\.(sh|bash)$/.test(p));
+  const isShell = (p) => !!p && (map.shells.has(p) || /\.(sh|bash)$/.test(p) || BASH32_WIRING(p));
   const shellChange = changes.some((c) => isShell(c.path) || isShell(c.from));
   const full = (reason) => fullScope(map, reason, shellChange);
   if (!changes.length) return { scope: 'none', reason: 'nothing changed', suites: [...ALWAYS], shells: [], bash32: [] };

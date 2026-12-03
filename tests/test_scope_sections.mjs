@@ -100,6 +100,7 @@ t('full runs every suite and checks every shell script', [decide(M('install.sh')
 // The shell suites tests.yml runs again under bash 3.2: only where a shell script changed.
 t('DS-1312 AC1 a shell change runs its shell suites under bash 3.2', [decide(M('desk/bin/lib.sh'), map).bash32, decide(M('bin/tool'), map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
 t('DS-1312 AC2 a change with no shell script plans no bash 3.2 suite, at any scope', [decide(M('desk/bin/lock.mjs'), map).bash32, decide(M('README.md'), map).bash32, decide(M('tests/test_pass.mjs'), map).bash32, decide([], map).bash32], [[], [], [], []]);
+t('DS-1312 a change to the bash 3.2 lane wiring alone runs the bash 3.2 suites', [decide(M('.github/actions/bash32/action.yml'), map).bash32, decide(M('.github/workflows/tests.yml'), map).bash32, decide(M('.github/workflows/nightly-macos.yml'), map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh'], []]);
 t('DS-1312 a full scope with a shell change runs every shell suite; a deleted script counts', [decide(M('install.sh'), map).bash32, decide([{ status: 'D', path: 'desk/bin/gone.sh' }], map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
 // A suite that replays other suites claims them with a covers: glob, and nothing they name.
 const replay = { ...tree, 'tests/test_replay.sh': '# suite: replay\n# covers: tests/test_d*.sh\nbash compare.sh' };
@@ -749,7 +750,7 @@ try {
   writeFileSync(out, '');
   const gh = spawnSync(process.execPath, [join(R, 'tests/scope_sections.mjs'), '--files', '.github/workflows/tests.yml', '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
   const lines = execFileSync('cat', [out], { encoding: 'utf8' }).split('\n');
-  t('cli --github-output writes scope, reason, suites, shells, bash32', [gh.status, lines[0], lines[2] === `suites=${listed.join(' ')}`, lines[3].startsWith('shells='), lines[4]], [0, 'scope=full', true, true, 'bash32=']);
+  t('cli --github-output writes scope, reason, suites, shells, bash32', [gh.status, lines[0], lines[2] === `suites=${listed.join(' ')}`, lines[3].startsWith('shells='), lines[4] === `bash32=${listed.filter((s) => s.endsWith('.sh')).join(' ')}`], [0, 'scope=full', true, true, true]);
   writeFileSync(out, '');
   spawnSync(process.execPath, [join(R, 'tests/scope_sections.mjs'), '--full', '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
   const fullB32 = readFileSync(out, 'utf8').split('\n').find((l) => l.startsWith('bash32='))?.slice(7).split(' ') ?? [];

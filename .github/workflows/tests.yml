@@ -77,7 +77,7 @@ jobs:
           SUITES: ${{ steps.scope.outputs.suites }}
         run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
       # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless the change
-      # touches a shell script (every one on a push to main).
+      # touches a shell script or the bash 3.2 lane's wiring (every one on a push to main).
       - name: Plan the bash 3.2 shards
         id: bash32
         if: steps.scope.outputs.bash32 != ''
@@ -144,10 +144,9 @@ jobs:
           v=$(sed -n 's/^PLAYWRIGHT_VERSION="\(.*\)"$/\1/p' install.sh)
           [ -n "$v" ] || { echo "no PLAYWRIGHT_VERSION in install.sh"; exit 1; }
           bash desk/bin/install-playwright.sh --with-deps "$HOME/.claude/desk/playwright" "$v"
-      # The result file is the shard's report to the tests job: written only once run.sh has finished,
-      # so a shard cancelled or timed out leaves none. run.sh writes the suites' durations beside it.
-      # A suite over its CPU budget fails a pull request from the date in run.sh, and only warns on
-      # main, where the record job opens a ci-slow issue for it instead.
+      # tests/ci_shard_run.sh writes the shard's result file, its report to the tests job; run.sh writes
+      # the suites' durations beside it. A suite over its CPU budget fails a pull request from the date
+      # in run.sh, and only warns on main, where the record job opens a ci-slow issue for it instead.
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
@@ -157,16 +156,8 @@ jobs:
           DESK_SUITE_BUDGETS: ${{ github.event_name == 'pull_request' && 'enforce' || 'warn' }}
         run: |
           bash --version | head -1
-          set +e
-          mkdir -p "$RUNNER_TEMP/result"
           # 3 suites at once on the 4 vCPU runner
-          DESK_SUITE_DURATIONS="$RUNNER_TEMP/result/durations-$SHARD.json" bash tests/ci_shard.sh 3 2>&1 | tee "$RUNNER_TEMP/run.log"
-          rc=${PIPESTATUS[0]}
-          failed=$(grep -m 1 '^failed suites:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
-          flaked=$(grep -m 1 '^flaked:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
-          slow=$(grep -m 1 '^over budget:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
-          printf 'rc=%s\nfailed=%s\nflaked=%s\nslow=%s\n' "$rc" "${failed# }" "${flaked# }" "${slow# }" > "$RUNNER_TEMP/result/shard-$SHARD.txt"
-          exit "$rc"
+          DESK_SUITE_DURATIONS="$RUNNER_TEMP/result/durations-$SHARD.json" bash tests/ci_shard_run.sh shard 3
       - name: Save the result
         if: always()
         uses: actions/upload-artifact@v4
@@ -179,7 +170,7 @@ jobs:
 
   # The chosen shell suites run under bash 3.2.57 (.github/actions/bash32), so a script using a bash 4+
   # feature at run time fails its suite here as it would on a Mac. Skipped when the plan lists none: a
-  # change that touches no shell script. CPU budgets are the Linux shards' to enforce.
+  # change that touches no shell script nor this lane's wiring. CPU budgets are the Linux shards' to enforce.
   bash32_shard:
     name: bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
@@ -214,15 +205,9 @@ jobs:
           SUITES: ${{ matrix.suites }}
           HOOK: 'false'
         run: |
-          set +e
-          mkdir -p "$RUNNER_TEMP/result"
+          bash --version | head -1
           # 3 suites at once on the 4 vCPU runner
-          bash tests/ci_shard.sh 3 2>&1 | tee "$RUNNER_TEMP/run.log"
-          rc=${PIPESTATUS[0]}
-          failed=$(grep -m 1 '^failed suites:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
-          flaked=$(grep -m 1 '^flaked:' "$RUNNER_TEMP/run.log" | cut -d: -f2-)
-          printf 'rc=%s\nfailed=%s\nflaked=%s\n' "$rc" "${failed# }" "${flaked# }" > "$RUNNER_TEMP/result/bash32-$SHARD.txt"
-          exit "$rc"
+          bash tests/ci_shard_run.sh bash32 3
       - name: Save the result
         if: always()
         uses: actions/upload-artifact@v4
@@ -310,7 +295,7 @@ jobs:
       - name: Fetch the shard results
         uses: actions/download-artifact@v4
         with:
-          pattern: shard-*
+          pattern: '*shard-*'
           path: results
           merge-multiple: true
       - name: Merge the durations
