@@ -10731,10 +10731,8 @@ if (!DRY) {
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
-    // The person-use floor and a hold on every spawn lower it as desk-q's capNow does; `started` is
-    // the starts this pass counted against its slots.
-    cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length,
-      personFloor: PERSON.on ? PERSON.rows.floor : null, hold: HOLD?.cause ?? null, started: attempts }),
+    // `started`: the starts this pass counted against its slots.
+    cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts }),
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),

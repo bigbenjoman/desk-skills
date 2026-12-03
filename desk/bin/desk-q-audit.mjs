@@ -217,8 +217,8 @@ const checks = {
 
   // The pass is held to the cap it recorded, the one in force as it started (pass-metrics.mjs
   // effectiveCap). A pass line from before a config change ran under another config, so it says nothing
-  // of the cap now. A screen may show a cap lower than the pass's, with why: what lowered it since (the
-  // person using this computer, a hold on every spawn) is the screen's to say, not a break.
+  // of the cap now. A screen may show a cap lower than the pass's, with why: the person using this
+  // computer and a hold on every spawn lower it on desk-q's screens alone (capNow), not a break.
   cap(v) {
     const p = v.passCap;
     const over = capExceeded(p) ? [`the last pass started ${p.started} worker(s) beside ${p.running} running, past the cap of ${p.effective} it ran under`] : [];

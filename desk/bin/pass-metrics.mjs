@@ -32,7 +32,6 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
-import { CAP_HOLDS } from './borrow.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 
@@ -72,20 +71,18 @@ export function heldBy({ collisions = [], unspawned = [], why = null, held = fal
 }
 
 // The worker cap this pass ran under, from the §3b cap it read as it started (`config`): lowered by
-// the machine's worker cap (`machineCap`, null without a machine profile), by its memory reservations,
-// which leave room for `memRoom` more workers beside the `running` ones (Infinity where they limit
-// nothing), by the person-use floor (`personFloor`, null while the mode is off), and to the workers
-// running by a hold on every spawn (`hold`, the pass's hold cause: one of borrow.mjs CAP_HOLDS), as
-// desk-q's capNow lowers the cap it shows. The lowest wins. `started` is the starts the pass counted
+// the machine's worker cap (`machineCap`, null without a machine profile) and by its memory
+// reservations, which leave room for `memRoom` more workers beside the `running` ones (Infinity where
+// they limit nothing). These bind every start the pass makes, a resume's and a base fix try's too. The
+// person-use floor and a hold on every spawn are not in it: some starts go past the floor by design, and
+// desk-q shows those lowerings itself, with why (capNow). `started` is the starts the pass counted
 // against its slots, so desk-q audit can tell a pass that went past its cap (capExceeded).
-//   -> { config, effective, why, running, started }, `why` null when not lowered
-export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0, personFloor = null, hold = null, started = 0 }) {
+//   -> { config, effective, why, running, started }, `why` 'machine cap' or 'memory reservations', null when not lowered
+export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0, started = 0 }) {
   let effective = config, why = null;
-  const lower = (n, w) => { if (Number.isFinite(n) && n < effective) { effective = Math.max(0, n); why = w; } };
-  lower(machineCap, 'machine cap');
-  lower(Number(running) + Number(memRoom), 'memory reservations');
-  lower(personFloor, "you're using this computer");
-  if (CAP_HOLDS.has(hold)) lower(Number(running), `held with every spawn (${hold})`);
+  if (Number.isFinite(machineCap) && machineCap < effective) { effective = machineCap; why = 'machine cap'; }
+  const byMem = Number(running) + Number(memRoom);
+  if (Number.isFinite(byMem) && byMem < effective) { effective = Math.max(0, byMem); why = 'memory reservations'; }
   return { config, effective, why, running: Number(running) || 0, started: Number(started) || 0 };
 }
 

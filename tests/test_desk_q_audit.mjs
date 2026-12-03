@@ -406,21 +406,28 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
 // ---- DS-1324: the cap a pass records is the cap it ran under, read once as it started, and the audit
 // holds the pass and the screens to that cap
 {
-  // AC2: the person-use floor and a hold on every spawn lower the cap the pass records, as desk-q shows them.
-  t('DS-1324 AC2 the person-use floor lowers the recorded cap', JSON.stringify(effectiveCap({ config: 7, personFloor: 1 })),
-    '{"config":7,"effective":1,"why":"you\'re using this computer","running":0,"started":0}');
-  t('DS-1324 AC2 a hold on every spawn caps it at the workers running', effectiveCap({ config: 7, running: 2, hold: 'machine' }).effective, 2);
-  t('DS-1324 AC2 a hold that is no cap hold leaves it', effectiveCap({ config: 7, running: 2, hold: 'usage' }).effective, 7);
+  // AC2: the recorded cap is the one every start honours, with the workers running and the starts made;
+  // the person-use floor and a hold on every spawn are desk-q's to show, not part of it.
+  t('DS-1324 AC2 the recorded cap carries running and started', JSON.stringify(effectiveCap({ config: 7, running: 1, started: 2 })),
+    '{"config":7,"effective":7,"why":null,"running":1,"started":2}');
   // The finding: the Queue shows cap 1 (the person using this computer) while the last pass ran under 7.
   const base = () => ({ capLines: [{ view: 'queue', line: "workers 1 of 7 · cap 1 (set 7; you're using this computer)" }],
     passCap: { config: 7, effective: 7, why: null, running: 1, started: 0 }, configCap: 7 });
   t('DS-1324 a screen cap lowered since the pass, with why, is no break', auditViews(base()).length, 0);
   const bare = base(); bare.capLines = [{ view: 'queue', line: 'workers 1 of 7 · cap 1' }];
   t('DS-1324 a screen cap below the pass\'s without why still breaks', auditViews(bare)[0]?.text, 'queue shows cap 1, but the last pass ran under 7');
-  const high = base(); high.passCap = { config: 7, effective: 1, why: "you're using this computer", running: 1, started: 0 };
+  const high = base(); high.passCap = { config: 7, effective: 1, why: 'machine cap', running: 1, started: 0 };
   high.capLines = [{ view: 'queue', line: 'workers 1 of 7 · cap 7' }];
   t('DS-1324 a screen cap above the pass\'s still breaks', auditViews(high)[0]?.text, 'queue shows cap 7, but the last pass ran under 1');
 
+  // A resume or handoff goes past the person-use floor by design: under a floor of 1 with 1 running, the
+  // pass that resumed one ran within its cap of 7, and the screen showing the floor, with why, is clean.
+  const resumed = base(); resumed.passCap = { config: 7, effective: 7, why: null, running: 1, started: 1 };
+  t('DS-1324 a resume past the person-use floor is no break', auditViews(resumed).length, 0);
+  // A stopped batch shows the plain cap (capNow is null): a pass that ran under the person-use floor or a
+  // hold on every spawn recorded the cap it honoured, 7, so the plain 7 is clean.
+  const stopped = base(); stopped.capLines = [{ view: 'queue', line: 'workers 0 of 7 · cap 7' }];
+  t('DS-1324 a stopped batch showing its plain cap is clean', auditViews(stopped).length, 0);
   // AC3/AC5: a queue cap of 1 (§3b `1 / 1`) with the queue's own number at 7: the runner clamps to 1.
   t('DS-1324 AC5 the queue\'s 7 is clamped to the §3b cap of 1', batchConcurrency({ concurrency: 7 }, { def: 1, cap: 1 }).n, 1);
   const slotsAt = (running, borrowOn = false) => decideSlots({
