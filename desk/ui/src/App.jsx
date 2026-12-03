@@ -5,7 +5,7 @@ import { keep, kept, saveKept, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
-import { clock, FirstRun, NotInstalled, SignedOut, Toast, Unreachable } from './system.jsx';
+import { clock, copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
@@ -28,7 +28,8 @@ const openFolder = (get) => (folder) => get('/api/terminal', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder }),
 });
 
-// The card a system state shows in place of the frame, or null once the frame shows.
+// The card a system state shows in place of the frame (the server-down card sits inside it: Body), or
+// null once the frame shows.
 function systemView(c, get) {
   if (c.view === 'unreachable') return <Unreachable snapshot={c.snapshot} attempt={c.attempt} left={c.left} onRetry={c.retry} />;
   if (c.view === 'signed-out') return <SignedOut checkout={c.checkout} />;
@@ -64,8 +65,8 @@ function useAppBanners(c, get, reload) {
       actions: [{ label: 'Reload ⌘R', run: reload }, { label: 'Later', run: () => setLater(Date.now()) }] });
   }
   if (c.view === 'restarting') {
-    const copy = c.snapshot?.at ? ` You're looking at the copy from ${clock(c.snapshot.at)}.` : '';
-    out.push({ id: 'restarting', tone: 'info', glyph: '◌', body: `Desk's server is restarting after an update. Reconnecting…${copy}`, action: null });
+    const copy = copyFrom(c.snapshot);
+    out.push({ id: 'restarting', tone: 'info', glyph: '◌', body: `Desk's server is restarting after an update. Reconnecting…${copy && ` ${copy}`}`, action: null });
   }
   const failed = c.app?.failed;
   if (failed && failed !== failedSeen) {
@@ -87,35 +88,97 @@ function Body({ c, get, routes, reload, desk, Events }) {
   // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
   // preload: the one that opened Desk, then each later one). It is asked for once: the preload has no
   // way to stop listening.
+  // It goes through `open`, as every other way to a screen does, so a screen never loaded stays shut.
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
+  const opener = useRef(go);
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    desk?.onDeepLink?.((route) => go(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => opener.current(linkTarget(route, known.current)));
   }, []);
   const [palette, setPalette] = useState(false);
   const recent = useRecent(path);
+  const down = c.view === 'unreachable';
+  // Each outage's end hands the screens a new `read`, so a page drawn from kept reads reads live again.
+  const [outages, setOutages] = useState(0);
+  useEffect(() => (down ? () => setOutages((n) => n + 1) : undefined), [down]);
+  const read = useKeptReads(get, outages);
+  const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go);
+  opener.current = open;
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
-  if (card) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
+  if (card && !down) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
   const screen = screenAt(path, routes);
   const Screen = screen ? routes[screen.id] : null;
   return (
     <>
-      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={go} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
-        banners={banners} search={() => setPalette(true)}>
-        {Screen ? <Screen path={path} go={go} snapshot={c.snapshot} get={get} routes={routes} Events={Events} /> : (
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+        banners={banners} search={() => setPalette(true)} reach={reach} server={server}>
+        {down && !browsing ? card : Screen ? <Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
             {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
           </main>
         )}
       </Frame>
-      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={go} recent={recent} />
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={open} recent={recent} />
     </>
   );
+}
+
+// §2.8: while the server is down the frame stays around the server-down card, and the window can still
+// move between the screens it loaded while the server answered. Opening one swaps the card for that
+// screen drawn from the copy kept (the snapshot, and its own reads: useKeptReads), with the card's
+// state as a banner over it; a page never loaded has nothing kept, so it stays shut until the server is
+// back. Pages are told apart by path, so one ticket's page opening says nothing of another's; a
+// screen's own path (its sidebar item) opens the last of its pages the window loaded. Each outage
+// starts on the card.
+//   browsing  a kept screen shows in place of the card
+//   open      go, refusing a page not loaded while the server is down
+//   reach     whether the page at `path` can open, while down (null while the server answers)
+//   server    the server-down banner over a kept screen, or null
+function useServerDown(c, down, routes, path, go) {
+  const loaded = useRef(new Set());
+  const last = useRef(new Map());
+  const [browsing, setBrowsing] = useState(false);
+  useEffect(() => { if (!down) setBrowsing(false); }, [down]);
+  const shown = screenAt(path, routes);
+  if (!down && c.view === 'app' && shown) { loaded.current.add(path); last.current.set(shown.path, path); }
+  const reach = down ? (to) => loaded.current.has(to) || last.current.has(to) : null;
+  const open = (to) => {
+    if (!down) return go(to);
+    if (screenAt(to, routes) && !reach(to)) return undefined;
+    setBrowsing(true);
+    return go(loaded.current.has(to) ? to : last.current.get(to) ?? to);
+  };
+  const copy = copyFrom(c.snapshot);
+  const server = down && browsing ? {
+    id: 'unreachable', tone: 'warn', glyph: '!', body: `Desk can't reach its local server.${copy && ` ${copy}`}`, sub: retryText(c.left, c.attempt),
+    actions: [{ label: 'Try now', run: c.retry }, { label: 'Show the fix', run: () => setBrowsing(false) }],
+  } : null;
+  return { browsing, open, reach, server };
+}
+
+// The last answer to each read a screen made while the server answered, so a page opened again while it
+// is down draws what it last read rather than a failed read. Only a read the server cannot be reached
+// for falls back to it; any answer the server gives is passed through, as the service worker does.
+function useKeptReads(get, outages) {
+  const kept = useRef(new Map());
+  return useCallback(async (url, opts) => {
+    const isRead = !opts?.method || opts.method === 'GET';
+    let r;
+    try {
+      r = await get(url, opts);
+    } catch (e) {
+      const copy = isRead ? kept.current.get(url) : null;
+      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type } });
+      throw e;
+    }
+    if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json' });
+    return r;
+  }, [get, outages]);
 }
 
 // `deps` stands in for fetch, EventSource, Cache Storage and the countdown's second (useConnection),

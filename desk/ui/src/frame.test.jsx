@@ -217,6 +217,13 @@ describe('the banner slot', () => {
     expect(within(first).getByRole('button', { name: 'Answer now' })).toBeTruthy();
   });
 
+  it("DS-1007 AC1 Answer now opens SV-4021's Inbox item", async () => {
+    const inbox = ({ path }) => <p>Inbox at {path}</p>;
+    await open({ routes: { inbox }, snapshot: broken([repo('studia-web', { needs_you: 1, production_broken: ['SV-4021'] })]) });
+    fireEvent.click(within(banners()[0]).getByRole('button', { name: 'Answer now' }));
+    expect(screen.getByText('Inbox at /inbox/owner__studia-web/SV-4021/parked')).toBeTruthy();
+  });
+
   it('AC7 with no Inbox yet, the banner offers no Answer now', async () => {
     await open({ routes: {}, snapshot: broken([repo('studia-web', { production_broken: ['SV-4021'] })]) });
     expect(within(banners()[0]).queryByRole('button')).toBeNull();
@@ -286,6 +293,19 @@ describe('only the screens that exist', () => {
     expect(document.querySelector('[data-page-title]').textContent).toBe('studia-web · Queue');
     fireEvent.click(label);
     expect(screen.getByText('Repos page /repos')).toBeTruthy();
+  });
+
+  it('DS-1007 AC4 ⌘1 opens the Inbox from a ticket page, and the sidebar lists Inbox ⌘1 with its count', async () => {
+    await open({ routes: { inbox: page('Inbox'), ticket: page('Ticket') }, snapshot: { ...fixture(), repos: [repo('studia-web', { needs_you: 1, production_broken: ['SV-4021'] })] } });
+    fireEvent.click(screen.getByRole('link', { name: /SV-4021/ }));
+    expect(screen.getByText('Ticket page')).toBeTruthy();
+    cmd('1');
+    expect(screen.getByText('Inbox page')).toBeTruthy();
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
+    const item = within(nav()).getByRole('button', { name: /Inbox/ });
+    expect(item.title).toBe('Inbox ⌘1');
+    expect(item.getAttribute('aria-current')).toBe('page');
+    expect(within(item).getByText('25').dataset.badge).toBe('inbox');
   });
 
   it('AC13 with no screen shipped, nothing opens one: no item, no pill link, the repos only listed', async () => {

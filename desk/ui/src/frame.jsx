@@ -2,7 +2,7 @@
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { SCREENS, shownScreens, ticketPath } from './routes.js';
+import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
@@ -132,18 +132,20 @@ function usageBanners({ subs, routes, go, now, dismissed, dismiss }) {
 // action, dismiss? } or with several buttons { ..., actions: [action] }. A production-broken park, a
 // subscription at its limit and being offline cannot be dismissed; the pace banner can, until the
 // window's next 5%. `system` holds the app's own (updated, restarting, build failed: App.jsx
-// appBanners), which sit after the usage banners and before offline.
-export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dismissed = null, dismiss = () => {}, system = [] }) {
+// appBanners), which sit after the usage banners and before offline. `server` is the server-down
+// banner a page shows while the server is down (App.jsx), second only to production broken.
+export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dismissed = null, dismiss = () => {}, system = [], server = null }) {
   const out = [];
   for (const r of snapshot?.repos ?? []) {
     for (const key of r.production_broken ?? []) {
       out.push({
         id: `broken ${r.slug} ${key}`, tone: 'crit', glyph: '!',
         body: <>Production is broken in {r.name}: <TicketLink ticket={key} browse={r.jira_browse} open={routes.ticket ? () => go(ticketPath(r.name, key)) : null} /> is waiting for your answer.</>,
-        action: routes.inbox ? { label: 'Answer now', run: () => go('/inbox') } : null,
+        action: routes.inbox ? { label: 'Answer now', run: () => go(inboxItemPath(r.slug, key)) } : null,
       });
     }
   }
+  if (server) out.push(server);
   out.push(...usageBanners({ subs: snapshot?.subscriptions, routes, go, now, dismissed, dismiss }));
   out.push(...system);
   if (!online) out.push({ id: 'offline', tone: 'info', glyph: null, body: OFFLINE, action: null });
@@ -298,7 +300,13 @@ function UsageFigure({ u, rail = false }) {
   return <span className={`ml-auto text-xs font-medium tabular-nums ${u.hot ? 'text-needs' : 'text-muted-fg'}`} data-badge="usage" data-hot={u.hot ? '' : undefined} title={tip}>{u.pct}%</span>;
 }
 
-function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge, usage } }) {
+// While the server is down (`reach` set) the sidebar and rail are dimmed, and a page the window never
+// loaded is inert: it has nothing kept to show until the server is back.
+const INERT = 'Opens once the server is back';
+const DIM = 'opacity-70';
+const inert = (reach, to) => reach != null && !reach(to);
+
+function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, badge, usage } }) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
   // A repo set up with no batch yet: home lists it by name in no_batch, with nothing to count.
   const idle = (snapshot?.no_batch ?? []).filter((name) => !repos.some((r) => r.name === name));
@@ -306,8 +314,9 @@ function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge, 
   const broken = repos.some((r) => r.production_broken?.length);
   const item = (s) => (
     <li key={s.id}>
-      <button type="button" onClick={() => go(s.path)} aria-current={path.startsWith(s.path) ? 'page' : undefined} title={`${s.label} ⌘${s.key}`}
-        className={`${ITEM} h-8 px-2 hover:bg-sidebar-accent ${path.startsWith(s.path) ? ON : ''}`}>
+      <button type="button" onClick={() => go(s.path)} aria-current={path.startsWith(s.path) ? 'page' : undefined}
+        disabled={inert(reach, s.path)} title={inert(reach, s.path) ? INERT : `${s.label} ⌘${s.key}`}
+        className={`${ITEM} h-8 px-2 hover:bg-sidebar-accent disabled:opacity-50 disabled:hover:bg-transparent ${path.startsWith(s.path) ? ON : ''}`}>
         {s.icon && <span className="text-muted-fg"><Icon name={s.icon} /></span>}
         {s.label}
         {badge[s.id] > 0 && (
@@ -320,9 +329,10 @@ function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge, 
       </button>
     </li>
   );
-  const openRepo = (id) => (routes.repos ? () => go(`/repos/${id}`) : null);
+  const openRepo = (id) => (routes.repos && !inert(reach, `/repos/${id}`) ? () => go(`/repos/${id}`) : null);
   return (
-    <nav aria-label="Desk" className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
+    <nav aria-label="Desk" data-dimmed={reach ? '' : undefined}
+      className={`flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm ${reach ? DIM : ''}`}>
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
       {routes.repos ? (
         <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-label="Repos" aria-keyshortcuts="Meta+2" aria-current={path === '/repos' ? 'page' : undefined}
@@ -346,11 +356,12 @@ function Sidebar({ snapshot, path, routes, go, nav: { screens, settings, badge, 
   );
 }
 
-function Rail({ path, go, nav: { screens, settings, badge, usage } }) {
+function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
   const item = (s) => (
     <li key={s.id}>
-      <button type="button" onClick={() => go(s.path)} aria-label={s.label} title={`${s.label} ⌘${s.key}`} aria-current={path.startsWith(s.path) ? 'page' : undefined}
-        className={`relative flex h-9 w-10 items-center justify-center rounded-md hover:bg-sidebar-accent ${path.startsWith(s.path) ? `${ON} before:-left-1.5` : ''}`}>
+      <button type="button" onClick={() => go(s.path)} aria-label={s.label} title={inert(reach, s.path) ? INERT : `${s.label} ⌘${s.key}`} aria-current={path.startsWith(s.path) ? 'page' : undefined}
+        disabled={inert(reach, s.path)}
+        className={`relative flex h-9 w-10 items-center justify-center rounded-md hover:bg-sidebar-accent disabled:opacity-50 disabled:hover:bg-transparent ${path.startsWith(s.path) ? `${ON} before:-left-1.5` : ''}`}>
         {s.icon ? <Icon name={s.icon} /> : <span className="text-xs font-semibold">{s.label[0]}</span>}
         {badge[s.id] > 0 && (
           <span data-badge={s.id}
@@ -363,7 +374,8 @@ function Rail({ path, go, nav: { screens, settings, badge, usage } }) {
     </li>
   );
   return (
-    <nav aria-label="Desk" data-rail="" className="flex w-14 shrink-0 flex-col items-center gap-px border-r border-border bg-sidebar px-1.5 pt-2.5 pb-2">
+    <nav aria-label="Desk" data-rail="" data-dimmed={reach ? '' : undefined}
+      className={`flex w-14 shrink-0 flex-col items-center gap-px border-r border-border bg-sidebar px-1.5 pt-2.5 pb-2 ${reach ? DIM : ''}`}>
       <ul className="flex flex-col items-center gap-px">{screens.map(item)}</ul>
       {settings && <ul className="mt-auto">{item(settings)}</ul>}
     </nav>
@@ -383,7 +395,9 @@ function StatusBar({ snapshot, live }) {
 
 // `path` is the screen showing, `go` opens another, `routes` holds the screens that exist, `banners`
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
-export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, children }) {
+// While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
+// (null while it answers), and `server` is the server-down banner a page shows then.
+export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, children }) {
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -403,14 +417,14 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], s
     return () => window.removeEventListener('keydown', key);
   }, [routes, go]);
 
-  const side = { snapshot, path, routes, go, nav: navOf(snapshot, routes) };
+  const side = { snapshot, path, routes, go, reach, nav: navOf(snapshot, routes) };
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
       <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} />
       <div className="flex min-h-0 flex-1">
         {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
-          <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners })} />
+          <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
           <div className="min-h-0 flex-1 overflow-auto">{children}</div>
         </div>
       </div>
