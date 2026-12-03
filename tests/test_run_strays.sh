@@ -18,8 +18,10 @@ PASS=0; FAIL=0
 check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 alive(){ [ -f "$T/$1.pid" ] && kill -0 "$(cat "$T/$1.pid")" 2>/dev/null; }
 
-# A fake driver: a loop, as the real one waits between loops, until it is stopped.
-printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$T/bin/merge-driver.sh"; chmod +x "$T/bin/merge-driver.sh"
+# A fake driver: a loop, as the real one waits between loops, until it is stopped. It is a node script,
+# not bash: macOS hides the environment of its SIP-protected /bin/bash processes from `ps -E`, which
+# the guard reads a driver's HOME with.
+printf '#!/usr/bin/env node\nsetInterval(function () {}, 1000);\n' > "$T/bin/merge-driver.sh"; chmod +x "$T/bin/merge-driver.sh"
 
 R="$T/repo"; mkdir -p "$R/tests/lib" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"
@@ -44,14 +46,16 @@ probe leak_script script; probe leak_home home; probe leak_log log; probe tidy s
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" -c user.email=t@example.com -c user.name=t commit -q -m init
 export PROBE="$T"
 
-# The two HOME checks need the guard to read a driver's HOME. macOS hides the environment of its
-# SIP-protected /bin/bash processes from `ps -E`, so a bash driver's HOME cannot be read there; a host
-# that cannot read it skips those two checks (the script and log checks cover the rest).
+# The two HOME checks need the guard to read a driver's HOME. Where it cannot (a macOS host whose ps -E
+# hides the fake driver's environment), they skip; on a host with /proc a failed read is a failure.
 ( HOME="$T/homeprobe" "$T/bin/merge-driver.sh" </dev/null >/dev/null 2>&1 & echo $! > "$T/homeprobe.pid" )
-sleep 0.3
-HOME_VISIBLE=; HOME_SKIP="this host hides a bash process's environment from ps -E"
-[ "$(_sd_home "$(cat "$T/homeprobe.pid")")" = "$T/homeprobe" ] && HOME_VISIBLE=1
+HOME_VISIBLE=; i=0
+while [ $i -lt 50 ] && [ -z "$HOME_VISIBLE" ]; do
+  [ "$(_sd_home "$(cat "$T/homeprobe.pid")")" = "$T/homeprobe" ] && HOME_VISIBLE=1 || { sleep 0.1; i=$((i + 1)); }
+done
 kill "$(cat "$T/homeprobe.pid")" 2>/dev/null
+HOME_SKIP="this host's ps -E cannot read the fake driver's environment"
+[ -n "$HOME_VISIBLE" ] || ! [ -d /proc/$$ ] || check "AC2: the guard can read a fake driver's HOME on a host with /proc" ''
 
 out=$(bash "$R/tests/run.sh" -j 1 test_tidy.sh 2>&1); rc=$?
 check "AC1: a suite whose EXIT trap runs stop_drivers passes, and its driver is gone" '[ $rc -eq 0 ] && ! alive tidy'
