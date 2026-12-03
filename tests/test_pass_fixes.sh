@@ -592,7 +592,11 @@ for k in 1 2 3 4 5 6; do q add "R-$k"; q set "R-$k" state=done lane=A "branch=fi
 frx 721 "$H1" "$H1" 'p0=0 p1=1 p2=1'
 frx 722 "$H1" "$H1" 'p0=0 p1=0 p2=1'
 q set R-3 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"checks","what":"red: Lint"}]'; frx 723 "$H1" "$H1" 'p0=0 p1=1 p2=1'
-q set R-4 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"}]'; frx 724 "$H2" "$H2" 'p0=0 p1=1 p2=1'
+# R-4's review fix tries are spent and its diagnosis try ran (DS-1133 AC5), so it is stuck; R-7's tries are
+# spent with no diagnosis try yet, so that try goes before the person.
+q set R-4 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"},{"try":1,"head":"'"$H2"'","kind":"diagnosis"}]'; frx 724 "$H2" "$H2" 'p0=0 p1=1 p2=1'
+q add R-7; q set R-7 state=done lane=A branch=fix/R-7 result.pr=727
+q set R-7 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"}]'; frx 727 "$H2" "$H2" 'p0=0 p1=1 p2=1'
 q set R-5 'fix_tries=[{"try":1,"head":"'"$H1"'","kind":"review"}]'; frx 725 "$H1" "$H1" 'p0=0 p1=1 p2=1'
 frx 726 "$H1" "$H1" 'p0=1 p1=0 p2=0'
 : > "$T/spawns"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
@@ -604,8 +608,10 @@ check "DS-281 AC1 and it is not undrafted" '! grep -q "^pr ready 721" "$T/gh-cal
 check "DS-281 AC6 a review with only P2s is not requeued and stays draft for the person, as today" \
   '[ "$(field R-2 state)" = "\"done\"" ] && [ "$(field R-2 fix)" = null ] && [ "$(field R-2 undraft.call)" = "\"person\"" ] && echo "$out" | grep -q "R-2: DRAFT — PR #722 stays draft: its review verdict at 111111111 is not clean (p2=1)"'
 check "DS-384 AC1 a checks try leaves a review fix its own tries: the review try is try 1 of 2" '[ "$(field R-3 fix.try)" = 1 ] && [ "$(field R-3 fix_tries | jq -r ".[1].kind")" = review ]'
-check "DS-281 AC5 after 2 review fix tries it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
-  '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 2 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter" ]'
+check "DS-281 AC5 after 2 review fix tries and the diagnosis try it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
+  '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 3 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter (after the diagnosis try at 222222222222)" ]'
+check "DS-1133 AC5 after 2 review fix tries with no diagnosis try yet, the diagnosis try is requeued before the person gets it" \
+  '[ "$(field R-7 state)" = "\"triaged\"" ] && [ "$(field R-7 fix.kind)" = "\"diagnosis\"" ] && [ "$(field R-7 stuck)" = null ] && echo "$out" | grep -qF "diagnosis try: R-7 requeued for PR #727 — diagnose why the review fix tries did not converge: review not clean after 2 fix tries (2 review): 1 P1" && ! echo "$out" | grep -q "R-7: STUCK"'
 check "DS-281 AC5 and it is put to the person" 'echo "$out" | grep -qF "R-4: STUCK — PR #724: review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12"'
 check "DS-281 AC4 a try already made for this head is not made again" \
   '[ "$(field R-5 state)" = "\"done\"" ] && [ "$(field R-5 fix_tries | jq length)" = 1 ] && [ "$(field R-5 stuck.why | jq -r .)" = "review not clean after 1 fix try (1 review): 1 P1 — P1: src/money.ts:12         second currency formatter" ]'
@@ -614,8 +620,8 @@ check "DS-281 AC1 a P0 its review body does not list with a file:line is not req
 
 # The next pass spawns the fix worker, its briefing quoting the P1 and not the P2.
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-281 AC1 the fix worker's task is the review fix, reviewed again on the new head" \
-  'grep -q "^R-1 .*Your task is fix try 1 of 2 on PR #721.*review the new head with desk-review and post that review on the PR" "$T/spawns"'
+check "DS-281 AC1 the fix worker's task is the review fix, its new head reviewed once CI is green (DS-1133 AC4)" \
+  'grep -q "^R-1 .*Your task is fix try 1 of 2 on PR #721.*Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it" "$T/spawns"'
 check "DS-281 AC1 its briefing quotes the P1 with its file and line" \
   'grep -q "^- P1: src/money.ts:12         second currency formatter$" "$T/state-r/briefings/R-1.md" && ! grep -q "pager.ts" "$T/state-r/briefings/R-1.md"'
 check "DS-281 AC4 a PR whose fix worker is running is not requeued again" '[ "$(field R-1 fix_tries | jq length)" = 1 ] && [ "$(grep -c "^R-1 " "$T/spawns")" = 1 ]'
@@ -913,7 +919,7 @@ q init rg; q set-batch concurrency=5
 for k in 1 2 3; do q add "G-$k"; q set "G-$k" state=done lane=A "branch=fix/G-$k" "result.pr=74$k"; done
 frg 741 "$H1" "$H1" 1
 frg 742 "$H1" "$H1" 1 none
-q set G-3 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"}]'; frg 743 "$H2" "$H2" 1
+q set G-3 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"},{"try":1,"head":"'"$H2"'","kind":"diagnosis"}]'; frg 743 "$H2" "$H2" 1
 : > "$T/spawns"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-319 AC1 a draft whose review at its head has only a gap is requeued once for a fix worker" \
   '[ "$(field G-1 state)" = "\"triaged\"" ] && [ "$(field G-1 fix.kind)" = "\"review\"" ] && [ "$(field G-1 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: G-1 requeued for PR #741 — review not clean: 1 gap"'
@@ -921,11 +927,11 @@ check "DS-319 AC1 the gap is quoted from the review" '[ "$(field G-1 fix.gaps | 
 check "DS-319 AC1 and it is not put to the person, nor undrafted" '! echo "$out" | grep -q "G-1: DRAFT" && ! grep -q "^pr ready 741" "$T/gh-calls"'
 check "DS-319 a review counting a gap it does not list stays draft for the person" \
   '[ "$(field G-2 state)" = "\"done\"" ] && [ "$(field G-2 fix)" = null ] && echo "$out" | grep -q "G-2: DRAFT — PR #742 stays draft: its review verdict at 111111111 is not clean (gaps=1). Settle the findings or gaps on #742"'
-check "DS-319 AC5 after 2 fix tries it is recorded stuck, with the gap the last try's review gives" \
-  '[ "$(field G-3 state)" = "\"done\"" ] && [ "$(field G-3 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 gap — $GAP" ] && echo "$out" | grep -qF "G-3: STUCK — PR #743: review not clean after 2 fix tries (2 review): 1 gap — $GAP"'
+check "DS-319 AC5 after 2 fix tries and the diagnosis try it is recorded stuck, with the gap the last try's review gives" \
+  '[ "$(field G-3 state)" = "\"done\"" ] && [ "$(field G-3 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 gap — $GAP (after the diagnosis try at 222222222222)" ] && echo "$out" | grep -qF "G-3: STUCK — PR #743: review not clean after 2 fix tries (2 review): 1 gap — $GAP (after the diagnosis try at 222222222222)"'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-319 AC2 the fix worker's task closes the gap and reviews the new head again" \
-  'grep -q "^G-1 .*Your task is fix try 1 of 2 on PR #741.*close each requirement gap it quotes.*review the new head with desk-review and post that review on the PR" "$T/spawns"'
+check "DS-319 AC2 the fix worker's task closes the gap, its new head reviewed once CI is green (DS-1133 AC4)" \
+  'grep -q "^G-1 .*Your task is fix try 1 of 2 on PR #741.*close each requirement gap it quotes.*Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it" "$T/spawns"'
 check "DS-319 AC1 its briefing quotes the gap" 'grep -qxF -- "- Gap: $GAP" "$T/state-rg/briefings/G-1.md"'
 # Without autopilot-judgement yes the same review is the person's, as today.
 export DESK_CONFIG="$T/config-r.md" DESK_QUEUE="$T/queue-rn.json" DESK_AUTOPILOT_STATE="$T/state-rn"
