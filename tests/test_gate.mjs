@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, supersededRun, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -193,6 +193,42 @@ t('DS-1321 a newer run of another event (a review, its jobs skipped) supersedes 
     { runs: [{ databaseId: 50, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, { databaseId: 51, workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'skipped' }] }).state, 'pending');
 t('DS-1321 a newer run of the same event supersedes', supersededRun({ databaseId: 1, workflowName: 'W', event: 'pull_request', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', event: 'pull_request', status: 'completed' }]), true);
 t('DS-1321 a run with no id is never superseded', supersededRun({ name: 'CI', status: 'queued' }, [{ databaseId: 2, name: 'CI', status: 'completed' }]), false);
+// DS-1323: desk's gate runs on pull_request and pull_request_review. The PR's own run (60) is still listed
+// as in progress at the head; a review's newer run (61) passed every required check there.
+const cross = [run(req[0], 'SUCCESS', 61, '2026-12-02T19:40:00Z'), run(req[1], 'SUCCESS', 61, '2026-12-02T19:40:00Z')];
+const crossRuns = (status = 'in_progress', newer = {}) => [{ databaseId: 60, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status },
+  { databaseId: 61, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'success', ...newer }];
+const jobs = (...st) => (id) => (String(id) === '60' ? st.map((status) => ({ status })) : null);
+t('DS-1323 AC1 the older run of another event with no job left to report gives way: green', G(cross, { runs: crossRuns(), jobsOf: jobs('completed', 'completed') }).state, 'pass');
+t('DS-1323 AC1 so for a queued one', G(cross, { runs: crossRuns('queued'), jobsOf: jobs('completed') }).state, 'pass');
+t('DS-1323 AC1 nothing pending or running for it', `${G(cross, { runs: crossRuns(), jobsOf: jobs('completed') }).pending.length} ${G(cross, { runs: crossRuns(), jobsOf: jobs('completed') }).running.length}`, '0 0');
+t('DS-1323 AC2 a job that can still report holds the PR, whatever its status',
+  ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => G(cross, { runs: crossRuns(), jobsOf: jobs('completed', s) }).state).join(), 'pending,pending,pending,pending,pending');
+t('DS-1323 AC2 jobs that cannot be read hold it', G(cross, { runs: crossRuns() }).state, 'pending');
+t('DS-1323 AC2 a reader that throws holds it', G(cross, { runs: crossRuns(), jobsOf: () => { throw new Error('gh'); } }).state, 'pending');
+t('DS-1323 AC1 a run that lists no job at all has none left to report: green', G(cross, { runs: crossRuns('queued'), jobsOf: jobs() }).state, 'pass');
+t('DS-1323 AC2 a run waiting, requested or pending (an approval, a concurrency group) holds it, jobs or not',
+  ['waiting', 'requested', 'pending', 'action_required'].map((s) => G(cross, { runs: crossRuns(s), jobsOf: jobs('completed') }).state).join(), 'pending,pending,pending,pending');
+t('DS-1323 AC2 a newer run that skipped (a review run whose jobs were all skipped) passes over nothing',
+  G(cross, { runs: crossRuns('in_progress', { conclusion: 'skipped' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 AC2 a newer run still in flight passes over nothing', G(cross, { runs: crossRuns('in_progress', { status: 'in_progress', conclusion: null }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 a newer run of the same event is supersededRun\'s: it passes over the older run without reading its jobs', G(cross, { runs: crossRuns('in_progress', { event: 'pull_request' }), jobsOf: () => { throw new Error('read'); } }).state, 'pass');
+t('DS-1323 staleCrossEvent itself passes over no run for a newer one of the same event', staleCrossEvent(crossRuns()[0], crossRuns('in_progress', { event: 'pull_request' }), () => [{ status: 'completed' }]), false);
+t('DS-1323 an older passing run of another event passes over nothing', staleCrossEvent({ databaseId: 62, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]), false);
+t('DS-1323 another workflow\'s passing run passes over nothing', G(cross, { runs: crossRuns('in_progress', { workflowName: 'Deploy', name: 'Deploy' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 a run with no event or id is never passed over',
+  [staleCrossEvent({ databaseId: 60, workflowName: 'Validate PRs', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]),
+    staleCrossEvent({ workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }])].join(), 'false,false');
+{
+  // readRunJobs reads one page: a run GitHub counts more jobs for than that page holds reads as unread.
+  const tmp = scratch('gate-run-jobs-');
+  writeFileSync(join(tmp, 'gh'), '#!/bin/sh\nprintf \'%s\' "$JOBS_JSON"\n', { mode: 0o755 });
+  const read = (json) => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { readRunJobs } from ${JSON.stringify(new URL('../desk/bin/gate.mjs', import.meta.url).pathname)}; console.log(JSON.stringify(readRunJobs('o/r', 60)));`],
+    { encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, JOBS_JSON: json } }).stdout.trim();
+  t('DS-1323 every job on the page GitHub counts: read', read('{"total_count":1,"jobs":[{"status":"completed"}]}'), '[{"status":"completed"}]');
+  t('DS-1323 more jobs than the page read: null, so the run holds', read('{"total_count":101,"jobs":[{"status":"completed"}]}'), 'null');
+}
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
 // production, and on pushes to main.
