@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { watch, off, status, watchedRepos, queuedAws, onAws, fallbackIssue, FALLBACK_VAR, WATCHED_VAR, STUCK_MS } from '../desk/bin/aws-fallback.mjs';
+import { watch, off, status, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS } from '../desk/bin/aws-fallback.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -41,16 +41,19 @@ const repoRoutes = (repo, { config = LABELS, variable = null, queued = [], inPro
   ...Object.fromEntries(Object.entries(jobs).map(([id, js]) => [`repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`, { jobs: js }])),
   ...Object.fromEntries([...queued, ...inProgress].map((id) => [`repos/${repo}/actions/runs/${id}`, { id, status: runStatus }])),
 });
-const ENV = { [WATCHED_VAR]: 'acme/app', FALLBACK_TOKEN: 'tok', GITHUB_REPOSITORY: 'acme/desk-skills' };
+const ENV = { [WATCHED_VAR]: 'acme/app', FALLBACK_TOKEN: 'tok', [appTokenVar('acme')]: 'app-acme', GITHUB_REPOSITORY: 'acme/desk-skills' };
 const ISSUE_WRITES = { 'POST repos/acme/desk-skills/issues': { number: 7 } };
 // The desk-skills issues opened since a fallback variable's updated_at.
 const issuesSince = (at, issues, page = 1) => ({ [`repos/acme/desk-skills/issues?state=all&sort=created&direction=desc&per_page=100&page=${page}&since=${encodeURIComponent(at)}`]: issues });
+// `tokens` records each call's "<token> <METHOD> <path>".
 const runWatch = (routes, env = ENV, writes = ISSUE_WRITES, issueRoutes = {}) => {
   const f = fakeApi(routes, writes);
   const issues = fakeApi(issueRoutes, writes);
   const log = [];
-  const code = watch({ env, api: f.api, issueApi: issues.api, now: NOW, sleep: () => {}, log: (l) => log.push(l) });
-  return { code, log, writes: f.writes(), issues: issues.writes() };
+  const tokens = [];
+  const apiFor = (token) => (path, opts = {}) => { tokens.push(`${token} ${opts.method ?? 'GET'} ${path}`); return f.api(path, opts); };
+  const code = watch({ env, apiFor, issueApi: issues.api, now: NOW, sleep: () => {}, log: (l) => log.push(l) });
+  return { code, log, tokens, writes: f.writes(), issues: issues.writes() };
 };
 
 // ---- the pure parts ----------------------------------------------------------------------------
@@ -129,6 +132,36 @@ const none = runWatch(stuckRoutes, { ...ENV, [WATCHED_VAR]: '' });
 t('no repos watched: nothing read, the run passes', [none.writes, none.code, none.log], [[], 0, [`no repos watched: ${WATCHED_VAR} is empty`]]);
 const noTok = runWatch(stuckRoutes, { ...ENV, FALLBACK_TOKEN: '' });
 t('no token: nothing changed, the run fails naming the secret', [noTok.writes, noTok.code, /DESK_AWS_FALLBACK_TOKEN/.test(noTok.log[0])], [[], 1, true]);
+
+// ---- the App's read tokens, one per owner ------------------------------------------------------
+t('an owner\'s token variable', [appTokenVar('Sophos-Education'), appTokenVar('bigbenjoman')], ['APP_TOKEN_SOPHOS_EDUCATION', 'APP_TOKEN_BIGBENJOMAN']);
+t('every read of a watched repo uses its owner\'s App token, and every write the fallback token', [
+  a1.tokens.filter((c) => / GET /.test(c)).every((c) => c.startsWith('app-acme ')),
+  a1.tokens.filter((c) => !/ GET /.test(c)).every((c) => c.startsWith('tok ')),
+  a1.tokens.some((c) => c === `app-acme GET repos/acme/app/actions/variables/${FALLBACK_VAR}`),
+  a1.tokens.some((c) => c === 'app-acme GET repos/acme/app/actions/runs/20'),
+], [true, true, true, true]);
+const twoOwners = { ...stuckRoutes, ...repoRoutes('other/api', { queued: [30], jobs: { 30: [job(9, 30, 60)] } }) };
+const noInstall = runWatch(twoOwners, { ...ENV, [WATCHED_VAR]: 'other/api,acme/app' });
+t('an owner with no App token: its repo is logged unchecked and never read, the others still are, and the run fails', [
+  noInstall.log[0], noInstall.tokens.some((c) => c.includes('other/api')), noInstall.writes.some((w) => w.includes('acme/app')), noInstall.code,
+], ['other/api: unchecked, no GitHub App token for other in APP_TOKEN_OTHER: the App is not installed on other, or the workflow did not mint its token', false, true, 1]);
+const perOwner = runWatch(twoOwners, { ...ENV, [WATCHED_VAR]: 'other/api,acme/app', [appTokenVar('other')]: 'app-other' });
+t('two owners: each repo is read with its own owner\'s token', [
+  perOwner.tokens.filter((c) => / GET repos\/other\//.test(c)).every((c) => c.startsWith('app-other ')),
+  perOwner.tokens.filter((c) => / GET repos\/acme\//.test(c)).every((c) => c.startsWith('app-acme ')),
+], [true, true]);
+const unminted = runWatch(twoOwners, { [WATCHED_VAR]: 'other/api,acme/app', FALLBACK_TOKEN: 'tok', GITHUB_REPOSITORY: 'acme/desk-skills' });
+t('no App token minted: every repo logged unchecked, nothing read or written, and the run fails', [
+  unminted.log.every((l) => /^\S+: unchecked, no GitHub App token/.test(l)), unminted.log.length, unminted.tokens, unminted.code,
+], [true, 2, [], 1]);
+const WORKFLOW = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows/aws-fallback-watch.yml'), 'utf8');
+const mints = [...WORKFLOW.matchAll(/- name: .*\n\s+id: (\S+)\n(?:\s+continue-on-error: true\n)?\s+uses: actions\/create-github-app-token@\S+\n\s+with:\n\s+app-id: \$\{\{ secrets\.DESK_GH_APP_ID \}\}\n\s+private-key: \$\{\{ secrets\.DESK_GH_APP_PRIVATE_KEY \}\}\n\s+owner: (\S+)/g)].map((m) => [m[1], m[2]]);
+t('the workflow mints one App token per owner from the App secrets, and hands each to the watchdog as its owner\'s token', [
+  mints.map(([, owner]) => owner),
+  mints.every(([id, owner]) => WORKFLOW.includes(`${appTokenVar(owner)}: \${{ steps.${id}.outputs.token }}`)),
+  /FALLBACK_TOKEN: \$\{\{ secrets\.DESK_AWS_FALLBACK_TOKEN \}\}/.test(WORKFLOW),
+], [['bigbenjoman', 'Sophos-Education'], true, true]);
 
 // ---- AC4: off ---------------------------------------------------------------------------------
 let present = true;
