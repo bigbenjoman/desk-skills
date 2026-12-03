@@ -8161,7 +8161,6 @@ const LEDGER_AT = ledgerTarget(QUEUE_FILE);
 // undraft.mjs verdictReadAt), recorded once per PR and head in the ticket ledger (verdict_read).
 function recordVerdict(key, pr, head, location) {
   if (!key || pr == null || !head || !location) return;
-  // Kept on the ticket too, ledger or none, so a review try is never sent to a head with one (reviewTry).
   // Kept on the ticket too, ledger or none, so no review try is sent to a head with one (fix-tries.mjs reviewTry).
   const t = DRY ? null : queue().tickets?.[key];
   const heads = t ? withVerdictHead(t, pr, head) : null;
