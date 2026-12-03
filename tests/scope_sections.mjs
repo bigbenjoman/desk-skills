@@ -20,22 +20,29 @@
 //     but a script only such globs claim is still unclaimed, and changing it runs everything;
 //   - a script the suite claims loads it (an ES import, a shell `source`) or launches it by a path
 //     built from a directory (`join(BIN, 'x.mjs')`, `"$DIR/x.sh"`; see loads()), followed
-//     transitively, except through a foundational file (desk-env.mjs; changing it runs all). A file
-//     many suites reach that way runs those suites: they are the ones that can see the change.
+//     transitively, except through a foundational file (desk-env.mjs; changing it runs all) or
+//     desk-env's command line (desk-env-cli.mjs, which a suite reaching desk-env.sh claims too, as that
+//     runs it). A file many suites reach that way runs those suites: they are the ones that can see the
+//     change.
 // Test helpers, stubs and fixtures under tests/, and the root's documents and scripts (install.sh,
 // desk-config.md), are claimed the same way as any other file.
 // A suite with a `// claims: imports` (`# claims: imports`) line uses repo file names as test data
 // (the scoping suites themselves): its text names nothing, and only its import statements are followed.
 //
-// The decision, which fails closed: anything it cannot place runs every suite.
+// The decision:
 //   full  - a foundational file (tests/run.sh and the environment it gives suites, this script and the
-//           untracked.mjs and import-closure.mjs it reads, the bash 3.2 check, .github/, desk-env.sh, and desk-env.mjs and config-schema.mjs unless the
-//           change only adds exports), a root file that is not a document or a script (.gitignore, a lockfile), a
-//           deleted or renamed file, or a changed file no suite claims
+//           untracked.mjs and import-closure.mjs it reads, the bash 3.2 check, .github/workflows/tests.yml
+//           and .github/actions/, desk-env.sh, and desk-env.mjs and config-schema.mjs unless the change
+//           only adds exports or, in config-schema.mjs, only edits ROWS entries), a root file that is not a
+//           document or a script (.gitignore, a lockfile), or a deleted or renamed file with no base tree
+//           to read what claimed it
 //   some  - the suites that claim a changed file, plus every changed suite and the suites claiming it;
-//           for a change that only adds exports to desk-env.mjs or config-schema.mjs, the suites that
-//           name a new export; with --by-name, for one that edits their functions (or those of another
-//           desk/bin/ module), those reaching them
+//           for a deleted or renamed file, the suites that claimed it in the base tree; for a change that
+//           only adds exports to desk-env.mjs or config-schema.mjs, the suites that name a new export; for
+//           one that only edits config-schema.mjs's ROWS entries, the suites using those rows
+//           (entryUsers()); with --by-name, for one that edits their functions (or those of another
+//           desk/bin/ module), those reaching them. A changed file no suite claims adds none: it is
+//           named in `unclaimed`, and only ALWAYS covers it
 //   none  - nothing changed
 // With --l3-direct, as tests/related.sh runs it, `some` leaves out an L3 suite (end to end) that claims
 // no changed file directly, only through what loads it, and names it as left for CI. CI never sets it.
