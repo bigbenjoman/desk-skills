@@ -81,6 +81,19 @@
 // before --findings runs. It never changes the counts: they attest the reviewed SHA, fixed or not. Only
 // a counted finding can be fixed, never a carried, deferred, rejected or premise one.
 //
+// Each counted finding carries how a later fix try proves it fixed without a model reading it again:
+// a "check", or "semantic": true where no check can settle it. A check is one of
+//
+//   { "test": "<command running the test that fails while the finding stands>" }
+//   { "command": "<command that exits 0 only once the finding is fixed>" }
+//   { "file": "<repo path>", "absent": "<text the finding's code holds>" }   (or "present": "<text a fix adds>")
+//
+// A finding with neither is read as semantic. They go on a marker line of their own, the opening
+// lines' last, as JSON, for the autopilot pass to save on the fix try's record
+// (desk/bin/fix-tries.mjs reviewChecks). A later round's finding settled by running its saved check
+// (fix-tries.mjs --verify) and still failing is "checked": true, CONFIRMED by its check with no
+// refuter, so no refuted_by. Like the post-merge line, the checks line never decides clean.
+//
 // "rests_on", when given, lists the repo-relative paths the seats read and the changed files, and from
 // round 2 the previous round's list too, since a fix-range round reads only part of what its verdict
 // attests. A list that cannot be whole is left out. It goes on a line of its own after the method
@@ -169,7 +182,21 @@ export function settlingEntry(entry, gap) {
 const POST_MERGE_NEEDS = ['production', 'staging', 'deployed', 'device', 'third-party', 'ops', 'person']
 const POST_MERGE_STEP_MAX = 300
 const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback']
-const FINDING = ['id', 'seat', 'severity', 'where', 'title', 'result', 'refuted_by', 'duplicate_of', 'deferred', 'carried', 'fixed', 'follow_up', 'anchor']
+const FINDING = ['id', 'seat', 'severity', 'where', 'title', 'result', 'refuted_by', 'duplicate_of', 'deferred', 'carried', 'fixed', 'follow_up', 'anchor', 'check', 'semantic', 'checked']
+const ONE_LINE = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s)
+// Why a finding's check is malformed, or null: one command (test or command), or one text assertion on
+// a repo file (present or absent), each on one line.
+export function checkFault(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return 'check must be an object'
+  const keys = Object.keys(c).sort().join(',')
+  if (keys === 'test' || keys === 'command') return ONE_LINE(c[keys]) ? null : `check.${keys} is one command on one line`
+  if (keys === 'absent,file' || keys === 'file,present') {
+    if (!REPO_PATH(c.file) || c.file.split('/').includes('..')) return 'check.file is a repo-relative path on one line, with no ..'
+    const k = keys.includes('absent') ? 'absent' : 'present'
+    return ONE_LINE(c[k]) ? null : `check.${k} is the text, on one line`
+  }
+  return `check is { test }, { command }, or { file, absent } or { file, present } (${JSON.stringify(Object.keys(c))})`
+}
 // The anchor check's one mark: the cited file or line is not there at head.
 const ANCHOR_MISSING = 'missing'
 // A follow-up ticket's key, as a tracker key is written: ABC-123.
@@ -294,6 +321,18 @@ export function tally(r) {
       if (f.severity === 'PREMISE' || f.result !== 'REJECTED') no(`${name}: a finding whose anchor is missing is REJECTED before any refuter call`)
       if (f.refuted_by != null) no(`${name}: a finding rejected for a missing anchor reached no refuter, so it has no refuted_by`)
     }
+    if (f.semantic != null && typeof f.semantic !== 'boolean') no(`${name}: semantic must be true or false`)
+    if (f.check != null) {
+      const fault = checkFault(f.check)
+      if (fault) no(`${name}: ${fault}`)
+      if (f.semantic) no(`${name}: a finding has a check or is semantic, not both`)
+    }
+    if (f.checked != null && typeof f.checked !== 'boolean') no(`${name}: checked must be true or false`)
+    if (f.checked) {
+      if (f.check == null) no(`${name}: a checked finding was settled by its saved check, so it names that check`)
+      if (f.result !== 'CONFIRMED') no(`${name}: a checked finding's saved check still fails, so it is CONFIRMED`)
+      if (f.refuted_by != null) no(`${name}: a checked finding was settled by its check, not a refuter, so it has no refuted_by`)
+    }
     if (f.follow_up != null && !FOLLOW_UP.test(String(f.follow_up))) no(`${name}: follow_up must be the follow-up ticket's key, e.g. ABC-123 (${JSON.stringify(f.follow_up)})`)
     if (f.carried) {
       const at = f.where ? ` at ${f.where}` : ''
@@ -309,7 +348,7 @@ export function tally(r) {
     if (f.result === 'UNREFUTED') {
       if (f.refuted_by != null) no(`${name}: an UNREFUTED finding has no refuted_by`)
       cross = false
-    } else if (!anchorless) {
+    } else if (!anchorless && !f.checked) {
       if (!VENDORS.includes(f.refuted_by)) no(`${name}: refuted_by must be the refuter's vendor, claude or codex, not its agent (${JSON.stringify(f.refuted_by ?? null)})`)
       if (f.refuted_by === seat.vendor) cross = false
     }
@@ -320,6 +359,8 @@ export function tally(r) {
   const RANK = { P0: 0, P1: 1, P2: 2 }
   const counted = (f) => f.result === 'CONFIRMED' || f.result === 'UNREFUTED'
   const carried = []
+  // Each counted finding's check, or semantic where it has none: the checks line.
+  const checks = []
   let fixed = 0
   for (const f of r.findings) {
     if (f.severity === 'PREMISE' || f.result === 'REJECTED') continue
@@ -337,6 +378,8 @@ export function tally(r) {
     else {
       n[f.severity.toLowerCase()]++
       if (f.fixed) fixed++
+      checks.push({ ...(f.id != null ? { id: f.id } : {}), ...(f.where ? { where: String(f.where) } : {}), severity: f.severity,
+        ...(f.check ? { check: f.check } : { semantic: true }) })
     }
     if (f.result === 'UNREFUTED') n.unrefuted++
     if (f.deferred) n.deferred++
@@ -378,7 +421,7 @@ export function tally(r) {
     .map((s) => s.role)
   const refuters = [...new Set(r.findings.filter((f) => f.severity !== 'PREMISE' && f.refuted_by != null).map((f) => f.refuted_by))]
   const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING).length
-  return { sha, round: r.round, since: fixRange ? r.since : null, n, carried, accepted, anchorMissing,
+  return { sha, round: r.round, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
@@ -488,6 +531,8 @@ export function render(r) {
   if (t.restsOn) lines.push(`<!-- desk-review:rests-on v=1 files=${JSON.stringify(t.restsOn).replace(/>/g, '\\u003e')} -->`)
   if (t.targeted) lines.push(...targetedLines(t))
   if (t.range) lines.push(`Range read: ${t.range.why.replace(/`/g, "'")}`)
+  // Last, so every line a gate or test reads by its place keeps it.
+  if (t.checks.length) lines.push(checksMarker(t.checks))
   return lines.join('\n')
 }
 
@@ -503,6 +548,9 @@ function rangeName(t) {
 // The post-merge line: the count, then the items as JSON with every ">" escaped, so no step can close
 // the comment. desk/bin/undraft.mjs postMergeIn reads it back.
 const postMergeMarker = (items) => `<!-- desk-review:post-merge v=1 gaps=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
+// The checks line: each counted finding with its check or semantic, as JSON with every ">" escaped.
+// desk/bin/fix-tries.mjs reviewChecks reads it back.
+const checksMarker = (items) => `<!-- desk-review:checks v=1 findings=${items.length} items=${JSON.stringify(items).replace(/>/g, '\\u003e')} -->`
 
 // What a targeted round re-read at this head and what it carried from the clean review it follows.
 const code = (p) => `\`${p.replace(/`/g, "'")}\``

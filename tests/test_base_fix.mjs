@@ -164,6 +164,15 @@ t('DS-786 AC1 the next promotion PR starts its own tries', promotionChecksCall(c
 t('DS-786 negative: conflict tries do not count check tries', baseFixCall(checkedTwice, c()).fix?.try, 1);
 t('DS-786 negative: review tries do not count check tries', epicReviewCall(checkedTwice, { pr: 400, head: H1 }, { alive: false }).fix?.try, 1);
 t('DS-786 negative: check tries do not count review tries', promotionChecksCall(twice, { ...pv, pr: 300 }, { alive: false }).fix?.try, 1);
+// DS-1127 AC3: a review or check try ended at a usage limit on a login new work moved off (usage_moved)
+// counts as no try made at its head: the next try takes that head over, with the same number.
+const reviewMoved = { tries: [{ kind: 'review', try: 1, head: H1, pr: 300, outcome: 'exited', usage_moved: true }], running: null };
+const rm = epicReviewCall(reviewMoved, v1, { alive: false });
+t('DS-1127 AC3 a review try moved off its login is retried at the same head', `${rm.call} ${rm.fix?.try} ${rm.fix?.head === H1}`, 'spawn 1 true');
+const checksMoved = { tries: [{ kind: 'checks', try: 1, head: H1, pr: 400, outcome: 'exited', usage_moved: true }, { kind: 'checks', try: 1, head: H1, pr: 400, outcome: 'parked: x' }], running: null };
+const cm = promotionChecksCall(checksMoved, pv, { alive: false });
+t('DS-1127 AC3 the retry still counts as tried once it ends: only the counted one is', `${cm.call} ${cm.tried}`, 'stuck 1');
+t('DS-1127 AC3 a moved check try counts against no try where no worker may push', promotionChecksCall(checksMoved, pv, { alive: false, push: { ok: false, perm: 'no', key: 'batch-base-push' } }).tried, 1);
 t('DS-786 mergeTry: only a try with no kind merges the default branch in', [{}, { kind: 'review' }, { kind: 'checks' }].map(mergeTry).join(), 'true,false,false');
 t('DS-786 cleanedTry: a merge try and a check try leave nothing in the base worktree, a review try is left', [{}, { kind: 'review' }, { kind: 'checks' }].map(cleanedTry).join(), 'true,false,true');
 const otherLive = (rec) => ({ tries: [...rec.tries, { try: 1, head: H2, source: H1 }], running: 'sid-m' });

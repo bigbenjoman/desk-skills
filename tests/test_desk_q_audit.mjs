@@ -10,7 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
-import { heldBy, effectiveCap, latestLine } from '../desk/bin/pass-metrics.mjs';
+import { heldBy, effectiveCap, capExceeded, latestLine } from '../desk/bin/pass-metrics.mjs';
+import { batchConcurrency } from '../desk/bin/batch-state.mjs';
+import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { findingsPath, parseFinding } from '../desk/bin/desk-findings.mjs';
 
@@ -397,9 +399,56 @@ t('heldBy: no hold is full slots', JSON.stringify(heldBy({ unspawned: ['B'] })),
 t('issue-1785 heldBy: a fix try waiting on its cloud session archive is archive, over slots',
   JSON.stringify(heldBy({ unspawned: ['A', 'B'], archive: ['A'] })), '{"A":"archive","B":"slots"}');
 t('issue-1785 shownHold reads the archive wait', shownHold('waits for you to archive cloud session session_01X (needs-you)'), 'archive');
-t('effectiveCap: config when nothing lowers it', JSON.stringify(effectiveCap({ config: 3 })), '{"config":3,"effective":3,"why":null}');
-t('effectiveCap: the machine cap lowers it', JSON.stringify(effectiveCap({ config: 3, machineCap: 2 })), '{"config":3,"effective":2,"why":"machine cap"}');
-t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ config: 3, machineCap: 5, memRoom: 0, running: 1 })), '{"config":3,"effective":1,"why":"memory reservations"}');
+t('effectiveCap: config when nothing lowers it', JSON.stringify(effectiveCap({ config: 3 })), '{"config":3,"effective":3,"why":null,"running":0,"started":0}');
+t('effectiveCap: the machine cap lowers it', JSON.stringify(effectiveCap({ config: 3, machineCap: 2 })), '{"config":3,"effective":2,"why":"machine cap","running":0,"started":0}');
+t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ config: 3, machineCap: 5, memRoom: 0, running: 1 })), '{"config":3,"effective":1,"why":"memory reservations","running":1,"started":0}');
+
+// ---- DS-1324: the cap a pass records is the cap it ran under, read once as it started, and the audit
+// holds the pass and the screens to that cap
+{
+  // AC2: the recorded cap is the one every start honours, with the workers running and the starts made;
+  // the person-use floor and a hold on every spawn are desk-q's to show, not part of it.
+  t('DS-1324 AC2 the recorded cap carries running and started', JSON.stringify(effectiveCap({ config: 7, running: 1, started: 2 })),
+    '{"config":7,"effective":7,"why":null,"running":1,"started":2}');
+  // The finding: the Queue shows cap 1 (the person using this computer) while the last pass ran under 7.
+  const base = () => ({ capLines: [{ view: 'queue', line: "workers 1 of 7 · cap 1 (set 7; you're using this computer)" }],
+    passCap: { config: 7, effective: 7, why: null, running: 1, started: 0 }, configCap: 7 });
+  t('DS-1324 a screen cap lowered since the pass, with why, is no break', auditViews(base()).length, 0);
+  const bare = base(); bare.capLines = [{ view: 'queue', line: 'workers 1 of 7 · cap 1' }];
+  t('DS-1324 a screen cap below the pass\'s without why still breaks', auditViews(bare)[0]?.text, 'queue shows cap 1, but the last pass ran under 7');
+  const high = base(); high.passCap = { config: 7, effective: 1, why: 'machine cap', running: 1, started: 0 };
+  high.capLines = [{ view: 'queue', line: 'workers 1 of 7 · cap 7' }];
+  t('DS-1324 a screen cap above the pass\'s still breaks', auditViews(high)[0]?.text, 'queue shows cap 7, but the last pass ran under 1');
+
+  // A resume or handoff goes past the person-use floor by design: under a floor of 1 with 1 running, the
+  // pass that resumed one ran within its cap of 7, and the screen showing the floor, with why, is clean.
+  const resumed = base(); resumed.passCap = { config: 7, effective: 7, why: null, running: 1, started: 1 };
+  t('DS-1324 a resume past the person-use floor is no break', auditViews(resumed).length, 0);
+  // A stopped batch shows the plain cap (capNow is null): a pass that ran under the person-use floor or a
+  // hold on every spawn recorded the cap it honoured, 7, so the plain 7 is clean.
+  const stopped = base(); stopped.capLines = [{ view: 'queue', line: 'workers 0 of 7 · cap 7' }];
+  t('DS-1324 a stopped batch showing its plain cap is clean', auditViews(stopped).length, 0);
+  // AC3/AC5: a queue cap of 1 (§3b `1 / 1`) with the queue's own number at 7: the runner clamps to 1.
+  t('DS-1324 AC5 the queue\'s 7 is clamped to the §3b cap of 1', batchConcurrency({ concurrency: 7 }, { def: 1, cap: 1 }).n, 1);
+  const slotsAt = (running, borrowOn = false) => decideSlots({
+    borrowOn, concurrency: 7, cap: 1, running, spawnable: 7, others: [], machineCap: null, memory: { avail: 20, start: 4 }, spawnHeld: null, lockWhy: null,
+    ownBaseFix: 0, auditWorkers: 0, baseWanted: false, machineProfiled: false, repoCaps: {}, otherRepos: [], repoBatches: [], batch: null, lastStart: null, maintHold: false,
+  })[0].slots;
+  t('DS-1324 AC3 a pass under a cap of 1 starts at most 1, though the queue asks 7', slotsAt(0), 1);
+  t('DS-1324 AC3 borrowing does not lift it past the cap', slotsAt(0, true), 1);
+  t('DS-1324 AC3 with 1 running it starts none', slotsAt(1), 0);
+  // AC5: the audit breaks only where the pass really started past the cap it ran under.
+  const run = (cap, configCap = 1) => auditViews({ capLines: [{ view: 'queue', line: 'workers 1 of 1 · cap 1' }], passCap: cap, configCap }).map((b) => b.text).join(' | ');
+  t('DS-1324 AC5 a pass that started 1 under a cap of 1 audits clean', run({ config: 1, effective: 1, why: null, running: 0, started: 1 }), '');
+  t('DS-1324 AC5 a pass that started past its cap of 1 breaks cap', run({ config: 1, effective: 1, why: null, running: 1, started: 1 }),
+    'the last pass started 1 worker(s) beside 1 running, past the cap of 1 it ran under');
+  t('DS-1324 AC5 workers left running over a cap lowered since, nothing started, is no break', capExceeded({ config: 1, effective: 1, running: 3, started: 0 }), false);
+  t('DS-1324 a line from before running and started were recorded says nothing', capExceeded({ config: 1, effective: 1 }), false);
+  // AC4: a pass that ran under 7, then the cap changed to 1: the screens are held to config's 1, no break.
+  t('DS-1324 AC4 a cap changed since the pass breaks nothing', run({ config: 7, effective: 7, why: null, running: 3, started: 3 }), '');
+  t('DS-1324 AC4 and a screen still showing the old 7 breaks', auditViews({ capLines: [{ view: 'queue', line: 'workers 1 of 1 · cap 7' }],
+    passCap: { config: 7, effective: 7, why: null, running: 3, started: 3 }, configCap: 1 })[0]?.text, 'queue shows cap 7, but the last pass ran under 1');
+}
 {
   const S = scratch('desk-q-audit-lines-');
   writeFileSync(join(S, 'passes.jsonl'), '{"at":"a","cap":{"effective":2}}\n{"at":"b","cap":{"eff');

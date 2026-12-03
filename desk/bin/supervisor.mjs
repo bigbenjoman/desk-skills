@@ -106,6 +106,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
+import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
@@ -118,6 +119,11 @@ import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
+import {
+  STANDING_ROW,
+  promotionRef,
+  standingOn,
+} from './promotion.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
 import { outAt, pushClaim } from './needs-you.mjs';
@@ -420,6 +426,12 @@ function toMerge(q) {
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
 // batch with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none; the
 // standing batch is swept with none.
+// Whether a base no live batch owns still has the handle's PRs waiting on the driver's light loop, as its
+// last sweep kept them (merge-driver-repo.sh), under §3's own grant: no queue records those PRs, so
+// after a reboot nothing else would start the driver for them.
+const lightWaiting = (state) => {
+  try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
+};
 const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
   || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
@@ -469,6 +481,13 @@ const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` 
 function tick() {
   const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
+}
+// A foreground tick, however it was started, runs gh through the GitHub call log's wrapper where the
+// machine profile turns it on, and so does everything it starts (passes, the merge driver), each
+// logged with the background role unless it sets its own (gh-calls.mjs).
+function backgroundGh() {
+  process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+  process.env.DESK_GH_ROLE ||= 'background';
 }
 
 // The supervisor's own run, held in <state>/supervisor.lock from the pass to the last log line.
@@ -613,6 +632,7 @@ function intervalRound(named) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   const intake = [...takePushed(E.stateDir()), ...runIntake()];
   templateCheck(batches[0].state);
+  spendCheck(batches[0].state);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -627,6 +647,7 @@ function intervalRound(named) {
     }
   });
   if (!named) enterBatch(null);
+  if (!named && lightWaiting(batches[0].state)) driverWanted = true;
   try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
@@ -748,6 +769,19 @@ function templateCheck(standing) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} template check failed: ${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]}`]); } catch { /* nowhere to say it */ }
 }
 
+// The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a
+// tick after the day's checks have run reads nothing. What it recorded, and a failure, are logged.
+const SPEND_CHECK_MS = 3 * 60 * 1000;
+function spendCheck(standing) {
+  const script = join(HERE, 'spend-check.mjs');
+  if (!existsSync(script)) return;
+  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout: SPEND_CHECK_MS, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith('spend check: another'))
+    : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
+  if (!lines.length) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+}
+
 // A named batch's archive check (batch.mjs): what it says goes in the batch's own log, and an archive in
 // the standing batch's, since the batch's log moves with it. -> whether the batch's tick ends here: it
 // was archived, or its merge driver was told to stop for the archive, which no pass may start again.
@@ -845,12 +879,18 @@ function batchInterval(intake) {
     || (since >= RUN_RECHECK_MS && revertFirstDue({ state }) && (() => { try { return revertFirstMode(E.configValue('revert-first')) !== 'off'; } catch { return false; } })());
   // And a blind audit spawned into this batch's state that has ended: only a pass records it.
   const auditDone = (() => { try { return auditEnded(E.repoSlug(), state); } catch { return false; } })();
+  // And, in the standing batch with the standing promotion item on, the recheck interval passing: only a
+  // pass refreshes that item (pass.mjs standingPromotion), and a merge or a check finishing on the
+  // default branch changes nothing the fingerprint reads. With the item on the check-in asks nothing.
+  const promotionDue = !E.batchName() && since >= IDLE_RECHECK_MS && (() => {
+    try { return standingOn(E.configValue(STANDING_ROW)) && Boolean(promotionRef(E.configValue('promotion-ref')).ref); } catch { return false; }
+  })();
   // And, for the standing batch, a change to either free-slot row, or with Propose on the candidates'
   // interval passing: only a pass reads the tracker for them, and admits one with Admit on too. An idle
   // recorded before the rows were kept has no idle_slots, and is not a change.
   const slots = slotRows();
   const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
-  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !slotDue) {
+  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);
     if (reaped.length) { writeState(state, s); log([`== ${stamp()} ${reaped.join('\n')}`]); }
@@ -1499,6 +1539,6 @@ try {
     install(n, rest.includes('--reload'));
   } else if (cmd === 'uninstall') uninstall();
   else if (cmd === 'status') status();
-  else if (cmd === 'tick') { if (rest.includes('--foreground')) interval(); else tick(); }
+  else if (cmd === 'tick') { if (rest.includes('--foreground')) { backgroundGh(); interval(); } else tick(); }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
 } catch (e) { die(describeCrash(e)); }
