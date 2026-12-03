@@ -332,6 +332,11 @@ check "DS-1179 AC2 the .env files in the worktree and main checkout are refused 
   'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/.env.production" "$T/repo/config/app.secrets"'
 check "DS-1179 AC2 an env file anywhere else is denied to the Read tool" 'grep -qF "\"Read(//**/.env)\"" "$T/ws.json" && grep -qF "\"Read(//**/.env.*.local)\"" "$T/ws.json"'
 check "DS-1179 AC2 an example env file stays readable"     '[ "$(readable "$T/repo/.env.example")" = allow ]'
+check "DS-1144 AC3 the cloud and tool credential files an SDK falls back to are refused to the Read tool and to read commands" \
+  'unreadable "$HOME/.aws/credentials" "$HOME/.aws/sso/cache/x.json" "$HOME/.config/gcloud/application_default_credentials.json" "$HOME/.azure/msal_token_cache.json" "$HOME/.kube/config" "$HOME/.docker/config.json" "$HOME/.netrc" "$HOME/.config/gh/hosts.yml" \
+   && no "cat ~/.aws/credentials" "cat $HOME/.aws/config" "grep -r token $HOME/.config/gcloud" "head ~/.netrc"'
+check "DS-1144 AC3 the Read denies are explicit, not only the absence of a grant (home is outside every granted directory here)" \
+  'grep -qF "\"Read(/$HOME/.aws/**)\"" "$T/ws.json" && grep -qF "\"Read(/$HOME/.config/gcloud/**)\"" "$T/ws.json" && grep -qF "\"Read(/$HOME/.netrc)\"" "$T/ws.json" && grep -qF "\"Read(/$HOME/.config/gh/hosts.yml)\"" "$T/ws.json"'
 check "DS-1179 AC2 the read commands are refused an argument naming an env file (by this suite's matcher)" \
   'no "cat .env" "cat $T/repo/.env" "grep -c PATRICK_AI_GATEWAY_API_KEY=. $T/repo/.env" "grep -o ^[A-Z_]*= .env" "rg KEY apps/web/.env.local" "head -5 ./.env" "cat \".env\"" "tail config/app.secrets" "rg --file=.env x"'
 check "DS-1179 AC2 git diff --no-index, which prints any file, is refused" 'no "git diff --no-index .env /dev/null" "git diff --stat --no-index a b"'

@@ -150,14 +150,22 @@ case "$name" in
   install)  lock="$dir/desk-install.lock" ;;
   *) echo "with-lock.sh: unknown lock '$name'" >&2; exit 2 ;;
 esac
-# An autopilot worker's command runs with no key in its environment (env-secrets.mjs names them): a
-# test it runs builds its environment from this one, and only fixed privileged handlers hold keys. An
-# install keeps the registry tokens it needs (--keep-runtime). A listing that fails refuses the run.
-if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ]; then
+# An autopilot worker's command, and every format, codegen, build or test command desk starts itself
+# (DESK_NO_KEYS=1: baseline.mjs runItem, setup-worktree.sh for a worker), runs with no key in its
+# environment (env-secrets.mjs names them): a test builds its environment from this one, and only fixed
+# privileged handlers hold keys. An install keeps the registry tokens it needs (--keep-runtime). A
+# listing that fails refuses the run.
+if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] || [ "${DESK_NO_KEYS:-}" = 1 ]; then
   keep=; [ "$name" != install ] || keep=--keep-runtime
   keys="$(node "$here/env-secrets.mjs" names $keep </dev/null)" \
     || { echo "with-lock.sh: could not list the key variables to clear, so not running the command" >&2; exit 2; }
   while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$keys"
+  # A cloud SDK with no profile or credentials path set reads the user's default files (~/.aws,
+  # gcloud's, Azure's, kubectl's) or the instance metadata, so its lookup is pointed at nothing instead.
+  # This only stops the SDK finding them: code that opens one by its path can still read it, until the
+  # command runs in a filesystem sandbox (deferred).
+  export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+    CLOUDSDK_CONFIG=/dev/null AZURE_CONFIG_DIR=/dev/null KUBECONFIG=/dev/null
 fi
 [ -n "$lock" ] || exec "$@"
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added

@@ -1,7 +1,7 @@
 // suite: env-secrets (a worktree's env files and a worker's test runs hold no key)
 // layer: L2
 // covers: desk/bin/env-secrets.mjs desk/bin/copy-env.sh
-// covers: desk/bin/with-lock.sh desk/bin/desk-lines.mjs
+// covers: desk/bin/with-lock.sh desk/bin/desk-lines.mjs desk/bin/baseline.mjs
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
@@ -64,6 +64,21 @@ t('on Bedrock keepWorker keeps the AWS credentials the worker process signs in w
 t('an install (keepRuntime) never keeps the AWS credentials, Bedrock or not',
   secretEnvNames(bedrockEnv, { keepRuntime: true }), ['AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'OPENAI_API_KEY', 'AWS_BEARER_TOKEN_BEDROCK']);
 t('keepWorker keeps the runtime credentials too', secretEnvNames(runtimeEnv, { keepWorker: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
+// DS-1144 AC2: a cloud profile or credentials path is a key by name; the worker on Bedrock keeps the AWS ones it signs in with.
+const cloudEnv = { AWS_PROFILE: 'prod', AWS_SHARED_CREDENTIALS_FILE: '/h/.aws/credentials', AWS_WEB_IDENTITY_TOKEN_FILE: '/t', CLOUDSDK_CONFIG: '/h/gc', AZURE_CONFIG_DIR: '/h/az', KUBECONFIG: '/h/k', AWS_REGION: 'eu-west-2', DESK_PROFILE: 'x' };
+t('DS-1144 AC2 a cloud profile or credentials path is a key; a region and a DESK_ name are not',
+  secretEnvNames(cloudEnv), ['AWS_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_WEB_IDENTITY_TOKEN_FILE', 'CLOUDSDK_CONFIG', 'AZURE_CONFIG_DIR', 'KUBECONFIG']);
+t('DS-1144 AC2 on Bedrock the worker keeps the AWS profile it may sign in with, and nothing else of the cloud',
+  [secretEnvNames({ ...cloudEnv, CLAUDE_CODE_USE_BEDROCK: '1' }, { keepWorker: true }), secretEnvNames(cloudEnv, { keepWorker: true }).length], [['CLOUDSDK_CONFIG', 'AZURE_CONFIG_DIR', 'KUBECONFIG'], 6]);
+t('DS-1144 AC1 a cloud profile in an env file is left out of a worktree copy', stripEnvText('AWS_PROFILE=prod\nAWS_REGION=eu-west-2\n').removed, ['AWS_PROFILE']);
+// DS-1144 AC6: the prefixes free text holds, never more of the key.
+{
+  const { keyPrefixesIn } = await import('../desk/bin/env-secrets.mjs');
+  const body = ['A', 'b3', 'C4', 'd5', 'E6', 'f7', 'G8', 'h9', 'J0', 'k1', 'L2', 'm3'].join('');
+  t('DS-1144 AC6 keyPrefixesIn names each key prefix once, a private key and a service account by kind',
+    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}, sk-${body}x\n-----BEGIN RSA PRIVATE KEY-----\n{"type": "service_account"}`), ['private key', 'service account', 'sk-', 'ghp_']);
+  t('DS-1144 AC6 prose naming a prefix, a short setting or sk-learn holds none', keyPrefixesIn('use sk- keys, sk_test_1, hf_transfer, sk-learn-inference'), []);
+}
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
 t('AC1 a quote never closed swallows no later line: each is judged on its own',
   [open.removed, open.text], [['OPENAI_API_KEY'], 'SITE_NAME="My site\n# OPENAI_API_KEY left out by desk: workers hold no keys\nLOG_LEVEL=debug\n']);
@@ -287,6 +302,20 @@ const envOf = (cls, extra) => {
 t('AC3 a worker\'s test run under the lock holds no key variable, and keeps the rest', envOf('test', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
 t('AC3 so does its nolock command (a dev server)', envOf('nolock', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
 t('outside a worker the environment is left as it is', envOf('nolock', {}), Object.keys(keyEnv));
+// DS-1144 AC4: every command desk starts (DESK_NO_KEYS=1), not only a worker's, holds no key.
+t('DS-1144 AC4 a command desk starts under the lock holds no key variable', envOf('test', { DESK_NO_KEYS: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
+{
+  const o = spawnSync('bash', [join(BIN, 'with-lock.sh'), 'nolock', '--', 'env'], { cwd: wt, encoding: 'utf8',
+    env: { ...lockEnv, DESK_NO_KEYS: '1', AWS_PROFILE: 'prod', AWS_SHARED_CREDENTIALS_FILE: '/home/u/.aws/credentials', KUBECONFIG: '/home/u/.kube/config', AWS_REGION: 'eu-west-2' } });
+  const line = (k) => o.stdout.split('\n').find((l) => l.startsWith(`${k}=`)) ?? null;
+  t('DS-1144 AC2/AC4 no cloud profile, and each credentials path points at nothing so no SDK falls back to the default files',
+    ['AWS_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE', 'KUBECONFIG', 'AWS_EC2_METADATA_DISABLED', 'AWS_REGION'].map(line),
+    [null, 'AWS_SHARED_CREDENTIALS_FILE=/dev/null', 'AWS_CONFIG_FILE=/dev/null', 'KUBECONFIG=/dev/null', 'AWS_EC2_METADATA_DISABLED=true', 'AWS_REGION=eu-west-2']);
+  const { runItem } = await import('../desk/bin/baseline.mjs');
+  const ran = runItem({ bin: BIN, root: wt, dir: '.', cmd: 'env', lock: 'nolock', env: lockEnv });
+  t('DS-1144 AC4 a format, codegen, build or test item desk runs (baseline.mjs runItem) holds no key variable',
+    Object.keys(keyEnv).filter((k) => ran.out.split('\n').some((l) => l.startsWith(`${k}=`))), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
+}
 const fakeBin = join(T, 'fakebin'); mkdirSync(fakeBin);
 writeFileSync(join(fakeBin, 'node'), '#!/bin/sh\nexit 1\n'); chmodSync(join(fakeBin, 'node'), 0o755);
 const failed = spawnSync('bash', [join(BIN, 'with-lock.sh'), 'nolock', '--', 'echo', 'RAN'], { cwd: wt, env: { ...lockEnv, DESK_AUTOPILOT_WORKER: '1', PATH: `${fakeBin}:${process.env.PATH}` }, encoding: 'utf8' });
