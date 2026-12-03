@@ -334,6 +334,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('DS-1176 live outside the criteria does not count', facts('h2. Acceptance criteria\n# AC1: records a fixture\nh2. Verification\n* live run\n').live, false);
   t('DS-1176 no criteria section reads as no live criterion', facts('a live call please').live, false);
   t('DS-1176 a criterion ruling live calls out is not a live criterion', facts('h2. Acceptance criteria\n# AC1: Given CI, then no live calls are made.\n').live, false);
+  t('DS-1176 nor one that is without a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then it passes without a live call.\n').live, false);
+  t('DS-1176 a negated precondition does not hide a live criterion', facts('h2. Acceptance criteria\n# AC1: Given no fixture exists, then one live call verifies the response.\n').live, true);
   t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(facts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
     j({ model: 'anthropic/claude-haiku-5-5', live: true }));
   const commented = 'summary : x\n\nh2. Acceptance criteria\n# AC1: records a fixture\n\n## Comments\n\nsomeone: Model: m-big\nh2. Acceptance criteria\n# AC9: a live call\n';

@@ -97,7 +97,7 @@ export function ticketCallFacts(text, criteriaOf) {
   const end = all.findIndex((l) => /^## Comments\s*$/.test(l));
   const own = end >= 0 ? all.slice(0, end) : all;
   const named = own.map((l) => /^\s*\**model\**\s*:\s*`?([A-Za-z0-9][A-Za-z0-9._:/@-]*)`?\s*$/i.exec(l)).find(Boolean);
-  const live = criteriaOf(own.join('\n')).some((l) => /\blive\b/i.test(l) && !/\b(no|not|never|without)\b[^.;]*\blive\b/i.test(l));
+  const live = criteriaOf(own.join('\n')).some((l) => /\blive\b/i.test(l) && !/\b(no|not|never|without)\s+(an?\s+|any\s+)?live\b/i.test(l));
   return { model: named ? named[1] : null, live };
 }
 

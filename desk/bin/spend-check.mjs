@@ -34,7 +34,6 @@ export const LAG_DAYS = Object.freeze({ gateway: 1, bedrock: 2 });
 export const GATEWAY_REPORT = 'https://ai-gateway.vercel.sh/v1/report';
 export const GATEWAY_TIMEOUT_MS = 30 * 1000;
 
-export { sourcesFile, readSources };
 
 // The gateway report's charged cost for one day, in cents. A row without a numeric total_cost is
 // refused rather than read as nothing spent. -> cents; throws with the reason
