@@ -1016,9 +1016,13 @@ export function setCodingDefault(subs, s) {
   return { text, was: was && !(was.tool === s.tool && was.dir === s.dir) ? was : null };
 }
 // What a subscription is called where a worker's start is reported: its number, its kind and its plan,
-// e.g. `#6 Go Plus`, `#1 Claude Ultra`.
+// e.g. `#6 Go Plus`, `#1 Claude Ultra`. A plan that already names the kind (`Go Plus`) is not repeated.
 const SHORT_KIND = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'Go' });
-export const subTitle = (s) => [`#${s.n}`, SHORT_KIND[s.tool], planOf(s)].filter(Boolean).join(' ');
+export const subTitle = (s) => {
+  const kind = SHORT_KIND[s.tool];
+  const plan = planOf(s);
+  return [`#${s.n}`, plan && plan.toLowerCase().startsWith(`${kind.toLowerCase()} `) ? plan : [kind, plan].filter(Boolean).join(' ')].join(' ');
+};
 // An OpenCode Go row's key file, read here as a sign-in is: present and holding one key. Whether
 // OpenCode takes the key is go-usage.mjs checkGoKey's call.   -> checkLogin's shape
 export function goKeyState(s) {
