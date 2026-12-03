@@ -415,8 +415,8 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
 
 // DS-1233 AC1, AC4: the round-9 verdict PR #1944 got at 70f4ed5, recorded as posted, lists its two P0s
 // at desk/bin/park-cause.mjs:94 and :95 in a fenced block under `P0 (2)`. With no fix try running or
-// queued and tries left, the pass queues one quoting both; with none left, it records the ticket stuck
-// naming both, never as a review with no file:line.
+// queued and tries left, the pass queues one quoting both; with none left (the diagnosis try too, DS-1133),
+// it records the ticket stuck naming both, never as a review with no file:line.
 {
   const R9 = readFileSync(new URL('./fixtures/ds-1233-round9-verdict.md', import.meta.url), 'utf8');
   const R9_HEAD = /sha=([0-9a-f]{40})/.exec(R9)[1];
@@ -426,7 +426,11 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   const fix = queued.find((a) => a.type === 'apply-fix')?.fix;
   t('DS-1233 AC1 a draft whose verdict lists two P0s at a path:line gets a fix try', `${fix?.call} ${fix?.fix?.kind} ${fix?.fix?.try} of ${fix?.fix?.of}`, 'requeue review 1 of 2');
   t('DS-1233 AC4 the try quotes both P0s with their path:line', j(fix?.fix?.findings.map((f) => `${f.sev} ${f.text.split(/\s+/)[0]}`)), j(['P0 desk/bin/park-cause.mjs:94', 'P0 desk/bin/park-cause.mjs:95']));
-  const spent = run(ticket('A', { result: { pr: 1944 }, fix_tries: [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }] }));
+  const reviewTries = [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }];
+  // DS-1133: once the review fix tries are spent, the one diagnosis try goes before the person, quoting both.
+  const diag = run(ticket('A', { result: { pr: 1944 }, fix_tries: reviewTries })).find((a) => a.type === 'apply-fix')?.fix;
+  t('DS-1233 AC2 with the review fix tries spent, the diagnosis try goes first, quoting both P0s', `${diag?.call} ${diag?.fix?.kind} ${j(diag?.fix?.findings?.map((f) => `${f.sev} ${f.text.split(/\s+/)[0]}`))}`, `requeue diagnosis ${j(['P0 desk/bin/park-cause.mjs:94', 'P0 desk/bin/park-cause.mjs:95'])}`);
+  const spent = run(ticket('A', { result: { pr: 1944 }, fix_tries: [...reviewTries, { try: 1, head: 'f'.repeat(40), kind: 'diagnosis' }] }));
   const stuck = spent.find((a) => a.type === 'apply-fix')?.fix;
   t('DS-1233 AC2 with no tries left it is stuck, naming both findings', `${stuck?.call} ${/^review not clean after 2 fix tries .*— P0: desk\/bin\/park-cause\.mjs:94 .*; P0: desk\/bin\/park-cause\.mjs:95 /.test(stuck?.why ?? '')}`, 'stuck true');
 }

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
@@ -233,5 +234,121 @@ describe('desk is not set up', () => {
     // A repo just set up has no batch yet: the server says so in `home`, as one more no_batch repo.
     act(() => { s.streams.at(-1).on.home?.({ data: '{"no_batch":[{"slug":"studia-web"}]}' }); });
     expect(await screen.findByText('As of 10:06')).toBeTruthy();
+  });
+});
+
+// The frame stays around the server-down card. Two stand-in screens, each drawing the copy it was given.
+const PAGE = (name) => ({ snapshot }) => <p>{name} page as of {snapshot?.at ? 'the copy' : 'nothing'}</p>;
+const PAGES = { inbox: PAGE('Inbox'), workers: PAGE('Workers') };
+const CARD = "Desk can't reach its local server";
+
+// A stand-in screen that reads the server when it opens, as Inbox and Workers do.
+function Reads({ get }) {
+  const [text, setText] = useState('reading');
+  useEffect(() => {
+    get('/api/health').then((r) => r.json()).then((b) => setText(`Health says ${b.says}`), () => setText('Health read failed'));
+  }, [get]);
+  return <p>{text}</p>;
+}
+
+describe('DS-1009 the frame around the server-down card', () => {
+  beforeEach(() => { window.innerWidth = 1440; });
+  afterEach(() => { window.innerWidth = 1024; });
+  const nav = () => document.querySelector('nav[aria-label="Desk"]');
+  const item = (name) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+
+  it('AC1 the title bar and sidebar stay, the sidebar dimmed and still navigable to pages already loaded', async () => {
+    const s = stubServer();
+    render(<App deps={{ ...s.deps, routes: PAGES }} />);
+    await screen.findByText('As of 10:06');
+    fireEvent.click(item('Inbox'));
+    expect(await screen.findByText('Inbox page as of the copy')).toBeTruthy();
+    expect(nav().hasAttribute('data-dimmed')).toBe(false);
+
+    s.stop();
+    await screen.findByText(CARD);
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
+    expect(nav().hasAttribute('data-dimmed')).toBe(true);
+    expect(screen.queryByText('Inbox page as of the copy')).toBeNull();
+    // Workers was never loaded: nothing is kept to show, so it stays shut, and saying so.
+    expect([item('Workers').disabled, item('Workers').title]).toEqual([true, 'Opens once the server is back']);
+    expect(item('Inbox').disabled).toBe(false);
+
+    // Inbox was: it draws from the copy kept, under the card's state as a banner.
+    fireEvent.click(item('Inbox'));
+    expect(await screen.findByText('Inbox page as of the copy')).toBeTruthy();
+    const banner = document.querySelector('[data-banner="unreachable"]');
+    expect(banner.textContent).toContain("Desk can't reach its local server. You're looking at the copy from 10:06.");
+    expect(banner.textContent).toMatch(/Trying again( in \d+ s)?… \(attempt \d+\)/);
+    expect(screen.queryByRole('heading', { name: CARD })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the fix' }));
+    expect(await screen.findByRole('heading', { name: CARD })).toBeTruthy();
+
+    // Back up: the sidebar is whole again and every page opens.
+    s.mode = 'up';
+    fireEvent.click(screen.getByRole('button', { name: 'Try now' }));
+    expect(await screen.findByText('Reconnected. Showing live data.')).toBeTruthy();
+    expect(nav().hasAttribute('data-dimmed')).toBe(false);
+    fireEvent.click(item('Workers'));
+    expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
+  });
+
+  it('AC1 in Compact the rail stays, dimmed, with the same pages open and shut', async () => {
+    window.innerWidth = 1024;
+    const s = stubServer();
+    s.mode = 'down';
+    render(<App deps={{ ...s.deps, routes: PAGES }} />);
+    await screen.findByText(CARD);
+    expect(nav().hasAttribute('data-rail')).toBe(true);
+    expect(nav().hasAttribute('data-dimmed')).toBe(true);
+    // Nothing loaded yet this window: every page stays shut, and the card stays.
+    expect(['Inbox', 'Workers'].map((n) => screen.getByRole('button', { name: n }).disabled)).toEqual([true, true]);
+    fireEvent.keyDown(window, { key: '1', metaKey: true });
+    expect(screen.getByRole('heading', { name: CARD })).toBeTruthy();
+  });
+
+  it('AC1 a page that reads the server opens again with what it last read, and a link to a page never loaded stays shut', async () => {
+    const s = stubServer();
+    let says = 'all well';
+    const get = async (url, opts) => (url === '/api/health' && s.mode !== 'down' ? json({ says }) : s.get(url, opts));
+    let link = null;
+    const desk = { onDeepLink: (fn) => { link = fn; } };
+    render(<App deps={{ ...s.deps, get, desk, routes: { ...PAGES, health: Reads } }} />);
+    await screen.findByText('As of 10:06');
+    fireEvent.click(item('Health'));
+    expect(await screen.findByText('Health says all well')).toBeTruthy();
+
+    s.stop();
+    await screen.findByText(CARD);
+    fireEvent.click(item('Health'));
+    expect(await screen.findByText('Health says all well')).toBeTruthy();
+    expect(screen.queryByText('Health read failed')).toBeNull();
+
+    // A desk:// link to Workers, never loaded, leaves the window where it is.
+    act(() => link('/workers'));
+    expect(screen.queryByText(/^Workers page/)).toBeNull();
+    expect(screen.getByText('Health says all well')).toBeTruthy();
+
+    // Back up: the page reads live again, not the copy it was drawn from.
+    says = 'back';
+    s.mode = 'up';
+    fireEvent.click(screen.getByRole('button', { name: 'Try now' }));
+    expect(await screen.findByText('Health says back')).toBeTruthy();
+  });
+
+  it('AC1 a screen loaded only at one of its pages opens at that page from its sidebar item', async () => {
+    const s = stubServer();
+    let link = null;
+    render(<App deps={{ ...s.deps, desk: { onDeepLink: (fn) => { link = fn; } }, routes: PAGES }} />);
+    await screen.findByText('As of 10:06');
+    act(() => link('/workers/w1'));
+    expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
+
+    s.stop();
+    await screen.findByText(CARD);
+    expect(item('Workers').disabled).toBe(false);
+    fireEvent.click(item('Workers'));
+    expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
+    expect(item('Workers').getAttribute('aria-current')).toBe('page');
   });
 });

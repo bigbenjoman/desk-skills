@@ -67,9 +67,15 @@ command spends past a limit. A reservation is refused, naming the limit, past th
 its daily brake (a quarter of its budget), its monthly budget, or this computer's monthly ceiling (the
 machine profile's `spend-ceiling-usd`; unset refuses all). A repo with no budget gets $0. A reservation
 left unsettled for 30 minutes counts at its reserved size, and a call costing over 1.5 times its
-reservation freezes its repo for the rest of the UTC day. When a paid host action is refused, the pass
-hands the park to the person with one ask naming the budget, and never runs that action again at that
-head. The check-in digest shows each repo's month and day against its budget and brake. Desk never
+reservation freezes its repo for the rest of the UTC day. Once a UTC day, from 12:00 UTC, the
+supervisor's drift check (`spend-check.mjs run`) compares each repo's ledger total for yesterday (the
+day before for Bedrock, which Cost Explorer reports late) with what its provider says its test key
+spent (`<spend dir>/sources.json` names a `gateway` key file or a `bedrock` profile per repo): over
+$0.50 apart freezes the repo for the rest of the day, and a reservation is refused for spend drift;
+usage that cannot be read freezes nothing and the digest says the day is unverified. When a paid host
+action is refused, the pass hands the park to the person with one ask naming the budget, and never
+runs that action again at that head. The check-in digest shows each repo's month and day against its
+budget and brake, and each drift check made in the last 24 hours with both figures. Desk never
 raises a budget, and its own model usage is not counted here.
 
 **Which model each worker runs on is config §3b "Worker models".** At `default` (also when the row
@@ -108,6 +114,14 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 `MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
+
+**Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
+(`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
+and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
+projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-evidence.mjs <KEY>`
+prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
+and starts from before the evidence existed as historical, their routes `unknown`.
+`DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
@@ -338,9 +352,11 @@ suite under the test lock, or waiting for it (a `with-lock.sh test|tsc` working 
 it as quiet, "running its suite" or "waiting on the test lock", until it has been held that way for
 30 minutes, and then stops and parks it as wedged, naming the ceiling. A worker at a usage limit (5-hour, weekly
 or any other) is not stalled: the pass reports it as paused, holds the repo's spawns and resumes
-until its subscription's reset (no running work moves to another subscription; other subscriptions' work
-carries on, and a repo following the default starts new work on a `fallback` login meanwhile), and resumes it in its own session on the login it started on once the limit lifts, at
-its reset or sooner when a probe call succeeds (orchestrator-recovery.md). Log growth
+until its subscription's reset (no running session moves to another subscription; other subscriptions' work
+carries on, and a repo following the default starts new work on a `fallback` login meanwhile, requeuing
+each worker paused on the default as a fresh session there), and otherwise resumes it in its own session
+on the login it started on once the limit lifts, at its reset, or, for a limit that names none, when a
+probe call succeeds; a known reset is never probed before it (orchestrator-recovery.md). Log growth
 alone can lie (a hung `codex exec` heartbeats into the log until the harness moves it to the
 background at 600s), so on a batch that has gone
 quiet, check the log tail's newest `tool_progress` `elapsed_time_seconds` too. So the pass also keeps

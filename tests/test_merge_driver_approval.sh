@@ -121,7 +121,7 @@ q add T-33 Bug A; q set T-33 state=done
 : > "$T/merges.log"; : > "$T/jira-close.log"
 cloop(){ out=$(DESK_CONFIG="$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-31" 2>&1); rc=$?; }
 cloop "$T/config-close.md"; cloop "$T/config-close.md"
-check "DS-336 AC1: the merged ticket is moved to Done and read back"  '[ "$(merged)" = 131 ] && grep -qx "transition T-31 Done" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-31")" = Done ] && echo "$out" | grep -q "#131 T-31 moved to Done (read back; §3 jira-close-own-merged)"'
+check "DS-336 AC1: the merged ticket is moved to Done and read back"  '[ "$(merged)" = 131 ] && grep -qx "transition T-31 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-31")" = Done ] && echo "$out" | grep -q "#131 T-31 moved to Done (read back; §3 jira-close-own-merged)"'
 check "DS-336 AC1: the status is read again after the transition"     '[ "$(grep -c "^get T-31 --json" "$T/jira-close.log")" = 2 ]'
 check "DS-502 AC1: once Done, the issue the ticket links is closed naming it and its PR" 'grep -qxF "issue close 7 --repo acme/widgets --comment Closed by desk: every ticket filed for this issue is done: T-31 (#131)." "$T/gh.log" && echo "$out" | grep -qF "#131 T-31 acme/widgets#7 closed: "'
 check "DS-502 AC4: the issue it links in another repo is not touched" '! grep -qE "issue (view|close) 8" "$T/gh.log"'
@@ -134,6 +134,46 @@ mpj "$T/config-close.md"
 check "DS-336 AC4: a ticket done with no PR merged (a triage already-fixed) is never closed" '! grep -q "T-33" "$T/jira-close.log"'
 check "DS-1216 a ticket the driver already moved is read Done by the pass, and not moved again" 'echo "$out" | grep -qF "T-31: PR #131 merged, already Done" && [ "$(grep -c "^transition T-31" "$T/jira-close.log")" = 1 ]'
 check "DS-1216 one the driver merged and left as it is, under a row since granted, is moved by the next pass" 'grep -qx "transition T-34 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-34")" = Done ]'
+
+# ---- DS-1166: §4 Done when decides whether the merge or a production deployment makes a ticket Done ----
+awk '{ print } /^\| `pr-ready`/ { print "| `jira-transition` | Transition | `yes` | `yes` |" } /^\| Tracker/ { print "| Review state | `In Review` |"; print "| Done when | `production` |"; print "| Production | `https://example.com` |" }' "$T/config-close.md" > "$T/config-prod.md"
+grep -v '^| Production |' "$T/config-prod.md" > "$T/config-prod-unset.md"
+awk '{ print } /^\| Tracker/ { print "| Done when | `merge` |" }' "$T/config-close.md" > "$T/config-merge.md"
+SHA61=c611111111111111111111111111111111111111; SHA62=c622222222222222222222222222222222222222
+SHA63=c633333333333333333333333333333333333333; SHA65=c655555555555555555555555555555555555555
+dloop(){ out=$(DESK_CONFIG="$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$2" 2>&1); rc=$?; }
+dcase(){ # dcase <n> <key> <sha> <base>: a queue holding one done ticket whose green PR #n is open on <base>
+  printf '{ "%s": { "head": "fix/%s", "base": "%s", "sha": "%s", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] } }\n' "$1" "$2" "$4" "$3" > "$T/prs.json"
+  q init "merge-done-when-$2"
+  [ "$4" = main ] || { jq --arg b "$4" '.base = $b' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"; }
+  q add "$2" Story A; q set "$2" "branch=fix/$2" state=done "result.pr=$1"
+  : > "$T/merges.log"; : > "$T/jira-close.log"
+}
+dcase 162 T-62 "$SHA62" main
+dloop "$T/config-merge.md" T-62; dloop "$T/config-merge.md" T-62
+check "DS-1166 AC1: with Done when at merge, the merged ticket is moved to Done as before" '[ "$(merged)" = 162 ] && grep -qx "transition T-62 31" "$T/jira-close.log" && echo "$out" | grep -q "#162 T-62 moved to Done (read back; §3 jira-close-own-merged)" && [ "$(qf T-62 .done_when)" = null ]'
+dcase 161 T-61 "$SHA61" main
+dloop "$T/config-prod.md" T-61; dloop "$T/config-prod.md" T-61
+check "DS-1166 AC2: with Done when at production, the merge moves the ticket to Review state, read back" '[ "$(merged)" = 161 ] && grep -qx "transition T-61 In Review" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-61")" = "In Review" ] && echo "$out" | grep -q "#161 T-61 moved to In Review (read back; §4 Done when is production)"'
+check "DS-1166 AC2: and never to Done, the pass's move recorded as owed on the queue" '! grep -q "transition T-61 Done" "$T/jira-close.log" && [ "$(qf T-61 .done_when)" = due ] && echo "$out" | grep -q "#161 T-61 not moved to Done: config §4 Done when is production"'
+mpj "$T/config-prod.md"
+check "DS-1166 AC2: the pass's tracker Done step leaves it to the Done when step, which waits for production" '! grep -q "transition T-61 Done" "$T/jira-close.log" && [ "$(qf T-61 .done_when)" = due ] && [ "$(qf T-61 .tracker_done)" = none ] && [ "$(cat "$T/jira-status/T-61")" = "In Review" ]'
+dcase 163 T-63 "$SHA63" main
+dloop "$T/config-prod-unset.md" T-63; dloop "$T/config-prod-unset.md" T-63
+check "DS-1166: Done when at production with no §4 Production to read a deployment from reads as merge" '[ "$(merged)" = 163 ] && grep -qx "transition T-63 31" "$T/jira-close.log" && [ "$(qf T-63 .done_when)" = null ]'
+dcase 165 T-65 "$SHA65" feat/epics
+dloop "$T/config-merge.md" T-65; dloop "$T/config-merge.md" T-65
+check "DS-1166 AC5: a child merged into its epic's base is not moved to Done before the promotion" 'grep -qx "165 feat/epics $SHA65" "$T/merges.log" && ! grep -q "^transition T-65" "$T/jira-close.log" && [ "$(qf T-65 .done_when)" = due ] && echo "$out" | grep -q "#165 T-65 not moved to Done: it merged into feat/epics, so it is Done once the promotion PR takes it to the default branch"'
+# A workflow whose actions are not named after the states they lead to: each move goes by its transition's id.
+printf '21\tSend for review\t-> In Review\n31\tClose it\t-> Done\n' > "$T/jira-transitions"
+SHA66=c666666666666666666666666666666666666666; SHA67=c677777777777777777777777777777777777777
+dcase 166 T-66 "$SHA66" main
+dloop "$T/config-merge.md" T-66; dloop "$T/config-merge.md" T-66
+check "DS-1166: the Done move goes by the transition that leads to Done state, not a transition named Done" 'grep -qx "transition T-66 31" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-66")" = Done ] && echo "$out" | grep -q "#166 T-66 moved to Done (read back"'
+dcase 167 T-67 "$SHA67" main
+dloop "$T/config-prod.md" T-67; dloop "$T/config-prod.md" T-67
+check "DS-1166: and so does the Review move" 'grep -qx "transition T-67 21" "$T/jira-close.log" && [ "$(cat "$T/jira-status/T-67")" = "In Review" ]'
+rm -f "$T/jira-transitions"
 
 # ---- DS-1320: an adopted PR's ticket goes to §4 Review state once the driver merges it ---------------
 # A worker's own PR moved its ticket at its Stage 8; an adopted one never had a worker, so the driver does.

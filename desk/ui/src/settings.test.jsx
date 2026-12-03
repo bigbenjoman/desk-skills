@@ -242,9 +242,12 @@ describe('the route', () => {
     const footer = await screen.findByRole('button', { name: /^Settings/ });
     expect(footer.closest('ul').classList.contains('mt-auto')).toBe(true);
     act(() => { fireEvent.keyDown(window, { key: '1', metaKey: true }); });
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
     act(() => { fireEvent.keyDown(window, { key: ',', metaKey: true }); });
     expect(await screen.findByRole('navigation', { name: 'Settings' })).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('Settings');
+    act(() => { fireEvent.keyDown(window, { key: '1', metaKey: true }); });
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
   });
 
   it('DS-736 AC2 a deep link from Desk.app (a clicked notification) opens its route', async () => {
