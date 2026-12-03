@@ -266,7 +266,10 @@ for (const [name, billing, want] of [
   ['billing limits not verified', { limits_verified: false }, 'billing_unverified'],
   ['overage enabled', { overage: true }, 'overage_enabled'],
   ['overage not stated', { overage: undefined }, 'overage_enabled'],
-  ['quota shared with live workers', { shares_quota_with_workers: true }, 'quota_shared'],
+  ['quota sharing not stated', { shares_quota_with_workers: undefined }, 'quota_shared'],
+  ['quota sharing not a boolean', { shares_quota_with_workers: 'no' }, 'quota_shared'],
+  ['quota shared, overage enabled', { shares_quota_with_workers: true, overage: true }, 'overage_enabled'],
+  ['quota shared, limits not verified', { shares_quota_with_workers: true, limits_verified: false }, 'billing_unverified'],
 ]) {
   const { r, sent: n } = await run(fresh({}, billing));
   t(`AC5 ${name}: a skip, nothing sent`, `${r.status} ${r.reason} sent=${n}`, `skipped ${want} sent=0`);
@@ -283,7 +286,22 @@ for (const [name, entry] of [
   writeFileSync(join(dir, 'worker.key'), `${KEY}\n`);
   writeFileSync(join(dir, 'bench-providers.json'), JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://opencode.ai/inference/go/anthropic', ...entry } } }));
   const { r, sent: n } = await run(dir);
-  t(`AC5 the key is ${name}: a skip, nothing sent`, `${r.status} ${r.reason} sent=${n}`, `skipped quota_shared sent=0`);
+  t(`AC5 the key is ${name}, declared not shared: a skip, nothing sent`, `${r.status} ${r.reason} sent=${n}`, `skipped quota_shared sent=0`);
+}
+const sharedKey = (over = {}) => {
+  const dir = fresh(over, { shares_quota_with_workers: true });
+  writeFileSync(join(dir, 'bench-providers.json'), JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://opencode.ai/inference/go/anthropic', key_file: 'router.key' } } }));
+  return dir;
+};
+{
+  const { r, sent: n } = await run(sharedKey());
+  t('DS-1333 AC1 the workers\' key declared shared: assessed, the call sent', `${r.status} sent=${n}`, 'assessed sent=1');
+}
+{
+  const dir = sharedKey({ request_limit_per_day: 1 });
+  await assess({ type: 'Story' }, { dir, fetch: viaLocal });
+  const { r, sent: n } = await run(dir);
+  t('DS-1333 AC2 the workers\' key at its daily request limit: a skip, nothing sent', `${r.status} ${r.reason} sent=${n}`, 'skipped no_reservation sent=0');
 }
 {
   const dir = fresh();
