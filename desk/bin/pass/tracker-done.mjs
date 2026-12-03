@@ -17,12 +17,13 @@
 //   dry          a dry run: say what it would do, change nothing
 //   tracker      a Set of the keys the tracker holds (empty off Jira)
 //   repo         owner/name, for the PR's URL
-//   comment      §3 jira-comment's setting, and commentRow its key; close and closeRow for jira-close-own-merged
-//   done         §4 Done state ('' unset, or none)
+//   comment      §3 jira-comment's setting, and commentRow its key; close and closeRow for jira-close-own-merged,
+//                move and moveRow for jira-transition
+//   done         §4 Done state ('' unset, or none); review and inProgress §4 Review and In-progress state
 //   now          the time, as an ISO string
 //
 // Actions, beside set and report, with what their handlers give back:
-//   { type: 'status', key }                  → { ok, status, out }: the ticket's status name
+//   { type: 'status', key }                  → { ok, status, category, out }: the ticket's status name and category
 //   { type: 'open-prs', key, pr }            → { ok, prs: [n], out }: the PRs open on the key but pr
 //   { type: 'transitions', key }             → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }          → { ok, out }
@@ -32,6 +33,7 @@
 //   { type: 'out', line }                    a line of the pass's output
 import { set, say, waitOn, sameState as same } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
+import { adoptedMove } from './review-move.mjs';
 
 export const doneMark = (key, pr) => `(${key}/desk-autopilot merged PR #${pr})`;
 // A line for the pass's output: this step runs after the report's opening lists are printed.
@@ -48,7 +50,7 @@ export function* decideTrackerDone(s) {
       yield waitOn(t.key, 'step', `${t.key}: PR #${pr} merged, but config §4 Done state is not set, so the ticket is not moved: run /desk-setup`);
       continue;
     }
-    const st = yield { type: 'status', key: t.key };
+    let st = yield { type: 'status', key: t.key };
     if (!st?.ok || !st.status) { yield say(t.key, 'failed', `${t.key}: merged PR #${pr}'s Done step not made, its status could not be read (${st?.out}): tried again next pass`); continue; }
     if (same(st.status, s.done)) {
       yield set(t.key, `tracker_done=${s.now}`);
@@ -58,6 +60,15 @@ export function* decideTrackerDone(s) {
     }
     const open = yield { type: 'open-prs', key: t.key, pr };
     if (!open?.ok) { yield say(t.key, 'failed', `${t.key}: merged PR #${pr}'s Done step not made, the PRs open on the key could not be listed (${open?.out}): tried again next pass`); continue; }
+    // A PR adopted with its ticket had no worker's Stage 8 to move it to §4 Review state, and a merge the
+    // driver did not confirm had no driver wrap-up either: where this step will not close it, it is moved
+    // there now (pass/review-move.mjs adoptedMove, as merge-driver.sh adopted_move makes it).
+    if (t.adopted && !(s.close === 'yes' && !open.prs.length)) {
+      const a = yield* adoptedMove({ key: t.key, pr, review: s.review, done: s.done, inProgress: s.inProgress, move: s.move, moveRow: s.moveRow, st });
+      for (const l of a.lines) if (!/^adopted, already /.test(l)) yield line(`${t.key} PR #${pr} merged: ${l}`);
+      for (const text of a.asks) yield { type: 'ask', key: t.key, text };
+      if (a.status) st = { ...st, status: a.status };
+    }
     if (open.prs.length) {
       yield line(`${t.key}: PR #${pr} merged, left in ${st.status}: ${open.prs.map((n) => `#${n}`).join(' ')} still open on the key`);
       continue;
