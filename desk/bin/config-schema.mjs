@@ -92,6 +92,14 @@ export function gitAuthorOf(items) {
   return { name, email };
 }
 
+// §3b Sentry anomaly rule: a Sentry issue search query, then the least events and users a matching
+// issue must have, `<query>; events >= <n>; users >= <n>`. The counts are the last two clauses, so the
+// query may hold a `;` of its own. -> { query, events, users }, or null where it is not that form.
+export function sentryRuleOf(value) {
+  const m = /^(.*\S)\s*;\s*events\s*>=\s*(\d+)\s*;\s*users\s*>=\s*(\d+)$/i.exec(String(value ?? '').trim());
+  return m ? { query: m[1].trim(), events: Number(m[2]), users: Number(m[3]) } : null;
+}
+
 // A GitHub login, a bot's included: what §4 Review account and §4 Gate reviewers both name.
 const LOGIN = '[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\[bot\\])?';
 // A §4 Review account value as { login, dir } (dir as written, `~` unexpanded), null where it is unset,
@@ -560,6 +568,7 @@ export const TYPES = Object.freeze({
   'perm-merged': permType('branch-delete'),
   whole: matching('a whole number', (s) => WHOLE.test(s), Number),
   'whole-or-none': matching('a whole number or `none`', (s) => WHOLE.test(s) || isNone(s), (s) => (isNone(s) ? 'none' : Number(s))),
+  'sentry-rule': matching('`<query>; events >= <n>; users >= <n>` or `none`', (s) => isNone(s) || sentryRuleOf(s) != null, (s) => (isNone(s) ? 'none' : sentryRuleOf(s))),
   'promotion-slice': matching('a whole number from 5 to 10', (s) => WHOLE.test(s) && Number(s) >= 5 && Number(s) <= 10, Number),
   number: matching('a number', (s) => NUMBER.test(s), Number),
   'number-or-off': matching('a number or `off`', (s) => NUMBER.test(s) || /^off$/i.test(s), (s) => (/^off$/i.test(s) ? 'off' : Number(s))),
@@ -577,10 +586,12 @@ export const TYPES = Object.freeze({
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
   'overlap-holds': oneOf('merge', 'start'),
+  'done-when': oneOf('merge', 'production'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'batch-priority': oneOf('normal', 'high'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
+  'dependabot-merge': oneOf('none', 'patch', 'minor'),
   regex: matching('a regular expression', (s) => { try { new RegExp(s); return true; } catch { return false; } }),
   command: matching('a command', () => true, parseCommandItem),
   'test-signin': matching('`[<app dir>: ]<email>` or `<app dir>: none`', (s) => testSigninOf(s) != null, testSigninOf),
@@ -674,6 +685,7 @@ const LOCAL_DB_NONE = settledBy('local-db', 'none', 'no', 'there is no local dat
 const noTracker = forces(settledBy('tracker', 'none', 'no', 'there is no Jira to act on'));
 const noLocalDb = forces(LOCAL_DB_NONE);
 const noServices = forces(settledBy('local-services', 'none', 'no', 'there are no local services to act on'));
+const noSentry = forces(settledBy('sentry-org', 'none', 'no', 'there is no Sentry to read'));
 
 export const ROWS = Object.freeze([
   // §0 This repo
@@ -704,7 +716,7 @@ export const ROWS = Object.freeze([
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
-  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'),
+  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('sentry-read', noSentry),
   // §3 Jira
   p('jira-assign-self', noTracker), p('jira-comment', noTracker), p('jira-create', noTracker), p('jira-edit', noTracker),
   p('jira-transition', noTracker), p('jira-close-own-merged', noTracker), p('jira-close', noTracker), p('jira-route', noTracker),
@@ -720,7 +732,7 @@ export const ROWS = Object.freeze([
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
   p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'), p('desk-file-findings'),
   p('worker-dependency-install'), p('worker-screenshots'), p('worker-local-services', noServices), p('worker-web-read'),
-  p('worker-workflow-dispatch'), p('worker-preview-db'),
+  p('worker-workflow-dispatch'), p('worker-preview-db'), p('investigator-run', noSentry),
   // §3 Local and shared state
   p('db-per-ticket', noLocalDb), p('db-clone-staging', forces(LOCAL_DB_NONE, STAGING_NONE('there is no staging to clone'))),
   p('staging-write', forces(STAGING_NONE('there is no staging to write to'))),
@@ -740,6 +752,7 @@ export const ROWS = Object.freeze([
   v('harm-vmmem', '3b', 'WSL VM share of its grant that holds spawns (%)', 'whole', '90', dflt('90')),
   v('file-budget', '3b', 'Per-file collision budget', 'file-budget', '3 over 1000 lines, else 2; serial: none', dflt('3 over 1000 lines, else 2; serial: none')),
   v('overlap-holds', '3b', 'Overlap holds', 'overlap-holds', 'merge', dflt('merge')),
+  v('epic-sibling-sync', '3b', 'Epic sibling sync', 'yes-no', 'no', dflt('no')),
   v('test-cap', '3b', 'Test worker cap under the test lock', 'whole', '4', { machine: 'test-cap' }),
   v('light-lock-slots', '3b', 'Light lock slots', 'whole', '2', dflt('1', { machine: 'light-lock-slots' })),
   v('worker-budget', '3b', 'Autopilot per-worker budget (USD)', 'budget', '25', dflt('25')),
@@ -777,6 +790,9 @@ export const ROWS = Object.freeze([
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
+  v('sentry-anomaly-rule', '3b', 'Sentry anomaly rule', 'sentry-rule', 'is:unresolved level:error; events >= 20; users >= 3', dflt('none')),
+  v('investigations-per-day', '3b', 'Investigations per day', 'whole', '3', dflt('0')),
+  l('investigator-labels', '3b', 'Investigator labels', 'text', ['sentry'], dflt(['none'])),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
   v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),
@@ -802,6 +818,7 @@ export const ROWS = Object.freeze([
   v('in-progress-state', '4', 'In-progress state', 'text', 'In Progress'),
   v('review-state', '4', 'Review state', 'text', 'In Review'),
   v('done-state', '4', 'Done state', 'text', 'Done'),
+  v('done-when', '4', 'Done when', 'done-when', 'production', dflt('merge')),
   l('jira-priority', '4', 'Priority', 'text', ['customfield_10300', 'P0', 'P1', 'P2']),
   l('jira-other-fields', '4', 'Other fields', 'text', ['customfield_10210']),
   l('jira-required-fields', '4', 'Required fields', 'required-fields', ['Epic, Story, Task, Bug: customfield_10208, customfield_10207']),
@@ -857,6 +874,7 @@ export const ROWS = Object.freeze([
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
+  v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),
@@ -882,10 +900,18 @@ export const ROWS = Object.freeze([
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),
   v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
+  v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
+  v('promotion-cmd', '4', 'Promotion command', 'command', './scripts/promote.sh {sha} {target}'),
+  v('promotion-standing-item', '4', 'Promotion: standing item', 'on-off', 'off', behaviour('promotion-standing-item')),
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),
+  // §4 Sentry
+  v('sentry-org', '4', 'Sentry org', 'text', 'acme'),
+  l('sentry-projects', '4', 'Sentry projects', 'text', ['voicepa-web', 'voicepa-api']),
+  v('sentry-environment', '4', 'Sentry environment', 'text', 'production'),
+  v('sentry-token-file', '4', 'Sentry token file', 'text', '~/.config/desk/repos/<slug>/sentry-token'),
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
   v('infra-owner', '4', 'Infra and security owner', 'text', 'you', unread),

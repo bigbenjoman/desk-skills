@@ -356,6 +356,7 @@ import { fixClass } from './failure-class.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import {
   ANSWERED_ITEM,
+  DIAGNOSED,
   conflictTriesMade,
   draftHasGaps,
   gapsFix,
@@ -458,7 +459,16 @@ import { promotionTitle } from './pass/promotion-pr.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
-import { promotionRef } from './promotion.mjs';
+import {
+  STANDING_ROW,
+  clearRefused,
+  goPromote,
+  promotedAlready,
+  promotionRef,
+  readPromotionState,
+  standingOn,
+  standingText,
+} from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
@@ -923,7 +933,9 @@ function stuckPlain(r, n, s, t, reads = null) {
   if (/^review not clean/.test(why)) {
     const left = stuckFindings(why);
     const named = left.length ? `: ${left.map((f) => `${f.sev} ${one(f.text)}`).join('; ')}` : '';
-    return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}`;
+    // After the diagnosis try (DS-1133) it says so, never the head it ran at.
+    const diagnosed = DIAGNOSED.test(why) ? ' and its diagnosis try' : '';
+    return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}`;
   }
   const fb = /^review feedback still open[^:]*: (.+)$/.exec(why);
   if (fb) return `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
@@ -1200,8 +1212,9 @@ const LEGACY_HOLD = /\((?:[^,()]+), (in batch [^()]*|in no batch)\)/g;
 // An item's action names, once each: what a put-off entry records, so one it gains brings it back.
 const verbsOf = (item) => [...new Set(item.actions.map(([a]) => a.split(' ')[0]))];
 
-// A batch held on a usage limit is one item, named by this in place of a ticket: its paused workers
-// and held tickets are none of them stopped, so none is an item of its own.
+// A batch held on a usage limit is one row, named by this in place of a ticket: its paused workers
+// and held tickets are none of them stopped, so none is an item of its own. It lifts by itself, so
+// collect shows it as a note (`usage`), never an item; done hides it until a new hold starts.
 const USAGE_ITEM = 'usage-limit';
 const usageRow = (r) => (usageHoldOf(r) ? { t: { key: USAGE_ITEM }, usage: true } : null);
 // A supervised batch whose base is behind while §3 batch-base-push is `ask` (pass.mjs base_push_ask)
@@ -1766,6 +1779,43 @@ function promotionItems(r) {
       since: timeOf(red.since) } }];
 }
 
+// ---- the standing production promotion (promotion.mjs standingPromotion) ---------------------------
+// With config §4 "Promotion: standing item" on, the standing batch lists one `promote:<slug>:<sha>@<target>`
+// item while its pass found the default branch ahead of the Promotion ref and green: go records the person's
+// go for the SHA and target the item shows and runs §4 Promotion command for exactly that SHA, here and now.
+// The key names both, so a go on an item a later pass has moved on to another SHA or target finds nothing. A promotion
+// refused (the SHA left the default branch or went red, or the command failed) is one
+// `promote:<slug>:refused` item saying why, in place of the standing item for that SHA, until done.
+const PROMOTE = 'promote:';
+function standingPromotionItems(r) {
+  if (r.batch != null || !r.stateDir || !standingOn(repoConfigValue(r.slug, STANDING_ROW))) return [];
+  const s = readPromotionState(r.stateDir), st = s.standing, def = defaultOf(r), out = [];
+  if (s.refused?.sha) {
+    out.push({ r, t: { key: `${PROMOTE}${r.slug}:refused` }, item: { kind: 'promotion-refused', repoLevel: true, refused: s.refused,
+      need: `promoting ${s.refused.sha.slice(0, 12)} to ${s.refused.target} was refused, so nothing was promoted: ${s.refused.why}. Say done once read; the standing item lists again while ${def} is ahead of it and green, for a new go`,
+      actions: [['done', 'clears it, so the standing item can ask a go for what is green then'], ['not-now']],
+      since: timeOf(s.refused.at) } });
+  }
+  if (st?.sha && !promotedAlready(s, st) && s.refused?.sha !== st.sha) {
+    out.push({ r, t: { key: `${PROMOTE}${r.slug}:${st.sha}@${st.target}` }, item: { kind: 'promote', repoLevel: true, standing: st,
+      need: `${standingText(st, def)}. ${def} is green at that commit, and only that commit is promoted`,
+      putOffNeed: `Promote ${st.sha} to ${st.target}`,
+      actions: [['go', `records your go for ${st.sha.slice(0, 12)} to ${st.target} and runs §4 Promotion command for exactly that commit, in this session`], ['not-now']],
+      since: timeOf(st.oldest_at) ?? timeOf(st.at) } });
+  }
+  return out;
+}
+
+// go on the standing item: recorded and promoted (promotion.mjs goPromote), as the item showed it.
+function standingGo(i, say) {
+  const st = i.standing, r = i.r;
+  const inputs = { slug: r.slug, root: repoDirs(r.slug).root, ghRepo: ghRepoOf(r), def: defaultOf(r), ref: repoConfigValue(r.slug, 'promotion-ref') };
+  if (!inputs.root) return say(false, 'nothing recorded: config §2 "Primary repo root" is unset, so there is nowhere to run §4 Promotion command.');
+  const by = repoConfigValue(r.slug, 'name') || process.env.USER || 'person';
+  const g = goPromote({ inputs, state: r.stateDir, sha: st.sha, target: st.target, cmd: repoConfigValue(r.slug, 'promotion-cmd'), by });
+  return say(g.ok, g.line);
+}
+
 // ---- the base red under a batch's PRs (fix-tries.mjs againstBase, kept on each ticket as base_red) ---
 // A check red on the base holds every PR it fails on without a fix try (BASE RED), and no worker repairs
 // the base. While any open PR holds on one, one item says so: the checks, the PRs held and the last merges
@@ -2014,7 +2064,9 @@ function linkItem(r, t, b, kind = 'wontDo') {
 // A ticket held behind a blocker outside its batch that has been Done a day or more, with its PR merged
 // into another branch that no PR has promoted, waits for ever unless that branch is promoted. Each such
 // hold is one item, `unpromoted:<KEY>:<BLOCKER>`, naming the branch and its promotion PR's state: promote
-// opens that PR (or names the open one) and leaves the ticket held until it merges; start lifts the
+// opens that PR (or names the open one) and leaves the ticket held until it merges; onto moves the
+// ticket onto that branch, where the blocker's code is, into the batch running there or one started
+// there for it alone (queue.mjs transfer --base), whose pass lifts the hold; start lifts the
 // hold on that blocker alone. Once promote has named a PR, the item is listed again only if that PR
 // conflicts with its base, goes red or is no longer open: only a draft or open one (gate.mjs
 // promotionStatus) answers it. While the blocker also has a PR still open (open_blocker_pr), that PR's
@@ -2035,8 +2087,9 @@ function unpromotedItem(r, t, b, u) {
   const where = u.pr == null ? `No PR promotes ${u.branch} into ${def}, so nothing lands it`
     : `Promotion PR #${u.pr}, ${u.branch} into ${def}, is ${promotionState(u)}, and ${t.key} waits until it merges`;
   return { kind: 'held', ticket: t.key, waitsOn: b, unpromoted: u,
-    need: `${t.key} is held behind ${about}, Done since ${u.since.slice(0, 10)}, whose code merged into ${u.branch}, not ${def}. ${where}. Promote ${u.branch}, or start ${t.key} without ${b}`,
-    actions: [['promote', promote], ['start', null, `lifts ${t.key}'s hold on ${b} alone and queues it, without ${b}'s code`], ['not-now']],
+    need: `${t.key} is held behind ${about}, Done since ${u.since.slice(0, 10)}, whose code merged into ${u.branch}, not ${def}. ${where}. Promote ${u.branch}, move ${t.key} onto ${u.branch}, or start ${t.key} without ${b}`,
+    actions: [['promote', promote], ['onto', null, `moves ${t.key} onto ${u.branch}, where ${b} merged, into the batch running there or one started there for it alone; its PR then targets ${u.branch}, and that batch's next pass lifts the hold`],
+      ['start', null, `lifts ${t.key}'s hold on ${b} alone and queues it, without ${b}'s code`], ['not-now']],
     since: timeOf(u.since) };
 }
 // Promote: the open PR from the branch into the default branch, read now, else one opened ready for
@@ -2069,6 +2122,12 @@ function promoteBase(i, say) {
   // A PR that cannot merge as it stands does not answer the promote: the item stays until it can.
   const stays = ['conflicting', 'red'].includes(state) ? `this item stays until it ${state === 'red' ? 'is green' : `merges cleanly into ${def}`}` : 'this item comes back if it conflicts, goes red or closes';
   return say(true, `${how}; ${i.ticket} stays held behind ${i.waitsOn} until it merges, and ${stays}.`);
+}
+// Onto: the ticket moved onto the branch its blocker merged into, as move moves one (queue.mjs transfer),
+// into the batch running there or one started there for it alone and handed to the supervisor.
+function ontoBase(i, say) {
+  const q = queueCmd(i.r, ['transfer', i.ticket, '--base', i.unpromoted.branch]);
+  return q.ok ? say(true, `${q.out} (queue.mjs transfer --base); that batch's next pass lifts the hold on ${i.waitsOn} once it reads it on ${i.unpromoted.branch}.`) : say(false, `onto refused: ${q.out}`);
 }
 // Start: the ticket's hold on that blocker lifted, as a link item frees one (freeCommand), and its record
 // of the blocker dropped; queued at the front where nothing else holds it.
@@ -2704,6 +2763,8 @@ function putOffKey(r, t, item) {
   // A step: what waits on it in every batch of the repo, not its need, which names only those passed.
   if (item.kind === 'step') return { question: `${t.key} step`, inputs: { ticket: t.key, waiting: item.waiting.join(', ') } };
   if (item.kind === 'follow') return { question: `${t.key} follow-on`, inputs: { ticket: item.ticket, steps: item.need } };
+  // A usage hold is the same hold while its limit and reset stand: a new one brings it back.
+  if (item.kind === 'usage') return { question: `${t.key} usage`, inputs: { ticket: t.key, limit: String(r.q?.usage_hold?.type ?? ''), resets: String(r.q?.usage_hold?.resets_at ?? '') } };
   // A ticket newly held behind it brings it back.
   if (item.finished) return { question: `${t.key} finished`, inputs: { blocker: item.finished, waiting: item.waiting.join(', ') } };
   if (item.planFirst) return planFirstPutOff(item.planFirst);
@@ -2868,7 +2929,7 @@ export function needsCount(r) {
     putOff += off.length;
     offItems.push(...off);
   }
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...baseRedItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
@@ -2884,13 +2945,14 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 
 // Every item desk-q counts as needing the person, in the batches `word` names (all when null), less
 // those put off with unchanged inputs (`putOff` counts them). One whose inputs changed says what did.
-// A usage-limit hold is an item here, but not in desk-q's count; a base-push or subscription-off item is in both.
+// A usage-limit hold is a note (`usage`) in neither count; a base-push or subscription-off item is in both.
 // `reads` (READS) is how a draft whose review left gaps quotes them from GitHub; null reads none.
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
-  const items = [], off = [];
+  // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
+  const items = [], off = [], usage = [];
   let putOff = 0;
   const seen = new Map();
   const unsetIn = (slug, k) => { const id = `${slug}\t${k}`; if (!seen.has(id)) seen.set(id, repoPermissionUnset(slug, k)); return seen.get(id); };
@@ -2925,11 +2987,16 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const register = readRegister(r.stateDir);
     for (const x of [...batchRows(r), ...needsRows(r)]) {
       if (stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(x)) continue;
+      if (x.usage) {
+        const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));
+        if (!['put_off', 'dismissed'].includes(l.status)) usage.push({ r, text: usageHoldOf(r) });
+        continue;
+      }
       const { item, l } = judged(r, x, register, reads);
       if (l.status === 'dismissed') continue;
       // A put-off batch-wide hold is no ticket row, so a drop finds it in `off` as a repo-level item.
       if (l.status === 'put_off') { putOff++; if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir }); continue; }
-      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.usage ? timeOf(r.q.usage_hold.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
+      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
       const row = item.kind === 'parked' ? unsetRowOf(r, x.t, unsetIn) : null;
       if (row) {
         const id = `${r.slug}\t${row}`;
@@ -2977,6 +3044,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(offlineRunnerItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
   for (const f of inScope.flatMap(promotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
+  for (const f of inScope.flatMap(standingPromotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
     for (const s of reviewerItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
@@ -3024,7 +3092,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const moving = scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m })));
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
-  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held };
+  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
 }
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
@@ -3041,7 +3109,8 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
-  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('');
+  + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
+  + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
 // A parked write awaiting approval, as listText prints it under its item: a header naming its kind and
 // target, the body line for line as the worker wrote it, and an end line, so the body is never cut or
@@ -3095,13 +3164,12 @@ export function listText(c, now = Date.now()) {
 
 // What an item waits on, as a key items with the same cause share, so one answer can settle them all:
 // the approval, check or gate holding a PR, the tickets outside the batch holding a ticket, the step
-// only the person takes, a usage hold or a subscription that is off. Null where the item is its own,
+// only the person takes, or a subscription that is off. Null where the item is its own,
 // as a failing check or a skipped draft is: each PR's is cleared on its own branch.
 const PR_CAUSES = { trigger: (w) => [w.base ?? '', ...[...w.names].sort()].join('|'), gate: (w) => one(w.text),
   behind: (w) => w.base ?? '', green: () => '', running: () => '', hold: (w) => one(w.why ?? w.text) };
 export function causeOf(i) {
   const at = (...parts) => [i.r.slug, ...parts].join(':');
-  if (i.kind === 'usage') return at('usage');
   if (i.kind === 'subscription-off') return at('subscription-off', i.r.q?.subscription_off?.email ?? '');
   if (i.kind === 'parked' && i.personOnly) return at('person-step', one(i.personOnly));
   if (i.outside?.length) return at('outside', [...i.outside].sort().join('|'));
@@ -3147,7 +3215,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i)).length, for_session: c.items.filter(forSession).length, put_off: c.putOff, items: c.items.map(json),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
-    held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })) };
+    held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -3241,7 +3310,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3564,7 +3633,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     }
     if (x.pr || heldDraft(x.t)) return prDone();
     if (item.kind === 'session') return sessionDone();
-    if (item.kind === 'usage') return say(true, 'noted: the batch carries on by itself once the usage limit lifts.');
+    if (item.kind === 'usage') {
+      const k = putOffKey(r, x.t, item);
+      dismissPutOff({ r, t: x.t, putOffKey: k, putOffDir: r.stateDir }, now);
+      return say(true, 'noted: the batch carries on by itself once the usage limit lifts, and this hold is not shown again; a new hold is.');
+    }
     if (item.kind === 'base-sync') return say(true, 'noted: the next pass reads the base again, and spawns once it is current.');
     if (item.kind === 'base-fix-start') return say(true, 'noted: the next pass syncs the base again, and drops this item once it is current.');
     if (item.kind === 'subscription-off') return say(true, 'noted: the next pass reads the repo\'s subscription again, and starts its work once that is not off.');
@@ -3705,10 +3778,15 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     return say(true, 'recorded done, so it is off your list.');
   }
   if (i.proposal) return proposalAnswer(i, verb, text, reads ?? READS, now, say);
-  if (i.unpromoted) return verb === 'promote' ? promoteBase(i, say) : startWithout(i, say);
+  if (i.unpromoted) return verb === 'promote' ? promoteBase(i, say) : verb === 'onto' ? ontoBase(i, say) : startWithout(i, say);
   if (i.finished) return startNoPr(i, say);
   if (i.planFirst) return say(true, `nothing recorded. Open the batch's session, or an interactive one in ${rootOf(i.r)}, and run /desk-ticket ${i.ticket}: it claims ${i.ticket}${i.planFirst.length > 1 ? `, and ${andList(i.planFirst.slice(1))} wait for a session to take ${i.planFirst.length === 2 ? 'it' : 'them'} on` : ''}.`);
   if (i.promotion != null) return say(true, `noted: the next pass reads promotion PR #${i.promotion}'s checks again, and this item goes once they pass.`);
+  if (i.kind === 'promote') return standingGo(i, say);
+  if (i.kind === 'promotion-refused') {
+    try { clearRefused(i.r.stateDir); } catch (e) { return say(false, `it could not be cleared (${one(e.message)}), so it stays on your list.`); }
+    return say(true, 'cleared, so it is off your list; the standing item lists again for a new go while the default branch is ahead and green.');
+  }
   if (i.blocker) return say(true, `noted: the next pass that reads ${i.ticket}'s blockers clears this once ${i.blocker} is no longer linked, and lifts any hold on it.`);
   if (i.kind === REVIEWER) return say(true, 'noted: the next pass checks the account again, and lifts the hold on every PR it names once the check passes.');
   if (i.kind === 'ask' && i.choice && verb !== 'done') {

@@ -2,7 +2,7 @@
 // Desk's own defects, as the sessions that meet them report them, and the step that files them as
 // issues in desk's home repo (the origin of the checkout desk installs from).
 //
-// The findings log, <state>/findings.jsonl, holds one JSON line per defect: what happened, its evidence
+// The findings log (findings-log.mjs), <state>/findings.jsonl, holds one JSON line per defect: what happened, its evidence
 // (ticket, PR, pass line, file:line) and a suggested fix. A worker prints
 // `DESK_FINDING: {"what": "…", "evidence": ["…"], "fix": "…"}` and the pass appends it when it harvests
 // the run; the pass adds its own through addFindings; a batch session runs this file's `add`.
@@ -33,16 +33,20 @@
 //   desk-findings.mjs file --approved                  post that draft exactly, no new model call (§3 ask)
 //   desk-findings.mjs admit-filed <run> <KEY>...       admit a run's new Jira tickets (started detached by a run)
 //   desk-findings.mjs status                           the last run and how many findings wait
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, realpathSync, openSync, closeSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync, openSync, closeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
+import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, runsPath, statusLines, waiting } from './findings-log.mjs';
+
+// The log's own helpers, for the callers that import them from here.
+export {
+  addFindings, DAY_MS, due, findingEntry, findingsPath, lastRun, parseFinding, readRuns, refLabel, runsPath, statusLines, unreadableNote, waiting, workerFindings,
+} from './findings-log.mjs';
 
 export const PERM = 'desk-file-findings';
-export const DAY_MS = 24 * 60 * 60 * 1000;
 const MARK = 'DESK_FILING:';
 const MODEL_TIMEOUT_MS = 5 * 60 * 1000;
 const SEARCH_LIMIT = 5;
@@ -50,96 +54,8 @@ const SEARCH_LIMIT = 5;
 // caps at 128 KiB (briefing.mjs MAX_BRIEF, for the same cap). What is left waits for the next run.
 export const MAX_FINDINGS = 20;
 export const MAX_PROMPT_BYTES = 100_000;
-// A finding's fields, clamped as it is read, so one finding cannot fill a run's prompt.
-const MAX_TEXT = 600, MAX_EVIDENCE = 8, MAX_EVIDENCE_TEXT = 200;
 
-export const findingsPath = (dir) => join(dir, 'findings.jsonl');
-export const runsPath = (dir) => join(dir, 'findings-runs.jsonl');
 const lockPath = (dir) => join(dir, 'findings-filing.lock');
-
-const readLines = (path) => {
-  if (!existsSync(path)) return [];
-  const out = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    try { const e = JSON.parse(line); if (e && typeof e === 'object') out.push(e); } catch { /* a torn line is not an entry */ }
-  }
-  return out;
-};
-const append = (path, entries) => {
-  if (!entries.length) return;
-  mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, entries.map((e) => `${JSON.stringify(e)}\n`).join(''));
-};
-const clean = (s, max = Infinity) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
-
-// One `DESK_FINDING:` payload: {ok, finding: {what, evidence: [..], fix}} or {ok: false, why}.
-export function parseFinding(raw) {
-  let d;
-  try { d = JSON.parse(String(raw ?? '').trim()); } catch { return { ok: false, why: 'not JSON' }; }
-  if (!d || typeof d !== 'object' || Array.isArray(d)) return { ok: false, why: 'not a JSON object' };
-  const what = clean(d.what, MAX_TEXT), fix = clean(d.fix, MAX_TEXT);
-  const evidence = [].concat(d.evidence ?? []).map((e) => clean(e, MAX_EVIDENCE_TEXT)).filter(Boolean).slice(0, MAX_EVIDENCE);
-  if (!what) return { ok: false, why: 'no what' };
-  if (!evidence.length) return { ok: false, why: 'no evidence' };
-  if (!fix) return { ok: false, why: 'no fix' };
-  return { ok: true, finding: { what, evidence, fix } };
-}
-
-// A finding as its log entry. The id is its content and ticket, so one a pass reads again is not logged twice.
-export function findingEntry({ finding, source, ticket = null, at = new Date().toISOString() }) {
-  const id = createHash('sha256').update(JSON.stringify([ticket, finding.what, finding.evidence, finding.fix])).digest('hex').slice(0, 12);
-  return { id, at, source, ticket, ...finding };
-}
-
-// Appends the entries the log does not already hold; returns those it appended.
-export function addFindings(entries, dir) {
-  const seen = new Set(readLines(findingsPath(dir)).map((e) => e.id));
-  const fresh = entries.filter((e) => e?.id && !seen.has(e.id) && seen.add(e.id));
-  append(findingsPath(dir), fresh);
-  return fresh;
-}
-
-// A worker's `DESK_FINDING:` payloads (raw strings) as entries, and those that do not read, with why.
-export function workerFindings(raws, { ticket, source = 'worker' }) {
-  const entries = [], unreadable = [];
-  for (const raw of raws) {
-    const p = parseFinding(raw);
-    if (p.ok) entries.push(findingEntry({ finding: p.finding, source, ticket }));
-    else if (!unreadable.some((u) => u.raw === raw)) unreadable.push({ why: p.why, raw });
-  }
-  return { entries, unreadable };
-}
-
-// The batch-notes text for a DESK_FINDING line that did not read, so a dropped finding is seen.
-export const unreadableNote = (u) => `DESK_FINDING not recorded (${u.why}): ${clean(u.raw, 200)}`;
-
-// Every action and run the filing step recorded, oldest first.
-export const readRuns = (dir) => readLines(runsPath(dir));
-// The ids the step has filed or commented on.
-const handledIds = (runs) => new Set(runs.filter((r) => r.kind === 'filed' || r.kind === 'commented').flatMap((r) => r.ids ?? []));
-// The findings no run has filed or commented on yet, oldest first.
-export const waiting = (dir, runs = readRuns(dir)) => { const done = handledIds(runs); return readLines(findingsPath(dir)).filter((f) => f.id && !done.has(f.id)); };
-
-// The last run with its actions: {at, repo, filed: [..], commented: [..], failed, left}, or null.
-export function lastRun(dir) {
-  const runs = readRuns(dir);
-  const end = runs.findLast((r) => r.kind === 'run');
-  if (!end) return null;
-  const of = (k) => runs.filter((r) => r.run === end.run && r.kind === k);
-  // A Jira ticket's admit is recorded after the run: each filed record carries how its admit went, and
-  // the run the admits refused, with why.
-  const admits = new Map(of('admit').map((a) => [a.key, a]));
-  const withAdmit = (r) => { const a = admits.get(r.key); return a ? { ...r, admitted: a.admitted, ...(a.why ? { admit_refused: a.why } : {}) } : r; };
-  const notAdmitted = [...admits.values()].filter((a) => !a.admitted).map((a) => ({ key: a.key, why: a.why }));
-  return { ...end, filed: of('filed').map(withAdmit), commented: of('commented'), ...(end.admitting ? { not_admitted: notAdmitted } : {}) };
-}
-
-// Whether the step is due at `now`: findings wait and no run ended in the last day.
-export function due(dir, now = Date.now(), runs = readRuns(dir)) {
-  const last = runs.findLast((r) => r.kind === 'run');
-  if (last && now - Date.parse(last.at) < DAY_MS) return false;
-  return waiting(dir, runs).length > 0;
-}
 
 // Runs `fn` holding the state folder's filing lock, so the pass, the supervisor and a person's `file`
 // never file the same findings at once. -> fn's result, or null where another holds the lock.
@@ -184,8 +100,6 @@ const STOP = new Set(['that', 'this', 'with', 'from', 'when', 'what', 'they', 't
 // A search for issues like a finding: its longer words, the first six.
 export const searchWords = (what) => [...new Set(String(what).toLowerCase().match(/[a-z][a-z0-9_.-]{3,}/g) ?? [])].filter((w) => !STOP.has(w)).slice(0, 6).join(' ');
 
-// An issue's label: its Jira key, or #<number> on GitHub.
-export const refLabel = (c) => (c?.key ? c.key : `#${c?.number}`);
 export const JIRA_SIZES = ['XS', 'S', 'M', 'L'];
 // A new Jira ticket's label: serious where the defect stopped or misrouted work, display where it only
 // misreported it. One the model leaves out or misspells is serious, so a defect is never filed as cosmetic
@@ -414,6 +328,14 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
   };
 }
 
+// A model call that printed nothing, with how it ended (runModel's `failed`): its exit code, or the signal
+// or error that ended it, and the first line of its stderr.
+export function silentCall(f) {
+  const end = f?.status != null ? `exit ${f.status}` : f?.signal ? `killed by ${f.signal}` : f?.error ?? null;
+  const first = String(f?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 200);
+  return `the model call printed nothing${end ? ` (${end}${first ? `: ${first}` : ''})` : ''}`;
+}
+
 // The defaults the step runs with: gh, the model call, the home repo and the names not to post. Tests
 // pass their own. `refused(login)` is the pass's health check (review-misses.mjs runModel).
 // `approved`: the person passed file --approved, so a §3 Jira row at ask allows the draft's writes (jiraFor).
@@ -421,8 +343,7 @@ export async function liveDeps({ refused, approved = false } = {}) {
   const E = await import('./desk-env.mjs');
   const { runModel, NOT_RUN } = await import('./review-misses.mjs');
   const { markedResult } = await import('./decider.mjs');
-  const { sourceCheckout } = await import('./maintenance.mjs');
-  const src = sourceCheckout();
+  const src = E.sourceCheckout();
   const target = () => {
     if (!src) return null;
     const r = spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
@@ -457,9 +378,10 @@ export async function liveDeps({ refused, approved = false } = {}) {
     model: (prompt) => {
       let text = null;
       try { text = E.workerModels().text; } catch { /* unread row: the default model */ }
-      const out = runModel(prompt, { model: text ?? null, timeout: MODEL_TIMEOUT_MS, raw: true, waitOnHold: true, ...(refused ? { refused } : {}) });
+      let fail = null;
+      const out = runModel(prompt, { model: text ?? null, timeout: MODEL_TIMEOUT_MS, raw: true, waitOnHold: true, failed: (f) => { fail = f; }, ...(refused ? { refused } : {}) });
       if (out === NOT_RUN) return { notRun: 'no login here may take the model call now, or its subscription is held at its usage limit' };
-      if (out == null) return { error: 'the model call printed nothing' };
+      if (out == null) return { error: silentCall(fail) };
       return markedResult(out, MARK);
     },
   };
@@ -669,21 +591,6 @@ export async function runStep(dir, { refused } = {}) {
   } catch (e) {
     return { lines: [`desk findings: the filing step failed (${e.message}); the next run tries again`] };
   }
-}
-
-// desk-q's line: the last run and what it did, and how many findings wait. [] with neither.
-export function statusLines(dir, now = Date.now()) {
-  const last = lastRun(dir);
-  const n = waiting(dir).length;
-  if (!last && !n) return [];
-  const wait = n ? `${n} finding${n === 1 ? '' : 's'} waiting` : '';
-  if (!last) return [`Desk findings: ${wait}, none filed yet`];
-  const admitNote = (r) => (r.admitted === false ? ' (not admitted)' : r.admitted == null && last.admitting?.includes(r.key) ? ' (admitting)' : '');
-  const did = [...last.filed.map((r) => `filed ${refLabel(r)}${admitNote(r)}`), ...last.commented.map((r) => `commented on ${refLabel(r)}`)];
-  const hrs = Math.round((now - Date.parse(last.at)) / 3_600_000);
-  const when = hrs < 1 ? 'under an hour ago' : hrs < 48 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
-  const to = last.tracker === 'jira' ? ` to Jira ${last.project}` : last.repo ? ` to ${last.repo}` : '';
-  return [`Desk findings: last filed ${when}${to}: ${did.length ? did.join(', ') : 'nothing filed'}${last.failed?.length ? ` (${last.failed[0]})` : ''}${wait ? ` · ${wait}` : ''}`];
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------

@@ -3,7 +3,11 @@
 // one held for review feedback (feedbackFix); a ready PR whose review at its head is not clean goes to
 // a review fix, as a draft's does. So does a draft whose posted review at its head found a P0 or a P1, or under §3 autopilot-judgement
 // yes a requirement gap (reviewFix), FIX_TRIES_MAX review fix tries per finding, up to
-// REVIEW_TRIES_CEILING in all, and one
+// REVIEW_TRIES_CEILING in all, then one diagnosis try before the person (diagnosisFix). Each try saves
+// its findings with the check its review gave each (reviewChecks), or marks them semantic; the fix
+// worker pushes with no review of its own, so a red head fails before any model reads it, and the
+// review try of a green head runs the saved checks first (fixTarget, --verify), leaving the model only
+// the semantic findings still open and the range since try 1. And one
 // whose review gaps the person
 // ruled on through desk-needs-you (gapsFix), or that the person sent back with an instruction
 // (instructionFix), outside them. A draft whose required check is red
@@ -32,6 +36,9 @@
 // check a worker can fix it is named in the brief as not theirs. Out of draft, where the pass builds a
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
 import { baseSplit, runnerOrResource } from './failure-class.mjs';
 import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
@@ -41,8 +48,9 @@ import { askCategoryIn } from './decisions.mjs';
 import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs, levers, ticketlessLabel } from './desk-env.mjs';
+import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
+import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.
@@ -302,16 +310,17 @@ const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
 function spentOnRed(done, { pr, head, draft }, mine, notMine, ctx, checks, base = null) {
   const quoting = withLines(mine, checks);
   const lines = quoting.flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
-  if (!lines.length || done.some(isLinesTry)) return withRecord(stillRed(done, quoting, notMine, ctx), base?.record);
+  if (!lines.length || done.some(isLinesTry)) return withRecord(diagnoseRed(done, stillRed(done, quoting, notMine, ctx), { pr, head, draft }, mine), base?.record);
   const others = base ? notMine.filter((n) => !base.red.some((r) => r.name === n.name)) : notMine;
   return withRecord({ call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, ...checksFix(mine, others, ctx.repo, base), lines, ...(draft ? { draft: true } : {}) } }, base?.record);
 }
 // The tries that count against FIX_TRIES_MAX: all but the extra tries, the review tries (reviewTry),
 // which have REVIEW_TRIES_PER_HEAD at each head, the capture try (captureTry), which is the PR's own one,
-// and the protected-files tries (gateTry), which have their own.
+// the protected-files tries (gateTry), which have their own, and the diagnosis try (reviewFix), the
+// PR's one after its review fix tries are spent.
 // A try withdrawn before its worker started (queue.mjs withdraw) counts against none either, nor does
 // one given back as failed while its environment held (refundsFor, `refunded`).
-const ownCount = (x) => x.extra || x.withdrawn || x.refunded || x.kind === 'rereview' || x.kind === 'capture' || x.kind === 'protected';
+const ownCount = (x) => x.extra || x.withdrawn || x.refunded || x.kind === 'rereview' || x.kind === 'capture' || x.kind === 'protected' || x.kind === 'diagnosis';
 export const triesMade = (done) => (done ?? []).filter((x) => !ownCount(x)).length;
 // No try is left: FIX_TRIES_MAX made, or one already made at this head (triedHere).
 const spent = (done, triedHere) => triesMade(done) >= FIX_TRIES_MAX || triedHere;
@@ -343,7 +352,8 @@ export const budgetOn = (t, row = null) => {
   try { return leverOnFor(PROGRESS_LEVER, t, row ?? (rowLevers ??= levers())); } catch { return false; }
 };
 export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || x.person === true;
-const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && !byPerson(x);
+// The diagnosis try is no fix try, so it never spends the budget (as ownCount leaves it off the cap).
+const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && x.kind !== 'diagnosis' && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
@@ -426,12 +436,17 @@ const budgetText = (b) => `${b.lead}${b.report ? ` [${b.report}]` : ''}`;
 // the ceiling, or a last try that made no progress.
 // A last try that made no progress is not spent while an escalation step is left for it (escalationStep):
 // that step is the next try, even at the head the stalled try left.
-export function budgetSpent(done, head, now) {
+// `excused(last)` true skips the progress test for the last try, and so its escalation step too (reviewFix:
+// one that disputed each P0/P1 left and had every dispute upheld, which a try sent with the upheld findings
+// is still to address).
+export function budgetSpent(done, head, now, excused = () => false) {
   const counted = budgetTries(done);
   const out = (lead) => ({ lead: `progress budget: ${lead}`, report: counted.length ? budgetReport(done, now) : '' });
+  // The diagnosis try is the last step, as on the fixed cap: no fix try follows it, whatever it changed.
+  if (diagnosedIn(done ?? [])) return out('the diagnosis try already ran, and no fix try follows it');
   if (counted.length >= PROGRESS_CEILING) return out(`its ceiling of ${tries(PROGRESS_CEILING)} is reached`);
   const last = counted.at(-1);
-  if (last && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) {
+  if (last && !excused(last) && progressOf(trySnapshot(last), stateAfter(done, last, now)).progress === false) {
     return escalationStep(done, now) ? null : out(`fix try ${counted.length}${last.escalate ? ` (${ESCALATIONS[last.escalate]})` : ''} made no progress, and no escalation step is left`);
   }
   if (head && fixedAt(done, head)) return out('a fix try was already made at this head');
@@ -526,7 +541,8 @@ export function landingRefusal(f, { perm, tip, behind }) {
 }
 // A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
 // its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
-const budgetStuck = (done, mine, notMine, ctx, checks, base, b) => withRecord(checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), base?.record);
+// Once a review fix try ran, the one diagnosis try goes before it, as on the fixed cap (diagnoseRed).
+const budgetStuck = (done, mine, notMine, ctx, checks, base, b, at) => withRecord(diagnoseRed(done, checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}; ${budgetText(b)}`, withLines(mine, checks), notMine, ctx), at, mine), base?.record);
 const failingNames = (failing) => [...new Set((failing ?? []).map((f) => f.name))];
 // A requeue under the budget: numbered over the counted tries, of PROGRESS_CEILING, with the failing
 // checks it is sent at (`failing`) kept for the next comparison. `now` (as budgetSpent reads it) given,
@@ -696,13 +712,19 @@ const quotedItems = (x) => [...(x.findings ?? []), ...(x.gaps ?? []).map((text) 
 // fix tries that quoted it (`tries`) and whether its tries are spent: FIX_TRIES_MAX made, one made at
 // this head (whose review is still that try's), or one the person sent back.
 // Under the progress budget (`budget`) a finding has no FIX_TRIES_MAX of its own: the budget bounds them all.
-function itemTries(done, items, head, budget = false) {
+// A try at this head that disputed the item, a dispute the judge upheld (`upheldBy`), does not spend it
+// by its head: it pushed nothing, so the head is still its own, and the uphold sends the next try.
+function itemTries(done, items, head, budget = false, upheldBy = () => false) {
   const before = (done ?? []).filter(isReviewTry).filter(quoted);
   return items.map((x) => {
     const on = before.filter((y) => quotedItems(y).some((q) => sameItem(q, x)));
-    return { ...x, tries: on.length, spent: (!budget && on.length >= FIX_TRIES_MAX) || on.some((y) => y.head === head || y.person) };
+    return { ...x, tries: on.length, spent: (!budget && on.length >= FIX_TRIES_MAX) || on.some((y) => (y.head === head && !upheldBy(y, x)) || y.person) };
   });
 }
+// Whether review fix try `y` disputed finding `x` ({ text, claim }) and the judge upheld it: a ruling on
+// ticket `t` (dispute-judge.mjs) on that try's own dispute, at its head, of the same finding.
+const upheldDispute = (t) => (y, x) => (t?.rulings ?? []).some((r) => r?.outcome === 'uphold'
+  && r.dispute?.try === y.try && r.dispute?.head === y.head && sameItem({ text: String(r.finding ?? '') }, x));
 // The tries that count, by kind in the order first made, as `1 conflict, 1 rereview, 1 review`.
 function triesByKind(done) {
   const n = new Map();
@@ -906,7 +928,7 @@ export function fixCall(t, s, ctx) {
       waiting = true;
     }
     base ??= againstBase(t, s.head, mine, notMine, ctx);
-    if (base?.held) return waiting ? null : base.held;
+    if (base?.held) return waiting ? settling(s.head) : base.held;
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
   }
@@ -919,13 +941,21 @@ export function fixCall(t, s, ctx) {
   // head is final, so its build runs beside the stuck answer (besideStuck).
   const withBuilds = (c) => (built && c.call === 'requeue' ? { ...c, fix: { ...c.fix, builds: built.names } } : besideStuck(c, built));
   // Under the budget no extra try is given: the budget is the only bound, and its reason says what each try changed.
-  if (budget && budgetWhy) return withBuilds(budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy));
+  if (budget && budgetWhy) {
+    // Its diagnosis try, like the fixed cap's below, waits for the checks and reruns to settle.
+    const c = budgetStuck(done, split.mine, split.notMine, ctx, s.checks, base, budgetWhy, { pr: s.pr, head: s.head });
+    return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
+  }
   if (!budget && spent(done, fixedAt(done, s.head))) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
-    return waiting && c.call !== 'stuck' ? null : withBuilds(c);
+    return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
   }
   return withBuilds(withRecord(budget ? budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }) : nextTry(done, s.pr, s.head, fix), split.record));
 }
+// A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
+// after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
+// read it as nothing on the checks path and send the review route's diagnosis try before CI settles.
+const settling = (head) => ({ call: 'wait', why: `its fix tries at ${String(head).slice(0, 7)} are spent and its checks are still running or due a re-run, so what comes next waits for them to settle` });
 // A platform outage: one check red on OUTAGE_PRS or more open PRs (ready or draft) with a completed run,
 // every one of them with the same error line once normalised (outageLine), is taken for its deploy or
 // preview platform failing (blocked, "retry later", a queue timing out), not for each PR's code. A line
@@ -1419,8 +1449,8 @@ const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.sou
 // inline comments, or counts only gaps and lists none under its gaps heading (null).
 // An inline finding the body also lists at the same file:line is quoted once, from the body.
 // review: { pr, head, verdict, body, comments } (comments as inlineFindings reads them, or a function
-// returning them, called only once a try is left; null when they could not be read, so only the body
-// counts).
+// returning them, called only once a try is left, or where the ticket has disputes or rulings to match;
+// null when they could not be read, so only the body counts).
 export function reviewFix(t, review, opts = {}) {
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
@@ -1446,43 +1476,236 @@ export function reviewFix(t, review, opts = {}) {
   const pulled = withdrawnAt(done, review.head);
   // A review fix try at this head that quoted nothing leaves no finding at it a try of its own.
   const blind = done.some((x) => isReviewTry(x) && !quoted(x) && x.head === review.head);
+  const checks = reviewChecks(review.body);
+  // Once the review fix tries are spent, one fresh-context worker diagnoses why before the person gets
+  // the PR (diagnosisFix): once per PR, and after it the PR is stuck as before, saying it ran.
+  const diagnosed = diagnosedIn(done);
+  const stuckAfter = (why, left, found) => (diagnosed
+    ? { call: 'stuck', why: `${why}${diagnosed.head ? ` (after the diagnosis try at ${String(diagnosed.head).slice(0, 12)})` : ' (after the diagnosis try)'}${lastSaid(t, 'diagnosis')}` }
+    : diagnosisFix(review, { why, left, findings: withChecks(found, checks), verdict: v }));
   // Under the progress budget its tries are the budget's, not REVIEW_TRIES_CEILING's or FIX_TRIES_MAX's.
   const budget = budgetOn(t);
+  // The review's findings: its body's, then each inline one the body does not list at its file:line.
+  const readFindings = () => {
+    const body = counts ? openFindings(review.body, sevs) : [];
+    // A P2 is never posted inline.
+    const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
+    const inline = inlineFindings(comments).filter((x) => !body.some((b) => owns(b.text, x.at)));
+    return [...body, ...inline.map(({ sev, text }) => ({ sev, text }))];
+  };
   if ((!budget && room <= 0) || blind || pulled) {
     // The review at this head is the last try's own, so its findings and gaps say what is still open.
-    // Only the body's: its inline comments are not read once no try is left.
-    const left = [...(counts ? openFindings(review.body, sevs).map((x) => `${x.sev}: ${x.text}`) : []), ...allGaps.filter((g) => !persons(g)), ...tagged];
+    // Only the body's, unless the ticket has disputes or rulings: judgeDisputes matches those against
+    // `listed`, so a dispute of an inline-only finding is judged and an escalation of one keeps both sides.
+    const judged = !!(t?.disputes?.length || t?.rulings?.length);
+    const read = judged ? readFindings() : counts ? openFindings(review.body, sevs) : [];
+    const left = [...read.map((x) => `${x.sev}: ${x.text}`), ...allGaps.filter((g) => !persons(g)), ...tagged];
     // A review try withdrawn at this head (queue.mjs withdraw) was settled outside a worker, so no try
     // is drafted at it again: a push, a clean review of it, or the person's fix (desk-needs-you) moves it.
     const lead = pulled ? `review not clean at this head, whose review fix try was withdrawn (${pulled.withdrawn_why ?? 'settled outside a worker'}), so no try is drafted at it again: push to the branch, post a clean review of the head once it is settled, or send it back with desk-needs-you fix: ${what}`
       : !budget && made >= REVIEW_TRIES_CEILING && !blind
         ? after.replace(/: /, ', the most review fix tries a PR may make: ') : after;
-    return { call: 'stuck', why: `${lead}${left.length ? ` — ${left.join('; ')}` : ''}` };
+    const why = `${lead}${left.length ? ` — ${left.join('; ')}` : ''}`;
+    // Withdrawn, or blind at this head, it was settled outside a try or no try quoted it: no diagnosis.
+    const c = pulled || blind ? { call: 'stuck', why } : stuckAfter(why, left, read);
+    return judged ? withListed(c, read) : c;
   }
-  const listed = counts ? openFindings(review.body, sevs) : [];
-  // A P2 is never posted inline.
-  const comments = !counts || p2s ? null : typeof review.comments === 'function' ? review.comments() : review.comments;
-  const inline = inlineFindings(comments).filter((x) => !listed.some((b) => owns(b.text, x.at)));
-  const findings = [...listed, ...inline.map(({ sev, text }) => ({ sev, text }))];
+  const findings = readFindings();
   const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
   if (counts ? !findings.length : !gaps.length && !taken.length) return null;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
-  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget);
+  const upheld = upheldDispute(t);
+  const items = itemTries(done, [...findings.map((f) => ({ item: `${f.sev}: ${f.text}`, text: f.text, claim: f.claim })), ...[...gaps, ...taken.map((x) => x.gap)].map((g) => ({ item: g, text: g }))], review.head, budget, upheld);
+  // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
+  const p01 = findings.filter((f) => P01.has(f.sev));
+  // A last try at this head that disputed every P0/P1 left, each dispute upheld, made no progress by
+  // the judge's ruling, not its own failure: the try the uphold sends is the one to judge, so it is
+  // neither a stall that spends the budget nor one that calls for an escalation step.
+  const disputedAll = (x) => isReviewTry(x) && x.head === review.head && p01.length > 0 && p01.every((f) => upheld(x, f));
+  const lastCounted = budget ? budgetTries(done).at(-1) : null;
+  const stepNow = budget && !(lastCounted && disputedAll(lastCounted)) ? { findings: p01, failing: null } : null;
   // An escalation step a stalled try calls for is made even at the head that try left (escalationStep).
-  const step = budget ? escalationStep(done, { findings: findings.filter((f) => P01.has(f.sev)), failing: null }) : null;
+  const step = stepNow ? escalationStep(done, stepNow) : null;
   if (budget) {
-    // The person's gaps are named, never counted: only the P0/P1 findings are the review's state.
-    const b = budgetSpent(done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
-    if (b) return { call: 'stuck', why: `${after}; ${budgetText(b)} — ${[...items.map((x) => x.item), ...personGaps].join('; ')}` };
+    const b = budgetSpent(done, null, { findings: p01, failing: null }, disputedAll);
+    if (b) {
+      const left = [...items.map((x) => x.item), ...personGaps];
+      const why = `${after}; ${budgetText(b)} — ${left.join('; ')}`;
+      // A spent budget is the try cap here: once a review fix try ran, the diagnosis try goes first.
+      return withListed(done.some(isReviewTry) ? stuckAfter(why, left, findings) : { call: 'stuck', why }, findings);
+    }
   }
+  // `listed`: the findings read, inline ones included, which judgeDisputes matches a dispute against.
   const spentItems = step ? [] : items.filter((x) => x.spent);
-  if (spentItems.length) return { call: 'stuck', why: `${after}${budgetNamed(t, done)} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${[...spentItems.map((x) => x.item), ...personGaps].join('; ')}` };
-  const verdict = Object.entries(review.verdict).map(([k, x]) => `${k}=${x}`).join(' ');
+  if (spentItems.length) {
+    const left = [...spentItems.map((x) => x.item), ...personGaps];
+    return withListed(stuckAfter(`${after}${budgetNamed(t, done)} — ${survivedLead(Math.max(...spentItems.map((x) => x.tries)))}${left.join('; ')}`, left, findings), findings);
+  }
+  const verdict = verdictText(review.verdict);
   const itemTriesMade = items.map((x) => ({ item: x.item, try: x.tries + 1 }));
-  if (budget) return budgetTry({ call: 'requeue', fix: { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } }, done, null, { findings: findings.filter((f) => P01.has(f.sev)), failing: null });
-  return { call: 'requeue', fix: { try: made + 1, of: made + room, pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings, ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade } };
+  // Each finding is saved with the check its review gave it, or marked semantic (reviewChecks), so a
+  // later review settles it by running that check rather than reading it again (fixTarget).
+  const fix = { pr: review.pr, head: review.head, kind: 'review', what: `review not clean: ${what}`, verdict, findings: withChecks(findings, checks), ...(gaps.length ? { gaps } : {}), ...(taken.length ? { taken } : {}), ...(personGaps.length ? { person_gaps: personGaps } : {}), item_tries: itemTriesMade };
+  if (budget) return budgetTry({ call: 'requeue', fix }, done, null, stepNow);
+  return { call: 'requeue', fix: { try: made + 1, of: made + room, ...fix } };
+}
+
+const verdictText = (v) => Object.entries(v ?? {}).map(([k, x]) => `${k}=${x}`).join(' ');
+// A stuck answer carries the findings read as `listed`, which judgeDisputes matches a dispute against; a
+// diagnosis try (a requeue) carries them as its fix's findings instead.
+const withListed = (c, listed) => (c?.call === 'stuck' ? { ...c, listed } : c);
+
+// The checks line of a desk-review verdict (desk-review's verdict.mjs checksMarker): each counted finding
+// with the check that proves it fixed, or semantic where none can. -> [{ id?, where?, severity, check }
+// | { id?, where?, severity, semantic: true }], or null where the body has no such line or it is unreadable.
+const CHECKS_LINE = /^<!-- desk-review:checks v=1 findings=\d+ items=(\[.*\]) -->$/m;
+export function reviewChecks(body) {
+  const m = CHECKS_LINE.exec(String(body ?? ''));
+  if (!m) return null;
+  try {
+    const items = JSON.parse(m[1]);
+    return Array.isArray(items) ? items.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : null;
+  } catch { return null; }
+}
+// A check as verdict.mjs writes one: { test } or { command }, one command on one line, or a text
+// assertion on a repo file, { file, absent } or { file, present }. -> its kind, or null when malformed.
+const oneLine = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s);
+export function checkKind(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+  const keys = Object.keys(c).sort().join(',');
+  if (keys === 'test' || keys === 'command') return oneLine(c[keys]) ? keys : null;
+  const repoPath = typeof c.file === 'string' && oneLine(c.file) && !c.file.startsWith('/') && !c.file.split('/').includes('..');
+  if (keys === 'absent,file') return repoPath && oneLine(c.absent) ? 'absent' : null;
+  if (keys === 'file,present') return repoPath && oneLine(c.present) ? 'present' : null;
+  return null;
+}
+// Each quoted finding ({ sev, text }) saved with its check, or `semantic: true` where the review gave it
+// none, gave one malformed, or has no checks line: matched to the checks line by its own file:line and
+// severity. Where two findings or two entries share both, which check is whose cannot be told, so each
+// of them is semantic.
+export function withChecks(findings, checks) {
+  const key = (at, sev) => `${at} ${sev}`;
+  const quoted = new Map();
+  for (const f of findings ?? []) { const at = firstAt(f.text); if (at) quoted.set(key(at, f.sev), (quoted.get(key(at, f.sev)) ?? 0) + 1); }
+  return (findings ?? []).map((f) => {
+    const at = firstAt(f.text);
+    const hits = at ? (checks ?? []).filter((c) => typeof c.where === 'string' && firstAt(c.where) === at && (!c.severity || c.severity === f.sev)) : [];
+    const check = hits.length === 1 && quoted.get(key(at, f.sev)) === 1 && checkKind(hits[0].check) ? hits[0].check : null;
+    return check ? { ...f, check } : { ...f, semantic: true };
+  });
+}
+
+// The diagnosis try: the review fix tries are spent and the last one failed, so one worker with a fresh
+// context reads why the tries did not converge, before the PR goes to the person. Once per PR; it is
+// not one of the fix tries. `why` is the stuck reason it stands in front of, `left` what is still open.
+function diagnosisFix(review, { why, left, findings, verdict, ready }) {
+  return { call: 'requeue', fix: { try: 1, of: 1, pr: review.pr, head: review.head, kind: 'diagnosis', what: `diagnose why the review fix tries did not converge: ${why}`,
+    verdict: verdictText(verdict), stuck_why: why, left, ...(findings?.length ? { findings } : {}), ...(ready ? { ready: true } : {}) } };
+}
+// The PR's diagnosis try, once made: one withdrawn or given back (refundsFor) leaves it to make.
+const diagnosedIn = (done) => done.find((x) => x.kind === 'diagnosis' && !x.withdrawn && !x.refunded);
+// The diagnosis try a PR whose review fix tries ended on a red head gets too: its tries are spent with
+// checks still red, so the one diagnosis runs before the stuck answer `c` (spentOnRed), on a PR that
+// had review fix tries and has had no diagnosis yet. After it, the stuck answer says it ran.
+function diagnoseRed(done, c, { pr, head, draft }, mine) {
+  if (c?.call !== 'stuck' || !done.some(isReviewTry)) return c;
+  if (diagnosedIn(done)) return { ...c, why: `${c.why} (after the diagnosis try)` };
+  // A draft's red checks come through draftChecksFix; a ready PR's through fixCall, and its brief says
+  // it is out of draft, as the review route's diagnosis try is told by the pass (findingsFix).
+  return diagnosisFix({ pr, head }, { why: c.why, left: mine.map((f) => `red check: ${f.name}`), ready: !draft });
+}
+
+// The findings still open for a later review to settle by their saved checks before any model reads
+// them: those the latest review fix try quoted (a finding an earlier try quoted and a later review no
+// longer raised is settled), each with the check it was first frozen with, or semantic, and `from`, the
+// head try 1's review read, so the model review reads the range since try 1 for regressions. null with no
+// review fix try that quoted a finding.
+export function fixTarget(t) {
+  const tries = (t?.fix_tries ?? []).filter(isReviewTry);
+  if (!tries.some((x) => x.findings?.length)) return null;
+  const frozen = (f) => tries.flatMap((x) => x.findings ?? []).find((y) => sameItem(y, f) && checkKind(y.check));
+  const findings = [];
+  // The latest try's own quote, none where it quoted only gaps: what an earlier try quoted is settled.
+  for (const f of tries.at(-1).findings ?? []) {
+    if (findings.some((y) => sameItem(y, f))) continue;
+    const check = frozen(f)?.check ?? (checkKind(f.check) ? f.check : null);
+    findings.push({ sev: f.sev, text: f.text, ...(f.claim ? { claim: f.claim } : {}), ...(check ? { check } : { semantic: true }) });
+  }
+  return { from: tries[0].head ?? null, findings };
+}
+
+// The real path of `p` where --verify may read it: inside the worktree `root` once symlinks resolve, and
+// not one a worker's reading tools are refused, judged by the same check as `desk-env lines`
+// (desk-lines.mjs readRefusal): no env file, by its dotenv name or as a §4 Env files path the worker's
+// settings deny it (worker-settings.mjs envDeny), and nothing in the credentials directory. `reads`
+// defaults to the worker's own (verifyReads). Throws ENOENT for a missing file, EOUTSIDE otherwise.
+export function worktreeFile(root, p, reads) {
+  const real = realpathSync(p), base = realpathSync(root);
+  const refuse = () => Object.assign(new Error('not a worktree file --verify may read'), { code: 'EOUTSIDE' });
+  let r = reads;
+  if (r === undefined) { try { r = verifyReads(base); } catch { throw refuse(); } }
+  if (readRefusal(real, { creds: r?.creds ?? null, dirs: [base], envFiles: r?.envFiles ?? [] })) throw refuse();
+  return real;
+}
+// What a worker's reading tools are refused, for worktreeFile: its settings' sidecar (workerReads), or,
+// in a worker whose settings wrote none (the wrappers lever off), the same rows read from config: the
+// credentials directory and the §4 Env files paths in its worktree `root` and the main checkout. null
+// outside a worker. Throws where the config cannot be read, so nothing is read unchecked.
+function verifyReads(root) {
+  try { return workerReads(); } catch { /* no sidecar: read the rows it would hold */ }
+  // A config that is gone reads every row as unset, which would refuse no configured env file.
+  const cfg = configPathOrNull();
+  if (!cfg || !existsSync(cfg)) throw new Error('no repo config to read the env files from');
+  const v = configValues('env-files');
+  const rels = v && !isNone(v) ? envFileRels(v) : [];
+  return { creds: credsDir(), envFiles: [...new Set([topLevel(root), repoRoot()])].flatMap((d) => rels.map((rel) => join(d, rel))) };
+}
+// The worktree's top level above `dir`: the nearest directory holding `.git` (a worktree's is a file),
+// so a §4 Env files path is anchored where it is configured, whatever subdirectory --verify runs from.
+// `dir` itself where none is found.
+export function topLevel(dir) {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, '.git'))) return d;
+    if (dirname(d) === d) return dir;
+  }
+}
+// A target's saved checks, settled in the worktree `cwd` before any model review: a finding whose check
+// passes is closed, one whose check fails is still open and proved so (`failing`), and a semantic one
+// is left to the model review. A text assertion is read here: `absent` passes while the file lacks the
+// text (or is gone), `present` once it holds it; a file that cannot be read for any other reason leaves
+// the finding to the model review. A test or command is never run here, since this runs on a worker's
+// say-so and its settings must judge every command: it is listed in `run`, for the worker to run in a
+// form its settings allow.
+export function verifyTarget(target, { cwd = process.cwd(), read = (p) => readFileSync(worktreeFile(cwd, p), 'utf8') } = {}) {
+  const closed = [], failing = [], semantic = [], run = [];
+  for (const f of target?.findings ?? []) {
+    const kind = f.semantic ? null : checkKind(f.check);
+    if (!kind) { semantic.push(f); continue; }
+    if (kind === 'test' || kind === 'command') { run.push(f); continue; }
+    let text = null;
+    try { text = read(join(cwd, f.check.file)); } catch (e) {
+      if (e?.code !== 'ENOENT') { semantic.push(f); continue; }
+    }
+    const passed = kind === 'absent' ? text == null || !text.includes(f.check.absent) : text != null && text.includes(f.check.present);
+    (passed ? closed : failing).push(f);
+  }
+  return { from: target?.from ?? null, closed, failing, run, semantic };
+}
+
+// What the model review reads after the saved checks ran: only the semantic findings still open, and
+// the range since try 1 for regressions. The findings whose checks still fail need no model to confirm.
+export function regressionsBrief(v) {
+  const range = v.from ? `${v.from}..HEAD` : null;
+  const torun = v.run ?? [];
+  return [
+    `Saved checks: ${v.closed.length} closed (no model review), ${v.failing.length} still failing (open, CONFIRMED by their check), ${torun.length} for you to run, ${v.semantic.length} semantic.`,
+    ...(torun.length ? ['Run each of these yourself, in a form your settings allow (a §4 row under its lock, as the contract\'s Stage 3 file says). Exit 0 closes it; a non-zero exit from a check that ran leaves it still failing; one your settings refuse, or that cannot start, is semantic:', ...torun.map((f) => `- ${f.sev}: ${f.text} — \`${f.check.test ?? f.check.command}\``)] : []),
+    range ? `Model review reads the range ${range} for regressions, and nothing before it, unless desk-review's fix-range rules say the range does not hold (a partial verdict before it, a rebase, a base merge): then the whole branch.` : 'Model review reads the whole branch for regressions: try 1\'s head is not recorded.',
+    ...(v.semantic.length ? ['Semantic findings still open, the only ones a model judges again:', ...v.semantic.map((f) => `- ${f.sev}: ${f.text}`)] : ['No semantic finding is open: the model reads the range for regressions only.']),
+    ...(v.failing.length ? ['Still failing their saved check, so listed CONFIRMED with "checked": true and no model call:', ...v.failing.map((f) => `- ${f.sev}: ${f.text}`)] : []),
+  ].join('\n');
 }
 
 // The criterion a gap names (`AC<n>`), or null, and every file:line it names.
@@ -1646,10 +1869,13 @@ export const redraftable = (f) => !personCall(f) && !f?.person && f?.kind !== 'r
 export const unrunFields = (t, f) => ['fix.no_worker=true',
   `fix_tries=${JSON.stringify((t.fix_tries ?? []).filter((x) => !(x.at === f.at && x.kind === f.kind && !x.finished)))}`];
 
+// The tail a stuck reason gets once the diagnosis try ran (reviewFix's stuckAfter, diagnoseRed): the head
+// it ran at and what its worker said. Not a finding's text, so stuckFindings reads the reason without it.
+export const DIAGNOSED = / \(after the diagnosis try(?: at [0-9a-f]+)?\)(?:; the last try said: .*)?$/s;
 // The findings a review stuck reason quotes (reviewFix's `stuck` why, `P0: <text>; P2: <text>`), as
 // { sev, text }; [] for a reason that is not a review's, or quotes none.
 export function stuckFindings(why) {
-  const m = STUCK_FINDINGS.exec(String(why ?? ''));
+  const m = STUCK_FINDINGS.exec(String(why ?? '').replace(DIAGNOSED, ''));
   return (m?.[1].split(/; (?=P[0-2]: |PERSON['’]S CALL)/) ?? []).map((x) => /^(P[0-2]): (.+)$/.exec(x)).filter(Boolean).map(([, sev, text]) => ({ sev, text }));
 }
 // A review stuck reason's findings as the review fix the person sends back for one more try
@@ -1685,12 +1911,12 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const done = t.fix_tries ?? [];
   // Changes requested with every thread resolved is the reviewer's to clear: no worker can.
   if (!left.length && done.some((x) => x.kind === 'feedback' && !x.refunded)) {
-    return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
+    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
     // The body's own text is named as the body, not quoted: its findings are the items beside it.
     const named = left.map((x) => (x.whole ? `${external?.login ? `${external.login}'s` : 'the'} review body` : x.text)).join('; ');
-    return { call: 'stuck', why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
+    return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
   return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });
 }
@@ -1798,8 +2024,10 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
   const last = done.at(-1)?.head;
   const moved = !mergeOnly && !here && last && last !== head && baseMerge?.(last);
   const free = mergeOnly ? ` (free of the fix tries: ${MERGE_ONLY.replace('main', base ?? 'its base')})` : '';
+  // The findings the review fix tries froze, so the review runs their saved checks before any model reads it.
+  const target = fixTarget(t);
   return { call: 'requeue', fix: { try: here + 1, of: REVIEW_TRIES_PER_HEAD, pr, head, kind: 'rereview',
-    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}) } };
+    what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}) } };
 }
 
 // A Stage 7 or Stage 4b session that hands off partway through on context, leaving the branch where
@@ -1850,10 +2078,36 @@ export function verdictTry(t, s, ctx) {
     const names = [...new Set(red.map((f) => `"${f.name}"`))].join(', ');
     return asReady(reviewTry(t, { pr: s.pr, head: s.head, why: `its ${names} check is red, and a rerun reads the same verdict`, base: ctx.base, mergeOnly: !!ctx.mergeOnly?.() }));
   }
+  // Held only by a review gate that never reported at the head, with no desk-review verdict there
+  // (ctx.verdict(): review-threads.mjs readVerdict): the review is owed, which a review worker posts.
+  const absent = absentReviewGates(s, ctx);
+  if (absent.length) {
+    if (ctx.settled) return null;
+    const v = ctx.verdict?.();
+    if (!v || v.clean || v.settle || v.person) return null;
+    const names = absent.map((n) => `"${n}"`).join(', ');
+    return asReady(reviewTry(t, { pr: s.pr, head: s.head, why: `its required ${names} ${absent.length === 1 ? 'check has' : 'checks have'} not reported at its head, and no desk-review verdict is there: ${v.why}`, base: ctx.base, mergeOnly: !!ctx.mergeOnly?.() }));
+  }
   // The driver reaches its hold only on a head it would otherwise merge: green, or red only on a waiver.
   const failing = [...new Set(gate.failing.map((f) => f.name))];
   if (gate.state !== 'pass' && !(failing.length && ctx.waived?.(failing))) return null;
   return driverReviewTry(t, s, ctx);
+}
+
+// The required checks a PR's gate is absent on, where each is a §4 State check of kind verdict
+// or approval (a review gate) and nothing else holds the gate: no check failing or running, and none
+// the pass found its workflow never runs on the base, or runs only once the base is synced or the PR
+// reopened (pr_status untriggered, behind, reopen). [] otherwise. A bare or external state check is
+// left out: a desk review clears neither.
+// s: its pr_status; o: { required, advisory, stateChecks }.
+export function absentReviewGates(s, { required = [], advisory = [], stateChecks = [] } = {}) {
+  const gate = evaluateGate(s?.checks ?? [], { required: required ?? [], advisory: advisory ?? [] });
+  if (gate.state !== 'absent' || gate.failing.length || gate.pending.length) return [];
+  const seen = new Set(latestPerCheck(s.checks ?? []).map((c) => c.name));
+  const missing = [...new Set((required ?? []).filter((n) => !seen.has(n)))];
+  const gates = new Set((stateChecks ?? []).filter((x) => x.kind === 'verdict' || x.kind === 'approval').map((x) => x.name));
+  const elsewhere = new Set([s.untriggered, s.behind, s.reopen].flatMap((m) => Object.keys(m ?? {})));
+  return missing.length && missing.every((n) => gates.has(n) && !elsewhere.has(n)) ? missing : [];
 }
 
 // A review body's counts written as text (`p0=0 p1=0 p2=0`, `P1: 0`): { p0, p1, … } as numbers.
@@ -1938,7 +2192,45 @@ export function driverReviewTry(t, s, ctx) {
   if (!at || at.clean) return null;
   if (at.settle || at.person) return { call: 'stuck', why: at.why };
   const c = reviewTry(t, { pr: s.pr, head: s.head, why: at.why, base: ctx.base, baseMerge: ctx.baseMerge, targeted: at.targeted, mergeOnly: !!ctx.mergeOnly?.() });
-  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, held: true } } : c;
+  // A head a ready review fix or diagnosis try pushed CI-first (ciReviewOwed) is reviewed whether or not a
+  // merge driver waits on its verdict, so the brief says that, not that the driver holds it.
+  return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, ...(at.owed ? { owed: true } : { held: true }) } } : c;
+}
+
+// Whether a ready PR's head at `head` owes a desk review because a fix try pushed CI-first: since the
+// ticket's last ready review fix (not one the person sent) or diagnosis try (fix_tries, `ready` as the
+// pass records it), the head moved past that try's, and no review try has run at another head since.
+// The tries after it, a red check's fix included, post no verdict of their own, so the head they leave
+// is still owed one. The current try must be finished, be one dropped unrun (unrunFields: its no_worker
+// record is out of fix_tries, so the history decides), or be a review try at this head (its second).
+// Out of draft, as in draft, those tries push with no review of their own (fixTask's ciFirst), so a red
+// head goes to fixCall before any model reads it, and a green one with no clean verdict gets a review
+// try here (driverReviewTry) even where no merge grant has the driver wait on a verdict.
+const ciFirstTry = (x) => x?.ready === true && !x.withdrawn && !x.refunded && ((x.kind === 'review' && !x.person) || x.kind === 'diagnosis');
+export function ciReviewOwed(t, head) {
+  const f = t?.fix, done = t?.fix_tries ?? [];
+  if (!head) return false;
+  const i = done.findLastIndex(ciFirstTry);
+  if (i < 0 || !done[i].head || done[i].head === head) return false;
+  // A review try withdrawn or given back never ran, so it reviewed no head.
+  if (done.slice(i + 1).some((x) => x.kind === 'rereview' && !x.withdrawn && !x.refunded && x.head !== head)) return false;
+  // No current try (a queued review try withdrawn, queue.mjs withdraw, clears it): nothing is running, and
+  // no review try ran at another head, so the history says the head is still owed its review.
+  if (!f || f.no_worker) return true;
+  return f.kind === 'rereview' ? f.head === head : workerFinished(f);
+}
+
+// Whether a green ready PR the person merges (no merge driver) is held for its head's desk review: with no
+// merge grant and a §4 Local review command set (`review`: with none, the pass reads no verdict and sends no
+// review try, so nothing could lift the hold), the head owes one (ciReviewOwed), no §4 State check of kind
+// external passed at it (that reviewer's review is its review), and this pass read no clean verdict at that
+// head (`cleanNow`, a Set of `<key>@<head>`). It reads none of the fix tries step's routes, so a review-thread
+// read that failed, or a review try picked but not requeued, still holds the head rather than putting it to
+// the person unreviewed.
+export function reviewOwedHold(t, s, { grant = false, review = true, cleanNow = new Set(), stateChecks = [] } = {}) {
+  if (grant || !review || !s?.head || !ciReviewOwed(t, s.head)) return false;
+  if (externalPassed(s.checks, stateChecks)) return false;
+  return !cleanNow.has(`${t.key}@${s.head}`);
 }
 
 // A ready PR held by a red check whose error lines (pr_status checks[].errors, which the pass reads)
@@ -2149,7 +2441,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (budgetOn(t)) {
     const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
-    const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why)
+    const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why, { pr, head, draft: true })
       : withRecord(budgetTry(nextTry(done, pr, head, fix), done, failingNow, { findings: null, failing: failingNow }), base?.record);
     return unstated(classed ? withRerunNote(b, classed.note) : b);
   }
@@ -2304,15 +2596,28 @@ export function fixBrief(t, review = null) {
       'A change the criteria need stays as it is: never move it to another path, rename it or reword it to get past the rule.', '',
       'If you dropped nothing, change nothing and push nothing: the approval goes to the person, with your reasons. Each file is judged once: one still in the diff after this try is the person\'s to approve.', ''].join('\n');
   }
+  if (f.kind === 'diagnosis') {
+    return [`## Diagnosis try: PR #${f.pr}`, '',
+      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and its review fix tries are spent with its head${f.head ? ` ${String(f.head).slice(0, 12)}` : ''} still not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}. Before it goes to the person, you diagnose why the tries did not converge, with a context none of them had.`, '',
+      'What the person would be told:', '', `> ${f.stuck_why}`, '',
+      ...(!f.findings?.length && f.left?.length ? ['Still open:', '', ...f.left.map((x) => `- ${x}`), ''] : []),
+      ...(f.findings?.length ? ['Its findings, each with its saved check:', '', ...f.findings.flatMap((x) => [`- ${x.sev}: ${x.text}`, `  (${checkText(x)})`]), ''] : []),
+      'Read the tries before yours (git log of the branch, and each try\'s review on the PR: gh pr view --json reviews), and find the cause they missed: a finding re-raised at a new line each round, a fix that moved the fault, a check that cannot pass as written, or a finding that is wrong. ' +
+        'Where the cause is in the code, fix it at its root, run each saved check and make it pass, verify (desk-ticket Stage 4) and push. Where a finding is wrong, change nothing for it and say why.', '',
+      'This is the PR\'s one diagnosis try, and not one of the fix tries. A PR whose review is still not clean after it goes to the person, with your diagnosis.', ''].join('\n');
+  }
   if (f.kind === 'rereview') {
     return [`## Review try ${f.try} of ${f.of}: PR #${f.pr}`, '',
-      f.held
+      f.owed
+        ? `Your PR #${f.pr} is open and out of draft on this branch, and the fix try before this one pushed its head ${String(f.head).slice(0, 12)} with no review of its own; CI is green on it, so you review it here: ${f.what.replace(/^review its head[^:]*: /, '')}.`
+        : f.held
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not merge it without a clean review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : f.ready
         ? `Your PR #${f.pr} is open and out of draft on this branch, and the merge driver will not rerun the check that reads its review at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`
         : `Your PR #${f.pr} is a draft on this branch, and the pass reads no review verdict at its head ${String(f.head).slice(0, 12)}: ${f.what.replace(/^review its head[^:]*: /, '')}.`,
       `${ownReview(review) ? cap(reviewStep(review, 'that head')) : 'Review that head with desk-review and post the review on the PR (desk-review Phase 7)'}, so its verdict marker is on the head. Change no code in this try: a P0, a P1, a listed P2 or a gap the review finds goes to a fix worker at the next pass.`, '',
       ...targetedBrief(ownReview(review) ? null : f.targeted),
+      ...savedChecksBrief(f.target, ownReview(review)),
       `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. ${f.try < f.of ? 'A PR with no verdict readable at its head after it gets one more review try there.' : 'A PR with no verdict readable at its head after it goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
   }
   const lines = [f.person ? `## Fix try the person sent: PR #${f.pr}` : f.extra ? `## Extra fix try, for what the failing log names: PR #${f.pr}` : `## Fix try ${f.try} of ${f.of}: PR #${f.pr}`, ''];
@@ -2381,10 +2686,12 @@ export function fixBrief(t, review = null) {
   } else if (f.kind === 'review') {
     lines.push(`Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch, and the ${reviewName(review)} posted on its head ${String(f.head).slice(0, 12)} is not clean${f.verdict ? ` (\`${f.verdict}\`)` : ''}.`);
     if (f.findings?.length) {
-      lines.push(`Fix each ${findingKinds(f.findings)} finding it lists${f.findings.some((x) => x.sev === 'P2') ? ', or carry one in your next review where fixing it would mean another round (worker contract Stage 4)' : ''}:`, '');
-      for (const x of fixItems(f).findings) lines.push(`- ${x}`);
+      lines.push(`Fix each ${findingKinds(f.findings)} finding it lists${f.findings.some((x) => x.sev === 'P2') ? ', or carry one in your next review where fixing it would mean another round (worker contract Stage 4)' : ''}. Each is saved with the check that proves it fixed, or marked semantic: run each check and make it pass before you push, since the review of your new head runs it first and closes the finding unread only when it passes:`, '');
+      fixItems(f).findings.forEach((x, i) => lines.push(`- ${x}`, `  (${checkText(f.findings[i])})`));
       lines.push('');
+      lines.push(DISPUTE_LINE, '');
     }
+    if (f.upheld?.length) lines.push(...upheldLines(f.upheld), '');
     if (f.gaps?.length) {
       lines.push('Close each requirement gap it lists. Config §3 autopilot-judgement is yes, so an engineering call a gap needs is yours to make: change the code so the criterion holds, or, where the code should stand as it is, say why. ' +
         'Log each call with an AUTOPILOT_DECISION line, list it under Decisions taken in the PR body (desk-pr), and comment it on the ticket (worker contract Stage 8). ' +
@@ -2501,14 +2808,49 @@ function targetedBrief(x) {
     `- The PR's code that uses them: ${x.users?.length ? x.users.join(', ') : 'none of its changed files names one'}`, ''];
 }
 
+// A finding's saved check as a brief names it: what proves it fixed, or that a model judges it.
+export const checkText = (f) => {
+  const kind = f?.semantic ? null : checkKind(f?.check);
+  if (!kind) return 'semantic: a model review judges it';
+  if (kind === 'test' || kind === 'command') return `saved check, a ${kind}: \`${f.check[kind]}\` passes once it is fixed`;
+  return `saved check: ${f.check.file} ${kind === 'absent' ? 'no longer holds' : 'holds'} \`${f.check[kind]}\``;
+};
+
+// A review try's saved checks (fixTarget, kept on the try as `target`): run before any model review,
+// a finding whose check passes is closed unread, and the model reads only the semantic ones still open
+// and the range since try 1. Nothing for a try with no target, or one whose review is not desk-review,
+// which has no checks line to save and no results file to mark.
+function savedChecksBrief(x, other) {
+  if (!x?.findings?.length || other) return [];
+  return ['### Saved checks run first, before any model review', '',
+    `Earlier review fix tries froze these findings, each with the check that proves it fixed or marked semantic. Save this JSON as \`desk-fix-target.json\` at your worktree root (it is scratch: \`git clean -f desk-fix-target.json\` before you finish), and from that root run \`node ~/.claude/desk/bin/fix-tries.mjs --verify desk-fix-target.json --regressions-only\` before any finder or refuter is called. It settles each text assertion and runs no command: run each test or command check it lists yourself, as it says:`, '',
+    '```json', JSON.stringify(x), '```', '',
+    'Then review the head with desk-review as it says, and no wider:', '',
+    '- A finding whose check passed is closed: no finder or refuter reads it, and it is not in your results file.',
+    '- A finding whose check still fails is open with no model call: list it in your results file CONFIRMED, with its `check`, `"checked": true` and no `refuted_by`, under the correctness seat.',
+    `- The finders read only the semantic findings still open, to judge whether each still stands, and ${x.from ? `the range \`${String(x.from)}..HEAD\` (your round's \`since\` is \`${x.from}\`, unless desk-review's fix-range rules say the range does not hold: a partial verdict before it, a rebase or a base merge, when the round reads the whole branch)` : 'the branch'} for regressions the fixes brought in. A new finding gets a check or is marked semantic, as any round's does.`,
+    '- Requirement gaps are read as any round reads them.', ''];
+}
+
 const findingKinds = (findings) => (findings?.some((x) => x.sev === 'P2') ? 'P2' : 'P0 and P1');
+// How a review fix try disputes a finding it is sure is wrong (dispute-judge.mjs), `how` saying where it
+// puts the marker: a worker prints it, a cloud session posts it in a PR comment (cloud-worker.mjs fixAsks).
+export const disputeLine = (how) => `A finding quoted here that you are sure is wrong is not changed for: dispute it instead, ${how}, at the start of a line and outside any code fence, ` +
+  '`AUTOPILOT_DISPUTE: {"finding": "<the finding exactly as quoted above>", "reasoning": "<why it is wrong, naming the file:line you read>"}`, one line per finding, and fix the rest. ' +
+  "A judge on another vendor's model then reads the finding, your reasoning and the code at your head. It can only uphold the finding, which the next try must then fix, or send it to the person with both sides: it never dismisses one, so never dispute a finding to save work.";
+export const DISPUTE_LINE = disputeLine('by printing');
+// The findings an earlier try disputed and a judge upheld (`upheld`, dispute-judge.mjs withRulings), each
+// with the judge's reasoning, as lines: none where there are none.
+export const upheldLines = (upheld) => (upheld?.length ? [
+  'Your last try disputed these findings, and a judge on another vendor\'s model read the code and upheld them, so each must be addressed in this try and may not be disputed again:', '',
+  ...upheld.flatMap((u) => [`- ${u.finding}`, ...String(u.reasoning ?? '').split('\n').map((l) => `  > ${l}`)]),
+] : []);
 
 // The prompt a fix worker starts with (spawn-worker.sh's AUTOPILOT_TASK). `review` as reviewStep reads it.
 // The stage a fix try's worker starts at, so a requeued worker's row reads where it is from its spawn
 // rather than 0/9: a review try reviews (4b), a capture try takes screenshots (5), and every other try
 // changes the branch (3), then verifies, self-reviews and pushes.
-export const fixStartStage = (fix) => (fix?.kind === 'rereview' ? '4b/9' : fix?.kind === 'capture' ? '5/9' : '3/9');
-const stageMarkers = (fix) => ` Print AUTOPILOT_STAGE as you reach each stage you run, starting with ${fixStartStage(fix)}, as the contract's Reporting section says: a worker that prints none reads as stuck at its start.`;
+export const fixStartStage = (fix) => (fix?.kind === 'rereview' ? '4b/9' : fix?.kind === 'capture' ? '5/9' : '3/9');const stageMarkers = (fix) => ` Print AUTOPILOT_STAGE as you reach each stage you run, starting with ${fixStartStage(fix)}, as the contract's Reporting section says: a worker that prints none reads as stuck at its start.`;
 // The task a fix try's worker carries out (fixTaskText), with the stage markers it prints.
 export function fixTask(t, review = null) {
   return `${fixTaskText(t, review)}${stageMarkers(t.fix)}`;
@@ -2542,6 +2884,17 @@ function fixTaskText(t, review = null) {
       'Change no code and do not edit the PR body: the pass uploads them and fills its cells. ' +
       `Open no new PR, leave the PR in draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=<all taken, or for each screen you could not take, <file>: <why>>.`;
   }
+  // A review fix or diagnosis try pushes without a review of its own, in draft or out: the pass waits for
+  // CI on the new head, sends a red one back as a failed try before any model reads it, and has a green one
+  // reviewed by a review try that runs the saved checks first (savedChecksBrief). Out of draft that review
+  // try goes whether or not a merge grant has the driver wait on a verdict (ciReviewOwed).
+  const ciFirst = `Then verify what you changed (desk-ticket Stage 4), and push to the same branch with git push origin <your branch>. Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it, sends a red head back as a failed try before any model review, and has a green one reviewed by a review try that runs each finding's saved check first.`;
+  if (f.kind === 'diagnosis') {
+    return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
+      `Your task is the diagnosis try on PR #${f.pr}, already open on your branch: its review fix tries are spent, and the "Diagnosis try" section of your briefing says what is still open. ` +
+      `Find why the tries did not converge and fix that cause, making each saved check pass, or change nothing for a finding that is wrong. ${ciFirst} ` +
+      `Open no new PR, leave the PR ${f.ready ? 'out of' : 'in'} draft, and leave the ticket's Jira as it is. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status> said=<one line: the cause you found and what you changed, or why each finding left stands>.`;
+  }
   const gaps = f.kind === 'gaps', instruction = f.kind === 'instruction';
   // A draft's red checks or conflict are fixed in draft and reviewed again, as a review fix is, and so
   // is a ready PR's review feedback or review, and whatever the person sent back.
@@ -2558,7 +2911,7 @@ function fixTaskText(t, review = null) {
     : instruction ? 'do what the instruction says, and nothing else'
       : f.kind === 'review' ? (f.gaps?.length || f.taken?.length
         ? `${f.findings?.length ? `fix each ${findingKinds(f.findings)} finding it quotes and ` : ''}${f.gaps?.length ? 'close each requirement gap it quotes by the call it needs' : 'carry out the recommendation it quotes for each gap marked the person\'s call'}, recorded as the briefing says, or park on a gap that needs a product or another person's ruling, and nothing else`
-        : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, and nothing else`)
+        : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, or dispute one you are sure is wrong as the briefing says, and nothing else`)
         : 'read each failing run (gh run view <run id> --log-failed) and fix the cause, never the check';
   // A review fix is reviewed again on its new head, so the pass reads a verdict there before it undrafts.
   // A worker that pushed nothing left the head the last review read, so another review there changes nothing.
@@ -2574,8 +2927,32 @@ function fixTaskText(t, review = null) {
     ? `Your task is to carry out ${f.by === 'decider' ? 'the call desk took for the person' : 'the person\'s call'} on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
     : instruction ? `Your task is to carry out the person's instruction on PR #${f.pr}, already open on your branch: the "The person's instruction" section of your briefing quotes it. `
     : `Your task is ${f.person ? 'the fix try the person sent' : f.extra ? 'the extra fix try' : `fix try ${f.try} of ${f.of}`} on PR #${f.pr}, already open on your branch: the "Fix try" section of your briefing says what is wrong. `;
+  const verifyAndPush = f.kind === 'review' && !f.person
+    ? ciFirst
+    : `Then verify what you changed (desk-ticket Stage 4) and self-review it (Stage 4b), and push to the same branch with git push origin <your branch>${after}`;
   return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
     task +
-    `Fix only that: ${how}. Then verify what you changed (desk-ticket Stage 4) and self-review it (Stage 4b), and push to the same branch with git push origin <your branch>${after} ` +
+    `Fix only that: ${how}. ${verifyAndPush} ` +
     `Open no new PR, leave the PR ${inDraft ? 'in' : 'out of'} draft, and leave the ticket's Jira ${f.gaps?.length || f.taken?.length ? 'status as it is, apart from the comments recording your calls' : 'as it is'}. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status>${said}.`;
+}
+
+// node fix-tries.mjs --verify <fix-target.json> [--regressions-only]
+// Settles a review try's saved text assertions in the worktree it is run from, before any model review,
+// and lists each test or command check for the worker to run itself (verifyTarget): it runs nothing.
+// Prints the result as JSON ({ from, closed, failing, run, semantic }), or with --regressions-only what
+// the worker runs and the model review is left to read (regressionsBrief). Exit 2 on a target it cannot read.
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain && process.argv[2] === '--verify') {
+  const [file, ...rest] = process.argv.slice(3);
+  const brief = rest.includes('--regressions-only');
+  const fail = (m) => { process.stderr.write(`fix-tries.mjs: ${m}\n`); process.exit(2); };
+  if (!file || rest.some((x) => x !== '--regressions-only')) fail('usage: fix-tries.mjs --verify <fix-target.json> [--regressions-only]');
+  let target;
+  // Its error names no text from the file: a worker chooses the path.
+  try { target = JSON.parse(readFileSync(worktreeFile(process.cwd(), file), 'utf8')); } catch (e) { fail(`cannot read ${file}: ${e?.code === 'EOUTSIDE' ? 'it is not a file in this worktree --verify may read' : e?.code === 'ENOENT' ? 'no such file' : 'not a JSON target'}`); }
+  if (!target || !Array.isArray(target.findings)) fail(`${file} has no findings list`);
+  const v = verifyTarget(target);
+  process.stdout.write(`${brief ? regressionsBrief(v) : JSON.stringify(v, null, 2)}\n`);
 }
