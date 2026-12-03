@@ -14,8 +14,9 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { GO, accountOf, numbered, planOf, readSubscriptions, withBenchGo } from './logins.mjs';
+import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
+import { GO, accountOf, numbered, planOf } from './logins.mjs';
+import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
 import { loadPlans } from './bench-report.mjs';
@@ -32,7 +33,7 @@ const lower = (s) => String(s ?? '').toLowerCase();
 
 // The Go subscriptions, numbered as `desk-env subscription list` numbers them, the bench's key included.
 export const goSubscriptions = (path = subscriptionsPath()) =>
-  numbered(withBenchGo(readSubscriptions(path), benchGoKeyFile())).filter((s) => s.tool === GO);
+  numbered(readSubs(Logins, path)).filter((s) => s.tool === GO);
 
 // The ledger lines spent on subscription `sub`'s model with its key; `benchKey` is the bench's key file.
 export function subscriptionLines(entries, sub, benchKey = benchGoKeyFile()) {

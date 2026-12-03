@@ -965,9 +965,10 @@ export function interactive({
     // number another terminal has since given to another subscription is not written to.
     const args = s.n != null ? ['default', role, String(s.n)] : null;
     if (args && !stillNumbered(s)) { msg = `The subscriptions changed since this screen was drawn, so ${s.name} was not chosen. Look again, then press ${coding ? 'c' : 'r'}.`; return; }
-    // The undo names the old default by kind and name, which a later renumbering cannot move.
-    const back = was && { args: was.tool === GO ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.tool === GO ? subscriptionWith : loginsWith,
-      said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
+    // The undo goes by number too, so desk-env still refuses an old default since turned off or signed
+    // out, and checks first that the number is still the old default's.
+    const back = was && { args: was.n != null ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.n != null ? subscriptionWith : loginsWith,
+      check: was.n != null ? () => stillNumbered(was) : null, said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
     if (args) saveLogin(args, said, back, subscriptionWith);
     else saveLogin(['default', x.login.tool, x.login.name], said, back);
   }
@@ -976,7 +977,9 @@ export function interactive({
   // holds a role and keeps its key file.
   function removeKey(x) {
     if (x.sub?.tool === GO) {
-      if (x.sub.n != null) saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions. Its key file is kept.`, null, subscriptionWith);
+      if (x.sub.n == null) return;
+      if (!stillNumbered(x.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${x.sub.name} was not removed. Look again, then press x.`; return; }
+      saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions. Its key file is kept.`, null, subscriptionWith);
       return;
     }
     const l = x.login, label = loginLabel(l);
@@ -990,6 +993,7 @@ export function interactive({
     if (saving) { msg = 'Still saving the last change.'; return; }
     if (k === 'u') {
       if (!undo) { msg = 'Nothing to undo.'; return; }
+      if (undo.check && !undo.check()) { undo = null; msg = 'The subscriptions changed since, so there is nothing to undo here. Choose again with c or r.'; return; }
       return saveLogin(undo.args, undo.said, null, undo.run);
     }
     if (k === 'y' && adding) {
