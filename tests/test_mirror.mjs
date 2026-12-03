@@ -6,7 +6,8 @@
 // a real file watch; the service installed through fake launchctl and systemctl. Scratch directory
 // only: nothing touches GitHub, launchd, systemd or your real ~/.claude.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createVerify, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -35,8 +36,10 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
-function github(prs, { threadsFail = false } = {}) {
-  const w = { prs, version: 1, calls: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
+// `refused(token)` answers 401 for a read made with that GH_TOKEN; `tokens` keeps each read's GH_TOKEN
+// and DESK_GH_IDENTITY (null for the gh login).
+function github(prs, { threadsFail = false, refused = () => false } = {}) {
+  const w = { prs, version: 1, calls: [], tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
   const answer = (status, resource, body, extra = []) => {
     const b = w.buckets[resource];
     b.remaining = Math.max(0, b.remaining - (status === 304 ? 0 : 1));
@@ -44,7 +47,12 @@ function github(prs, { threadsFail = false } = {}) {
     return { status: status === 200 ? 0 : 1, stdout: `${head.join('\r\n')}\r\n\r\n${body == null ? '' : JSON.stringify(body)}`, stderr: '' };
   };
   w.change = (fn) => { fn(w.prs); w.version++; };
-  w.run = (args) => {
+  w.run = (args, env) => {
+    w.tokens.push({ token: env?.GH_TOKEN ?? null, identity: env?.DESK_GH_IDENTITY ?? null });
+    if (env?.GH_TOKEN && refused(env.GH_TOKEN)) {
+      w.calls.push({ kind: 'refused', token: env.GH_TOKEN });
+      return { status: 1, stdout: 'HTTP/2.0 401 Unauthorized\r\n\r\n{"message":"Bad credentials"}', stderr: 'gh: Bad credentials (HTTP 401)' };
+    }
     if (args[0] === 'api' && args[1] === '-i' && /\/pulls\?/.test(args[2])) {
       const h = args[args.indexOf('-H') + 1] ?? '';
       const etag = `"v${w.version}"`;
@@ -329,6 +337,146 @@ if (process.getuid?.() !== 0) {
   writeFileSync(file, before);
   cycleAt(root, w, 2);
   t('AC3 the sequence moves before the PRs are written, and again once they are', [seq, S.readSeq('acme__widgets', root), S.readPrs('acme__widgets', root).prs['1'].value.head_sha], [2, 3, 'new']);
+}
+
+// ---- DS-1255: the mirror reads with a GitHub App installation token per repo owner ---------------------
+// A stub GitHub App API (the shapes of GitHub's REST reference: GET /app/installations answers 200 with
+// Installation objects, POST .../access_tokens 201 with token and expires_at) that checks each JWT's
+// signature against the public half of a key made here, and a stub Keychain.
+const A = await import('../desk/bin/mirror/app-token.mjs');
+const H = await import('../desk/bin/health.mjs');
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
+const KEYS = { [A.ID_ITEM]: '6024934', [A.KEY_ITEM]: Buffer.from(PEM).toString('base64') };
+const keyring = (items) => (item) => (items[item] ? { value: items[item] } : { value: null, why: `no ${item} item in the Keychain` });
+function appApi(installs = { acme: 11, globex: 22 }) {
+  const g = { calls: [], minted: 0 };
+  g.http = ({ method, url, bearer }) => {
+    const path = url.slice(A.API.length);
+    const [h, p, s] = String(bearer).split('.');
+    const valid = !!s && createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url'));
+    const claims = valid ? JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) : null;
+    g.calls.push({ method, path, valid, claims });
+    if (!valid) return { status: 401, json: { message: 'A JSON web token could not be decoded' } };
+    if (method === 'GET' && path.startsWith('/app/installations?')) {
+      return { status: 200, json: Object.entries(installs).map(([login, id]) => ({ id, app_id: 6024934, target_type: 'Organization', account: { login, id: id * 10, type: 'Organization' }, permissions: { pull_requests: 'read' } })) };
+    }
+    const m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
+    if (method === 'POST' && m) {
+      g.minted++;
+      return { status: 201, json: { token: `ghs_i${m[1]}_${g.minted}`, expires_at: new Date((claims.iat + 60) * 1000 + 3600 * 1000).toISOString(), permissions: { pull_requests: 'read' }, repository_selection: 'all' } };
+    }
+    return { status: 404, json: { message: 'Not Found' } };
+  };
+  return g;
+}
+const ACME = { slug: 'acme__widgets', ghRepo: 'acme/widgets' };
+const INITECH = { slug: 'initech__tps', ghRepo: 'initech/tps' };
+const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, now: at(min), run: w.run, auth, log, rand: () => 0.5, startedAt: iso(T0) });
+
+{
+  const root = join(T, 'app1');
+  const w = github([node(1)]);
+  const g = appApi();
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  appCycle(root, w, auth, 0);
+  t('DS-1255 AC1 every read of an installed owner\'s repo carries that owner\'s installation token', w.tokens.map((x) => x.token), ['ghs_i11_1', 'ghs_i11_1']);
+  t('DS-1255 AC1 and names the installation for the call log, never the token', w.tokens[0].identity, 'app installation 11 (acme)');
+  const [list, mint] = g.calls;
+  t('DS-1255 AC1 the token came from a JWT the App\'s key signed, the App id its issuer, good for 9 minutes',
+    [list.path, mint.method, mint.path, mint.valid, mint.claims.iss, mint.claims.exp - mint.claims.iat], ['/app/installations?per_page=100', 'POST', '/app/installations/11/access_tokens', true, '6024934', 540]);
+  t('DS-1255 AC1 the installation\'s rate-limit bucket is kept apart from the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
+  t('DS-1255 AC1 app.json records the repo as read by the App', S.readApp(root).repos, { 'acme/widgets': { via: 'app', installation: 11 } });
+  t('DS-1255 AC6 the token never reaches the daemon\'s own environment, which writes would inherit', [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null], [null, null]);
+
+  // AC7: the token file is this user's alone, and holds no key.
+  const file = A.tokensFile(root);
+  const text = readFileSync(file, 'utf8');
+  t('DS-1255 AC7 the minted token is kept in a file only this user can read', (statSync(file).mode & 0o777).toString(8), '600');
+  t('DS-1255 AC7 the private key is in no file desk wrote', [text.includes('PRIVATE KEY'), text.includes(KEYS[A.KEY_ITEM].slice(0, 40)), /PRIVATE KEY/.test(readFileSync(join(root, 'app.json'), 'utf8'))], [false, false, false]);
+
+  // AC4: a token 50 minutes old is minted again before the next read; one younger is kept.
+  w.tokens.length = 0;
+  appCycle(root, w, auth, 49);
+  t('DS-1255 AC4 a token 49 minutes old is still used', [g.minted, w.tokens[0].token], [1, 'ghs_i11_1']);
+  w.tokens.length = 0;
+  appCycle(root, w, auth, 50);
+  t('DS-1255 AC4 at 50 minutes a new token is minted before the read', [g.minted, w.tokens.map((x) => x.token)[0]], [2, 'ghs_i11_2']);
+  const reborn = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  t('DS-1255 AC7 a restarted daemon picks the kept token up rather than minting one', [reborn.as('acme', at(51)).token, g.minted], ['ghs_i11_2', 2]);
+}
+
+{
+  // AC5: a 401 mints one new token and retries once; a second 401 reads on the gh login, flagged.
+  const root = join(T, 'app5');
+  const g = appApi();
+  const refusedTokens = new Set(['ghs_i11_1']);
+  const w = github([node(1)], { refused: (tok) => refusedTokens.has(tok) });
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  logs = [];
+  appCycle(root, w, auth, 0);
+  t('DS-1255 AC5 a read answered 401 mints one new token and is tried once more with it', [g.minted, w.tokens.slice(0, 2).map((x) => x.token)], [2, ['ghs_i11_1', 'ghs_i11_2']]);
+  t('DS-1255 AC5 the rest of the cycle reads with the new token', w.tokens.slice(2).map((x) => x.token), ['ghs_i11_2']);
+  refusedTokens.add('ghs_i11_2'); refusedTokens.add('ghs_i11_3');
+  w.tokens.length = 0; w.calls.length = 0; logs = [];
+  appCycle(root, w, auth, 1);
+  t('DS-1255 AC5 refused twice: one new token, then the read goes on the gh login', [g.minted, w.tokens.map((x) => x.token)], [3, ['ghs_i11_2', 'ghs_i11_3', null]]);
+  t('DS-1255 AC5 and that is logged and recorded for health', [logs.some((l) => /refused twice/.test(l)), S.readApp(root).repos['acme/widgets']], [true, { via: 'login', why: 'its App installation token was refused twice (HTTP 401)' }]);
+  w.tokens.length = 0;
+  appCycle(root, w, auth, 2);
+  t('DS-1255 AC5 the owner stays on the gh login, minting nothing more, until the retry is due', [g.minted, w.tokens.every((x) => x.token === null)], [3, true]);
+  appCycle(root, w, auth, 2 + A.RETRY_MS / 60000);
+  t('DS-1255 AC5 past the retry the App is tried again', g.minted, 4);
+}
+
+{
+  // AC3: an owner with no installation reads on the gh login, for its repos only, and health names them.
+  const root = join(T, 'app3');
+  const g = appApi({ acme: 11 });
+  const w = github([node(1)]);
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  const r = appCycle(root, w, auth, 0, [ACME, INITECH]);
+  t('DS-1255 AC3 the installed owner\'s repo reads on the App, the other on the gh login', [r.reads['acme/widgets'].via, r.reads['initech/tps']], ['app', { via: 'login', why: 'the App is not installed for initech' }]);
+  t('DS-1255 AC3 every initech read went on the gh login', w.tokens.slice(-2).map((x) => x.token), [null, null]);
+  daemonAt(root, T0, true, at(0));
+  t('DS-1255 AC3 health names that repo, and only it', H.mirrorAppNotes({ root, now: at(0) }), ['GitHub mirror: initech/tps reads on the gh login (the App is not installed for initech)']);
+}
+
+{
+  // AC2: no key, or a key GitHub refuses: every read on the gh login, and health says the App is unavailable.
+  const root = join(T, 'app2');
+  const g = appApi();
+  const w = github([node(1)]);
+  const none = A.appAuth({ root, read: keyring({}), http: g.http, log });
+  appCycle(root, w, none, 0);
+  daemonAt(root, T0, true, at(0));
+  t('DS-1255 AC2 no key in the Keychain: every read on the gh login, and GitHub is not asked for a token', [w.tokens.every((x) => x.token === null), g.calls.length], [true, 0]);
+  t('DS-1255 AC2 health flags the App token as unavailable', H.mirrorAppNotes({ root, now: at(0) }),
+    [`GitHub mirror: the App token is unavailable (no ${A.ID_ITEM} item in the Keychain), so every mirror read uses the gh login`]);
+
+  const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const root2 = join(T, 'app2b');
+  const w2 = github([node(1)]);
+  const wrong = A.appAuth({ root: root2, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(other).toString('base64') }), http: g.http, log });
+  appCycle(root2, w2, wrong, 0);
+  daemonAt(root2, T0, true, at(0));
+  t('DS-1255 AC2 a key GitHub refuses: on the gh login, flagged', [w2.tokens.every((x) => x.token === null), H.mirrorAppNotes({ root: root2, now: at(0) })[0]],
+    [true, 'GitHub mirror: the App token is unavailable (GitHub refused the App\'s key (HTTP 401 A JSON web token could not be decoded)), so every mirror read uses the gh login']);
+  const garbled = A.appKey(keyring({ ...KEYS, [A.KEY_ITEM]: 'bm90IGEga2V5' }));
+  t('DS-1255 AC2 a Keychain item that is not a key reads as unavailable, saying so', /is not a private key/.test(garbled.why), true);
+  t('DS-1255 AC2 off this Mac there is no Keychain to read', A.keychain(A.KEY_ITEM, { platform: 'linux' }).why, 'this computer has no macOS Keychain');
+  const n = g.calls.length;
+  appCycle(root2, w2, wrong, 1);
+  t('DS-1255 AC2 a refused key is not tried again until the retry is due', g.calls.length, n);
+  S.writeMirror({ ...S.readMirror(root), on: false }, root);
+  t('DS-1255 health says nothing of the App while the mirror is off', H.mirrorAppNotes({ root, now: at(0) }), []);
+}
+
+{
+  // AC6: the mirror's reads are the only gh calls given the token; review-post's identity is untouched.
+  const R = await import('../desk/bin/review-post.mjs');
+  const call = R.postCall({ pr: '5', repo: 'acme/widgets', bodyFile: 'f' }, null, 'acme/widgets', { PATH: '/bin' });
+  t('DS-1255 AC6 a review post runs as it did, with no App token', [call.as, call.env.GH_TOKEN ?? null], ['the §1 GitHub handle', null]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

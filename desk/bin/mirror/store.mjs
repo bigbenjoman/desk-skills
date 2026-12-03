@@ -3,7 +3,11 @@
 //
 //   <root>/mirror.json             { pid, started_at, cycle_at, on, commit }: the daemon now running
 //   <root>/buckets.json            { <resource>: { limit, remaining, reset, at, resume_at } } from the
-//                                  rate-limit headers of the mirror's own answers
+//                                  rate-limit headers of the mirror's own answers, the gh login's under
+//                                  the resource's name and an App installation's as <resource>@<owner>
+//   <root>/app.json                { at, available, why, repos: { <owner/name>: { via: 'app', installation }
+//                                    | { via: 'login', why } } }: who the last cycle read each repo as
+//   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, snapshot_at, snapshot_cost,
 //                                    snapshot_calls, running }
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
@@ -31,6 +35,7 @@ export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readMirror = (root = mirrorRoot()) => readJson(join(root, 'mirror.json'));
 export const readBuckets = (root = mirrorRoot()) => readJson(join(root, 'buckets.json')) ?? {};
+export const readApp = (root = mirrorRoot()) => readJson(join(root, 'app.json'));
 export const readRepo = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'repo.json'));
 export const readPrs = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'prs.json'));
 export function readSeq(slug, root = mirrorRoot()) {
@@ -39,6 +44,7 @@ export function readSeq(slug, root = mirrorRoot()) {
 
 export const writeMirror = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, 'mirror.json'), v);
 export const writeBuckets = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, 'buckets.json'), v);
+export const writeApp = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, 'app.json'), v);
 export const writeRepo = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'repo.json'), v);
 export const writePrs = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'prs.json'), v);
 // -> the new sequence number.
