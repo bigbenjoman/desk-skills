@@ -20,7 +20,8 @@
 //       It names too the ticket of an open PR the pass follows for this spell (<state>/base-red-follow.json).
 //
 // The record, <state>/base-red.json:
-//   { branch, sha, checks: [{ name, sha, url, files? }], merges: [{ pr, ticket, sha, at }], repair_key, since, at, no_work? }
+//   { branch, sha, checks: [{ name, sha, url, files?, jobs? }], merges: [{ pr, ticket, sha, at }], repair_key, since, at, no_work? }
+// A check's `jobs` are the other jobs of its failed run that failed: for a summary check, the jobs under it.
 // `no_work`, where present, is the passes of a red check that tested nothing (baseState), so it stays red.
 // `merges` are the last MERGES_SHOWN merges the merge log holds for the repo by `--by` since the driver last
 // read the base's tip green (<state>/base-green.json, written on each such read), newest first, and `since`
@@ -136,7 +137,8 @@ export function readBaseNow({ repo, branch, checks = configChecks(branch).checks
 // pass), and a completed skipped run of it is no work whatever read.work says. A pass that did nothing is passed over, as a run still going is, and the walk reads on down;
 // where it finds no run that counts, the check stays red as `was` had it, and the answer carries
 // `no_work`, the passes passed over ({ name, sha, url }). read.files(url), where given, names the test
-// files a failing run's log shows, kept on its check as `files` for the next read.work.
+// files a failing run's log shows, kept on its check as `files` for the next read.work. read.jobs(url),
+// where given, names the other failed jobs of the run, kept on its check as `jobs`.
 const skippedRun = (r) => String(r?.status ?? '').toLowerCase() === 'completed' && String(r?.conclusion ?? '').toLowerCase() === 'skipped';
 export function baseState({ required, branch, read, was = null }) {
   if (!required.length) return { state: 'none' };
@@ -173,7 +175,8 @@ export function baseState({ required, branch, read, was = null }) {
         const url = mine.find((r) => FAILED.has(String(r.conclusion ?? '').toLowerCase()))?.url ?? null;
         const prev = wasRed.get(name);
         const files = !read.files ? null : prev && prev.url === url && Array.isArray(prev.files) ? prev.files : read.files(url);
-        red.push({ name, sha: c.sha, url, ...(Array.isArray(files) ? { files } : {}) });
+        const jobs = !read.jobs ? null : prev && prev.url === url && Array.isArray(prev.jobs) ? prev.jobs : read.jobs(url);
+        red.push({ name, sha: c.sha, url, ...(Array.isArray(files) ? { files } : {}), ...(Array.isArray(jobs) ? { jobs } : {}) });
       }
     }
     if (!left.size || !c.parent || i === WALK - 1) break;
@@ -204,7 +207,12 @@ export function lastMerges(events, repo, by = null, n = MERGES_SHOWN, after = nu
     .map((e) => ({ pr: Number(e.pr), ticket: e.ticket ?? null, sha: e.sha ?? null, at: e.at ?? null }));
 }
 
-const checkWords = (r) => r.checks.map((c) => `"${c.name}"${c.url ? ` (run ${c.url})` : ` at ${short(c.sha)}`}`).join(', ');
+// A check's `jobs` are every other failed job of its run, which for a summary check are the ones under it,
+// so they are said beside the check, never in its place.
+const jobWords = (c) => (c.jobs?.length ? `, failed jobs in its run: ${c.jobs.map((j) => `"${j}"`).join(', ')}` : '');
+const checkWords = (r) => r.checks.map((c) => `"${c.name}"${c.url ? ` (run ${c.url}${jobWords(c)})` : ` at ${short(c.sha)}${jobWords(c)}`}`).join(', ');
+// What each red check failed on: the check, then the failed jobs of its run where they were read.
+export const failedOn = (r) => [...new Set((r?.checks ?? []).flatMap((c) => [c.name, ...(c.jobs ?? [])]))];
 export const mergeWords = (r) => (r.merges?.length
   ? r.merges.map((m) => `#${m.pr}${m.ticket ? ` (${m.ticket})` : ''}`).join(', ')
   : 'none in the merge log');
@@ -213,10 +221,12 @@ export const holdLine = (r) => `HOLDING on red ${r.branch}: required check ${che
 
 // The pass's one line for the batch. `held` the PRs it holds on it ("#12 (ABC-1)"), `repair` what became
 // of the repair: { key, state } of its ticket, { key, first: why } where a rerun comes first (baseRerun),
-// or { off: why no worker starts }.
+// { off: why no worker starts }, or { key, line } where the line says it whole (a repair merged with the
+// base still red, repairAfter).
 export function batchLine(r, { held = [], repair }) {
   const fix = repair?.off
     ? `The repair is a change on ${r.branch} that no ticket in the batch owns, so it is not one of your own steps: ${repair.off}`
+    : repair?.line ? repair.line
     : repair?.first
       ? `No repair ticket is admitted yet: ${repair.first}. Repair ticket ${repair.key} is admitted if it fails again`
       : `Repair ticket ${repair.key} is ${repair.state}: its PR is the one merge the driver lets into ${r.branch} until the check passes`;
@@ -225,13 +235,15 @@ export function batchLine(r, { held = [], repair }) {
     `The last merges desk made: ${mergeWords(r)}.${held.length ? ` It holds ${held.join(', ')}.` : ''} ${fix}`;
 }
 
-// The repair ticket's file ($DESK_STATE/tickets/<key>.md), which its worker reads as its ticket.
-export function repairTicket(r) {
+// The repair ticket's file ($DESK_STATE/tickets/<key>.md), which its worker reads as its ticket. `after`,
+// where given, is the repair of this red spell that merged before it ({ key, pr, merged_at }).
+export function repairTicket(r, after = null) {
   return [
     `# ${r.repair_key}`, '',
     `Source: the autopilot pass, which read ${r.branch} red on a §4 Required check after desk's merges`, '',
     `The latest run on ${r.branch} of each check below failed, so the merge driver merges no other PR into ${r.branch} until it passes there.`, '',
-    ...r.checks.map((c) => `- ${c.name}: failed at ${short(c.sha)}${c.url ? `, run ${c.url}` : ''}`), '',
+    ...r.checks.map((c) => `- ${c.name}: failed at ${short(c.sha)}${c.url ? `, run ${c.url}` : ''}${c.jobs?.length ? `, failed jobs in its run: ${c.jobs.join(', ')}` : ''}`), '',
+    ...(after ? [`An earlier repair of this red, ${after.key}${after.pr != null ? ` (PR #${after.pr})` : ''}, merged at ${after.merged_at}, and ${r.branch} failed again on a run that includes it: fix what still fails, not what it fixed.`, ''] : []),
     `The last merges desk made into ${r.branch}, newest first, the likeliest cause:`, '',
     ...(r.merges?.length ? r.merges.map((m) => `- PR #${m.pr}${m.ticket ? ` (${m.ticket})` : ''}${m.sha ? ` at ${short(m.sha)}` : ''}${m.at ? `, merged ${m.at}` : ''}`) : ['- none in the merge log']), '',
     'Read the failing run\'s log (gh run view), find the change that broke it, and fix it on a branch of your own with a PR into ' +
@@ -399,6 +411,38 @@ export function nextRecord(was, s, { branch, merges, at }) {
   const since = was?.branch === branch ? was.since ?? at : at;
   return { branch, sha: s.sha, checks: s.checks, merges, repair_key: E.baseRedKey(branch, since), since, at, ...(s.no_work?.length ? { no_work: s.no_work } : {}) };
 }
+// A red spell keeps its `since`, so its repair key, however its cause changes. A repair that merged with
+// the base still red is followed by one more, keyed from its merge time (baseRedKey(branch, merged_at)),
+// once a failed run on a commit that holds its merge shows the red outlived it; each repair merged keys
+// the next. Past REPAIR_CAP repairs of the base merged within REPAIR_CAP_MS, any spell's, no further one
+// starts, the first of a new spell included.
+export const REPAIR_CAP = 2;
+export const REPAIR_CAP_MS = 24 * 3600e3;
+// The repair the spell of red record `r` is on. row(key): its queue row, null for none (or one closed
+// unmerged, which is done with); contains(row): { holds: true | false | null (unread), merge?, why? },
+// whether a red check's failed run is on a commit holding that merged row's merge; merged: every repair
+// of this base merged, any spell's ([{ key, merged_at }]).
+// -> { key, after }  the repair to work on or admit (`after` the merged repair it follows: { key, row }, or null)
+//    { wait, last, merge?, why? }  no repair yet: the red run is from before `last` merged ('before'), or unread
+//    { cap, last, key }  no repair: `cap` the repairs merged within the window, `key` the one the line names
+export function repairAfter(r, { row, contains, merged = [], now = Date.now() }) {
+  let key = r.repair_key, last = null;
+  const seen = new Set();
+  for (let w = row(key); w?.merged_at && !seen.has(key); w = row(key)) {
+    seen.add(key);
+    last = { key, row: w };
+    key = E.baseRedKey(r.branch, w.merged_at);
+  }
+  if (row(key)) return { key, after: last };
+  if (last) {
+    const c = contains(last.row) ?? {};
+    if (c.holds !== true) return { wait: c.holds === false ? 'before' : 'unread', last, merge: c.merge ?? null, why: c.why ?? null };
+  }
+  const cap = merged.filter((m) => now - Date.parse(m.merged_at) < REPAIR_CAP_MS);
+  if (cap.length >= REPAIR_CAP) return { cap, last, key: last?.key ?? key };
+  return { key, after: last };
+}
+
 // The checks a red record holds red only because its newest passes tested nothing (baseState no_work).
 export const untestedChecks = (r) => [...new Set((r?.no_work ?? []).map((w) => w?.name).filter(Boolean))];
 export const untestedWords = (r) => `${r.branch}'s last green run tested nothing for ${untestedChecks(r).map((n) => `"${n}"`).join(', ')}`;
@@ -435,6 +479,7 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
     commit,
     work: read.work,
     files: read.files,
+    jobs: read.jobs,
     runs: (sha) => {
       const kept = cache.get(`runs:${sha}`);
       // A bare list is a green one; one holding a failure was kept before red lists were dated, and is read again.
@@ -534,6 +579,16 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
       return v;
     },
     files: (url) => { const log = jobLog(url); return log == null ? null : failingFiles(log); },
+    // The failed jobs of a check's run (`…/actions/runs/<run>/job/<job>`), its own job left out; null unread.
+    jobs: (url) => {
+      const id = runIdFrom(url);
+      if (!id) return null;
+      const r = run(['api', `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, '--jq', '[.jobs[] | {id, name, conclusion}]']);
+      const jobs = r?.error || r?.status !== 0 ? null : json(r.stdout);
+      if (!Array.isArray(jobs)) return null;
+      const own = jobIdFrom(url);
+      return [...new Set(jobs.filter((j) => String(j?.id) !== own && FAILED.has(String(j?.conclusion ?? '').toLowerCase())).map((j) => j.name).filter(Boolean))];
+    },
     runs: (sha) => {
       const checks = condGet(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`,
         (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null })) : null),

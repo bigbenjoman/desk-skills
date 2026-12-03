@@ -20,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { REFUSED_EXIT, REFUSED_PREFIX } from './desk-spend.mjs';
 
 // The installed desk code this module belongs to: <release>/ for <release>/bin/host-actions.mjs.
 export const DESK_CODE = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -219,8 +220,25 @@ export function runHandler(def, params, { dir, deskCode = DESK_CODE } = {}) {
   return { code: r.status, out, err, error: r.status === 0 ? null : `handler ${def.id} exited ${r.status ?? r.signal}${last ? `: ${last}` : ''}` };
 }
 
+// The spend ledger's refusal a finished run `r` (runHandler's result) passed on, or null: a paid handler
+// that is refused a reservation (desk-spend.mjs reserve) exits REFUSED_EXIT with its refusal line, so
+// the work stops with one ask naming the budget rather than a failure anyone retries.
+export function spendRefusal(r) {
+  if (r?.code !== REFUSED_EXIT) return null;
+  const line = String(r.err ?? '').split('\n').map((l) => l.trim()).findLast((l) => l.startsWith(REFUSED_PREFIX));
+  return line ? line.slice(REFUSED_PREFIX.length) : null;
+}
+
+// What the pass puts to the person for handleRequest's result `r` on `handler`, or null when it ran: a
+// spend refusal names the budget and comes before any other failure, as no paid call was made.
+export function hostActionAsk(handler, r) {
+  if (r.spend) return `host action ${handler} stopped on the spend budget, so no paid call was made: ${r.spend}`;
+  if (!r.ok) return `host action ${handler} did not run to the end: ${r.error}`;
+  return null;
+}
+
 // The repo's host action log, one JSON line per request: { at, key, head, handler, capability, outcome
-// (refused | ran | failed), why }, the capability always the handler definition's.
+// (refused | ran | failed | spend-refused), why }, the capability always the handler definition's.
 export const logFile = (dir) => join(dir, 'host-actions.jsonl');
 export function logAction(file, rec) {
   mkdirSync(dirname(file), { recursive: true });
@@ -237,7 +255,8 @@ export function actionRecord(dir, key, head, id) {
 // Handles request { key, head, handler, params, error? } for the pass: checked against `enabled` and the
 // registry, logged, run in <dir>/run/<key>-<head>-<id>/ and recorded. Nothing runs on a refusal. What a
 // finished run printed is also in `outFile`, for the pass to save as the ticket's fixture (live-read.mjs
-// saveFixture). -> { ok, handler, capability, out, outFile, error }.
+// saveFixture). A run the spend ledger refused carries that refusal as `spend`.
+// -> { ok, handler, capability, out, outFile, error, spend? }.
 export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE }) {
   const c = admitRequest(req, { enabled, dir, registry });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
@@ -245,9 +264,10 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
   const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
   const r = runHandler(c.def, c.params, { dir: runDir, deskCode });
   const ok = r.code === 0 && !r.error;
-  logAction(logFile(dir), { ...base, outcome: ok ? 'ran' : 'failed', ...(r.error ? { why: r.error } : {}) });
+  const spend = ok ? null : spendRefusal(r);
+  logAction(logFile(dir), { ...base, outcome: ok ? 'ran' : spend ? 'spend-refused' : 'failed', ...(spend ? { why: spend } : r.error ? { why: r.error } : {}) });
   writeFileSync(recordPath(dir, req.key, req.head, c.def.id), `${JSON.stringify({ handler: c.def.id, params: c.params, code: r.code, error: r.error, at: new Date().toISOString() })}\n`);
   let outFile = null;
   if (ok) { outFile = join(runDir, 'stdout'); writeFileSync(outFile, r.out); }
-  return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, outFile, error: r.error };
+  return { ok, handler: c.def.id, capability: c.def.capability, out: r.out, outFile, error: r.error, ...(spend ? { spend } : {}) };
 }

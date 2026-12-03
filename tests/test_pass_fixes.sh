@@ -347,6 +347,41 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.
 check "DS-850 AC3 a repair merged in an earlier red spell does not stop the next spell's repair, and keeps its own row and steps" \
   '[ "$(field base-red-main-20261121090000 state)" = "\"running\"" ] && echo "$out" | grep -q "base-red-main-20261121090000 port=" && [ "$(field base-red-main state)" = "\"done\"" ] && [ "$(field base-red-main merged_at)" != null ] && [ "$(field base-red-main follow_on | jq -r ".[0].step")" = "check main is green" ]'
 q set base-red-main-20261121090000 state=done session_id=null; q drop base-red-main-20261121090000
+# DS-1223: this spell's own repair merged (merge commit M0) with main still red. A failed run from before
+# its merge waits; one on a commit holding it admits a repair keyed from its merge time; past two repairs
+# merged in a day, no third starts and the person is asked once.
+keyat(){ node -e 'console.log("base-red-main-" + new Date(process.argv[1]).toISOString().replace(/\D/g, "").slice(0, 14))' "$1"; }
+M0=9090909090909090909090909090909090909090; M1=9191919191919191919191919191919191919191
+K0=base-red-main-20261201000000; AT0=$(isoago 3600); K1=$(keyat "$AT0")
+# The earlier spell's repair above merged more than a day ago here, so the cap counts only these.
+q set base-red-main merged_at="$(isoago 90000)"
+q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}"
+redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+api "repos/acme/widgets/compare/$M0...$MB5" behind
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
+  '[ "$(field "$K1" state)" = null ] && echo "$red" | grep -qF "Repair ticket $K0 (PR #950) merged at $AT0" && echo "$red" | grep -qF "waiting for a run that includes the repair"'
+api "repos/acme/widgets/compare/$M0...$MB5" ahead
+# The same spell as the pass before, so its line is said again only because the repair it is on changed.
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1223 AC1 a merged repair, main's newest failed run on a commit holding its merge: a repair with a new key is admitted, and the batch line names it" \
+  '[ "$(field "$K1" state)" = "\"running\"" ] && echo "$out" | grep -q "$K1 port=" && echo "$red" | grep -qF "Repair ticket $K1 is admitted to start as a slot frees, after $K0 merged with main still red on a run that includes it" && grep -qF "An earlier repair of this red, $K0 (PR #950)" "$T/state-fb/tickets/$K1.md" && [ "$(field "$K0" state)" = "\"done\"" ]'
+AT1=$(isoago 600)
+q set "$K1" state=done session_id=null result.pr=951 merged_at="$AT1" "pr_status={\"pr\":951,\"state\":\"MERGED\",\"merge_commit\":\"$M1\"}"
+api "repos/acme/widgets/compare/$M1...$MB5" ahead
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+out2=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1223 AC3 two repairs merged within the day and main still red: no third is admitted, and needs-you holds one item naming the failing check and both repairs" \
+  '[ "$(field "$(keyat "$AT1")" state)" = null ] && [ "$(jq --arg a "$K0 (PR #950), $K1 (PR #951)" "[.asks[] | select(.text | contains(\$a) and contains(\"still red on \\\"Lint\\\"\"))] | length" "$T/state-fb/asks.json")" = 1 ] && [ "$(field "$K1" cap_asked)" != null ] && printf "%s\n" "$out2" | sed -n "/^WAITING ON YOU:/,\$p" | grep -qF "main: RED BASE REPAIR — 2 repairs of main merged within 24 hours ($K0 (PR #950), $K1 (PR #951))"'
+# Dropped and archived rows are still read for the cap, so their merges are moved past the day for the
+# cases below. The pass has archived both by now (done, PR merged), where `q set` refuses them, so the
+# archive is re-dated in place too.
+OLD=$(isoago 90000); ARC="${DESK_QUEUE%.json}.archive.json"
+q set "$K0" merged_at="$OLD"; q set "$K1" merged_at="$OLD"
+if [ -f "$ARC" ]; then
+  jq --arg at "$OLD" --arg k0 "$K0" --arg k1 "$K1" 'reduce ($k0, $k1) as $k (.; if .tickets[$k] then .tickets[$k].merged_at = $at else . end)' "$ARC" > "$ARC.tmp" && mv "$ARC.tmp" "$ARC"
+fi
+q drop "$K0"; q drop "$K1"; q set-batch base_red=null
 # A red main whose run failed only at an install step is the runner's: its failed run is re-run once
 # and no repair admitted, nothing more while the rerun goes, and the repair once it fails again.
 sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-frr.md"

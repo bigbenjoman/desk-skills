@@ -17,9 +17,10 @@
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
 //   conflict    a PR in conflict with both conflict tries made and none in flight shows as needs you
 //               (or stuck), its Queue row or its own screen naming a file its last conflict try recorded
-//   cap         the cap shown, on the Queue's header and on home's row, equals the cap the last pass
-//               ran under (its `cap.effective`, where it ran under the config read now, else config's),
-//               and says why where that differs from config
+//   cap         the last pass started no worker past the cap it recorded it ran under (`cap.effective`,
+//               from the §3b cap it read as it started), and the cap shown, on the Queue's header and
+//               on home's row, is not above that cap (where it ran under the config read now, else
+//               config's), and says why where it is below it or differs from config
 //   needs       home's needs-you count is one figure: the header's "◆ N tickets need you", the sum of the
 //               table's NEEDS YOU cells (put-off counts beside them left out) and the key line's
 //               "asks you about N" agree; the key line is skipped where home does not show it
@@ -30,10 +31,11 @@
 // a pass does with them, and the one write here.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { addFindings, findingEntry, parseFinding } from './desk-findings.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
 import { endedNormally } from './harvest.mjs';
 import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
+import { capExceeded } from './pass-metrics.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
 
@@ -213,18 +215,22 @@ const checks = {
     return x.files.some((f) => x.row?.includes(f)) ? [] : [`${what}, but neither its row nor its screen names its conflicting files (${x.files.join(', ')})`];
   }),
 
-  // A pass line from before a config change ran under another config, so it says nothing of the cap now.
+  // The pass is held to the cap it recorded, the one in force as it started (pass-metrics.mjs
+  // effectiveCap). A pass line from before a config change ran under another config, so it says nothing
+  // of the cap now. A screen may show a cap lower than the pass's, with why: the person using this
+  // computer and a hold on every spawn lower it on desk-q's screens alone (capNow), not a break.
   cap(v) {
     const p = v.passCap;
+    const over = capExceeded(p) ? [`the last pass started ${p.started} worker(s) beside ${p.running} running, past the cap of ${p.effective} it ran under`] : [];
     const want = Number.isInteger(p?.effective) && p.config === v.configCap ? p.effective : v.configCap;
-    return (v.capLines ?? []).flatMap(({ view, line }) => {
+    return [...over, ...(v.capLines ?? []).flatMap(({ view, line }) => {
       const m = /\bcap (\d+)( \(([^)]*)\))?/.exec(line);
       if (!m) return [`the cap is not on ${view}'s line: ${line}`];
       const shown = Number(m[1]);
-      if (shown !== want) return [`${view} shows cap ${shown}, but the last pass ran under ${want}`];
-      if (want !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
+      if (shown > want || (shown < want && !m[3])) return [`${view} shows cap ${shown}, but the last pass ran under ${want}`];
+      if (shown !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
       return [];
-    });
+    })];
   },
 
   needs(v) {

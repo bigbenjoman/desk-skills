@@ -257,7 +257,7 @@ import {
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf,
+  signinPermissionsOf, testSigninOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -1507,6 +1507,11 @@ function defaultBranchFrom() {
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
 export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+// desk's own source checkout, as install.sh records it, or null.
+export function sourceCheckout() {
+  if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
+  try { return readFileSync(join(deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
+}
 export const binDir = () => join(deskHome(), 'bin');
 // The bin a running script starts desk's other scripts from: the release folder it was loaded from
 // (node loads a script by its real path), so an install mid-run never mixes two releases. Paths shown
@@ -2723,7 +2728,7 @@ export async function appPermissionGaps(parsed, root, dir, { fetch = globalThis.
   if (!named || isNone(named)) return [];
   const need = [...new Set(named.map(signinPermissionsOf).filter((x) => x && appDirOf(x.dir) === app).flatMap((x) => x.perms))];
   const signin = configValuesIn(parsed, 'test-signin');
-  const email = !need.length || !signin || isNone(signin) ? null : signin.map((x) => parseCommandItem(x)).find((x) => appDirOf(x.dir) === app)?.cmd;
+  const email = !need.length || !signin || isNone(signin) ? null : signin.map(testSigninOf).find((x) => x && appDirOf(x.dir) === app)?.email;
   if (!email) return [];
   const gap = (more) => [{ row: 'Test sign-in permissions', dir: app, email, need, ...more }];
   const env = configValuesIn(parsed, 'env-files');
@@ -2853,6 +2858,37 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   renameSync(tmp, config);
   snapshot = null;
   return { section: sec, label: t.label, line };
+}
+
+// Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
+// a lone `none` replaced, the row's note kept; the row added from the template where the config has
+// none. A lever the row already names changes nothing.  -> { slug, was: [item], now: [item], changed }
+export function addRepoLever(slug, lever, root = deskConfigRoot()) {
+  const config = join(root, 'repos', String(slug), 'config.md');
+  if (!/^[\w.-]+$/.test(String(slug)) || !existsSync(config)) throw new DeskConfigError(`desk-env add-lever: no repo config for "${slug}" under ${join(root, 'repos')}`);
+  if (!LEVERS.includes(lever)) throw new DeskConfigError(`desk-env add-lever: ${lever} is not a lever desk knows`);
+  const row = CONFIG_ROWS.levers.row;
+  const text = readFileSync(config, 'utf8');
+  const r = tableRows(text).find((x) => x.section === '3b' && x.id === norm(row));
+  if (!r) {
+    addTemplateRow({ config, section: '3b', row, value: lever });
+    return { slug, was: [], now: [lever], changed: true };
+  }
+  const col = settingCol(r.header);
+  const cell = r.cells[col] ?? '';
+  const was = cellItems(cell);
+  if (leverRow(was).on.includes(lever)) return { slug, was, now: was, changed: false };
+  const now = [...was.filter((x) => !leverWords([x]).every((w) => isNone(w))), lever];
+  const note = cell.trim().slice(stripTrailingNote(cell.trim()).length).trim();
+  const cells = r.cells.slice();
+  cells[col] = `${now.map((x) => `\`${x}\``).join(' ')}${note ? ` ${note}` : ''}`;
+  const lines = text.split('\n');
+  lines[r.i] = joinRow(cells);
+  const tmp = `${config}.tmp-${process.pid}`;
+  writeFileSync(tmp, lines.join('\n'));
+  renameSync(tmp, config);
+  snapshot = null;
+  return { slug, was, now, changed: true };
 }
 
 // Sets a declared row's value in place, keeping its note. false when the config has no such row.
