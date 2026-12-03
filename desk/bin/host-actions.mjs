@@ -120,7 +120,7 @@ export function paidCallCheck(def, params, { ticket = {}, smokeTier = [] } = {})
   if (ALWAYS_ASK.includes(def.class)) return { ask: `host action ${def.id} is a ${def.class} call, which always asks you, whatever the budgets say` };
   if (!def.priced) return { ask: `host action ${def.id} calls a provider with no priced run, which always asks you, whatever the budgets say` };
   if (!FIXTURE_PURPOSES.includes(params.purpose) && !ticket.live) {
-    return { error: `host action ${def.id} refused: its purpose ${JSON.stringify(params.purpose)} is not recording or refreshing a fixture, and the ticket has no live-behaviour criterion. Replay the recorded fixture (host-${def.id}.json) instead, or ask again with purpose "record" if none is recorded` };
+    return { error: `host action ${def.id} refused: its purpose ${JSON.stringify(params.purpose)} is not recording or refreshing a fixture, and the ticket has no live-behaviour criterion. Replay the recorded fixture (host-${def.id}-<head>.json) instead, or ask again with purpose "record" if none is recorded` };
   }
   const tier = smokeTier.length ? smokeTier.join(', ') : 'none';
   if (!ticket.model && !smokeTier.includes(params.model)) return { error: `host action ${def.id} refused: model ${params.model} is outside config §4 Smoke tier (${tier}), and the ticket names no model` };
@@ -202,7 +202,42 @@ export function createRegistry(defs) {
 }
 
 // The handlers desk ships. Each is added here, in desk's own code, never from config or a request.
-export const REGISTRY = createRegistry([]);
+// compare-pass, replay and cpu-profile run the PR head's own code, so they hold no credential at all:
+// host-head-run.mjs exports the head (and its merge base with the default branch) from the repo's git
+// objects into the run's fresh folder and runs it there under the test lock, with every key cleared
+// (DESK_NO_KEYS, with-lock.sh). The worker names only the suite; the head is the one the pass read.
+const HEAD_RUN = join(DESK_CODE, 'bin', 'host-head-run.mjs');
+// The longest a head run waits for the test lock, and then the longest it runs (host-head-run.mjs).
+export const HEAD_LOCK_WAIT_S = 600;
+export const HEAD_RUN_LIMIT_MS = 20 * 60 * 1000;
+// The pass's own lock and lease settings, so a head run queues on the same test lock as every worker
+// (with-lock.sh, leases.mjs) rather than on the defaults. None of them is a key.
+export const LOCK_ENV = ['DESK_LOCK_DIR', 'DESK_LEASE_DIR', 'DESK_TEST_LOCK_SLOTS'];
+const lockEnv = () => Object.fromEntries(LOCK_ENV.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+const headRun = (mode) => (p, { dir, head, repo, base } = {}) => {
+  if (!/^[0-9a-f]{40}$/.test(String(head ?? ''))) throw new Error('it was given no head commit');
+  if (!repo || !base) throw new Error('it was given no repo or base');
+  return {
+    bin: 'node',
+    args: [HEAD_RUN, mode, '--repo', repo, '--head', head, '--base', base, '--out', dir, '--lock-wait', String(HEAD_LOCK_WAIT_S), '--limit-ms', String(HEAD_RUN_LIMIT_MS), ...(p.suite ? ['--suite', p.suite] : [])],
+    env: { DESK_NO_KEYS: '1', ...lockEnv() },
+  };
+};
+const headTimeout = HEAD_LOCK_WAIT_S * 1000 + HEAD_RUN_LIMIT_MS + 5 * 60 * 1000;
+export const REGISTRY = createRegistry([
+  { id: 'compare-pass', capability: 'read', bins: ['node'], params: {}, timeoutMs: headTimeout, run: headRun('compare-pass') },
+  { id: 'replay', capability: 'read', bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('replay') },
+  { id: 'cpu-profile', capability: 'read', bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('cpu-profile') },
+]);
+
+// The fixture a host action's output is saved as for ticket head `head`: host-<id>-<head>, so a worker
+// whose branch has moved on is never handed a result for another commit (live-read.mjs copyFixtures).
+export const hostFixtureName = (id, head) => `host-${id}-${head}`;
+// The head a fixture file name was saved for, or null when it is not a host action's.
+export function hostFixtureHead(file) {
+  const m = /^host-[a-z][a-z0-9-]*-([0-9a-f]{40})\.json$/.exec(String(file ?? ''));
+  return m ? m[1] : null;
+}
 
 // §4 Host actions items: one handler id per span. An id the registry does not hold, or an item carrying
 // anything but an id (a command, a path, arguments), is refused naming the item.
@@ -350,11 +385,12 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
 // run as DESK_SPEND_RESERVATION, for it to settle. A secret keyRefusal refuses, on any handler, runs
 // nothing; so does a paid run whose own environment holds a key, which only its secrets may carry.
 // `started` is true once the process was spawned.
-export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null } = {}) {
+// `ctx` is what the pass knows of the request and passes on to the handler's run: { head, repo, base }.
+export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null, ctx = {} } = {}) {
   const paid = def.capability === 'capped-call';
   if (paid && !reservation?.id) return { code: null, out: '', err: '', error: `handler ${def.id} makes a paid call and has no spend reservation, so it was given no key and nothing ran` };
   let spec;
-  try { spec = def.run(params, { dir }); } catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} failed to build its command: ${e.message}` }; }
+  try { spec = def.run(params, { ...ctx, dir }); } catch (e) { return { code: null, out: '', err: '', error: `handler ${def.id} failed to build its command: ${e.message}` }; }
   const refused = spawnRefusal(def, spec, deskCode);
   if (refused) return { code: null, out: '', err: '', error: refused };
   const inEnv = paid ? Object.entries(spec.env ?? {}).map(([k, v]) => keyRefusal(v, k)).find(Boolean) : null;
@@ -422,7 +458,9 @@ export function actionRecord(dir, key, head, id) {
 // Handles request { key, head, handler, params, error? } for the pass: checked against `enabled` and the
 // registry, logged, run in <dir>/run/<key>-<head>-<id>/ and recorded. Nothing runs on a refusal. What a
 // finished run printed is also in `outFile`, for the pass to save as the ticket's fixture (live-read.mjs
-// saveFixture). A run the spend ledger refused carries that refusal as `spend`.
+// saveFixture). A run the spend ledger refused carries that refusal as `spend`. The handler is given
+// the request's head, and `repo` (the checkout whose git objects hold it) and `base` (the ref its
+// merge base is taken with), where the pass names them.
 //
 // A `capped-call` handler's request is first checked against `ticket` (ticketCallFacts of its ticket)
 // and `smokeTier` (paidCallCheck): a class that always asks comes back as `ask`, a refused call as an
@@ -430,7 +468,7 @@ export function actionRecord(dir, key, head, id) {
 // refusal comes back as `spend` and no key is resolved. A run that never started settles its
 // reservation at nothing; one that started settles it itself, or it counts at its reserved size.
 // -> { ok, handler, capability, out, outFile, error, spend?, ask?, capped? }.
-export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, ticket = {}, smokeTier = [], spend: ledger = null }) {
+export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, ticket = {}, smokeTier = [], spend: ledger = null }) {
   const c = admitRequest(req, { enabled, dir, registry });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
   if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
@@ -456,7 +494,7 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
   }
   const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
   let r = { code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
-  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation }); } finally {
+  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef } }); } finally {
     // A ledger that cannot be written now leaves the reservation to count at its size until it expires.
     if (reservation && !r.started) try { ledger.settle(reservation.id, 0); } catch { /* counted until UNSETTLED_MS */ }
   }
