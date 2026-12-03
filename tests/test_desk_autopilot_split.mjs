@@ -8,7 +8,11 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CORE_CAPS, UNSPLIT } from './skill_size.mjs';
+import {
+  CAP as CORE_CAP,
+  CORE_CAPS,
+  UNSPLIT,
+} from './skill_size.mjs';
 import { paragraphs, norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -30,7 +34,7 @@ const within = (s) => Buffer.byteLength(s) <= CAP;
 t('AC1 the core\'s cap is 40,960 bytes', CAP, 40960);
 t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
 t('AC1 and the file before the split would have failed it', within(before), false);
-t('AC1 desk-autopilot is still on UNSPLIT while its core is over 20 KB', UNSPLIT.includes('desk-autopilot'), Buffer.byteLength(core) > 20480);
+t('AC1 desk-autopilot is still on UNSPLIT while its core is over 20 KB', UNSPLIT.includes('desk-autopilot'), Buffer.byteLength(core) > CORE_CAP);
 
 // AC4: each heading, table row and paragraph of the old file is in exactly one file, word for word:
 // the static stage's check (tests/split_cases.mjs). A #### heading, which that check does not count,

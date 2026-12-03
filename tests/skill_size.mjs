@@ -13,7 +13,7 @@ export const UNSPLIT = ['desk-autopilot'];
 export const CORE_CAPS = { 'desk-autopilot': 40960, 'desk-ticket': 18000 };
 
 // A skill is { name, core, refs: [file names under references/], files: { path in the skill: text } }.
-export const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+const walk =(d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
 export const loadSkills = (dir) => readdirSync(dir).filter((n) => n.startsWith('desk-') && existsSync(join(dir, n, 'SKILL.md'))).sort().map((name) => {
   const d = join(dir, name);
   const files = Object.fromEntries(walk(d).map((p) => [relative(d, p), readFileSync(p, 'utf8')]));

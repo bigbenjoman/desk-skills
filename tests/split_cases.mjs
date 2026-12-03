@@ -9,9 +9,14 @@
 // `rewritten` names, by text only it holds, a heading, table row or paragraph a later ticket rewrote
 // (`split_check.mjs`'s `rewritten`).
 const allRefs = (core, refs) => refs;
-// The reference files the core's step table names, for a skill whose other reference files predate
-// the split.
-const tableRefs = (core) => [...core.matchAll(/^\| (?:\d+|—) \| [^|]+ \| `references\/([\w-]+\.md)` \|$/gm)].map((m) => m[1]);
+// The [step, file] rows of the core's step table (desk-cleanup's and desk-clearance's), and the
+// reference files they name, for a skill whose other reference files predate the split.
+export const stepTableRows = (core) => [...core.matchAll(/^\| (\d+|—) \| [^|]+ \| `references\/([\w-]+\.md)` \|$/gm)].map((m) => [m[1], m[2]]);
+const tableRefs = (core) => stepTableRows(core).map(([, f]) => f);
+// desk-setup's reference files that hold no text the split moved. permission-rows.md is the
+// interview's row reference, checked by its own suites; mode-costs.md and step-1-cloud-env.md were
+// written after the split.
+export const SETUP_NOT_MOVED = ['permission-rows.md', 'mode-costs.md', 'step-1-cloud-env.md'];
 
 export const SPLITS = [
   {
@@ -146,10 +151,8 @@ export const SPLITS = [
   },
   {
     // The headings counted include the `# §0 this repo` comments of step 1's detection block.
-    // permission-rows.md is the interview's row reference, not moved text; it is checked by its own suites.
-    // mode-costs.md and step-1-cloud-env.md were written after the split, so they hold no moved text either.
     skill: 'desk-setup', suite: 'test_desk_setup_split.mjs', label: 'AC2', headings: 33, minRows: 40,
-    files: (core, refs) => refs.filter((f) => !['permission-rows.md', 'mode-costs.md', 'step-1-cloud-env.md'].includes(f)),
+    files: (core, refs) => refs.filter((f) => !SETUP_NOT_MOVED.includes(f)),
     rewritten: [
       ['DS-368', 'P2s a third round carried are out of `p2`', 1], // round 2 carries P2s too
       ['DS-457', '**Then §3b** (five rounds)', 1], // every row of the template's §3b table is asked

@@ -8,6 +8,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SETUP_NOT_MOVED as NOT_MOVED } from './split_cases.mjs';
 import { checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -16,9 +17,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const skill = join(root, 'skills/desk-setup');
 const refs = join(skill, 'references');
 const core = readFileSync(join(skill, 'SKILL.md'), 'utf8');
-// permission-rows.md is the interview's row reference, not moved text; it is checked by its own suites.
-// mode-costs.md and step-1-cloud-env.md were written after the split, so they hold no moved text either.
-const NOT_MOVED = ['permission-rows.md', 'mode-costs.md', 'step-1-cloud-env.md'];
+// The reference files that hold no moved text (tests/split_cases.mjs says why).
 const refFiles = readdirSync(refs).filter((f) => f.endsWith('.md') && !NOT_MOVED.includes(f)).sort();
 const files = ['SKILL.md', ...refFiles];
 const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8'));

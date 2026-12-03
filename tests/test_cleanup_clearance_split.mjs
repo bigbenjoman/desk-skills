@@ -7,12 +7,13 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CAP } from './skill_size.mjs';
+import { stepTableRows } from './split_cases.mjs';
 import { norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const CAP = 20480;
 
 // Each skill: the word for its steps, their numbers, and the reference files it already had, which
 // the split left alone.
@@ -35,7 +36,7 @@ for (const [name, { unit, steps, kept }] of Object.entries(SKILLS)) {
 
   // AC3: the core's table names a file for every step, each exists, and each opens by saying it is
   // read at that step alone. Rows numbered "—" are situations, read when they come up.
-  const table = [...core.matchAll(/^\| (\d+|—) \| [^|]+ \| `references\/([\w-]+\.md)` \|$/gm)].map((m) => [m[1], m[2]]);
+  const table = stepTableRows(core);
   const numbered = new Map(table.filter(([n]) => n !== '—'));
   const named = table.map(([, f]) => f);
   t(`AC3 ${name} core table lists every ${unit}`, [...numbered.keys()], steps);

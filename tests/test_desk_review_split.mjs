@@ -7,6 +7,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CAP } from './skill_size.mjs';
 import { norm, walk, rewrittenBy, checkRewritten } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -22,7 +23,6 @@ const before = readFileSync(join(root, 'tests/fixtures/desk-review-before-split.
 
 // AC1: the core is within the size check's cap (tests/skill_size.mjs, the static stage's check), and
 // the file before the split was not.
-const CAP = 20480;
 const within = (s) => Buffer.byteLength(s) <= CAP;
 t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
 t('AC1 and the file before the split would have failed it', within(before), false);

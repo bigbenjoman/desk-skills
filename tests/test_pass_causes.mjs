@@ -1,10 +1,10 @@
 // suite: pass report causes: every waiting line names a cause from a closed list, which picks its list
 // layer: L1
-import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAUSES, causedReport, listOf, reportAction, yoursText, unknownFindings } from '../desk/bin/pass/causes.mjs';
 import { decideReportLines } from '../desk/bin/pass/report.mjs';
+import { passSource } from './static_checks.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -69,9 +69,7 @@ for (const c of PERSON_CAUSES) {
 // ---- AC5: the pass's source puts no line on either list but through its cause. The scans of the
 // source for a line put on a list other than by report.say, and for a cause not on the list, are the
 // static stage's (tests/static_checks.mjs, its `causes` check).
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-const files = ['pass.mjs', ...readdirSync(join(BIN, 'pass')).filter((f) => f.endsWith('.mjs')).map((f) => join('pass', f))];
-const src = Object.fromEntries(files.map((f) => [f, readFileSync(join(BIN, f), 'utf8')]));
+const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
 t('DS-1192 AC5 every phase\'s report action goes through the cause router', /report: reportAction\(report\)/.test(src['pass.mjs']), true);
 {
   const r = causedReport({ waiting: [], waits: [], done: [] });

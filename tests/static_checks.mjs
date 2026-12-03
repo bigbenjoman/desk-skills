@@ -91,7 +91,7 @@ export const passSource = (root) => {
 const hitsIn = (src, re) => Object.entries(src).flatMap(([f, s]) => s.split('\n').map((l, i) => [f, i + 1, l]).filter(([, , l]) => re.test(l)));
 // A line put on either list other than by report.say: a push, by name or by a computed list, or the list
 // taken into a name of its own (an alias or a destructure) where a push would not read as report's.
-export const BYPASS = /report\.(waiting|waits)\.(push|unshift|splice)\(|report\[[^\]]*'(waiting|waits)'[^\]]*\]\.(push|unshift|splice)\(|=\s*(?:s\.)?report\.(waiting|waits)\s*[;,)]|\{[^}]*\b(waiting|waits)\b[^}]*\}\s*=\s*(?:s\.)?report\b/;
+const BYPASS =/report\.(waiting|waits)\.(push|unshift|splice)\(|report\[[^\]]*'(waiting|waits)'[^\]]*\]\.(push|unshift|splice)\(|=\s*(?:s\.)?report\.(waiting|waits)\s*[;,)]|\{[^}]*\b(waiting|waits)\b[^}]*\}\s*=\s*(?:s\.)?report\b/;
 const NAMED = /\b(?:sayWait|waitOn)\((?:[\w.?]+, )?'([a-z-]+)'/g;
 // Fewer causes named than this means the scan has stopped reading the pass's waiting lines.
 export const MIN_NAMED = 41;
@@ -106,12 +106,12 @@ export function causesProblems(src, causes) {
     ...(named.length < MIN_NAMED ? [`desk/bin/pass.mjs: the pass names ${named.length} causes where it says its waiting lines, fewer than ${MIN_NAMED}: the scan has stopped reading them`] : []),
   ];
 }
-export async function causesCheck(root) {
+async function causesCheck(root) {
   const { CAUSES } = await import('../desk/bin/pass/causes.mjs');
   return causesProblems(passSource(root), CAUSES);
 }
 
-export const CHECKS = {
+const CHECKS = {
   imports: { run: importsCheck, fix: 'Each named import of two or more names lists one name per line with a trailing comma, the names and the statements in code-point order of the module path: `node tests/import_order.mjs --fix <file>` rewrites a file into that shape.' },
   size: { run: sizeCheck, fix: 'Move text out of the core into a reference file the core names (tests/skill_size.mjs holds the caps).' },
   split: { run: splitCheck, fix: 'A split moves text word for word; a heading, row or paragraph a later ticket rewrote is listed under its skill in tests/split_cases.mjs.' },
@@ -120,7 +120,7 @@ export const CHECKS = {
 };
 
 // Every check named, run in order: [{ name, problems }]. A check that throws reports that as its problem.
-export async function runChecks(names = Object.keys(CHECKS), root = ROOT) {
+async function runChecks(names = Object.keys(CHECKS), root = ROOT) {
   const out = [];
   for (const name of names) {
     let problems;
