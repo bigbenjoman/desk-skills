@@ -270,7 +270,7 @@ const QUERY = `query($q:String!){
       assignees(first:10){nodes{login}}
       commits(last:1){nodes{commit{ oid committedDate
         statusCheckRollup{ state contexts(first:100){ pageInfo{hasNextPage} nodes{
-          ... on CheckRun{name conclusion status detailsUrl startedAt}
+          ... on CheckRun{name conclusion status detailsUrl startedAt checkSuite{workflowRun{workflow{name}}}}
           ... on StatusContext{context state}
         }}}
       }}}
@@ -423,7 +423,8 @@ function classify(p, byHead, { AUTHOR, required, advisory, extra = [], mergeBar,
   // unless §4 Advisory checks names it, every §4 Merge extra check succeeded (skipped, a draft's run,
   // does not pass), and at least one check succeeded. A head with no checks at all is ABSENT - an empty
   // set is never vacuously green.
-  const checks = G.normaliseRollup(ctx)
+  // Each run keeps its workflow's name, so two workflows reporting one check name stay two checks.
+  const checks = G.normaliseRollup(ctx.map((c) => ({ ...c, workflowName: c.checkSuite?.workflowRun?.workflow?.name })))
   const names = required.names
   const runs = [...(runsByHead[head.oid] || []), ...(runsByHead['*'] || [])]
   const green = G.evaluateGate(checks, { required: names, advisory, runs, extra })

@@ -4,7 +4,7 @@
 // clearance-state.mjs reads its config rows through desk-env, so the memory ceiling `capacity` reports
 // names the source `desk-env get memory-ceiling` reads it from. Scratch directories only.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -45,23 +45,24 @@ t('a row above the profile\'s limit: the profile\'s figure, named as the profile
   const mac = 'macOS related suites';
   const stub = join(T, 'stub');
   mkdirSync(stub, { recursive: true });
-  const cr = (name, status, conclusion, run) => ({ name, status, conclusion, startedAt: '2026-12-02T09:00:00Z',
-    detailsUrl: `https://github.com/acme/widget/actions/runs/${run}/job/${run}` });
+  const cr = (name, status, conclusion, run, workflow = name === mac ? 'macOS PR' : 'CI') => ({ name, status, conclusion, startedAt: '2026-12-02T09:00:00Z',
+    detailsUrl: `https://github.com/acme/widget/actions/runs/${run}/job/${run}`, checkSuite: { workflowRun: { workflow: { name: workflow } } } });
   const pr = (number, macRuns, autoMerge = false) => ({ number, title: `fix: ${number}`, url: `u${number}`, state: 'OPEN', isDraft: false,
     baseRefName: 'main', headRefName: `fix/${number}`, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '',
     autoMergeRequest: autoMerge ? { enabledAt: '2026-12-02T09:01:46Z', mergeMethod: 'MERGE' } : null, author: { login: 'me' },
     assignees: { nodes: [] }, reviews: { nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] }, comments: { nodes: [] }, reviewRequests: { nodes: [] },
     commits: { nodes: [{ commit: { oid: `${number}`.repeat(40).slice(0, 40), committedDate: '2026-12-02T08:50:00Z', statusCheckRollup: { state: 'PENDING',
-      contexts: { pageInfo: { hasNextPage: false }, nodes: [cr('tests', 'COMPLETED', 'SUCCESS', number * 10), ...macRuns.map(([s, c], i) => cr(mac, s, c, number * 10 + i + 1))] } } } }] } });
-  const search = { data: { search: { issueCount: 3, nodes: [
+      contexts: { pageInfo: { hasNextPage: false }, nodes: [cr('tests', 'COMPLETED', 'SUCCESS', number * 10), ...macRuns.map(([s, c, w], i) => cr(mac, s, c, number * 10 + i + 1, w))] } } } }] } });
+  const search = { data: { search: { issueCount: 4, nodes: [
     pr(1, [['COMPLETED', 'SKIPPED'], ['QUEUED', null]], true), // #2110 at its merge: the draft's skip, then the ready run queued
     pr(2, [['COMPLETED', 'SKIPPED'], ['COMPLETED', 'SUCCESS']]),
     pr(3, [['COMPLETED', 'SKIPPED']]), // undrafted, its ready run not yet reported
+    pr(4, [['COMPLETED', 'FAILURE'], ['COMPLETED', 'SUCCESS', 'Nightly']]), // a newer run of another workflow's same-named check hides no failure
   ] } } };
   writeFileSync(join(T, 'search.json'), JSON.stringify(search));
   writeFileSync(join(stub, 'gh'), `#!${process.execPath}
 const a = process.argv.slice(2); const j = (x) => console.log(JSON.stringify(x));
-if (a[0] === 'api' && a[1] === 'graphql') console.log(require('fs').readFileSync(${JSON.stringify(join(T, 'search.json'))}, 'utf8'));
+if (a[0] === 'api' && a[1] === 'graphql') { require('fs').appendFileSync(${JSON.stringify(join(T, 'graphql.log'))}, a.join(' ') + '\\n'); console.log(require('fs').readFileSync(${JSON.stringify(join(T, 'search.json'))}, 'utf8')); }
 else if (a[0] === 'api' && /rules\\/branches/.test(a[1])) j([]);
 else if (a[0] === 'api' && /\\/branches\\/main$/.test(a[1])) j({ protection: { required_status_checks: { contexts: ['tests'] } } });
 else if (a[0] === 'api' && a[1] === '--paginate') console.log('src/a.ts');
@@ -87,6 +88,9 @@ else { console.error('fake gh: unhandled ' + a.join(' ')); process.exit(1); }
   t('DS-1307 AC2 the PR merged with the macOS check queued is held, and its note names the check', line(d.out, /^ {2}#1 /).includes(`not merged: merge extra check "${mac}" is queued`), true);
   t('DS-1307 AC1 a draft\'s skipped run with the ready run to come is held too, named', line(d.out, /^ {2}#3 /).includes(`not merged: merge extra check "${mac}" is skipped on this head, waiting for its run`), true);
   t('DS-1307 AC1 armed auto-merge with an extra check named is to be disarmed', line(d.out, /DISARM: auto-merge is armed, but/).endsWith('#1'), true);
+  t('DS-1307 the query asks each check run for its run id, start and workflow, which the gate keys its latest run by',
+    /CheckRun\{name conclusion status detailsUrl startedAt checkSuite\{workflowRun\{workflow\{name\}\}\}\}/.test(readFileSync(join(T, 'graphql.log'), 'utf8')), true);
+  t('DS-1307 a failed check is not hidden by a newer same-named run of another workflow', /#4\b/.test(line(d.out, /MERGE NOW/)), false);
   d = derive('`none`');
   t('DS-1307 AC3 with no extra check, the merge list is today\'s: a skipped run passes, a queued one still holds', line(d.out, /MERGE NOW/).trim(), 'MERGE NOW (serial lane)  #2 #3');
   t('DS-1307 AC3 and no disarm is asked for', /DISARM: auto-merge is armed, but/.test(d.out), false);

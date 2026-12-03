@@ -10037,13 +10037,24 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
 // Review feedback holds it as it would hold the driver (§3 merge-feedback-first, strict unless `no`):
 // changes requested are put first, and the person checks the threads, which this pass does not read.
 if (!merger.driver && undrafted.length) {
-  const gateCfg = gateLists();
+  // §4 Merge extra checks hold this merge as they hold the driver's: each must pass on the head. Not in
+  // gateLists, which undrafting reads too, and a draft's run of one is skipped until it is undrafted.
+  const extraRow = E.configValues('merge-extra-checks');
+  const gateCfg = { ...gateLists(), extra: extraRow && !E.isNone(extraRow) ? extraRow : [] };
   const feedbackFirst = E.permissionOrUnset('merge-feedback-first') !== 'no';
   // The shadow reviews' holds (shadow-review.mjs), as the merge driver reads them: a held PR gets no merge line.
   const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
   for (const { t, s } of undrafted) {
     if (t.approved === true || s.mergeable === 'CONFLICTING') continue;
-    if (evaluateGate(s.checks, gateCfg).state !== 'pass') continue;
+    const g = evaluateGate(s.checks, gateCfg);
+    if (g.state !== 'pass') {
+      // Green but for an extra check: said, naming it, so nobody merges it on the required checks alone.
+      const extraWaits = g.reasons.filter((r) => r.startsWith('merge extra check '));
+      if (extraWaits.length && evaluateGate(s.checks, { ...gateCfg, extra: [] }).state === 'pass') {
+        sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and its required checks are green, but ${extraWaits.join('; ')} (§4 Merge extra checks): do not merge it yet; the pass that reads it passed puts it to you to merge`);
+      }
+      continue;
+    }
     const shadowHeld = shadowHeldLabel(shadowHolds, s.pr);
     if (shadowHeld) {
       // Nobody's step: a later pass logs the local review (rerun), as a merge-order hold waits on another PR.

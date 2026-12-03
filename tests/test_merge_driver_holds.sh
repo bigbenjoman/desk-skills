@@ -86,12 +86,20 @@ q init merge-extra-armed
 q add T-55 Bug A; q set T-55 branch=fix/T-55 state=done result.pr=155
 xloop(){ out=$(DESK_CONFIG="$T/config-extra.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-55 2>&1); }
 : > "$T/merges.log"; : > "$T/gh.log"
-xloop; xloop
+# GitHub refusing to turn it off: the PR is still armed, said so, and not merged by the driver.
+jq '.["155"].refuseDisarm = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+xloop
+check "DS-1307 AC1: a disarm GitHub refuses is logged as still armed, never as disarmed" \
+  'echo "$out" | grep -qF "#155 auto-merge is still armed: GitHub refused to turn it off" && ! echo "$out" | grep -q "#155 auto-merge disarmed" && [ "$(jq -r '"'"'.["155"].autoMerge'"'"' "$T/prs.json")" = true ] && [ ! -s "$T/merges.log" ]'
+jq '.["155"].refuseDisarm = false' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+xloop; first="$out"; xloop
 check "DS-1307 AC1: an armed auto-merge with a Merge extra check named is disarmed, naming the check" \
-  'grep -q "^pr merge 155 --repo acme/widgets --disable-auto" "$T/gh.log" && echo "$out" | grep -qF "#155 auto-merge disarmed: §4 Merge extra checks names \"mac\""'
+  'grep -q "^pr merge 155 --repo acme/widgets --disable-auto" "$T/gh.log" && echo "$first" | grep -qF "#155 auto-merge disarmed: §4 Merge extra checks names \"mac\"" && [ "$(jq -r '"'"'.["155"].autoMerge'"'"' "$T/prs.json")" = false ]'
+check "DS-1307 AC1: and the disarm is recorded in the merge log" \
+  'grep "\"pr\":\"155\"" "$HOME/.desk-autopilot/merges.jsonl" | grep -q "\"event\":\"disarmed\""'
 check "DS-1307 AC1: with the extra check queued after the draft'\''s skip, the driver holds the merge and names it" \
   '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "#155 not green yet (pending): merge extra check \"mac\" is queued"'
-jq '.["155"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9550], ["mac", "SUCCESS", 9551]] | .["155"].autoMerge = false' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+jq '.["155"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9550], ["mac", "SUCCESS", 9551]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 : > "$T/gh.log"
 xloop; xloop
 check "DS-1307 AC3: once the extra check passed, the driver merges it as today, pinned to its head" \

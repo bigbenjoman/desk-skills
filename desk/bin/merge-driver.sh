@@ -749,9 +749,10 @@ lease_free(){ # lease_free <n>
 }
 # Turn off a PR's armed auto-merge (disarm <n> <its gate JSON>), and say so in the merge log, which
 # releases the hold an `armed` record keeps on it (merge-log.mjs): otherwise nothing would merge it.
+# 1 when GitHub refused to turn it off, so it is still armed.
 disarm(){
   [ "$(printf '%s' "$2" | jq -r .autoMerge)" = true ] || return 0
-  gh pr merge "$1" --repo "$REPO" --disable-auto >/dev/null 2>&1 || return 0
+  gh pr merge "$1" --repo "$REPO" --disable-auto >/dev/null 2>&1 || return 1
   local s; s=$(printf '%s' "$2" | jq -r '.sha // empty')
   [ -n "$s" ] && node "$DESK_RUN_BIN/merge-log.mjs" record "$1" "$s" --by "$MERGER" --event disarmed --repo "$REPO" >/dev/null 2>&1
   return 0
@@ -1511,8 +1512,8 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # check would merge past it still queued: it is turned off, and this driver merges the PR once it passes.
   out=$(printf '%s' "$g" | jq -r '.autoMergeHold // empty')
   if [ -n "$out" ] && [ "$(printf '%s' "$g" | jq -r .autoMerge)" = true ]; then
-    disarm "$n" "$g"
-    log "#$n auto-merge disarmed: $out"
+    if disarm "$n" "$g"; then log "#$n auto-merge disarmed: $out"
+    else log "#$n auto-merge is still armed: GitHub refused to turn it off, and $out — trying again next loop"; return 1; fi
   fi
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
   # disarmed where its holds apply, as a hold would have it.

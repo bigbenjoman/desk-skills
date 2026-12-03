@@ -78,12 +78,13 @@ also needs `pr-merge-green`), and §4 Repo merge settings (`desk-env get repo-me
 Stage 4b post (the method is §4 Merge method, `desk-env get merge-method`):
 
 ```bash
-gh pr ready <n> && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
+gh pr ready <n> && node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
 ```
 
 **Never arm auto-merge while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a
 check.** GitHub's auto-merge waits only for the checks branch protection requires, so it merges past
-an extra check still queued. Undraft only (`gh pr ready <n>`), say which extra check the merge waits
+an extra check still queued. `gate.mjs may-arm` in the command above refuses then (exit 3, naming the
+check), after the undraft: never arm by another command. Say which extra check the merge waits
 for, and leave the merge to the merge driver; with no driver running, merge it yourself only once
 `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` prints `.gate.state` `pass`, and quote its
 `.gate.reasons` while it does not. Its `autoMergeHold` field says the same: when it is not null, never
