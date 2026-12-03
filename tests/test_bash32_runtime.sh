@@ -4,6 +4,8 @@
 # tests/fixtures/bash32-runtime.sh, which parses under bash 3.2 but declares an associative array, run
 # by the bash running this suite: under bash 4+ it runs, so the fixture is sound; under 3.2 (tests.yml's
 # bash 3.2 shards, macOS's /bin/bash) it fails, and its error names the script.
+# check() evals its condition string, so the variables it reads look unused to shellcheck.
+# shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 PASS=0; FAIL=0; out=""
