@@ -3019,4 +3019,4 @@ export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'requir
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an
 // empty answer as no checks. Not awaited: the command line imports this module. A module importing this
 // one never runs it, so the scope planner reads no load from it (loads()).
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) import('./desk-env-cli.mjs');
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) import('./desk-env-cli.mjs');
