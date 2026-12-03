@@ -17,7 +17,7 @@
 #   every check passed records HEAD, so the hook on the push that follows does not run them twice.
 set -uo pipefail
 DESK_HOME="${DESK_HOME:-$HOME/.claude/desk}"
-ENV_MJS="$DESK_HOME/bin/desk-env.mjs"
+ENV_MJS="$DESK_HOME/bin/desk-env-cli.mjs"
 WITH_LOCK="$DESK_HOME/bin/with-lock.sh"
 say() { echo "pre-push: $*" >&2; }
 

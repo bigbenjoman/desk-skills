@@ -72,7 +72,7 @@ out=$(mod "import { suiteWait, SUITE_WAIT_TEXT } from '$B/suite-wait.mjs'; const
 check "AC4: suiteWait with no process list is unknown, saying ps could not be read" '[ "$out" = "unknown | ps could not be read, so whether it is running its suite is unknown" ]'
 out=$(upload); rc=$?
 check "AC4: upload-images refuses, saying ps could not be read" '[ $rc -eq 2 ] && grep -q "ps could not be read" <<< "$out" && ! grep -q LAUNCHED <<< "$out"'
-out=$(node "$B/desk-env.mjs" heavy 2>&1); rc=$?
+out=$(node "$B/desk-env-cli.mjs" heavy 2>&1); rc=$?
 check "AC4: desk-env heavy exits non-zero, saying so" '[ $rc -ne 0 ] && grep -q "ps could not be read" <<< "$out"'
 out=$(node "$B/reboot-check.mjs" 2>&1)
 check "AC4: reboot-check says heavy is unknown" 'grep -q "^heavy: unknown, ps could not be read" <<< "$out" && grep -qE "^summary: .* heavy=unknown " <<< "$out"'

@@ -87,7 +87,7 @@ jq '.["121"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"
 check "DS-203 AC4: a batch approval never outranks a §3 no" '[ $rc -eq 1 ] && echo "$out" | grep -qF "FAIL: config §3 autopilot-merge is \"no\"" && [ ! -s "$T/merges.log" ]'
-out=$(DESK_CONFIG="$T/config-no.md" node "$B/desk-env.mjs" merge-grant); rc=$?
+out=$(DESK_CONFIG="$T/config-no.md" node "$B/desk-env-cli.mjs" merge-grant); rc=$?
 check "DS-203 AC4: at no nothing merges, and the reason names the row at no" '[ $rc -eq 1 ] && [ "$out" = "$(printf "none\tconfig §3 autopilot-merge is \"no\"")" ]'
 mpj "$T/config-ask.md"
 check "DS-203 AC2: approved, the pass leaves green PRs to the merge driver" '! js ".waiting[]" | grep -q "READY TO MERGE"'

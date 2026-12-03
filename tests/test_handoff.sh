@@ -658,7 +658,7 @@ check "DS-1051 a session started fresh: the one that fits"     '[ $rc -eq 0 ] &&
 
 # ---- DS-1170 AC2: SessionEnd lists the queued items the session did not take (needs-you.mjs queued) ----
 # A DESK_HOME whose needs-you.mjs prints QUEUED_OUT when asked `queued <slug>`, so only the hook is tested.
-D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"
+D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"; ln -s "$SRC/desk/bin/desk-env-cli.mjs" "$D2/bin/desk-env-cli.mjs"
 printf 'const a = process.argv.slice(2).join(" ");\nconsole.log(a === "queued acme__demo" ? (process.env.QUEUED_OUT ?? "") : `wrong arguments: ${a}`);\nif (a !== "queued acme__demo") process.exitCode = 11;\n' > "$D2/bin/needs-you.mjs"
 # Claude Code shows a SessionEnd hook only its stderr on exit 2, and drops its stdout and JSON.
 send(){ err=$(printf '{"hook_event_name":"SessionEnd","session_id":"%s","cwd":"%s","reason":"prompt_input_exit"}' "$1" "$R/sub" \

@@ -14,7 +14,7 @@ export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mk
 unset DESK_REPO_OVERRIDE DESK_REPO_DIR DESK_CONFIG DESK_CONFIG_ROOT DESK_CONFIG_FILE DESK_MACHINE DESK_BATCH AUTOPILOT_BUDGET_USD AUTOPILOT_BATCH_BUDGET_USD DESK_DEFAULT_BRANCH
 PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
-M="$B/desk-env.mjs"
+M="$B/desk-env-cli.mjs"
 
 git init -q -b main "$T/repo"; cd "$T/repo" || exit 1
 git remote add origin git@github.com:acme/widgets.git

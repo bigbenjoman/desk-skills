@@ -111,9 +111,15 @@ CI (`.github/workflows/`): a pull request runs, on Linux, the suites its change 
 (`node tests/scope_sections.mjs --base origin/main` shows which, and why), plus the syntax and
 shellcheck pass and a bash 3.2 check of the shell scripts involved. Test helpers and fixtures,
 `install.sh` and `desk-config.md` run the suites that name them. A change that only adds exports to
-`desk-env.mjs` runs the suites that use those exports. A change it cannot place runs every suite:
-a file no suite names, `tests/run.sh`, `scope_sections.mjs` and the `desk/bin/untracked.mjs` and
-`desk/bin/import-closure.mjs` it reads, any other change to `desk-env.mjs`, CI itself, or a deletion. `tests/related.sh`, which
+`desk-env.mjs` runs the suites that use those exports, and one that only edits `config-schema.mjs`'s
+`ROWS` entries runs the suites using those rows. desk-env's command line is its own module,
+`desk/bin/desk-env-cli.mjs`: a change to it runs the suites that run it. A deleted or renamed file runs
+the suites that claimed it before the change. A file no suite names runs only the syntax and
+shellcheck pass, and the scope names it as unclaimed. A change it cannot place runs every suite:
+`tests/run.sh`, `suite_env.sh`, `scope_sections.mjs` and the `desk/bin/untracked.mjs` and
+`desk/bin/import-closure.mjs` it reads, any other change to `desk-env.mjs`, `desk-env.sh` or
+`config-schema.mjs`, the tests workflow (`.github/workflows/tests.yml`) and `.github/actions/`, or a
+root file that is neither a document nor a script. `tests/related.sh`, which
 decides for the working tree, leaves out the files desk itself leaves untracked there (that module's
 list: a desk-ticket resume file, a desk-review run's scratch files). Every push to main runs every suite on Linux. Every 6 hours main's head runs every suite on
 macOS under `/bin/bash` 3.2 in four shards (the `macOS` workflow, not a required check). A pull request marked ready for review also
