@@ -356,6 +356,16 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC3 a trip in its first 15 tickets: no ramp event', read('q3', { kinds: ['ramp'] }).events.length, 0);
   t('AC3 and the tripped lever reaches no more tickets', after.every((p) => !p.set.includes('codex') && p.arms.codex == null), true);
 
+  // DS-1327: a trip held for Ben's call leaves the trial running, so its share holds until he answers.
+  only('q3h', 'codex');
+  const r3h = seededRandom(2);
+  let n3h = 0;
+  let k3h = 0;
+  while (n3h < 15 && k3h < 2000) if (assignPin(`H-${++k3h}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }).pin.set.includes('codex')) n3h++;
+  append('q3h', { kind: 'needs_you', lever: 'codex', actor: 'trip', reason_code: 'trip_held', reason: 'held', ticket: `H-${k3h}`, trip: 'post-merge-revert', from_id: leverStatesIn(read('q3h').events).codex.id, evidence_file: '/x/post-merge.jsonl', evidence_line: 1, at: NOW.toISOString() });
+  Array.from({ length: 50 }, (_, j) => assignPin(`H2-${j}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }));
+  t('DS-1327 a held trip in its first 15 tickets: no ramp event while it waits', [n3h, read('q3h', { kinds: ['ramp'] }).events.length], [15, 0]);
+
   // AC4: 30% of the repo's tickets in flight already carry an unproven one.
   only('q4', 'codex');
   const flight = (carrying, of = 10) => Array.from({ length: of }, (_, j) => ({ set: [], arms: j < carrying ? { codex: 'on' } : { codex: 'off' }, at: NOW.toISOString() }));

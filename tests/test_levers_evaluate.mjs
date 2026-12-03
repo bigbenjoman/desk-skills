@@ -578,8 +578,13 @@ t('the rule: a breach below the revert floor holds', decide({ ...base, ...good, 
   t('DS-1327 AC1 a breach with no upper bound holds, naming the guardrail', [loose.decision, loose.to, loose.reason_code, /CI reds|ci reds|ci-reds|5\.75/i.test(loose.reason)], ['hold', null, 'revert_held_no_bound', true]);
   const firm = decide({ ...base, ...good, n: n40, guardrails: [{ name: 'ci-reds', est: 5.75, lo90: 2.1, hi90: 9.4, margin: 1.25, p_worse: 0.95, status: 'breached' }] });
   t('DS-1327 AC1 a breach with both bounds still reverts', [firm.decision, firm.to], ['revert', 'reverted']);
+  // A valued lever's lead value is the one holding on an unbounded breach, ahead of another value's adopt, so Ben is asked.
+  const { leadValue } = await import('../desk/bin/levers-evaluate.mjs');
+  const adopting = { d: { decision: 'adopt', reason_code: 'adopt_all_conditions' }, mechanism: { est: 0.5 } };
+  t('DS-1327 AC1 a value holding on an unbounded breach leads over another value\'s adopt', leadValue({ a: adopting, b: { d: loose, mechanism: { est: 0.9 } } }), 'b');
+  t('DS-1327 AC1 a value reverting on a bounded breach still leads over it', leadValue({ a: { d: loose, mechanism: { est: 0.9 } }, b: { d: firm, mechanism: { est: 0.8 } } }), 'b');
 }
-t('the rule: frozen trials hold',decide({ ...base, ...good, frozen: true }).reason_code, 'freeze');
+t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).reason_code, 'freeze');
 
 // ---- DS-646: the quality-risk layer adopts on audit evidence, and a pair of kept levers is tried together ----------------
 {

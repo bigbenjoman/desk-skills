@@ -46,7 +46,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REGISTRY, KEPT_STATES, armOn } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, trialId } from './levers-auto.mjs';
 import { runsPath } from './findings.mjs';
@@ -398,7 +398,6 @@ export function applyTrips({ slug, name = slug, repo = null, decisionsState = ba
   return written;
 }
 
-const AUDIT_P0_TRIP = 'audit-p0';
 const heldCites = (y, lever, file, line) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.evidence_file === file && y.evidence_line === line;
 
 // The events trip `x` writes on the lever log `events` (read under its lock): the trip, then its
@@ -417,12 +416,12 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   at = stampAfter(events, at);
   // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`) turns a lever off
   // on one event. Any other single trip holds the lever and asks Ben, once for each record it cites.
-  if (x.trip !== AUDIT_P0_TRIP) {
+  if (x.trip !== AUDIT_P0.id) {
     if (events.some((y) => heldCites(y, x.lever, x.file, x.line))) return [];
     return [{
       kind: 'needs_you', lever: x.lever, actor: ACTOR, reason_code: 'trip_held', at, ticket: x.ticket, trip: x.trip, from_id: x.from_id ?? null,
       evidence_file: x.file, evidence_line: x.line, ...(x.error ? { error: x.error } : {}),
-      reason: `${x.lever} was not turned off in ${name}: one event, ${x.trip} on ${x.ticket ?? 'its tickets'} (${x.error ?? x.defect ?? x.why}), is too thin to revert on (${x.file}:${x.line}). Turn it off, or keep it?`,
+      reason: `${x.lever} was not turned off in ${name}: one event, ${x.trip} on ${x.ticket ?? 'its tickets'} (${x.error ?? x.defect ?? x.why}), is too thin to revert on (${x.file}:${x.line}). It stays on trial, with its evidence, until you turn it off.`,
     }];
   }
   const e = {

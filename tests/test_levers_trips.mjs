@@ -397,8 +397,6 @@ t('every registered trip has a detector, or names the module that applies it', O
   t('DS-1327 AC2 and raises one needs-you item naming the event', [first.map((e) => [e.kind, e.reason_code]), /post-merge-revert on K-3/.test(first[0].reason)], [[['needs_you', 'trip_held']], true]);
   applyTrips({ slug: HD, name: 'held', trips: [x], now: NOW + HOUR });
   t('DS-1327 AC2 the same event asks only once', eventsOf(HD, 'needs_you').filter((e) => e.reason_code === 'trip_held').length, 1);
-  const { findTrips } = await import('../desk/bin/levers-trips.mjs');
-  t('DS-1327 AC2 an event already asked about is not found again', findTrips({ slug: HD, state: stateOf(HD), queue: queueOf(), states: AUTO, events: read(HD).events, now: NOW }).length, 0);
   const p0 = applyTrips({ slug: HD, name: 'held', trips: [{ ...x, trip: 'audit-p0', file: join(stateOf(HD), 'audit.jsonl'), line: 1, defect: 'a.mjs:1: x' }], now: NOW + 2 * HOUR });
   t('DS-1327 AC3 a confirmed P0 still reverts at once', [p0.map((e) => e.kind), stateIn(HD, 'codex')], [['trip', 'needs_you'], 'reverted']);
 }

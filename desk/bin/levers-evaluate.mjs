@@ -572,7 +572,7 @@ export function decide({ state, n, minN, maxN, mechanism, cost, time = null, gua
   const breached = state === 'reverted' ? [] : guardrails.filter((g) => g.status === 'breached');
   if (breached.length && smaller >= R.revert_min_per_arm) {
     // A breach whose interval has no bound is a point estimate: a revert rests on a figure with both
-    // ends, so with none the lever holds and a needs-you item names the guardrail (raiseHeldBreach).
+    // ends, so with none the lever holds and a needs-you item names the guardrail (written in evaluate and evaluatePair).
     const g = breached.find(boundedBreach);
     if (!g) {
       const loose = breached[0];
@@ -636,11 +636,14 @@ export function decide({ state, n, minN, maxN, mechanism, cost, time = null, gua
 // baseline whatever the others show; else, of those that adopt, the best mechanism estimate (lowest,
 // every metric falling); else, once every value reverts at the maximum
 // sample, the first; else the best estimate among those holding.
-function leadValue(perValue) {
+export function leadValue(perValue) {
   const all = Object.entries(perValue);
   const best = (xs) => [...xs].sort(([, a], [, b]) => (a.mechanism?.est ?? Infinity) - (b.mechanism?.est ?? Infinity))[0][0];
   const breach = all.find(([, x]) => x.d.decision === 'revert' && x.d.reason_code.startsWith('guardrail_'));
   if (breach) return breach[0];
+  // A breach with no upper bound holds the lever, and no other value's adopt outranks the ask it raises.
+  const loose = all.find(([, x]) => x.d.reason_code === 'revert_held_no_bound');
+  if (loose) return loose[0];
   const adopts = all.filter(([, x]) => x.d.decision === 'adopt');
   if (adopts.length) return best(adopts);
   const holds = all.filter(([, x]) => x.d.decision !== 'revert');
@@ -852,7 +855,7 @@ export function evaluate({
       if (d.reason_code === 'revert_held_no_bound') {
         const held = guardrails.find((g) => g.status === 'breached' && !boundedBreach(g));
         append({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'revert_held_no_bound', at, ...evidence, guardrail: held?.name ?? null, state_id: s.id ?? null,
-          reason: `${lever} in ${r.name} was not turned off: ${d.reason}. Keep it on trial, or turn it off?` }, (events) => !events.some((x) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'revert_held_no_bound' && x.guardrail === (held?.name ?? null) && (x.state_id ?? null) === (s.id ?? null)));
+          reason: `${lever} in ${r.name} was not turned off: ${d.reason}. It stays on trial, with its evidence, until you turn it off or the figure has a bound.` }, (events) => !events.some((x) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'revert_held_no_bound' && x.guardrail === (held?.name ?? null) && (x.state_id ?? null) === (s.id ?? null)));
       }
       lines.push({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, mechanism, cost, time, guardrails,
@@ -907,6 +910,18 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   const d = decide({ state: 'trial', n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: null, cost, time, guardrails, frozen, incomplete: incomplete.map((f) => shortName(r.state, f)),
     changedAt: kept.length ? Math.max(...kept) : null, now, holdbackWeeks: registry[pt.levers[0]].ramp.holdback_weeks, audits, pair: true });
   const evidence = writeEvidence(r.state, evalId, rows);
+  // A breach with no upper bound holds the pair trial: Ben is asked once for each guardrail in this trial.
+  // The item names no `pair`, which the view hides while the trial runs (levers-auto.mjs pairAsked).
+  if (d.reason_code === 'revert_held_no_bound') {
+    const held = guardrails.find((g) => g.status === 'breached' && !boundedBreach(g));
+    const ny = appendWith(r.slug, () => {
+      const events = read(r.slug).events;
+      if (events.some((x) => x.kind === 'needs_you' && x.reason_code === 'revert_held_no_bound' && x.trial_id === pt.id && x.guardrail === (held?.name ?? null))) return null;
+      return { kind: 'needs_you', levers: pt.levers, trial_id: pt.id, guardrail: held?.name ?? null, actor: ACTOR, reason_code: 'revert_held_no_bound', at: stampAfter(events, at), ...evidence,
+        reason: `The trial of ${pt.levers.join(' with ')} together in ${r.name} was not ended: ${d.reason}. It keeps running, and ends on its own once the figure has a bound. To end it now, turn one of the two off.` };
+    });
+    if (ny) written.events.push(ny);
+  }
   let to = null;
   if (d.to) {
     const e = appendWith(r.slug, () => {

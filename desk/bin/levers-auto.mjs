@@ -264,8 +264,13 @@ export function exposureOf(events, trial, ramp, merged = new Set(), registry = R
 // The next ramp event due among the repo's quality-risk trials, or null: a trial whose `step_after`
 // merged tickets at its current share ran with no hard trip steps to the ramp's next share. A hard trip
 // reverts its lever (levers-trips.mjs), which ends the trial, so a trial still running has had none.
+// A trip held for Ben's call (`trip_held`) leaves the trial running, so a trial holds its share while one
+// is open for its lever in the state it runs in.
 function rampDue({ slug, key, events, states, values, registry, now, merged }) {
+  const byLever = leverStatesIn(events, registry);
+  const held = (lever) => events.some((e) => e.kind === 'needs_you' && e.reason_code === 'trip_held' && e.lever === lever && (e.from_id ?? null) === (byLever[lever]?.id ?? null));
   for (const t of qualityTrials({ slug, events, states, values, registry })) {
+    if (t.levers.some(held)) continue;
     const ramp = registry[t.levers[0]].ramp;
     const x = exposureOf(events, t, ramp, merged, registry);
     if (x.step < 0 || x.step >= ramp.ramp.length - 1 || x.carried < ramp.step_after) continue;
