@@ -49,11 +49,13 @@ const SW_ROOT = repo('acme__studia-web', 3700, {
 }, // Merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
 '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-merge` | x | `yes` | `ask` |\n| `pr-merge-green` | x | `yes` | `ask` |\n\n');
 repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'queued', open_questions: 1 } });
-// DS-737: the standing batch is held on a usage limit too, so needs-you lists its usage-limit item.
+// DS-737: the standing batch is held on a usage limit too, which needs-you lists as a note (DS-1300), and
+// its repo is pinned to a subscription set off, which it lists as the subscription-off item.
 const RESETS = Math.floor(Date.now() / 1000) + 2 * 86400;
 {
   const q = join(env.DESK_HOME, 'repos', 'acme__desk-skills', 'queue.json');
-  writeFileSync(q, JSON.stringify({ ...JSON.parse(readFileSync(q, 'utf8')), usage_hold: { since: new Date().toISOString(), type: 'seven_day', resets_at: RESETS, paused: [] } }));
+  writeFileSync(q, JSON.stringify({ ...JSON.parse(readFileSync(q, 'utf8')), usage_hold: { since: new Date().toISOString(), type: 'seven_day', resets_at: RESETS, paused: [] },
+    subscription_off: { since: new Date().toISOString(), email: 'off@example.com' } }));
 }
 // DS-7 is archived done in the standing batch and parked live, awaiting approval, in batch E-1.
 const DS_HOME = join(env.DESK_HOME, 'repos', 'acme__desk-skills');
@@ -259,8 +261,11 @@ const r11d = await record('desk-skills', 'DS-7', { action: 'resume', text: 'go o
 t('a record for a ticket live in a named batch names that batch to needs-you', [r11d.status, last()?.argv.slice(0, 4)], [200, ['record', 'desk-skills:E-1', 'DS-7', 'resume']]);
 
 // ---- DS-737: the record route takes needs-you's item keys, not only ticket keys, while it lists them
+const rSubOff = await record('desk-skills', 'subscription-off', { action: 'not-now' });
+t('DS-737 an item key needs-you lists is recorded', [rSubOff.status, last()?.argv], [200, ['record', 'desk-skills', 'subscription-off', 'not-now']]);
+const beforeUsage = calls().length;
 const rUsage = await record('desk-skills', 'usage-limit', { action: 'not-now' });
-t('DS-737 an item key needs-you lists is recorded', [rUsage.status, last()?.argv], [200, ['record', 'desk-skills', 'usage-limit', 'not-now']]);
+t('DS-1300 a usage hold, a note and no item, is refused with 400 and runs nothing', [rUsage.status, calls().length - beforeUsage], [400, 0]);
 const before737 = calls().length;
 for (const [name, p, body] of [
   ['an item key the repo does not list', '/api/repos/acme__desk-skills/tickets/step%3Anope/record', { action: 'done' }],
@@ -317,7 +322,8 @@ const RECORDS = join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl');
 writeFileSync(RECORDS, [{ at: ago(7 * 3600_000), batch: 'studia-web', key: 'SV-1', action: 'done', line: 'old' },
   { at: ago(60_000), batch: 'studia-web', key: 'SV-3952', action: 'done', line: 'recorded studia-web SV-3952 done' }].map((e) => JSON.stringify(e)).join('\n') + '\n');
 const inbox737 = await call('GET', '/api/inbox?settle=0', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } });
-t('DS-737 the usage item carries resets_at as an ISO time', inbox737.json?.items?.find((i) => i.key === 'usage-limit')?.resets_at, new Date(RESETS * 1000).toISOString());
+t('DS-737 the usage note carries resets_at as an ISO time', inbox737.json?.usage?.find((i) => i.key === 'usage-limit')?.resets_at, new Date(RESETS * 1000).toISOString());
+t('DS-1300 and no usage-limit item is listed', inbox737.json?.items?.some((i) => i.key === 'usage-limit'), false);
 t('DS-737 recorded holds the last 6 hours of the records log', inbox737.json?.recorded?.map((e) => [e.key, e.line]), [['SV-3952', 'recorded studia-web SV-3952 done']]);
 
 // ---- A batch grant runs queue.mjs set-batch on that batch's queue, only with the repo's name typed
