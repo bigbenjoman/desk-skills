@@ -141,6 +141,41 @@ t('the log reaches the child\'s own commit, not marked as main\'s own', log2(iso
 const asked17 = [];
 postMergeScan({ state: join(tmp, 'state17'), queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: kPromo }, tickets: { 'T-K': { merged_at: iso(NOW - 30 * H), pr_status: { pr: 7, base: 'epic', merge_commit: kOwn } } } }, log: log2, runs: (sha) => { asked17.push(sha); return []; }, branch: 'main', now: NOW });
 t('so the runs are read on the promotion\'s merge commit', asked17.join(), kPromo);
+// A batch with its own base, scanned on that base: a sync that merged the base into a HEAD cut from main,
+// and was pushed as the base, puts the base's own PR merges off its first-parent line. A PR merged into
+// the base still landed there, so its runs are read on its merge commit and the scan is complete.
+const cF = (subject, when) => { writeFileSync(join(repo2, 'feat-file'), String(n++)); g2(['add', 'feat-file']); g2(['commit', '-q', '-m', subject], when); };
+g2(['checkout', '-q', '-b', 'feat']);
+g2(['checkout', '-q', '-b', 'pr60']);
+cF('feat: L', NOW - 12 * H);
+g2(['checkout', '-q', 'feat']);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #60 from o/pr60', 'pr60'], NOW - 11 * H);
+const lOwn = g2(['rev-parse', 'HEAD']).trim();
+g2(['checkout', '-q', '-b', 'pr61']);
+cF('feat: N', NOW - 10 * H);
+g2(['checkout', '-q', 'feat']);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #61 from o/pr61', 'pr61'], NOW - 9 * H);
+const nOwn = g2(['rev-parse', 'HEAD']).trim();
+g2(['checkout', '-q', 'main']);
+c2('fix: on main (#70)', NOW - 8 * H);
+g2(['checkout', '-q', '-b', 'sync']);
+g2(['merge', '-q', '--no-ff', '-m', "Merge remote-tracking branch 'origin/feat' into HEAD", 'feat'], NOW - 7 * H);
+g2(['branch', '-q', '-f', 'feat', 'sync']);
+g2(['checkout', '-q', 'main']);
+const logF = (since) => gitLog(repo2, 'feat', since);
+t('the base\'s own PR merge is off its first-parent line after the sync', logF(iso(NOW - 13 * H)).find((c) => c.sha === lOwn)?.first, false);
+const baseQueue = { tickets: {
+  'T-L': { merged_at: iso(NOW - 11 * H), pr_status: { pr: 60, base: 'feat', merge_commit: lOwn } },
+  'T-N': { merged_at: iso(NOW - 9 * H), pr_status: { pr: 61, base: 'feat' } },
+} };
+const asked25 = [];
+const state25 = join(tmp, 'state25');
+postMergeScan({ state: state25, queue: baseQueue, log: logF, runs: (sha) => { asked25.push(sha); return []; }, branch: 'feat', now: NOW });
+t('DS-1326 AC1 a PR merged into the batch base is read on its merge commit there, recorded or found by its PR', asked25.sort().join(), [lOwn, nOwn].sort().join());
+t('DS-1326 AC1 and the scan is recorded complete', readPostMerge(state25).find((r) => r.kind === 'scan')?.complete, true);
+const state26 = join(tmp, 'state26');
+postMergeScan({ state: state26, queue: { tickets: { 'T-L': { merged_at: iso(NOW - 11 * H), pr_status: { pr: 60, merge_commit: lOwn } } } }, log: logF, runs: () => [], branch: 'feat', now: NOW });
+t('DS-1326 AC2 a merge not recorded as into the scanned branch still lands on its first-parent line only', readPostMerge(state26).find((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #60: no merge commit on the default branch');
 const r18 = postMergeScan({ state: join(tmp, 'state18'), queue: { tickets: { 'T-Z': { merged_at: iso(NOW - 35 * H), result: { pr: 3 } } } }, log: log2, runs: () => [], now: NOW });
 t('a revert inside a merged branch is still read', r18.written.filter((r) => r.kind === 'revert').map((r) => r.ticket).join(), 'T-Z');
 
