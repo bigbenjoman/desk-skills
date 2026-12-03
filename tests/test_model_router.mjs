@@ -1,0 +1,174 @@
+// suite: model router recommendation (control and Jev arms over one eligibility snapshot)
+// layer: L1
+// covers: desk/bin/model-router.mjs desk/bin/model-windows.mjs desk/bin/model-windows.json
+// Hand-written policies, snapshots and assessments go through the two arms: ties, route identity,
+// confidence below the threshold, each eligibility failure, a changed snapshot and a deliberate
+// disagreement. Standing is injected, so no bench file, ledger or endpoint is read; nothing is sent.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  CAVEAT, EXCLUDE, SKIP_ROUTE, checkPolicy, eligibility, leverOf, loadPolicy, parseRoute, readStanding, recommend, routeId, takeSnapshot,
+} from '../desk/bin/model-router.mjs';
+import { SKIP, authorise, settingsPath } from '../desk/bin/model-router-classify.mjs';
+import { LARGE_WINDOW, SMALL_WINDOW, contextWindow } from '../desk/bin/model-windows.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
+
+const NOW = Date.parse('2026-12-03T12:00:00.000Z');
+const LATER = Date.parse('2026-12-20T12:00:00.000Z');
+const EVIDENCE = { verified_at: '2026-12-01T00:00:00.000Z', expires_at: '2026-12-10T00:00:00.000Z' };
+const cand = (over = {}) => ({ provider: 'claude', model: 'claude-opus-5-5', harness: 'claude-code', effort: 'high',
+  tools: ['bash', 'edit'], data_handling: 'no-training', evidence: EVIDENCE, ...over });
+const OPUS = 'claude/claude-opus-5-5@claude-code:high';
+const SONNET = 'claude/claude-sonnet-5-5@claude-code:medium';
+const block = (over = {}) => ({
+  requirements: { harnesses: ['claude-code'], tools: ['bash', 'edit'], context_tokens: 200000, data_handling: ['no-training'] },
+  candidates: [cand(), cand({ model: 'claude-sonnet-5-5', effort: 'medium' })],
+  rules: [{ id: 'easy-builds', when: { complexity: ['low'] }, prefer: SONNET }],
+  threshold: 0.6,
+  ...over,
+});
+const load = (b) => { const r = checkPolicy(b); if (r.invalid) throw new Error(`fixture policy invalid: ${r.invalid}`); return r; };
+const unread = () => ({ allowance: 'unread' });
+const snap = (loaded, now = NOW, standing = unread) => takeSnapshot(loaded, { now, standing });
+const jev = (complexity, confidence, extra = {}) => ({ status: 'assessed', model: 'jev-1.14.0', question_version: 1, projection_version: 1, cached: false,
+  complexity: { value: complexity, ...(confidence === undefined ? {} : { confidence }) }, ambiguity: { value: 0.3 }, verifiability: { value: 0.8 }, ...extra });
+const FALLBACK = 'claude/claude-opus-5-5@claude-code:high';
+const run = (loaded, snapshot, assessment, over = {}) => recommend({ policy: loaded, snapshot, assessment, fallback: FALLBACK, work: 'build', ticket: 'DS-1', ...over });
+
+// --- route identity --------------------------------------------------------------------------------
+t('route id covers provider, model, harness and effort', routeId({ provider: 'opencode-go', model: 'glm-5', harness: 'claude-code', effort: 'low' }), 'opencode-go/glm-5@claude-code:low');
+t('a route id parses back to its parts', JSON.stringify(parseRoute(OPUS)), '{"provider":"claude","model":"claude-opus-5-5","harness":"claude-code","effort":"high"}');
+t('a route id with a part holding a separator is not one', parseRoute('claude/a/b@claude-code:high'), null);
+t('a Claude route runs a bare model lever; an endpoint route runs provider/model', `${leverOf(cand())} ${leverOf(cand({ provider: 'opencode-go', model: 'glm-5' }))}`, 'claude-opus-5-5 opencode-go/glm-5');
+t('candidates differing only in effort are different routes', new Set(load(block({ candidates: [cand(), cand({ effort: 'low' })], rules: [] })).policy.candidates.map((c) => c.route)).size, 2);
+
+// --- the policy is checked strictly --------------------------------------------------------------
+for (const [name, b, want] of [
+  ['no router block', undefined, 'policy_absent'],
+  ['an unknown field', { ...block(), extra: 1 }, 'policy_fields'],
+  ['requirements missing a field', block({ requirements: { harnesses: ['claude-code'], tools: [], data_handling: [] } }), 'requirements'],
+  ['a candidate with an unknown field', block({ candidates: [cand({ speed: 'fast' })] }), 'candidates'],
+  ['a candidate whose provider is not its model\'s vendor', block({ candidates: [cand({ provider: 'codex' })] }), 'candidates'],
+  ['a model part holding a slash', block({ candidates: [cand({ model: 'opencode-go/glm-5', provider: 'opencode-go' })] }), 'candidates'],
+  ['an evidence date that does not parse', block({ candidates: [cand({ evidence: { verified_at: 'soon', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
+  ['a repeated route', block({ candidates: [cand(), cand()], rules: [] }), 'candidate_repeated'],
+  ['a rule preferring a route no candidate names', block({ rules: [{ id: 'r', when: { complexity: ['low'] }, prefer: 'claude/x@claude-code:low' }] }), 'rules'],
+  ['a rule with no conditions', block({ rules: [{ id: 'r', when: {}, prefer: OPUS }] }), 'rules'],
+  ['a rule bound with min above max', block({ rules: [{ id: 'r', when: { ambiguity: { min: 0.8, max: 0.2 } }, prefer: OPUS }] }), 'rules'],
+  ['two rules with one id', block({ rules: [{ id: 'r', when: { complexity: ['low'] }, prefer: OPUS }, { id: 'r', when: { complexity: ['high'] }, prefer: SONNET }] }), 'rules'],
+  ['a threshold above 1', block({ threshold: 1.5 }), 'threshold'],
+]) t(`policy invalid: ${name}`, checkPolicy(b).invalid, want);
+t('a policy with no rules and no threshold is valid', checkPolicy(block({ rules: undefined, threshold: undefined })).invalid, undefined);
+
+const dir = scratch('model-router-');
+t('no settings file is no policy', loadPolicy(dir).invalid, 'policy_absent');
+mkdirSync(dir, { recursive: true });
+writeFileSync(settingsPath(dir), JSON.stringify({ shadow: 'off', router: block() }));
+t('the router block is read from model-router.json with the classifier off', loadPolicy(dir).invalid, undefined);
+t('the classifier accepts a settings file holding a router block', authorise(dir).skip, 'shadow_off');
+writeFileSync(settingsPath(dir), JSON.stringify({ shadow: 'sideways', router: block() }));
+t('a classifier setting it refuses leaves the policy readable', loadPolicy(dir).invalid, undefined);
+
+// --- AC1: determinism, ties included ---------------------------------------------------------------
+const P = load(block({ rules: [
+  { id: 'easy-builds', when: { complexity: ['low'] }, prefer: SONNET },
+  { id: 'low-ambiguity', when: { ambiguity: { max: 0.5 } }, prefer: OPUS },
+] }));
+const S = snap(P);
+const tie = jev('low', 0.9);
+const a1 = run(P, S, tie);
+const a2 = run(P, snap(P), tie);
+t('AC1 the same inputs give the same decision, id included', JSON.stringify(a1), JSON.stringify(a2));
+t('AC1 the snapshot id is the same for the same reading at the same time', snap(P).id, S.id);
+t('AC1 tie: two matching rules take the first in the configured order', `${a1.jev.route} ${a1.jev.rule}`, `${SONNET} easy-builds`);
+const swapped = load(block({ rules: [P.policy.rules[1], P.policy.rules[0]] }));
+t('AC1 tie: the order is the policy\'s, so swapping the rules swaps the winner', run(swapped, snap(swapped), tie).jev.rule, 'low-ambiguity');
+t('AC1 control: the first eligible candidate in order, with its rank', `${a1.control.route} ${a1.control.reason} ${a1.control.rank}`, `${OPUS} order 1`);
+t('AC1 each arm\'s route is stored with its parts', a1.control.parts.effort, 'high');
+
+// --- AC2: eligibility ------------------------------------------------------------------------------
+const reasons = (over, standing = unread, req = {}) => {
+  const p = load(block({ candidates: [cand(over)], rules: [], requirements: { ...block().requirements, ...req } }));
+  return eligibility(p.policy, snap(p, NOW, standing))[0];
+};
+t('AC2 an eligible Claude route carries the unread-allowance caveat and no exclusion', JSON.stringify(reasons({})), JSON.stringify({ route: OPUS, eligible: true, excluded: [], caveats: ['allowance_unread'] }));
+t('AC2 missing evidence', reasons({ evidence: undefined }).excluded.join(), 'evidence_missing');
+t('AC2 expired evidence', reasons({ evidence: { ...EVIDENCE, expires_at: '2026-12-03T11:59:59.000Z' } }).excluded.join(), 'evidence_expired');
+t('AC2 unsupported harness', reasons({ harness: 'opencode' }).excluded.join(), 'harness_unsupported');
+t('AC2 insufficient tools', reasons({ tools: ['bash'] }).excluded.join(), 'tools_insufficient');
+t('AC2 insufficient context', reasons({ model: 'claude-sonnet-4-5' }, unread, { context_tokens: 500000 }).excluded.join(), 'context_insufficient');
+t('AC2 an endpoint model with no recorded window', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'ok', bench: 'passed' })).excluded.join(), 'context_unknown');
+t('AC2 exhausted allowance', reasons({}, () => ({ allowance: 'exhausted', bench: 'passed', why: 'full' })).excluded.join(), 'allowance_exhausted');
+t('AC2 disallowed provider handling', reasons({ data_handling: 'trains-on-input' }).excluded.join(), 'handling_disallowed');
+t('AC2 a bench that has not passed', reasons({ provider: 'opencode-go', model: 'glm-5' }, () => ({ allowance: 'unread', bench: 'unpassed', why: 'no bench report' })).excluded.join(), 'bench_unpassed,context_unknown');
+t('AC2 every failing check is reported, in order', reasons({ evidence: undefined, harness: 'x', tools: [] }).excluded.join(), 'evidence_missing,harness_unsupported,tools_insufficient');
+t('AC2 every exclusion code is in the frozen list', ['not_in_snapshot', 'endpoint_unusable'].every((r) => EXCLUDE.includes(r)) && CAVEAT.includes('allowance_unread'), true);
+const none = load(block({ candidates: [cand({ harness: 'x' })], rules: [] }));
+const noneR = run(none, snap(none), jev('high', 0.9));
+t('AC2 no eligible candidate: both arms say so', `${noneR.control.route}/${noneR.control.reason} ${noneR.jev.route}/${noneR.jev.reason}`, 'null/none_eligible null/none_eligible');
+t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy, { ...S, routes: {} })[0].excluded[0], 'not_in_snapshot');
+t('readStanding: a Claude route is read with no probe, unread', readStanding(cand(), NOW).allowance, 'unread');
+t('readStanding: an endpoint route with no bench row is unpassed', readStanding(cand({ provider: 'opencode-go', model: 'glm-5' }), NOW, { rows: [] }).bench, 'unpassed');
+
+// --- AC3: unavailable classification and the threshold ---------------------------------------------
+for (const [name, a, want] of [
+  ['an unavailable classification', { status: 'unavailable', reason: 'timeout' }, 'classification_unavailable'],
+  ['no assessment at all', null, 'classification_unavailable'],
+  ['a classifier skip that is a failure to classify', { status: 'skipped', reason: 'no_reservation' }, 'classification_unavailable'],
+  ['confidence below the threshold', jev('low', 0.5), 'below_threshold'],
+  ['confidence missing with a threshold set', jev('low'), 'below_threshold'],
+]) {
+  const r = run(P, S, a, { fallback: SONNET });
+  t(`AC3 ${name}: the Jev arm records the configured route as its fallback`, `${r.jev.status} ${r.jev.route} ${r.jev.reason}`, `fallback ${SONNET} ${want}`);
+  t(`AC3 ${name}: the control still returns its own`, r.control.route, OPUS);
+}
+const fbOut = run(P, S, null, { fallback: 'claude/claude-haiku-5-5@claude-code:low' });
+t('AC3 a fallback no candidate names is recorded with no eligibility', `${fbOut.fallback.route} ${fbOut.fallback.eligible}`, 'claude/claude-haiku-5-5@claude-code:low null');
+t('AC3 a fallback that differs from the control diverges as a fallback', JSON.stringify(fbOut.diverges), '{"reason":"fallback"}');
+const noThreshold = load(block({ threshold: undefined }));
+t('AC3 with no threshold set, a missing confidence is not a fallback', run(noThreshold, snap(noThreshold), jev('low')).jev.reason, 'rule');
+t('AC3 confidence exactly at the threshold passes', run(P, S, jev('low', 0.6)).jev.reason, 'rule');
+
+// --- AC4: denied disclosure and out of scope -------------------------------------------------------
+for (const reason of ['shadow_off', 'approval_revoked', 'billing_unverified', 'quota_shared']) {
+  const r = run(P, S, { status: 'skipped', reason });
+  t(`AC4 disclosure denied (${reason}): the Jev arm is skipped with no route`, `${r.jev.status} ${r.jev.reason} ${'route' in r.jev}`, 'skipped disclosure_denied false');
+  t(`AC4 disclosure denied (${reason}): no divergence is recorded`, r.diverges, null);
+}
+const oos = run(P, S, jev('low', 0.9), { work: 'review' });
+t('AC4 an out-of-scope ticket: the Jev arm is skipped, the control still recommends', `${oos.jev.status} ${oos.jev.reason} ${oos.control.route}`, `skipped out_of_scope ${OPUS}`);
+t('AC4 every classifier skip is routed to skip or fallback', SKIP.every((s) => ['skip', 'fallback'].includes(SKIP_ROUTE[s])), true);
+
+// --- AC5: a deliberate disagreement ----------------------------------------------------------------
+const easy = run(P, S, jev('low', 0.9));
+t('AC5 the control ranks one route first and a Jev rule prefers another', `${easy.control.route} ${easy.jev.route}`, `${OPUS} ${SONNET}`);
+t('AC5 the result names the differing rule', JSON.stringify(easy.diverges), '{"rule":"easy-builds"}');
+const agree = run(P, S, jev('high', 0.9, { ambiguity: { value: 0.9 } }));
+t('AC5 no rule matching: the Jev arm agrees with the control by order', `${agree.jev.route} ${agree.jev.reason} ${agree.diverges}`, `${OPUS} order null`);
+const sonnetOut = load(block({ candidates: [cand(), cand({ model: 'claude-sonnet-5-5', effort: 'medium', tools: ['bash'] })] }));
+t('AC5 a rule whose route is ineligible is passed over', run(sonnetOut, snap(sonnetOut), jev('low', 0.9)).jev.reason, 'order');
+t('Verification: removing the assessment leaves the control unchanged', JSON.stringify(run(P, S, null).control), JSON.stringify(easy.control));
+
+// --- AC6: a newer snapshot -------------------------------------------------------------------------
+const newer = snap(P, LATER);
+const later = run(P, newer, jev('low', 0.9));
+t('AC6 each decision names its own snapshot', `${easy.snapshot.id !== later.snapshot.id} ${later.snapshot.at}`, 'true 2026-12-20T12:00:00.000Z');
+t('AC6 the evidence that was fresh is stale in the newer snapshot, so no route is eligible', `${later.control.reason} ${later.eligibility[0].excluded.join()}`, 'none_eligible evidence_expired');
+t('AC6 the decision id changes with the snapshot', easy.decision_id !== later.decision_id, true);
+const exhausted = takeSnapshot(P, { now: NOW + 1000, standing: (c) => (c.route === OPUS ? { allowance: 'exhausted', bench: 'passed', why: 'full' } : unread()) });
+t('AC6 a route made ineligible in a newer snapshot changes the control\'s pick', run(P, exhausted, null).control.route, SONNET);
+let threw = '';
+try { run(load(block({ threshold: 0.1 })), S, null); } catch (e) { threw = e.message; }
+t('AC6 a snapshot taken for another policy is refused', threw.includes('another policy'), true);
+
+// --- context windows -------------------------------------------------------------------------------
+t('windows: a Claude family at or past its 1M version is 1M', contextWindow('claude-opus-5-5'), LARGE_WINDOW);
+t('windows: an older Claude version is 200k', contextWindow('claude-sonnet-4-5'), SMALL_WINDOW);
+t('windows: its [1m] variant is 1M', contextWindow('claude-sonnet-4-5[1m]'), LARGE_WINDOW);
+t('windows: an alias names no version, so no window', contextWindow('opus'), null);
+t('windows: an endpoint model the file does not record has none', contextWindow('opencode-go/glm-5'), null);
+
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);
