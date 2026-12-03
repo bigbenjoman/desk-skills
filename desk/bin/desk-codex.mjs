@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The one way a review runs codex with the codex lever on (config §3b Phase 0 levers).
 //
-//   desk-codex probe                         CODEX_OK, from a passing probe under an hour old or a new one
+//   desk-codex probe   [--cd <dir>]          CODEX_OK, from a passing probe under an hour old or a new one
 //   desk-codex finder  [--cd <dir>] [--base <ref>] <prompt>  the cold finder's call
 //   desk-codex refuter [--cd <dir>] <prompt>                 one refutation
 //   desk-codex settings [--cd <dir>] [--base <ref>]          the model, effort and timeout each role runs at
@@ -42,7 +42,7 @@ import { cdAndPrompt, diffFiles, finderRun, readOnlyCall, reportCall } from './c
 const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);
-const usage = () => { say('usage: desk-codex probe | finder [--cd <dir>] [--base <ref>] <prompt> | refuter [--cd <dir>] <prompt> | settings [--cd <dir>] [--base <ref>]'); process.exit(2); };
+const usage = () => { say('usage: desk-codex probe [--cd <dir>] | finder [--cd <dir>] [--base <ref>] <prompt> | refuter [--cd <dir>] <prompt> | settings [--cd <dir>] [--base <ref>]'); process.exit(2); };
 
 let cfg, riskyGlobs;
 try {
@@ -66,10 +66,13 @@ const describe = () => `finder ${cfg.finder.model} at ${cfg.finder.effort} · re
 
 // The subscription a review runs on, recorded at its probe for the checkout it runs from, so its finder
 // and refuters stay there when the reviews default changes mid-review; the next review's probe resolves
-// it afresh. Kept in the state directory beside the probe record, one file per checkout.
+// it afresh. Kept in the state directory beside the probe record, one file per reviewed checkout: the
+// --cd worktree a PR review passes, else the one the call runs from, so two PR reviews started from one
+// checkout keep a subscription each.
+let cdDir = null;
 const checkout = () => {
-  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : process.cwd();
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: cdDir ?? undefined, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : (cdDir ?? process.cwd());
 };
 const heldPath = () => { try { return join(E.stateDir(), 'codex-review', `${createHash('sha1').update(checkout()).digest('hex').slice(0, 16)}.json`); } catch { return null; } };
 const repo = () => { try { return E.repoSlug(); } catch { return null; } };
@@ -127,7 +130,7 @@ if (role === 'settings') {
   const at = finderFor(cd, base);
   console.log(`finder=${at.model}:${at.effort} refuter=${cfg.refuter.model}:${cfg.refuter.effort} timeout=${cfg.timeout}${riskyNote(at)}`);
 } else if (role === 'probe') {
-  if (rest.length) usage();
+  cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
   choose(role);
   const r = readRecord();
   const age = r?.ok === true && (r.login ?? null) === onLogin() ? Date.now() - Date.parse(r.at) : NaN;
@@ -138,12 +141,14 @@ if (role === 'settings') {
   } else run('probe', PROBE_PROMPT);
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
+  cdDir = cd;
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
   choose(role);
   run(role, prompt, cd, at);
 } else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
+  cdDir = cd;
   choose(role);
   run(role, prompt, cd);
 } else usage();

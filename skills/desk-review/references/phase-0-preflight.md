@@ -54,7 +54,9 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   finder's effort>` or `risky=no`: record them in the results file's `codex` (the core's
   *The verdict*), `risky` as `"risky": "<that file>"` or `"risky": "no"`. With more than one Codex login, the probe runs on the repo's
   reviews subscription (its reviewer pin, else this computer's reviews default) and every later call in
-  this review keeps the one the probe ran on, even if the default changes meanwhile; each names its
+  this review keeps the one the probe ran on, even if the default changes meanwhile (on a PR, run
+  `desk-codex probe --cd <the PR's worktree>` once Phase 1 has made it, so its calls keep their own; within
+  the hour it starts no new call); each names its
   login on stderr (`desk-codex: on Codex login <name>`). Where its calls printed that line, add `"login": "<name>"` to the results file's
   `codex`, or every name the run's calls printed, comma-separated (`"default, login-2"`). Each call also prints
   `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,

@@ -8,7 +8,7 @@
 // runs, and `dead` says why.
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { codexLogins, readCodexUsage } from './codex-usage.mjs';
-import { KIND_LABEL, REVIEWS_ON, checkLogin, loginEnv, numbered, pinWord, planOf, readSubscriptions, repoRole, subLabel, withBenchGo } from './logins.mjs';
+import { KIND_LABEL, REVIEWS_ON, checkLogin, loginEnv, numbered, pinWord, planOf, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
 
 // A Codex window in a Claude reading's shape.
 const asClaude =(w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
@@ -24,7 +24,7 @@ export function benchedUntil(reading) {
 // its folder's record (logins.mjs planOf), else the plan its newest usage reading logged.
 export function reviewerLabel(sub, reading = null) {
   const raw = planOf(sub) ?? reading?.plan ?? null;
-  const plan = raw && raw.replace(/(^|[_\s-]+)(\w)/g, (_, sep, c) => `${sep ? ' ' : ''}${c.toUpperCase()}`);
+  const plan = raw && titleCase(raw);
   return `#${sub.n} ${KIND_LABEL[sub.tool]} ${plan ?? '(plan unknown)'}`;
 }
 

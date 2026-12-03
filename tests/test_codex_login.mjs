@@ -188,7 +188,7 @@ reading('codex-2', five(40), week(100, 20), 'secondary');
 r = codex('refuter', 'x');
 t('AC2 the default at its limit: the review waits (exit 76), with no call on it or on codex-3', [r.status, r.calls, r.on], [76, 0, null]);
 t('AC2 it names the default and the reset it waits for', [/the review waits: the Codex default, codex-2, is at its limit until/.test(r.err), r.until], [true, new Date(inHours(20) * 1000).toISOString()]);
-rmSync(record, { force: true });
+writeFileSync(record, JSON.stringify({ ok: true, at: new Date().toISOString(), login: 'codex-2' }));
 r = codex('probe');
 t('AC2 the probe waits too, and stands on no earlier pass', [r.status, r.calls, r.out], [76, 0, '']);
 reading('codex-2', five(40), week(70));
@@ -219,7 +219,24 @@ t('a signed-out subscription: the review waits (exit 76), codex is not run, and 
 rmSync(join(dir('codex-3'), 'signed-out'));
 subs(['codex-2', 'off'], ['codex-3', 'off']);
 r = codex('refuter', 'x');
-t('every Codex row off: exit 75 and codex is not run', [r.status, r.calls, /is off/.test(r.err)], [75, 0, true]);
+t('the subscription a review started on set off: exit 75, and the call does not move', [r.status, r.calls, /the subscription this review started on, #2 codex codex-3, is off \(desk-env logins set codex codex-3 unused\)/.test(r.err)], [75, 0, true]);
+newReview();
+r = codex('refuter', 'x');
+t('every Codex row off: exit 75 and codex is not run', [r.status, r.calls, /the Codex default, codex-\d, is off \(desk-env logins default codex <name>\)/.test(r.err)], [75, 0, true]);
+
+// DS-1278 AC3: two PR reviews started from one checkout, each on its own --cd worktree, keep a
+// subscription each when the default changes between their probes.
+const prA = join(T, 'pr-a'), prB = join(T, 'pr-b');
+mkdirSync(prA, { recursive: true });
+mkdirSync(prB, { recursive: true });
+subs(['codex-2', 'default'], ['codex-3', 'unused']);
+t('DS-1278 AC3 PR A\'s review starts on codex-2', codex('probe', '--cd', prA).on, 'codex-2');
+spawnSync('node', [join(root, 'desk', 'bin', 'desk-env.mjs'), 'logins', 'default', 'codex', 'codex-3'], { env: env(), cwd: T, encoding: 'utf8' });
+codex('probe', '--cd', prB);
+r = codex('refuter', '--cd', prA, 'x');
+t('DS-1278 AC3 PR A\'s refuter stays on codex-2 after PR B\'s review started on codex-3', [r.status, r.on], [0, 'codex-2']);
+r = codex('refuter', '--cd', prB, 'x');
+t('DS-1278 AC3 and PR B\'s runs on codex-3', [r.status, r.on], [0, 'codex-3']);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'codex login: all checks passed');

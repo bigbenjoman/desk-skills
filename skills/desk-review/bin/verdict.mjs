@@ -151,7 +151,7 @@ const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
 const codexLogins = (s) => typeof s === 'string' && s.split(', ').every((n) => n && n === n.trim() && !/[\u0000-\u001f]/.test(n))
 // The subscription the review's codex calls ran on, as `desk-codex: on subscription <label>` names it:
 // its number, kind and plan (`#4 Codex Pro`, or `#4 Codex (plan unknown)`).
-const SUBSCRIPTION = /^#\d+ (Claude|Codex|OpenCode Go) [^\s\u0000-\u001f][^\u0000-\u001f]*[^\s\u0000-\u001f]$/
+const SUBSCRIPTION = /^#\d+ (Claude|Codex|OpenCode Go) [^\s\u0000-\u001f](?:[^\u0000-\u001f]*[^\s\u0000-\u001f])?$/
 const ACCEPTED = ['gap', 'by', 'at', 'url']
 // The record of an acceptance: a comment or a review on a pull request, linked by its anchor.
 const ACCEPT_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-\d+|pullrequestreview-\d+|discussion_r\d+)$/

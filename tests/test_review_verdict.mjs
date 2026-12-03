@@ -71,6 +71,7 @@ const bySub = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-so
 t('DS-1278 AC6 the verdict names the subscription that reviewed it by number and plan', heading(bySub).endsWith('· on Codex login login-2 · reviewed by subscription #4 Codex Pro'), true)
 t('DS-1278 AC6 and so does the PR body line', methodLine(bySub).includes('· reviewed by subscription #4 Codex Pro'), true)
 t('DS-1278 AC6 a plan not recorded is accepted as desk-codex prints it', refused(base({ codex: { subscription: '#4 Codex (plan unknown)' } })), 'accepted')
+t('DS-1278 AC6 a one-letter plan, as desk-env logins fee may record, is accepted', refused(base({ codex: { subscription: '#1 Codex X' } })), 'accepted')
 t('DS-1278 AC6 the counts are untouched', marker(bySub), marker(base()))
 for (const subscription of ['', 'Codex Pro', '#4 Codex', '#4 Codex Pro\n', '#x Codex Pro', 4]) t(`DS-1278 a subscription not as desk-codex prints it is refused: ${JSON.stringify(subscription)}`, refused(base({ codex: { subscription } })), 'codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
 
