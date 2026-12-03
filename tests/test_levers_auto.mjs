@@ -365,6 +365,12 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   append('q3h', { kind: 'needs_you', lever: 'codex', actor: 'trip', reason_code: 'trip_held', reason: 'held', ticket: `H-${k3h}`, trip: 'post-merge-revert', from_id: leverStatesIn(read('q3h').events).codex.id, evidence_file: '/x/post-merge.jsonl', evidence_line: 1, at: NOW.toISOString() });
   Array.from({ length: 50 }, (_, j) => assignPin(`H2-${j}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }));
   t('DS-1327 a held trip in its first 15 tickets: no ramp event while it waits', [n3h, read('q3h', { kinds: ['ramp'] }).events.length], [15, 0]);
+  // A pair trial's breach held for want of an upper bound is asked while the trial runs; an end no longer counting, once it has ended.
+  const { pairAsked } = await import('../desk/bin/levers-auto.mjs');
+  const held = { trial_id: 'p/1', reason_code: 'revert_held_no_bound' };
+  const voided = { trial_id: 'p/1', reason_code: 'pair_revert_no_figure' };
+  t('DS-1327 a held pair breach is asked while its trial runs, and not once another trial replaces it', [pairAsked(held, { id: 'p/1', state: 'trial' }), pairAsked(held, { id: 'p/2', state: 'trial' })], [true, false]);
+  t('DS-1327 a voided pair end is asked only once its trial has ended', [pairAsked(voided, { id: 'p/1', state: 'trial' }), pairAsked(voided, { id: 'p/1', state: 'reverted' })], [false, true]);
 
   // AC4: 30% of the repo's tickets in flight already carry an unproven one.
   only('q4', 'codex');

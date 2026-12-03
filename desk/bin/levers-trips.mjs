@@ -421,7 +421,7 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
     return [{
       kind: 'needs_you', lever: x.lever, actor: ACTOR, reason_code: 'trip_held', at, ticket: x.ticket, trip: x.trip, from_id: x.from_id ?? null,
       evidence_file: x.file, evidence_line: x.line, ...(x.error ? { error: x.error } : {}),
-      reason: `${x.lever} was not turned off in ${name}: one event, ${x.trip} on ${x.ticket ?? 'its tickets'} (${x.error ?? x.defect ?? x.why}), is too thin to revert on (${x.file}:${x.line}). It stays on trial, with its evidence, until you turn it off.`,
+      reason: `${x.lever} was not turned off in ${name}: one event, ${x.trip} on ${x.ticket ?? 'its tickets'} (${x.error ?? x.defect ?? x.why}), is too thin to revert on (${x.file}:${x.line}). It stays ${s.state}, with its evidence, until you turn it off.`,
     }];
   }
   const e = {
