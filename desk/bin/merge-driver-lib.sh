@@ -56,13 +56,19 @@ idle_settings(){
 # worker's exit lands, or a batch's merge-driver/wake, which the pass touches as a PR leaves draft) has
 # changed since <mark> was touched, as the loop began.
 idle_pause(){
-  local mark="$1" what="$2" secs="$IDLE_SECS" i=0 left slice woke
+  local mark="$1" what="$2" secs="$IDLE_SECS" i=0
   shift 2
   while [ "$i" -lt "$IDLE_RUN" ] && [ "$secs" -lt "$IDLE_MAX_SECS" ]; do secs=$((secs * 2)); i=$((i + 1)); done
   [ "$secs" -le "$IDLE_MAX_SECS" ] || secs="$IDLE_MAX_SECS"
   IDLE_RUN=$((IDLE_RUN + 1))
   [ "$IDLE_RUN" -eq 1 ] || log "idle $what $IDLE_RUN in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
-  left="$secs"
+  wait_woken "$secs" "$mark" "$@"
+}
+# wait_woken <secs> <mark> <path>...: waits <secs> in slices of MERGE_DRIVER_WAKE_SECS, ending early once
+# any <path> has changed since <mark> was touched.
+wait_woken(){
+  local left="$1" mark="$2" slice woke
+  shift 2
   while [ "$left" -gt 0 ]; do
     slice="$WAKE_SECS"; [ "$slice" -le "$left" ] || slice="$left"
     pause "$slice"
@@ -74,4 +80,38 @@ idle_pause(){
       return 0
     fi
   done
+}
+
+# The pause after a loop whose ready PRs all wait (on CI, a review or a person): MERGE_DRIVER_BUSY_SECS,
+# doubled on each loop in a row whose PRs' states (<seen>: a line `<n>\t<state>` per PR read) are the
+# last loop's, up to MERGE_DRIVER_BUSY_MAX_SECS (defaults 120 and 600). A changed state, a new PR or
+# one gone starts it again from the first.
+BUSY_SECS="${MERGE_DRIVER_BUSY_SECS:-120}"; BUSY_MAX_SECS="${MERGE_DRIVER_BUSY_MAX_SECS:-600}"
+BUSY_RUN=0
+busy_settings(){
+  local v
+  for v in BUSY_SECS BUSY_MAX_SECS; do
+    case "${!v}" in ''|0*|*[!0-9]*) echo "FAIL: MERGE_DRIVER_$v is '${!v}' — want a whole number of seconds above 0" >&2; exit 2 ;; esac
+  done
+}
+# busy_unchanged <seen>: whether this loop's states match the last loop's (kept in <seen>.last), which
+# becomes this loop's. An empty <seen> read no PR, so it never counts as unchanged.
+busy_unchanged(){
+  local seen="$1" same=1
+  sort "$seen" > "$seen.now" 2>/dev/null || : > "$seen.now"
+  [ -s "$seen.now" ] && cmp -s "$seen.now" "$seen.last" && same=0
+  mv -f "$seen.now" "$seen.last"
+  return "$same"
+}
+# busy_pause <seen> <mark> <path>...: the pause, ending early as idle_pause's does once a worker exits or
+# a PR leaves draft.
+busy_pause(){
+  local seen="$1" mark="$2" secs="$BUSY_SECS" i=0
+  shift 2
+  if busy_unchanged "$seen"; then BUSY_RUN=$((BUSY_RUN + 1)); else BUSY_RUN=0; fi
+  while [ "$i" -lt "$BUSY_RUN" ] && [ "$secs" -lt "$BUSY_MAX_SECS" ]; do secs=$((secs * 2)); i=$((i + 1)); done
+  [ "$secs" -le "$BUSY_MAX_SECS" ] || secs="$BUSY_MAX_SECS"
+  if [ "$BUSY_RUN" -eq 0 ]; then pause "$secs"; return 0; fi
+  log "no ready PR changed for $BUSY_RUN loop(s) in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
+  wait_woken "$secs" "$mark" "$@"
 }

@@ -17,8 +17,9 @@
 #     it, it merges the desk-fenced PRs no ticket owns into that base when green and lists the rest.
 #     With no batch to cover, the PRs are still read for these, and the bases are kept in
 #     <state>/merge-driver/light-bases, from which the supervisor starts this driver after a reboot.
-# Then it waits 30s after any merge, 120s while any batch has ready PRs waiting (or only until the
-# soonest confirmation hold a batch's loop reported ends), and otherwise backs off
+# Then it waits 30s after any merge, 120s while any batch has ready PRs waiting, backing off to 600s
+# while no sweep finds any of them changed (or only until the soonest confirmation hold a batch's loop
+# reported ends), and otherwise backs off
 # as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft.
 # It holds the repo's lock, <state>/merge-driver/repo.lock.d of the standing batch (or of the one batch
 # named), and writes its pid into the lock of each batch it covers, and only while it covers it, so
@@ -66,6 +67,7 @@ mark_idle(){ if [ -z "$OTHERS" ]; then echo "$$" > "$R_LOCK/idle" 2>/dev/null; e
 command -v jq >/dev/null 2>&1 || { echo "FAIL: jq is required" >&2; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "FAIL: gh is required" >&2; exit 1; }
 idle_settings
+busy_settings
 
 lock_take "$R_LOCK" || { echo "FAIL: another merge driver for the repo is running (pid $LOCK_HOLDER, lock $R_LOCK). Stop it first; if it is dead, remove the lock." >&2; exit 1; }
 R_HELD=1
@@ -128,7 +130,7 @@ NODE
 run_loop(){
   local label="$1" rc; shift
   MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_SWEEP=$$ MERGE_DRIVER_LOOP=$SWEEP MERGE_DRIVER_OPEN_PRS="$shared" MERGE_DRIVER_DUE="$DUE" \
-    MERGE_DRIVER_STANDING_LOOP="$STANDING_LOOP" \
+    MERGE_DRIVER_STANDING_LOOP="$STANDING_LOOP" MERGE_DRIVER_SEEN="$SEEN" \
     "$DESK_ENV_DIR/merge-driver.sh" "$@" ${LOG:+--log} </dev/null &
   CHILD=$!
   wait "$CHILD"; rc=$?
@@ -160,6 +162,8 @@ done
 OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; LIGHT_BASES="$R_STATE/merge-driver/light-bases"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"
+# Each PR a batch's or a light loop read this sweep, with its state (MERGE_DRIVER_SEEN), for the busy pause.
+SEEN="$R_STATE/merge-driver/sweep-seen"; rm -f "$SEEN.last"
 SWEEP=0; STANDING_LOOP=""
 while true; do
   stop_if_asked
@@ -192,11 +196,12 @@ EOF_P
   POINTED="$kept"
   # With light loops allowed, the PRs are read even with no batch to cover: one may be into a base no live
   # batch owns.
-  if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; BUSY_RUN=0; rm -f "$SEEN.last"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
   [ -z "$COVER" ] || say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
+  # With each PR's checks and review decision, so a loop reuses an unchanged PR's verdict.
   raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \
-      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus 2>"$GH_ERR"); rc=$?
+      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup 2>"$GH_ERR"); rc=$?
   if [ "$rc" -ne 0 ]; then
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
@@ -224,9 +229,9 @@ EOF_P
     esac
   fi
   [ -z "$LIGHT" ] || say "bases no live batch owns, each run by a light loop: $(printf '%s' "$LIGHT" | paste -sd ' ' -)"
-  if [ -z "$COVER$LIGHT" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  if [ -z "$COVER$LIGHT" ]; then say "no batch has tickets to merge"; BUSY_RUN=0; rm -f "$SEEN.last"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
 
-  merged=""; busy=""; : > "$DUE"
+  merged=""; busy=""; : > "$DUE"; : > "$SEEN"
   STANDING_LOOP=""; case "$NL$COVER" in *"$NL:$TAB"*) STANDING_LOOP=1 ;; esac
   while IFS="$TAB" read -r name state keys; do
     [ -n "$state" ] || continue
@@ -243,9 +248,11 @@ EOF_C
 $LIGHT
 EOF_B
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
-  if [ -n "$merged" ]; then IDLE_RUN=0; pause 30
+  # The busy pause backs off only while every sweep finds the same PRs waiting in the same states.
+  if [ -n "$merged" ]; then IDLE_RUN=0; BUSY_RUN=0; rm -f "$SEEN.last"; pause 30
   elif [ -n "$busy" ]; then
     IDLE_RUN=0; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
-    if [ -n "$due" ]; then pause "$(hold_left "$due")"; else pause 120; fi
-  else mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
+    if [ -n "$due" ]; then BUSY_RUN=0; rm -f "$SEEN.last"; pause "$(hold_left "$due")"
+    else busy_pause "$SEEN" "$R_MARK" "${wakes[@]}"; fi
+  else BUSY_RUN=0; rm -f "$SEEN.last"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
 done
