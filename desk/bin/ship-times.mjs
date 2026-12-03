@@ -50,7 +50,7 @@ function onEnvironment({ merge, list, statuses, contains }) {
   let first = head;
   for (const d of list.slice(i + 1)) {
     // A deployment made before the merge cannot contain it (an hour's slack for clocks).
-    if (Date.parse(d.created_at) < Date.parse(merge.merged_at) - HOUR_MS) break;
+    if (Date.parse(d.created_at) < Date.parse(from(merge)) - HOUR_MS) break;
     if (!done(d).at) continue;
     if (!holds(d)) break;
     first = d;
@@ -70,8 +70,13 @@ function judge({ merge, environments, statuses, contains }) {
 }
 
 const stateKey = (r) => `${r.ticket}|${r.pr}|${r.target}`;
+// The earliest a deployment can hold merge m's code: its `from` (post-merge.mjs watchFrom, its watch's
+// start), else its first merge. A reworked ticket's first merge, or a late-promoted child's own, can be
+// months back: listing deployments from it can pass the page cap and cost every merge its time, so no
+// deployment before this is read or walked back to.
+const from = (m) => m.from ?? m.merged_at;
 
-// The records a scan adds for `merges` ([{ticket, pr, merged_at, shas}]), given those already kept.
+// The records a scan adds for `merges` ([{ticket, pr, merged_at, from?, shas}]), given those already kept.
 // `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
 // true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread }
 export function shipRecords({ merges, have, targets, deploys, at }) {
@@ -80,7 +85,7 @@ export function shipRecords({ merges, have, targets, deploys, at }) {
   const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
   const memo = new Map();
   const statuses = (id) => { if (!memo.has(id)) memo.set(id, deploys.statuses(id)); return memo.get(id); };
-  const since = new Date(Math.min(...merges.map((m) => Date.parse(m.merged_at))) - HOUR_MS).toISOString();
+  const since = new Date(Math.min(...merges.map((m) => Date.parse(from(m)))) - HOUR_MS).toISOString();
   const missed = new Map();
   const not = (target, why, ticket) => {
     const k = `${target}|${why}`;
