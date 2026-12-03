@@ -8,8 +8,11 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  SKIP_ROUTE, checkPolicy, eligibility, leverOf, loadPolicy, parseRoute, readStanding, recommend, routeId, takeSnapshot,
+  SKIP_ROUTE, checkPolicy, claudeRouteLogin, claudeRouteReading, eligibility, leverOf, loadPolicy, parseRoute, readStanding, recommend, routeId, takeSnapshot,
 } from '../desk/bin/model-router.mjs';
+import { loginKey } from '../desk/bin/claude-logins.mjs';
+import { parseSubscriptions } from '../desk/bin/logins.mjs';
+import { readUsage } from '../desk/bin/usage-probe.mjs';
 import { SKIP, authorise, settingsPath } from '../desk/bin/model-router-classify.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, contextWindow } from '../desk/bin/model-windows.mjs';
 import { scratch } from './scratch.mjs';
@@ -137,6 +140,27 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   const spentSnap = takeSnapshot(spent, { now: NOW, readings: { claude: () => ({ ...empty, seven_day: { utilization: 1, resetsAt: SOON } }) } });
   const spentR = run(spent, spentSnap, jev('high', 0.9));
   t('AC2 a Claude route whose local reading is full is excluded by either arm', `${spentR.eligibility[0].excluded.join()} ${spentR.control.route} ${spentR.jev.route}`, `allowance_exhausted null null`);
+}
+{
+  // The Claude login read is the one this repo's workers run on, read from its own probe log: a default
+  // with a config folder of its own is never read as ~/.claude.
+  const ROWS = (rows) => `# Subscriptions\n\n| Tool | Name | Folder | Rule |\n|---|---|---|---|\n${rows.join('\n')}\n`;
+  const subs = parseSubscriptions(ROWS(['| `claude` | `own` | `~/.claude` | `unused` |', '| `claude` | `work` | `~/.claude-logins/work` | `default` |']));
+  const env = { DESK_SUBSCRIPTION: 'default' };
+  const work = claudeRouteLogin({ subs, env });
+  t('the Claude route\'s login is the default with its own config folder', `${work?.name} ${!!work?.configDir}`, 'work true');
+  t('no subscriptions file reads ~/.claude', claudeRouteLogin({ subs: parseSubscriptions('', { exists: false }), env }), null);
+  t('a subscription no login here is signed in to has no login', claudeRouteLogin({ subs, env: { DESK_SUBSCRIPTION: 'nobody@example.com' } }), undefined);
+  const now = Date.now(), SOON = Math.round(now / 1000) + 3600;
+  const usage = scratch('model-router-usage-');
+  const line = (u) => `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: u, resetsAt: SOON }, seven_day: { utilization: 0.2, resetsAt: SOON } } } })}\n`;
+  writeFileSync(join(usage, 'probe.log'), line(0.1));
+  writeFileSync(join(usage, `probe.${loginKey(work)}.log`), line(1));
+  const read = (o) => readUsage({ ...o, dir: usage, dirs: [] });
+  const standing = (login) => readStanding(cand(), now, { readings: { claude: (at) => claudeRouteReading(at, { login, read }), codex: () => null } }).allowance;
+  t('a spent default with its own config folder is exhausted, though ~/.claude has room', standing(work), 'exhausted');
+  t('~/.claude is read from its own probe log', standing(null), 'ok');
+  t('no login here is unread', standing(undefined), 'unread');
 }
 t('readStanding: an endpoint route with no bench row is unpassed', readStanding(cand({ provider: 'opencode-go', model: 'glm-5' }), NOW, { rows: [] }).bench, 'unpassed');
 {

@@ -30,13 +30,14 @@ import { readQueue, readTriage } from './batch-state.mjs';
 import { endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
 import { armVendor, metered } from './bench-quota.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, stateDir, subscriptionsPath } from './desk-env.mjs';
+import { SAFE_ID, queueFile, stateDir, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
 import { QUESTIONS, SKIP, assess, only, plain, settingsPath, unit } from './model-router-classify.mjs';
 import { contextWindow } from './model-windows.mjs';
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { readSubscriptions, toolDefault } from './logins.mjs';
-import { fullWindow, newestReading, probeLog, usageDir } from './usage-pace.mjs';
+import { readSubscriptions, repoSubscription, toolDefault } from './logins.mjs';
+import { fullWindow, usageDir } from './usage-pace.mjs';
+import { readUsage } from './usage-probe.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 
 // Each classifier skip: a refusal to disclose (`skip`, the Jev arm has no candidate) or a failure to
@@ -120,13 +121,30 @@ export function loadPolicy(dir = usageDir()) {
 }
 
 // ---- the eligibility snapshot -------------------------------------------------------------------
-// A Claude or Codex route's allowance from its default login's newest local reading, with no probe: a
-// Claude login's from its recent worker logs and the usage probe's output (usage-pace.mjs newestReading),
+// A Claude or Codex route's allowance from its login's newest local reading, with no probe: a Claude
+// login's from its own recent worker logs and its own usage probe's output (usage-probe.mjs readUsage),
 // a Codex login's from its own session logs (codex-login.mjs codexReading). A window at its limit before
 // its reset makes it exhausted (for Codex, one its log marks limited too); a reading with no window at
 // its limit is ok; no reading at all is unread.
 //   opts: claude, codex: `(now) -> reading`, Claude's in newestReading's shape, Codex's codexReading's
-const claudeReading = (now) => newestReading({ files: [probeLog()], now });
+//
+// The Claude login read is the one this repo's new workers run on, as the pass and its own calls pick it
+// (desk-env.mjs thisRepoSubscription, call-login.mjs): the repo's subscription, else this computer's
+// default. Its reading is that login's own (usage-probe.mjs readUsage: its worker logs and its own probe
+// log), never ~/.claude's when the login has a config folder of its own. A subscription naming an
+// account no login here is signed in to has no reading: unread.
+//   -> the login, null for ~/.claude with no subscriptions file, or undefined for no login here
+export function claudeRouteLogin({ subs = readSubscriptions(subscriptionsPath()), env = process.env } = {}) {
+  let sub;
+  try { sub = thisRepoSubscription({ repoSubscription }, subs, env); } catch { sub = repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
+  if (!subs.exists && sub.source === 'default') return null;
+  return sub.login ?? undefined;
+}
+//   opts: login (claudeRouteLogin's answer), read: `({ login, now }) -> reading` (readUsage)
+export function claudeRouteReading(now, { login = claudeRouteLogin(), read = readUsage } = {}) {
+  return login === undefined ? null : read({ login, now });
+}
+const claudeReading = (now) => claudeRouteReading(now);
 function codexDefaultReading(now) {
   const login = toolDefault(readSubscriptions(subscriptionsPath()), 'codex') ?? codexLogins()[0] ?? null;
   return login?.dir ? codexReading(login, now) : null;
