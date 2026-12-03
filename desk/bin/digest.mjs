@@ -72,6 +72,7 @@ import {
   browserSignins,
 } from './health.mjs';
 import { handedByIntake } from './intake.mjs';
+import { handedBySentry } from './sentry-watch.mjs';
 import {
   jiraSearch,
   keySearch,
@@ -337,6 +338,10 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
   for (const h of handedByIntake(r.state)) {
     out.push({ ticket: h.ticket, kind: 'intake', text: `not admitted by intake: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state });
   }
+  // What the Sentry watcher started no investigator for: listed until cleared.
+  for (const h of handedBySentry(r.state)) {
+    out.push({ ticket: h.ticket, kind: 'sentry', text: `no investigator started: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state, id: h.id });
+  }
   // Plan-first work a session works, or that has not waited unclaimed past its wait, asks nothing; what
   // is past it is one question, as needs-you lists it, unless the person put that item off there.
   const pf = planFirstAsk(r, q, register);
@@ -535,6 +540,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
           : q.kind === 'plan-first' ? '  no answer to record: it clears once a session claims them'
           : q.kind === 'archive' ? '  no answer to record: it clears once the PR is merged or closed'
           : q.kind === 'intake' ? `  fix the ticket, or run it in a desk-ticket session; to let intake try it again: \`DESK_AUTOPILOT_STATE=${q.state} node ${join(bin, 'intake.mjs')} forget ${q.ticket}\``
+          : q.kind === 'sentry' ? `  look at it in Sentry, or raise a ticket for it; to take it off this list: \`DESK_AUTOPILOT_STATE=${q.state} node ${join(bin, 'sentry-watch.mjs')} clear ${q.id}\``
             : `  answer: \`node ${cmd} answer ${g.slug} ${q.ticket} "<answer>"\``);
       }
       lines.push('');
