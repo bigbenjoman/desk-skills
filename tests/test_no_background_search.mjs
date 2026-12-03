@@ -21,7 +21,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EXEMPT = [
   { file: 'desk/bin/pass.mjs', has: "'--search', `${t.key} in:title`])", count: 1, why: 'a cloud ticket\'s PR by title: DS-1334' },
   { file: 'desk/bin/pass.mjs', has: "'--state', 'merged', '--search', `${t.key} in:title`", count: 1, why: 'a merged PR naming the key in its title: DS-1334' },
-  { file: 'desk/bin/pass.mjs', has: "'--state', 'open', '--search', a.key", count: 1, why: 'the open PRs naming an admitted key: DS-1334' },
   { file: 'desk/bin/pass.mjs', has: "'--author', handle", count: 2, why: 'the ticketless PR lists: DS-1334' },
   { file: 'desk/bin/merge-driver.sh', has: '--author app/dependabot', count: 1, why: 'the Dependabot PR list: DS-1334' },
   { file: 'desk/bin/candidates.mjs', has: "'--search', key", count: 1, why: 'a spawn candidate\'s merged PRs: DS-1334' },
