@@ -537,12 +537,10 @@ NODE
 # only the batch's. A list gh could not give returns 1, or 4 when gh is signed out (gh's own exit code
 # for it, or a 401), with gh's error in $GH_ERR: it runs in a $( ), so it cannot log.
 GH_ERR="$SD/gh-pr-list.err"
-# The most PRs one lane listing reads. It lists every author's, so it reads more than the author's own.
-PR_LIST_LIMIT=300
-# by_author <login> < PR list JSON (with author) -> the PRs that login opened, or all with no login. A lane
-# lists by base and state and filters the author here, never with gh's --author, which is a GitHub search
-# and fails while searches are refused though ordinary reads still work. No list read is a failure.
-by_author(){ jq -ce --arg a "$1" '[.[] | select($a == "" or ((.author.login // "") | ascii_downcase) == ($a | ascii_downcase))]'; }
+# The most PRs one lane listing reads. It lists every author's, so it reads more than the author's own:
+# an open list as long as this may have left the author's out, so it is a list gh could not give
+# (by_author). A merged list is the newest this many.
+PR_LIST_LIMIT=1000
 prs(){
   local st="$1"; shift
   local base="${PRS_BASE-$BASE_BRANCH}" any="${PRS_ANY:-}" author="$AUTHOR"
@@ -554,7 +552,10 @@ prs(){
     # Every author's, filtered to the author here: --author is a GitHub search (by_author).
     raw="$(gh pr list --repo "$REPO" --state "$st" ${base:+--base "$base"} --limit "$PR_LIST_LIMIT" \
         --json number,title,headRefName,baseRefName,isDraft,author 2>"$GH_ERR")"; rc=$?
-    if [ "$rc" -eq 0 ]; then raw="$(printf '%s' "$raw" | by_author "$author" 2>"$GH_ERR")" || rc=1; fi
+    if [ "$rc" -eq 0 ]; then
+      local lim=0; [ "$st" = open ] && lim="$PR_LIST_LIMIT"
+      raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || rc=1
+    fi
   fi
   if [ "$rc" -ne 0 ]; then
     signed_out "$rc" "$GH_ERR" && return 4
@@ -1241,7 +1242,7 @@ ticketless_prs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
     raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
-        --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR") || return 0
+        --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
 }
@@ -1385,7 +1386,7 @@ note_repairs(){
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
     raw=$(gh pr list --repo "$REPO" --state open ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit "$PR_LIST_LIMIT" \
-        --json number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR") || return 0
+        --json number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
     [ -n "$n" ] || continue

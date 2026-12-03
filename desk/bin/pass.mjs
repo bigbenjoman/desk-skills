@@ -3490,8 +3490,9 @@ const statusPr = (t, here) => {
   if (s?.pr == null || foreign({ url: s.url }, here)) return null;
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
-// How many of the newest merged PRs shippedElsewhere reads: a PR opened before them is not seen.
-const MERGED_WINDOW = 300;
+// How many of the newest merged PRs shippedElsewhere reads, as many as the search it replaced returned: a
+// PR opened before them is not seen.
+const MERGED_WINDOW = 1000;
 function shippedElsewhere(t) {
   const recorded = [...(t.result?.pr != null ? [recordedPr(t, t.result.pr)] : []), ...mergedPrs(t)];
   let here, status, mine;

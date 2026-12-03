@@ -206,8 +206,7 @@ EOF_P
     fi
     say "could not list PRs"; pause 120; continue
   fi
-  if ! printf '%s' "$raw" | jq -ce --arg a "$R_AUTHOR" \
-      '[.[] | select($a == "" or ((.author.login // "") | ascii_downcase) == ($a | ascii_downcase))]' > "$OPEN_PRS" 2>/dev/null; then
+  if ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>/dev/null; then
     say "could not list PRs"; pause 120; continue
   fi
   shared="$OPEN_PRS"

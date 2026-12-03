@@ -524,7 +524,14 @@ out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)
 check "admit: desk's own PR, or another person's merged PR only mentioning it, is no refusal" '! grep -q "already in progress\|already done by" <<< "$out" && [ "$(qget tickets.O-4.state)" = triaged ] && [ "$(qget tickets.O-5.state)" = triaged ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-6); rc=$?
 check "DS-1332 AC2: a PR whose branch alone names the ticket is still found, read with no GitHub search" \
-  '[ $rc -eq 11 ] && grep -qx "not admitted O-6: already in progress by carol in #47" <<< "$out" && [ ! -s "$T/search.calls" ] && grep -q -- "--state all" "$T/prlist.calls"'
+  '[ $rc -eq 11 ] && grep -qx "not admitted O-6: already in progress by carol in #47" <<< "$out" && [ ! -s "$T/search.calls" ] && grep -q -- "--state open" "$T/prlist.calls" && grep -q -- "--state merged" "$T/prlist.calls"'
+# An open list that reaches its limit may have left out the one PR that matters, however old: unread.
+cp "$T/prs.json" "$T/prs.few.json"
+node -e 'const a = []; for (let n = 1; n <= 1000; n++) a.push({ number: 5000 + n, state: "OPEN", title: "other", headRefName: `x/${n}`, body: "", author: { login: "dave" } }); console.log(JSON.stringify(a))' > "$T/prs.json"
+rec O-7 A; out=$(DESK_GITHUB_HANDLE=me admit O-7); rc=$?
+check "DS-1332 AC2: an open PR list that reaches its limit is unread, so the admit is refused, never taken as no PR" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted O-7: whether another person already has a PR for it could not be read" <<< "$out" && [ "$(qget tickets.O-7)" = undefined ]'
+cp "$T/prs.few.json" "$T/prs.json"
 config yes; search O-9; rec O-9 A; n=$(count "$T/triage.calls")
 out=$(DESK_GITHUB_HANDLE=me intake)
 config yes '`none`'

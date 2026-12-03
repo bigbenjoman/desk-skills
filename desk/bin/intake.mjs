@@ -188,29 +188,38 @@ const ghPrList = (repo, args) => {
   const r = spawnSync('gh', ['pr', 'list', '--repo', repo, ...args, '--limit', '50'], { encoding: 'utf8' });
   try { const v = r.status === 0 ? JSON.parse(r.stdout) : null; return Array.isArray(v) ? v : null; } catch { return null; }
 };
-// The newest PRs in `state` on `repo`, read once per process and per state, or null when GitHub cannot be
-// read. Never a GitHub search (--search, --author): searches have a far tighter limit than ordinary reads,
-// and a background path that searches fails while they are refused. A key is matched here instead. gh
-// lists them newest-created first, so a PR older than the window is not seen.
-const PR_WINDOW = 300;
-const PR_FIELDS = 'number,title,headRefName,body,state,author,baseRefName,headRefOid,mergeCommit,mergedAt';
+// The PRs on `repo` in `state` (open, merged or closed), read once per process and per state, or null
+// when GitHub cannot be read. Never a GitHub search (--search, --author): searches have a far tighter
+// limit than ordinary reads, and a background path that searches fails while they are refused. A key is
+// matched here instead. Open PRs are read whole, bodies too: a list that reaches its limit may have left
+// one out, so it is unread. Merged and closed ones are the newest PR_WINDOW created, without bodies: gh
+// lists newest-created first, so one older than that is not seen.
+const PR_WINDOW = 1000;
+const PR_FIELDS = 'number,title,headRefName,state,author,baseRefName,headRefOid,mergeCommit,mergedAt';
 const prLists = new Map();
-const recentPrs = (repo, state) => {
+const statePrs = (repo, state) => {
   const k = `${repo}\t${state}`;
   if (!prLists.has(k)) {
-    const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', state, '--json', PR_FIELDS, '--limit', String(PR_WINDOW)], { encoding: 'utf8' });
+    const fields = state === 'open' ? `${PR_FIELDS},body` : PR_FIELDS;
+    const r = spawnSync('gh', ['pr', 'list', '--repo', repo, '--state', state, '--json', fields, '--limit', String(PR_WINDOW)],
+      { encoding: 'utf8', maxBuffer: 64 << 20 });
     let v = null;
     try { v = r.status === 0 ? JSON.parse(r.stdout) : null; } catch { /* unread */ }
     // An unread list is not kept, so the next call tries again.
-    if (!Array.isArray(v)) return null;
-    prLists.set(k, v);
+    if (!Array.isArray(v) || (state === 'open' && v.length >= PR_WINDOW)) return null;
+    prLists.set(k, v.filter((p) => p?.state === state.toUpperCase()));
   }
   return prLists.get(k);
 };
-// The PRs in `state` whose title or head branch names `key`, or null when GitHub cannot be read.
-const prsNamingKey = (repo, state, key) => {
+// The PRs in each of `states` on `repo`, as one list, or null when any cannot be read.
+const prsIn = (repo, states) => {
+  const lists = states.map((s) => statePrs(repo, s));
+  return lists.some((l) => !l) ? null : lists.flat();
+};
+// The PRs in `states` whose title or head branch names `key`, or null when GitHub cannot be read.
+const prsNamingKey = (repo, states, key) => {
   const names = new RegExp(keyPattern(key));
-  return recentPrs(repo, state)?.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)) ?? null;
+  return prsIn(repo, states)?.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)) ?? null;
 };
 // The PRs naming ticket `key` that an account other than desk's opened (`logins`, the §1 GitHub handle
 // and its review account, comma-joined), open or merged: one naming it in its title or head branch, or
@@ -221,9 +230,9 @@ function othersPrs(key) {
   const logins = E.verdictLogins();
   if (!String(logins ?? '').trim()) return [];
   const names = new RegExp(keyPattern(key));
-  const prs = recentPrs(E.ghRepo(), 'all');
+  const prs = prsIn(E.ghRepo(), ['open', 'merged']);
   if (!prs) return null;
-  return prs.filter((p) => ['OPEN', 'MERGED'].includes(p?.state) && p.author?.login && !loginIn(p.author.login, logins))
+  return prs.filter((p) => p.author?.login && !loginIn(p.author.login, logins))
     .filter((p) => names.test(`${p.title ?? ''} ${p.headRefName ?? ''}`) || (p.state === 'OPEN' && names.test(p.body ?? '')))
     .map((p) => ({ number: p.number, author: p.author.login, state: p.state }));
 }
@@ -262,7 +271,7 @@ export function blockerTruth(key, base, via = base) {
   const unread = { landed: null, onBase: null, open: [] };
   let repo, root;
   try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
-  const mine = prsNamingKey(repo, 'all', key);
+  const mine = prsNamingKey(repo, ['open', 'merged', 'closed'], key);
   if (!mine) return unread;
   const headOn = (p) => reaches(root, base, p.headRefOid);
   const open = mine.filter((p) => p.state === 'OPEN' && !headOn(p)).map((p) => p.number);
@@ -307,7 +316,7 @@ function mergedOn(repo, root, merged, base, via) {
 export function unpromotedBase(key, base) {
   let repo;
   try { repo = E.ghRepo(); } catch { return null; }
-  const prs = prsNamingKey(repo, 'merged', key);
+  const prs = prsNamingKey(repo, ['merged'], key);
   if (!prs) return null;
   const away = prs.filter((p) => p.baseRefName && p.baseRefName !== base)
     .sort((a, b) => (Date.parse(b.mergedAt) || 0) - (Date.parse(a.mergedAt) || 0))[0];
