@@ -866,6 +866,7 @@ import {
   goWaitWhy,
   limitPreflight,
   loginVars,
+  onSubscription,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -6179,8 +6180,11 @@ function preflightStart(t, wt, workerEnv, base) {
   // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
   // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
   // count the Go model's run under the drawn arm.
+  // Its baseline arm (base) included: a Go run is evidence for no arm.
   const leverDrew = startModel(t, base);
-  if (workerEnv.AUTOPILOT_GO_KEY && leverDrew && leverDrew !== base && leverDrew !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+  let pinned = null;
+  try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
+  if (workerEnv.AUTOPILOT_GO_KEY && pinned && leverDrew && leverDrew !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
     Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: leverDrew, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
   }
   let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
@@ -6371,7 +6375,7 @@ function spawnCloud(t, pick, { handoff = false } = {}) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
   const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
-  const who = email ? `${email} (${as})` : as;
+  const who = `${email ? `${email} (${as})` : as}${onSubscription(CTX, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's

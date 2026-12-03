@@ -143,7 +143,7 @@ let out = pass(env);
 t('AC1 the worker starts on the default subscription, not the roomier one', on('Y-1'), 'login-2');
 t('AC1 its queue record names the subscription and its folder', `${row('Y-1').login.email} ${row('Y-1').login.config_dir}`, `login-2@example.com ${dirOf('login-2')}`);
 t('AC1 spawn-worker.sh is given that folder', loginArg(calls('Y-1').at(-1)), dirOf('login-2'));
-t('AC1 the report names the login', /Y-1 port=.* login=login-2;/.test(out), true);
+t('AC1 the report names the login', /Y-1 port=.* login=login-2 on #\d+ Claude[^;]*;/.test(out), true);
 
 // AC2, AC3: the repo's row pins login-3.
 env = world(THREE, fresh, { sub: 'login-3@example.com' });
@@ -174,7 +174,7 @@ for (const [why, how] of [['killed', 'pending'], ['maintenance', 'maintenance'],
   out = pass(env);
   t(`AC5 ${why}: it resumes its own session on b, not the new default`, calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
   t(`AC5 ${why}: the preflight runs there too`, calls('K-1')[0], `K-1|preflight|${dirOf('b')}|`);
-  t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b;/.test(out), true);
+  t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b on #\d+ Claude[^;]*;/.test(out), true);
 }
 // A row from before rows named a login resumes on what spawn-worker.sh recorded.
 env = world(MOVED, RESUMING('pending', { login: undefined }));

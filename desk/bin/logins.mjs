@@ -1031,9 +1031,10 @@ export const subTitle = (s) => {
 export function readKey(file) {
   const fix = `chmod 600 ${file}`;
   if (!existsSync(file)) return { why: `the key file ${file} does not exist: write the provider's key into it, then ${fix}` };
-  const mode = statSync(file).mode & 0o777;
+  let mode, key;
+  try { mode = statSync(file).mode & 0o777; } catch (e) { return { why: `the key file ${file} cannot be read (${e.code ?? 'error'}): ${fix}` }; }
   if (mode & 0o077) return { why: `the key file ${file} is open to group or others (mode ${mode.toString(8)}): ${fix}` };
-  const key = readFileSync(file, 'utf8').trim();
+  try { key = readFileSync(file, 'utf8').trim(); } catch (e) { return { why: `the key file ${file} cannot be read (${e.code ?? 'error'}): ${fix}` }; }
   if (!key) return { why: `the key file ${file} is empty: write the provider's key into it, then ${fix}` };
   return { key };
 }

@@ -284,6 +284,7 @@ t('DS-1276 AC1 a second subscription reads only the lines spent on its own key',
 t('DS-1276 AC2 the row carries the subscription\'s account and plan', JSON.stringify([readA.account, readA.plan, readB.account, readB.plan]), JSON.stringify(['a@example.com', 'Go Plus', 'b@example.com', 'Go']));
 const fakeFetch = (status) => async (url, o) => ({ status, ok: status >= 200 && status < 300, url, auth: o.headers.Authorization });
 writeFileSync(keyA, 'k-plus\n');
+chmodSync(keyA, 0o600);
 let asked = null;
 const okCheck = await G.checkGoKey(subA, { fetch: async (url, o) => { asked = [url, o.headers.Authorization]; return { status: 200, ok: true }; } });
 t('DS-1276 AC2 a key OpenCode accepts, asked on its usage endpoint with the key', JSON.stringify([okCheck.state, asked]), JSON.stringify(['accepted', [G.GO_USAGE_URL, 'Bearer k-plus']]));
