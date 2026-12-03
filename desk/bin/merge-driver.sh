@@ -486,9 +486,11 @@ VERDICT_BY="$(node "$DESK_ENV_MJS" verdict-logins 2>/dev/null || printf '%s' "$A
 BASE_BRANCH="$DESK_DEFAULT_BRANCH"
 SD="$DESK_STATE/merge-driver"
 # Where base-red.mjs keeps its record of the base: the light loop's is its own base's, never the one the
-# standing batch's pass reports and repairs.
+# standing batch's pass reports and repairs. Its name in the merge log carries its base too, since
+# base-red.mjs lastMerges tells one base's merges from another's only by that name: the standing batch's
+# red base never blames a merge into a base no live batch owns.
 RED_STATE="$DESK_STATE"
-if [ -n "$BASE_ONLY" ]; then BASE_BRANCH="$BASE_ONLY"; SD="$SD/bases/$(printf '%s' "$BASE_ONLY" | tr '/' '~')"; RED_STATE="$SD"; fi
+if [ -n "$BASE_ONLY" ]; then BASE_BRANCH="$BASE_ONLY"; SD="$SD/bases/$(printf '%s' "$BASE_ONLY" | tr '/' '~')"; RED_STATE="$SD"; MERGER="$MERGER base=$BASE_ONLY"; fi
 mkdir -p "$SD"
 # The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
 # local review is queued until it is logged, and one with a missed P0/P1 until a later head's is clean.
