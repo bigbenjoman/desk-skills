@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -484,6 +484,22 @@ rmSync(gtmp, { recursive: true, force: true });
   const waiver = flakyWaiver(normaliseRollup([...ok, run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]),
     { required: req, extra: [mac], flaky: [{ name: mac, paths: ['nothing/**'] }], files: ['src/x.ts'] });
   t('DS-1188 AC5 an extra check is never waived as a known flake', `${waiver?.applies} ${waiver?.reason}`, 'false required');
+  // DS-1307: GitHub's auto-merge waits only for required checks, so no session arms it while the row
+  // names a check, and the merge driver disarms one already armed; the session merges on gate.mjs pr.
+  t('DS-1307 AC1 an extra check named: auto-merge is never armed, and the reason names the check', autoMergeHold({ required: req, extra: [mac] }),
+    `§4 Merge extra checks names "${mac}", which GitHub's auto-merge does not wait for: the merge waits for that check to pass on the head`);
+  // may-arm, the first step of a session's arming command, refuses on the config row alone.
+  const armConf = (extraRow) => { const f = join(scratch('gate-1307-'), 'config.md');
+    writeFileSync(f, `## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Required checks | \`${req[0]}\` |\n| Merge extra checks | ${extraRow} |\n`); return f; };
+  const mayArm = (extraRow) => spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'may-arm'], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: armConf(extraRow) } });
+  const refused = mayArm(`\`${mac}\``);
+  t('DS-1307 AC1 may-arm refuses to arm while the row names a check, naming it', `${refused.status} ${refused.stderr.includes(`names "${mac}"`)}`, '3 true');
+  t('DS-1307 AC3 may-arm allows arming with the row none, as today', mayArm('`none`').status, 0);
+  t('DS-1307 AC3 with no extra check, auto-merge is armed as today', autoMergeHold({ required: req, extra: [] }), null);
+  t('DS-1307 AC3 an extra check that is also required adds no hold: auto-merge waits for it', autoMergeHold({ required: [mac], extra: [mac] }), null);
+  t('DS-1307 AC2 a head as #2110 and #2151 merged at: tests green, the draft\'s macOS run skipped and the ready run queued, holds a session\'s merge and names the check',
+    X([run('COMPLETED', 'SKIPPED', 47062444010, '2026-12-03T07:59:01Z'), run('QUEUED', null, 47077732844, '2026-12-03T09:36:40Z')]).reasons.join('; '),
+    `merge extra check "${mac}" is queued`);
 }
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {
