@@ -496,6 +496,7 @@ import {
   workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
+import { shadowRead } from './mirror/shadow.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
@@ -8025,6 +8026,9 @@ function readPrStatus(n) {
   let v;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!v?.state) return null;
+  // The mirror in shadow (mirror/shadow.mjs): an open PR's read compared with the mirror's copy and
+  // logged; the status below is still the live read's.
+  shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
   const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));

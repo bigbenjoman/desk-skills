@@ -8,6 +8,8 @@
 //                                           wait for the repo's sequence number to pass <n>: { seq, changed };
 //                                           exit 1 when the timeout (60s) passed first
 //   node mirror.mjs install                 the service (service.mjs); run-by.mjs ensure installs it
+//   node mirror.mjs shadow [--hours <n>]    per gate field, how often the gate's and the pass's live reads
+//                                           disagreed with the mirror over the last n hours (24): shadow.mjs
 // <repo> is a slug (owner__name) or owner/name.
 //
 // Each cycle (a minute), for each repo: one conditional read of its open-PR list, which GitHub answers
@@ -260,9 +262,6 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, ra
   }
 }
 
-// A slug, from a slug or owner/name.
-const slugOf = (repo) => (String(repo).includes('/') ? (E.configuredRepos().find((r) => r.ghRepo === repo)?.slug ?? String(repo).replace('/', '__')) : String(repo));
-
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
@@ -272,20 +271,25 @@ if (isMain) {
   try {
     if (cmd === 'run') process.exitCode = await daemon();
     else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = S.readPr(slugOf(rest[0]), Number(rest[1]));
+      const r = S.readPr(S.slugOf(rest[0]), Number(rest[1]));
       console.log(JSON.stringify(r));
       process.exitCode = r ? 0 : 1;
     } else if (cmd === 'wait' && rest[0] && /^\d+$/.test(flag('--since') ?? '')) {
       const timeout = Number(flag('--timeout') ?? 60);
-      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs: timeout * 1000 });
+      const r = await S.waitChange(S.slugOf(rest[0]), Number(flag('--since')), { timeoutMs: timeout * 1000 });
       console.log(JSON.stringify(r));
       process.exitCode = r.changed ? 0 : 1;
     } else if (cmd === 'install') {
       const r = install();
       console.log(JSON.stringify(r));
       process.exitCode = r.ok ? 0 : 1;
+    } else if (cmd === 'shadow' && /^\d+(\.\d+)?$/.test(flag('--hours') ?? '24')) {
+      const SH = await import('./shadow.mjs');
+      const to = new Date(), from = new Date(to.getTime() - Number(flag('--hours') ?? 24) * 3600000);
+      const dir = SH.logDir();
+      for (const l of SH.reportLines(SH.readRecords(dir, from, to), { from, to, dir })) console.log(l);
     } else {
-      console.error('usage: mirror.mjs run | read <repo> <pr> | wait <repo> --since <n> [--timeout <s>] | install');
+      console.error('usage: mirror.mjs run | read <repo> <pr> | wait <repo> --since <n> [--timeout <s>] | install | shadow [--hours <n>]');
       process.exitCode = 2;
     }
   } catch (e) { console.error(`mirror: ${e.message}`); process.exitCode = 1; }

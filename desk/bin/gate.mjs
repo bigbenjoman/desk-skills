@@ -1031,6 +1031,9 @@ if (isMain) {
       const repo = ri >= 0 ? rest[ri + 1] : E.ghRepo();
       const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json',
         'number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup']));
+      // The mirror in shadow (mirror/shadow.mjs): this read compared with the mirror's copy and logged.
+      // The gate still decides on the live read alone.
+      try { (await import('./mirror/shadow.mjs')).shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup }); } catch { /* never holds the gate */ }
       const checks = normaliseRollup(pr.statusCheckRollup);
       let runs = [];
       try { runs = readRuns(repo, pr.headRefOid); }
