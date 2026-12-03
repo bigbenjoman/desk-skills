@@ -35,10 +35,11 @@ cd src
 CFLAGS='-O2 -std=gnu17 -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion' \
   ./configure --prefix="$prefix" --without-bash-malloc --disable-nls >configure.log 2>&1 ||
   { cat configure.log config.log; exit 1; }
-# The generated parser and builtins first: bash 3.2's Makefile races on them under -j.
+# One job at a time: bash 3.2's Makefile races under -j, and its libraries' `ar` steps fail with
+# "No such file" (tianon/docker-bash#45).
 make y.tab.c >/dev/null
 make builtins/libbuiltins.a >/dev/null
-make -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
+make >/dev/null
 make install >/dev/null
 v=$("$prefix/bin/bash" -c 'echo "$BASH_VERSION"')
 case "$v" in "$VERSION"*) echo "built bash $v into $prefix/bin/bash" ;; *) echo "bash 3.2: the build reports $v, not $VERSION"; exit 1 ;; esac
