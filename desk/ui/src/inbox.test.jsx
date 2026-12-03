@@ -46,9 +46,9 @@ function server(list = listOf(ITEMS)) {
   });
   return s;
 }
-async function open({ list, snap = snapshot(), width = 1440, s = server(list), go } = {}) {
+async function open({ list, snap = snapshot(), width = 1440, s = server(list) } = {}) {
   window.innerWidth = width;
-  render(<Inbox get={s.get} snapshot={snap} go={go} />);
+  render(<Inbox get={s.get} snapshot={snap} />);
   if (!s.hold) await screen.findByRole('heading', { name: 'Inbox' }).then(() => waitFor(() => expect(document.querySelector('[data-skeleton]')).toBeNull()));
   return s;
 }
