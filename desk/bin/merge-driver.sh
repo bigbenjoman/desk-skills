@@ -203,7 +203,8 @@
 # whichever is newer: that run read the PR before the approval, so its job is rerun once per head.
 # One of kind `verdict` the pass sends to a review worker (fix-tries.mjs verdictTry).
 # It NEVER undrafts, and never arms auto-merge (the platform's idea of green is not this one); an
-# armed auto-merge on a held PR, or one with feedback outstanding, is disarmed.
+# armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
+# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold).
 #
 # Refuses to start unless config §3 autopilot-merge AND pr-merge-green are both `yes`, or each is `yes`
 # or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch approved.merge=true`),
@@ -1506,6 +1507,13 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   TICKETLESS=""; if [ "${3:-}" = ticketless ] || [ -n "$DEPENDABOT_PR" ]; then TICKETLESS=1; key=""; fi
   backed_off "$n" && { log "#$n backed off after a refused merge — retrying later"; return 1; }
   g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
+  # GitHub's auto-merge waits only for required checks, so one armed while §4 Merge extra checks names a
+  # check would merge past it still queued: it is turned off, and this driver merges the PR once it passes.
+  out=$(printf '%s' "$g" | jq -r '.autoMergeHold // empty')
+  if [ -n "$out" ] && [ "$(printf '%s' "$g" | jq -r .autoMerge)" = true ]; then
+    disarm "$n" "$g"
+    log "#$n auto-merge disarmed: $out"
+  fi
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
   # disarmed where its holds apply, as a hold would have it.
   out=$(printf '%s' "$g" | jq -r '.unevaluated // empty')
