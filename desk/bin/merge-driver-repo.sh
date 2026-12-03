@@ -196,12 +196,12 @@ EOF_P
   POINTED="$kept"
   # With light loops allowed, the PRs are read even with no batch to cover: one may be into a base no live
   # batch owns.
-  if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; BUSY_RUN=0; rm -f "$SEEN.last"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; busy_reset "$SEEN"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
   [ -z "$COVER" ] || say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
   # With each PR's checks and review decision, so a loop reuses an unchanged PR's verdict.
   raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \
-      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup 2>"$GH_ERR"); rc=$?
+      --json "number,title,headRefName,baseRefName,isDraft,$PR_STATE_FIELDS" 2>"$GH_ERR"); rc=$?
   if [ "$rc" -ne 0 ]; then
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
@@ -229,7 +229,7 @@ EOF_P
     esac
   fi
   [ -z "$LIGHT" ] || say "bases no live batch owns, each run by a light loop: $(printf '%s' "$LIGHT" | paste -sd ' ' -)"
-  if [ -z "$COVER$LIGHT" ]; then say "no batch has tickets to merge"; BUSY_RUN=0; rm -f "$SEEN.last"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
+  if [ -z "$COVER$LIGHT" ]; then say "no batch has tickets to merge"; busy_reset "$SEEN"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
 
   merged=""; busy=""; : > "$DUE"; : > "$SEEN"
   STANDING_LOOP=""; case "$NL$COVER" in *"$NL:$TAB"*) STANDING_LOOP=1 ;; esac
@@ -249,10 +249,10 @@ $LIGHT
 EOF_B
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   # The busy pause backs off only while every sweep finds the same PRs waiting in the same states.
-  if [ -n "$merged" ]; then IDLE_RUN=0; BUSY_RUN=0; rm -f "$SEEN.last"; pause 30
+  if [ -n "$merged" ]; then IDLE_RUN=0; busy_reset "$SEEN"; pause 30
   elif [ -n "$busy" ]; then
     IDLE_RUN=0; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
-    if [ -n "$due" ]; then BUSY_RUN=0; rm -f "$SEEN.last"; pause "$(hold_left "$due")"
+    if [ -n "$due" ]; then busy_reset "$SEEN"; pause "$(hold_left "$due")"
     else busy_pause "$SEEN" "$R_MARK" "${wakes[@]}"; fi
-  else BUSY_RUN=0; rm -f "$SEEN.last"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
+  else busy_reset "$SEEN"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
 done

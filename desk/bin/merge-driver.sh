@@ -576,22 +576,27 @@ prs(){
 # reads. Its gate verdict (gate.mjs pr) is kept in $SD/verdict-<n>.json with the state it was read at, and a later loop at the same state
 # reuses it with no gate reads: nothing the verdict rests on has changed. Never reused: a verdict older
 # than MERGE_DRIVER_VERDICT_SECS (default 1800; 0 reads afresh every loop), one at a state with a check
-# queued (a queued check turns offline with time alone), a green one the head is confirming (its
-# merge reads afresh), or one the list could not give a state for (the epic PR, a Dependabot one).
-PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup
-LIST_RAW="$SD/open-prs.loop.json"
+# queued (a queued check turns offline with time alone), one whose head is confirming (its merge reads
+# afresh), one read while gh's run list could not be read, or one the lists could not give a state for.
+# The batch's PRs, a light loop's, the Dependabot ones and the epic PR each have their list kept here.
+LIST_RAW="$SD/open-prs.loop.json"; LIST_DEPENDABOT="$SD/open-prs.dependabot.json"; LIST_EPIC="$SD/open-prs.epic.json"
 VERDICT_SECS="${MERGE_DRIVER_VERDICT_SECS:-1800}"
 case "$VERDICT_SECS" in ''|*[!0-9]*) echo "FAIL: MERGE_DRIVER_VERDICT_SECS is '$VERDICT_SECS' — want a whole number of seconds" >&2; exit 2 ;; esac
 CONFIG_FILE="$(node "$DESK_ENV_MJS" where 2>/dev/null | sed -n "s/^CONFIG='\(.*\)'\$/\1/p")"
-config_tag(){ { [ -f "$CONFIG_FILE" ] && cksum < "$CONFIG_FILE"; } 2>/dev/null || echo unread; }
-# pr_state <n> -> one JSON line, nothing where the list holds no head and checks for #n.
+# The config the gate reads: the repo's file, and DESK_CONFIG_FILE's rows where it is set.
+config_tag(){
+  { [ -f "$CONFIG_FILE" ] && cksum < "$CONFIG_FILE" && { [ -z "${DESK_CONFIG_FILE:-}" ] || cksum < "$DESK_CONFIG_FILE"; }; } 2>/dev/null || echo unread
+}
+# pr_state <n> -> one JSON line, nothing where no list holds a head and checks for #n.
 pr_state(){
-  [ -f "$LIST_RAW" ] || return 0
-  jq -c --argjson n "$1" --arg cfg "$CONFIG_TAG" '[.[] | select(.number == $n and (.headRefOid // "") != "" and (.statusCheckRollup | type) == "array")][0] // empty
+  local f lists=()
+  for f in "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; do [ ! -s "$f" ] || lists+=("$f"); done
+  [ "${#lists[@]}" -gt 0 ] || return 0
+  jq -cs --argjson n "$1" --arg cfg "$CONFIG_TAG" 'add | [.[] | select(.number == $n and (.headRefOid // "") != "" and (.statusCheckRollup | type) == "array")][0] // empty
     | { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName, cfg: $cfg,
         queued: any(.statusCheckRollup[]; (.status // "") | ascii_upcase | test("^(QUEUED|PENDING|WAITING|REQUESTED)$")),
         checks: ([.statusCheckRollup[] | [.__typename, (.name // .context), .workflowName, .status, (.conclusion // .state), (.detailsUrl // .targetUrl), .startedAt, .completedAt] | tojson] | sort) }' \
-    "$LIST_RAW" 2>/dev/null
+    "${lists[@]}" 2>/dev/null
 }
 # reused_verdict <n> <state> -> the kept verdict and the minute it was read, tab-separated, where it may stand.
 reused_verdict(){
@@ -601,11 +606,14 @@ reused_verdict(){
     'select(.state == $s and ($s.queued | not) and ($now - .at) < $max and .g.sha == $s.sha)
      | "\(.g | tojson)\t\(.at | strftime("%H:%MZ"))"' "$f" 2>/dev/null
 }
-# keep_verdict <n> <state> <gate json>: kept only where it was read at the head the list gave.
+# keep_verdict <n> <state> <gate json>: kept only where it was read at the head the list gave, and every
+# read it rests on answered (gate.mjs gives a run list it could not read as an unreadable run).
 keep_verdict(){
   local f="$SD/verdict-$1.json"
   [ -n "$2" ] || { rm -f "$f"; return 0; }
-  jq -cn --argjson s "$2" --argjson g "$3" --argjson at "$(date +%s)" 'if $g.sha == $s.sha and ($g.unevaluated | not) then {state: $s, at: $at, g: $g} else empty end' \
+  jq -cn --argjson s "$2" --argjson g "$3" --argjson at "$(date +%s)" \
+    'if $g.sha == $s.sha and ($g.unevaluated | not) and (($g.gate.reasons // []) | any(test("\\(unreadable\\)")) | not)
+     then {state: $s, at: $at, g: $g} else empty end' \
     > "$f.tmp" 2>/dev/null && [ -s "$f.tmp" ] && mv -f "$f.tmp" "$f" || rm -f "$f" "$f.tmp"
 }
 # Each PR this loop read, with its state (or, with none from the list, what its gate read gave), for
@@ -1267,7 +1275,10 @@ EOF_EPIC
   # waits for it.
   if [ "$open" != - ]; then log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2; return 0; fi
   if [ "$carried" = held ]; then log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2; return 0; fi
-  st=$(gh pr view "$n" --repo "$REPO" --json state,isDraft 2>/dev/null | jq -r '"\(.state) \(.isDraft)"' 2>/dev/null)
+  # Read with its state, so an unchanged epic PR reuses its verdict (pr_state).
+  st=$(gh pr view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || st=""
+  [ -z "$st" ] || printf '%s' "$st" | jq -c '[.]' > "$LIST_EPIC" 2>/dev/null || true
+  st=$(printf '%s' "$st" | jq -r '"\(.state) \(.isDraft)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
   case "$st" in
     "OPEN false") printf '%s\t%s\tepic\n' "$n" "$key" ;;
@@ -1369,7 +1380,9 @@ dependabot_prs(){
   # At none no Dependabot PR is tried, so no ask the driver raised still stands.
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
   raw=$(gh pr list --repo "$REPO" --state open --author app/dependabot --base "$BASE_BRANCH" --limit 100 \
-      --json number,title,isDraft 2>/dev/null) || return 0
+      --json "number,title,isDraft,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || return 0
+  # With each PR's state, so an unchanged one reuses its verdict (pr_state).
+  printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
   lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
   dependabot_drop_asks " $(printf '%s\n' "$lines" | cut -f1 | paste -sd' ' -) "
   while IFS="$TAB" read -r n level ok draft; do
@@ -1681,11 +1694,12 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
   backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
   pst=$(pr_state "$n"); g=""
-  if kept=$(reused_verdict "$n" "$pst"); then
+  # A head confirming (green, waived or a red base's repair) is read afresh, whatever its kept verdict
+  # says: the merge it may lead to rests on a read of its own.
+  if [ -z "$(awk -v s="$(printf '%s' "$pst" | jq -r '.sha // empty' 2>/dev/null)" 's != "" && $1 == s' "$SD/green-$n" 2>/dev/null)" ] \
+      && kept=$(reused_verdict "$n" "$pst"); then
     g="${kept%%"$TAB"*}"
-    # A green head confirming is read afresh: the merge it may lead to rests on a read of its own.
-    if [ "$(printf '%s' "$g" | jq -r .gate.state)" = pass ] && [ -n "$(awk -v s="$(printf '%s' "$pst" | jq -r .sha)" '$1 == s' "$SD/green-$n" 2>/dev/null)" ]; then g=""
-    else log "#$n verdict reused at $(printf '%s' "$pst" | jq -r '.sha[:9]'), read at ${kept#*"$TAB"}: its head, checks and merge state are unchanged — no gate reads"; fi
+    log "#$n verdict reused at $(printf '%s' "$pst" | jq -r '.sha[:9]'), read at ${kept#*"$TAB"}: its head, checks and merge state are unchanged — no gate reads"
   fi
   if [ -z "$g" ]; then
     g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; seen "$n" unread; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
@@ -2131,6 +2145,14 @@ pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then exit "${2:-$SWEEP_RC}"; fi
   pause_for "$1"
 }
+# held_pause: the wait after a loop that held every PR on its base (unreadable, or red with no repair
+# ready). What it held on goes in as one seen line, so the busy pause backs off while that stands; in a
+# sweep the pause is the sweep's.
+held_pause(){
+  seen "base:$BASE_BRANCH" "$(printf '%s' "$base_state" | jq -c '[.state, (.repairs // [.repair_key]), .why]' 2>/dev/null || echo unread) $rkeys"
+  if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then pause 120
+  else busy_pause "$SEEN" "$LOOP_MARK" "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; fi
+}
 # After a loop with no ready PR the wait backs off (merge-driver-lib.sh idle_pause), and ends early once
 # a worker exits or the pass takes a PR out of draft ($SD/wake), so a long pause never holds back a new PR.
 idle_settings
@@ -2149,7 +2171,7 @@ while true; do
   if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
   # The light loop's list, with each PR's state, is kept by base_prs below.
-  rm -f "$LIST_RAW"; CONFIG_TAG=$(config_tag)
+  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; CONFIG_TAG=$(config_tag)
   if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
@@ -2201,14 +2223,16 @@ while true; do
     if [ -n "$elsewhere" ]; then log "no ready batch PRs on $BASE_BRANCH, the only base this driver watches; batch PRs open on another base: $elsewhere"
     else log "no ready batch PRs"; fi
     offline_record
+    [ -n "${MERGE_DRIVER_SEEN:-}" ] || busy_reset "$SEEN"
     idle_pause "$LOOP_MARK" loop "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; continue
   fi
   # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   IDLE_RUN=0; outcome 11
 
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
-  # record live as it stands, so its needs-you item does not lapse while those PRs go unread.
-  if [ -n "$unread" ]; then offline_record --keep; pause 120; continue; fi
+  # record live as it stands, so its needs-you item does not lapse while those PRs go unread. It waits
+  # as a busy loop does, backing off while the base's state and the tickets it holds are unchanged.
+  if [ -n "$unread" ]; then offline_record --keep; held_pause; continue; fi
   # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
   # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
@@ -2220,7 +2244,7 @@ while true; do
   if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
   if [ -n "$fixkey" ]; then
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
-    if [ -z "$ready" ]; then offline_record --keep; pause 120; continue; fi
+    if [ -z "$ready" ]; then offline_record --keep; held_pause; continue; fi
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
@@ -2239,7 +2263,7 @@ EOF_READY
   elif [ -n "$fixkey" ]; then offline_record --keep
   else offline_record; fi
   # A merge or a green head confirming is a change: the busy pause starts from the first after it.
-  if [ -z "${MERGE_DRIVER_ONE_LOOP:-}" ] && [ -n "$merged$CONFIRM_DUE" ]; then BUSY_RUN=0; rm -f "$SEEN.last"; fi
+  if [ -z "${MERGE_DRIVER_ONE_LOOP:-}" ] && [ -n "$merged$CONFIRM_DUE" ]; then busy_reset "$SEEN"; fi
   if [ -n "$merged" ]; then outcome 10; pause 30
   elif [ -n "$CONFIRM_DUE" ]; then
     # A PR left confirming is looked at again as its hold ends, not after the full idle pause. In a

@@ -46,20 +46,28 @@ hold_left(){ local left=$(( $1 - $(date +%s) )); [ "$left" -ge 1 ] || left=1; [ 
 # (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS.
 IDLE_SECS="${MERGE_DRIVER_IDLE_SECS:-60}"; IDLE_MAX_SECS="${MERGE_DRIVER_IDLE_MAX_SECS:-600}"; WAKE_SECS="${MERGE_DRIVER_WAKE_SECS:-60}"
 IDLE_RUN=0
-idle_settings(){
+# secs_settings <var>...: each MERGE_DRIVER_<var> must be a whole number of seconds above 0.
+secs_settings(){
   local v
-  for v in IDLE_SECS IDLE_MAX_SECS WAKE_SECS; do
+  for v in "$@"; do
     case "${!v}" in ''|0*|*[!0-9]*) echo "FAIL: MERGE_DRIVER_$v is '${!v}' — want a whole number of seconds above 0" >&2; exit 2 ;; esac
   done
+}
+idle_settings(){ secs_settings IDLE_SECS IDLE_MAX_SECS WAKE_SECS; }
+# backoff_secs <first> <max> <run>: <first> doubled <run> times, at most <max>.
+backoff_secs(){
+  local secs="$1" i=0
+  while [ "$i" -lt "$3" ] && [ "$secs" -lt "$2" ]; do secs=$((secs * 2)); i=$((i + 1)); done
+  [ "$secs" -le "$2" ] || secs="$2"
+  echo "$secs"
 }
 # idle_pause <mark> <loop|sweep> <path>...: ends early once any <path> (the repo's exits folder, where a
 # worker's exit lands, or a batch's merge-driver/wake, which the pass touches as a PR leaves draft) has
 # changed since <mark> was touched, as the loop began.
 idle_pause(){
-  local mark="$1" what="$2" secs="$IDLE_SECS" i=0
+  local mark="$1" what="$2" secs
   shift 2
-  while [ "$i" -lt "$IDLE_RUN" ] && [ "$secs" -lt "$IDLE_MAX_SECS" ]; do secs=$((secs * 2)); i=$((i + 1)); done
-  [ "$secs" -le "$IDLE_MAX_SECS" ] || secs="$IDLE_MAX_SECS"
+  secs=$(backoff_secs "$IDLE_SECS" "$IDLE_MAX_SECS" "$IDLE_RUN")
   IDLE_RUN=$((IDLE_RUN + 1))
   [ "$IDLE_RUN" -eq 1 ] || log "idle $what $IDLE_RUN in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
   wait_woken "$secs" "$mark" "$@"
@@ -88,12 +96,13 @@ wait_woken(){
 # one gone starts it again from the first.
 BUSY_SECS="${MERGE_DRIVER_BUSY_SECS:-120}"; BUSY_MAX_SECS="${MERGE_DRIVER_BUSY_MAX_SECS:-600}"
 BUSY_RUN=0
-busy_settings(){
-  local v
-  for v in BUSY_SECS BUSY_MAX_SECS; do
-    case "${!v}" in ''|0*|*[!0-9]*) echo "FAIL: MERGE_DRIVER_$v is '${!v}' — want a whole number of seconds above 0" >&2; exit 2 ;; esac
-  done
-}
+busy_settings(){ secs_settings BUSY_SECS BUSY_MAX_SECS; }
+# busy_reset <seen>: a merge, a confirmation hold or an idle loop is a change, so the next busy pause
+# starts again from the first.
+busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
+# The fields of a PR's state an unchanged PR's verdict is reused on (merge-driver.sh pr_state), read in
+# the sweep's one PR list and in each loop's own.
+PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup
 # busy_unchanged <seen>: whether this loop's states match the last loop's (kept in <seen>.last), which
 # becomes this loop's. An empty <seen> read no PR, so it never counts as unchanged.
 busy_unchanged(){
@@ -106,11 +115,10 @@ busy_unchanged(){
 # busy_pause <seen> <mark> <path>...: the pause, ending early as idle_pause's does once a worker exits or
 # a PR leaves draft.
 busy_pause(){
-  local seen="$1" mark="$2" secs="$BUSY_SECS" i=0
+  local seen="$1" mark="$2" secs
   shift 2
   if busy_unchanged "$seen"; then BUSY_RUN=$((BUSY_RUN + 1)); else BUSY_RUN=0; fi
-  while [ "$i" -lt "$BUSY_RUN" ] && [ "$secs" -lt "$BUSY_MAX_SECS" ]; do secs=$((secs * 2)); i=$((i + 1)); done
-  [ "$secs" -le "$BUSY_MAX_SECS" ] || secs="$BUSY_MAX_SECS"
+  secs=$(backoff_secs "$BUSY_SECS" "$BUSY_MAX_SECS" "$BUSY_RUN")
   if [ "$BUSY_RUN" -eq 0 ]; then pause "$secs"; return 0; fi
   log "no ready PR changed for $BUSY_RUN loop(s) in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
   wait_woken "$secs" "$mark" "$@"
