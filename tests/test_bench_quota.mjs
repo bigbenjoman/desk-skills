@@ -262,5 +262,64 @@ const { benchSettingError } = await import('../desk/bin/machine.mjs');
 t('a run limit must be a whole number of runs', benchSettingError('bench-run-limit-zai', '1.5'), '`bench-run-limit-zai` is "1.5": want a whole number of runs a week, 1 or more');
 t('a run limit of a whole number is taken', benchSettingError('bench-run-limit-zai', '3'), null);
 
+// Each OpenCode Go subscription's own reading, from the same ledger, in the shape a Codex reading takes.
+const G = await import('../desk/bin/go-usage.mjs');
+const { goRow } = await import('../desk/bin/logins.mjs');
+const { resetText } = await import('../desk/bin/usage-limit.mjs');
+const keyA = join(T, 'keys', 'plus.key'), keyB = join(T, 'keys', 'work.key');
+mkdirSync(join(T, 'keys'), { recursive: true });
+const subA = { ...goRow({ name: 'plus', dir: keyA, source: 'bench', seq: 0, account: 'a@example.com', plan: 'Go Plus', model: 'opencode-go/kimi-k3' }), n: 6 };
+const subB = { ...goRow({ name: 'work', dir: keyB, source: 'file', seq: 1, account: 'b@example.com', plan: 'Go', model: 'opencode-go/kimi-k3' }), n: 7 };
+const ago = (h) => new Date(now - h * H).toISOString();
+const spent = (id, h, usd, more = {}) => ({ id, account: goAccount.key, name: goAccount.name, model: 'opencode-go/kimi-k3', limit: 15, at: ago(h + 0.1), ended: ago(h), allowance: usd, ...more });
+const goLines = [spent('a1', 1, 0.3), spent('a2', 100, 1.2), spent('a3', 400, 3), spent('b1', 2, 3, { keyFile: keyB }), spent('old', 800, 9)];
+const limit15 = { limit: 15 };
+const readA = G.goReading({ sub: subA, entries: goLines, limit: limit15, benchKey: keyA, now });
+const readB = G.goReading({ sub: subB, entries: goLines, limit: limit15, benchKey: keyA, now });
+const secs = (h, w) => Math.ceil((now - h * H + w * H) / 1000);
+t('DS-1276 AC1 the 5-hour window: its own spend, resetting when its oldest ages out', JSON.stringify(readA.five_hour), JSON.stringify({ used: 10, resetsAt: secs(1, 5), limited: false, usd: 0.3, size: 3 }));
+t('DS-1276 AC1 the 7-day window counts the week\'s spend', JSON.stringify([readA.seven_day.used, readA.seven_day.resetsAt]), JSON.stringify([20, secs(100, 168)]));
+t('DS-1276 AC1 the monthly window counts the month\'s, not older', JSON.stringify([readA.monthly.used, readA.monthly.resetsAt]), JSON.stringify([30, secs(400, 720)]));
+t('DS-1276 AC1 a second subscription reads only the lines spent on its own key', JSON.stringify([readB.five_hour.used, readB.seven_day.used, readB.monthly.used]), JSON.stringify([100, 40, 20]));
+t('DS-1276 AC2 the row carries the subscription\'s account and plan', JSON.stringify([readA.account, readA.plan, readB.account, readB.plan]), JSON.stringify(['a@example.com', 'Go Plus', 'b@example.com', 'Go']));
+const fakeFetch = (status) => async (url, o) => ({ status, ok: status >= 200 && status < 300, url, auth: o.headers.Authorization });
+writeFileSync(keyA, 'k-plus\n');
+let asked = null;
+const okCheck = await G.checkGoKey(subA, { fetch: async (url, o) => { asked = [url, o.headers.Authorization]; return { status: 200, ok: true }; } });
+t('DS-1276 AC2 a key OpenCode accepts, asked on its usage endpoint with the key', JSON.stringify([okCheck.state, asked]), JSON.stringify(['accepted', [G.GO_USAGE_URL, 'Bearer k-plus']]));
+const refused = await G.checkGoKey(subA, { fetch: fakeFetch(401) });
+t('DS-1276 AC3 a 401 is key refused', JSON.stringify(refused), JSON.stringify({ state: 'refused', why: 'OpenCode answered 401: the key is not valid' }));
+t('DS-1276 AC3 a 403 is key refused too', (await G.checkGoKey(subA, { fetch: fakeFetch(403) })).state, 'refused');
+t('DS-1276 AC3 a server error is not a refusal', (await G.checkGoKey(subA, { fetch: fakeFetch(502) })).state, 'error');
+t('DS-1276 AC3 no key file is no key, and nothing is asked', (await G.checkGoKey(subB, { fetch: () => { throw new Error('asked'); } })).state, 'missing');
+writeFileSync(keyA, 'k-plus\nk-two\n');
+t('a key file of two lines is refused by name, the key never printed, and nothing is asked', JSON.stringify(await G.checkGoKey(subA, { fetch: () => { throw new Error('asked'); } })),
+  JSON.stringify({ state: 'missing', why: `its key file ${subA.folder} does not hold one key on one line` }));
+writeFileSync(keyA, 'k-plus\n');
+const leak = await G.checkGoKey(subA, { fetch: async () => { throw Object.assign(new TypeError('"Bearer k-plus" is an invalid header value'), { cause: { code: 'ERR_INVALID_ARG' } }); } });
+t('a failed fetch names its code, never its message, which can quote the key', JSON.stringify([leak.state, leak.why.includes('k-plus'), leak.why]), JSON.stringify(['error', false, 'OpenCode could not be reached: ERR_INVALID_ARG']));
+const refusedRead = G.goReading({ sub: subA, entries: goLines, limit: limit15, check: refused, benchKey: keyA, now });
+t('DS-1276 AC3 a refused key starts nothing, whatever its windows say', G.goStartWhy(refusedRead, now), 'key refused (OpenCode answered 401: the key is not valid)');
+t('DS-1276 AC3 and its row says so, and that desk starts nothing on it', [/^#6 plus  a@example\.com · Go Plus · opencode-go\/kimi-k3 · key refused · 5h 10%/, / · starts nothing: key refused \(OpenCode answered 401: the key is not valid\)$/]
+  .map((re) => re.test(G.goReadingsText([{ login: subA, reading: refusedRead }], now))).join(), 'true,true');
+const idle = { ...subB, name: 'idle', dir: join(T, 'keys', 'idle.key'), n: 8 };
+const idleRead = G.goReading({ sub: idle, entries: goLines, limit: limit15, benchKey: keyA, now });
+t('DS-1276 AC4 a subscription that ran no worker is no data, not 0%', JSON.stringify([idleRead.at, idleRead.five_hour, idleRead.seven_day, idleRead.monthly]), '[null,null,null,null]');
+t('DS-1276 AC4 and its row says no data', G.goReadingsText([{ login: idle, reading: idleRead }]), '#8 idle  b@example.com · Go · opencode-go/kimi-k3 · no data');
+t('DS-1276 AC4 a window with no spend in it, on a subscription that has run, is 0% with no reset', JSON.stringify(G.goReading({ sub: subA, entries: [spent('a9', 50, 0.3)], limit: limit15, benchKey: keyA, now }).five_hour),
+  JSON.stringify({ used: 0, resetsAt: null, limited: false, usd: 0, size: 3 }));
+t('DS-1276 AC5 a 5-hour window at 100% answers the start gate with its reset', G.goStartWhy(readB, now), `at its 5-hour limit until ${resetText(secs(2, 5))}`);
+t('DS-1276 AC5 a window with room starts', G.goStartWhy(readA, now), null);
+t('DS-1276 AC5 the readings row gives the start gate\'s answer', G.goReadingsText([{ login: subB, reading: readB }], now).endsWith(` · starts nothing: at its 5-hour limit until ${resetText(secs(2, 5))}`), true);
+t('a subscription with room has no start refusal on its row', G.goReadingsText([{ login: subA, reading: readA }], now).includes('starts nothing'), false);
+t('a run whose spend was never recorded makes the reading unreadable, as it holds the bench', /has no allowance recorded/.test(G.goReading({ sub: subA, entries: [spent('u', 1, null)], limit: limit15, benchKey: keyA, now }).why), true);
+t('a model with no limit says why', G.goReading({ sub: subA, entries: goLines, limit: { why: 'no row' }, benchKey: keyA, now }).why, 'its allowance cannot be read: no row');
+t('a subscription with no model is no data', G.goReading({ sub: { ...subA, model: null }, entries: goLines, limit: limit15, benchKey: keyA, now }).at, null);
+const { spawnSync } = await import('node:child_process');
+const cli = spawnSync(process.execPath, [new URL('../desk/bin/go-usage.mjs', import.meta.url).pathname, 'readings'], { encoding: 'utf8', env: process.env });
+t('the readings command runs, saying when there is no Go subscription', `${cli.status} ${cli.stdout.trim()}`, '0 no OpenCode Go subscription');
+// AC6: the bench gate reads the ledger per model as before, a subscription's tag changing nothing.
+t('DS-1276 AC6 the bench gate counts every line of the model, tagged or not', Q.goUse(goLines, goAccount, 15, now).windows.map((w) => w.pct).join(','), '110,60,50');
+
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }
 console.log('all bench quota checks passed');

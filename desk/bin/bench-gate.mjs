@@ -66,6 +66,14 @@ export function benchStanding(model, rows) {
   return out(null);
 }
 
+// The model's monthly limit from the plan table of the bench report that ran it, with the arm in the
+// bench's own spelling of the model, so the ledger is read under the key the bench wrote.
+//   -> { arm, limit } | { arm, why }
+export function standingLimit(model, standing, plansOf = loadPlans) {
+  const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
+  return { arm, ...goLimit(plansOf(standing.report.plans), arm) };
+}
+
 // Why a model that passed the bench may not be drawn now for its allowance, or null.
 export function allowanceWhy(model, standing, opts) {
   return allowanceCheck(model, standing, opts)?.why ?? null;
@@ -78,9 +86,7 @@ export function allowanceCheck(model, standing, { ledger = ledgerPath(), setting
   if (vendor !== GO) return cannot(`${vendor} has no allowance guard desk can read`);
   let s = settings;
   try { s ??= quotaSettings(); } catch (e) { return cannot(e.message); }
-  // The bench's own spelling of the model, so the ledger is read under the key the bench wrote.
-  const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
-  const l = goLimit(plansOf(standing.report.plans), arm);
+  const { arm, ...l } = standingLimit(model, standing, plansOf);
   const account = accountFor(GO, env, arm);
   if (l.why) return cannot(`the allowance of ${account.name} cannot be read: ${l.why}`);
   const use = goUse(readLedger(ledger), account, l.limit, now);

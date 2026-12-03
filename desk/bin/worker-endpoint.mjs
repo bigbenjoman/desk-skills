@@ -22,8 +22,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { both, keyPaths, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
-import { allowanceWhy, benchStanding, isEndpointModel, readResults } from './bench-gate.mjs';
-import { GO, accountFor, allowanceOf, armVendor, goLimit, ledgerPath, record } from './bench-quota.mjs';
+import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimit } from './bench-gate.mjs';
+import { GO, accountFor, allowanceOf, armVendor, ledgerPath, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 
@@ -46,9 +46,8 @@ export function endpointAccount(model, { rows = null, results, plansOf = loadPla
   if (!standing.passed) return { why: `waiting on the bench: ${standing.why}` };
   const vendor = armVendor({ model });
   if (vendor !== GO) return { why: `${vendor} has no allowance guard desk can read` };
-  const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
+  const { arm, ...l } = standingLimit(model, standing, plansOf);
   const account = accountFor(GO, env, arm);
-  const l = goLimit(plansOf(standing.report.plans), arm);
   if (l.why) return { why: `the allowance of ${account.name} cannot be read: ${l.why}` };
   return { account, limit: l.limit, standing };
 }
@@ -106,8 +105,9 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (reach) return refuse(reach);
   const allowanceFile = `${dir}.allowance.json`;
   const started = now();
+  // keyFile names the Go subscription the spend is on (go-usage.mjs).
   const entry = { id: `worker:${ticket}:${session}:${started}`, account: a.account.key, name: a.account.name, model: a.account.model,
-    ticket, session, worker: true, limit: a.limit, at: new Date(started).toISOString(), points: null };
+    ticket, session, worker: true, keyFile: ep.endpoint.keyFile, limit: a.limit, at: new Date(started).toISOString(), points: null };
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);

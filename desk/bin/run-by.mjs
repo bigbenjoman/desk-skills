@@ -7,7 +7,9 @@
 //                             {ask: true, recommended, options}; elsewhere {ask: false, value:
 //                             'session', line}, the value to record and why
 //   node run-by.mjs ensure    the supervisor installed and loaded for this repo, installing it if not:
-//                             {ok, installed, error, retry}. Exit 0 when ok, 11 otherwise
+//                             {ok, installed, error, retry, mirror}, `mirror` the install of the
+//                             computer's one GitHub mirror service once the supervisor is ok
+//                             (DESK_MIRROR_MJS stands in for its script). Exit 0 when ok, 11 otherwise
 //   node run-by.mjs stage4    Stage 4: {by: 'supervisor' | 'session', note, installed, error, retry}.
 //                             At `supervisor`, a missing or unloaded supervisor is installed without
 //                             asking (the row is the consent); an install that fails runs the batch in
@@ -104,9 +106,23 @@ export function turnOn(was, run = supervisorRun) {
 
 const retryIn = () => { try { return `${RETRY} (run in ${E.repoRoot()})`; } catch { return `${RETRY} (run inside the repo)`; } };
 
+// The GitHub mirror's service, one per computer (mirror/service.mjs), installed by `mirror.mjs install`
+// as a child, as the supervisor is. -> { ok, installed, line } | { ok: false, error }
+export const mirrorMjs = () => process.env.DESK_MIRROR_MJS || join(HERE, 'mirror', 'mirror.mjs');
+export function mirrorInstall() {
+  const p = spawnSync(process.execPath, [mirrorMjs(), 'install'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try { return JSON.parse(p.stdout); } catch { return { ok: false, error: String(p.stderr || p.error?.message || `exited ${p.status ?? p.signal}`).trim() }; }
+}
+
+// The supervisor, and beside it the mirror's service, which never fails the supervisor's answer:
+// `mirror` says how its install went.
 export function ensure() {
   const no = ready();
   if (no) return { ok: false, installed: false, error: no, retry: null };
+  const r = ensureSupervisor();
+  return r.ok ? { ...r, mirror: mirrorInstall() } : r;
+}
+function ensureSupervisor() {
   const was = supervisorState();
   if (was.state === 'loaded') return { ok: true, installed: false, error: null, retry: null };
   const i = turnOn(was);
