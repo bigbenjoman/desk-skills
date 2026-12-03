@@ -284,7 +284,6 @@ import {
   madeHere,
   readEnded,
   recordEnded,
-  writerId,
   writerMade,
   writerSaid,
 } from './cloud-worker.mjs';
