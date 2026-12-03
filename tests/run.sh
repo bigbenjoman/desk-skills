@@ -277,10 +277,14 @@ say_done() { for k in $live; do
     said="$said$k "; read -r _ dsecs _ <"$OUT/$k.done"; echo "done ${name[$k]} ${dsecs}s"
   done; }
 while [ $shown -lt $n ]; do
-  say_done
-  if [ -f "$OUT/$shown.done" ]; then report $shown; shown=$((shown + 1)); continue; fi
+  if [ -f "$OUT/$shown.done" ]; then say_done; report $shown; shown=$((shown + 1)); continue; fi
   say_done; still=""; running=0
-  for k in $live; do [ -f "$OUT/$k.done" ] || { still="$still $k"; running=$((running + 1)); }; done
+  # A suite leaves $live once it is done and its line is printed: one that finished since say_done ran
+  # stays for the next pass.
+  for k in $live; do
+    if [ ! -f "$OUT/$k.done" ]; then still="$still $k"; running=$((running + 1))
+    else case "$said" in *" $k "*) ;; *) still="$still $k" ;; esac; fi
+  done
   live=$still
   if [ $running -lt "$jobs" ] && [ $started -lt $n ]; then
     i=${ord[$started]}
