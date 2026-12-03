@@ -765,14 +765,6 @@ describe('a group with one cause', () => {
     expect(d.getAllByRole('radio').map((r) => r.value)).toEqual(['done']);
   });
 
-  it('a group of usage holds offers no done, which its members\' own details never show', async () => {
-    const hold = (k, n) => item(k, 'desk-skills', 0.7 + n, { id: `desk-skills:${k}:usage`, kind: 'usage', ticket: null, cause: 'acme__desk-skills:usage',
-      question: `${k} held on the weekly usage limit`, actions: [{ action: 'done', recommended: true, why: 'it lifts by itself', note: null, needs_text: false }, notNow] });
-    const s = server(listOf([hold('usage-a', 0), hold('usage-b', 1), ...ITEMS.slice(0, 2)]));
-    const d = await openGroup(s, 2);
-    expect(d.getAllByRole('radio').map((r) => r.value)).toEqual(['not-now']);
-  });
-
   it('a group apply waits a second after opening before ⏎ records', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -893,25 +885,12 @@ describe('items that answer differently', () => {
     expect(detail().querySelector('[data-runs]').textContent).toBe('Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web SV-3954 done');
   });
 
-  it('AC14 a usage hold offers Wait until Tue 08:00 (Recommended) and Open Subscriptions in Usage & costs, and neither pins a subscription', async () => {
-    const usage = item('usage-limit', 'desk-skills', 0.7, { kind: 'usage', ticket: null, question: 'held on the weekly usage limit until Tue 24 Nov 08:00: nothing new starts. It carries on by itself once the limit lifts',
-      resets_at: new Date(2026, 10, 24, 8, 0).toISOString(), actions: [{ action: 'done', recommended: true, why: 'it lifts by itself', note: null, needs_text: false }, notNow] });
-    const go = vi.fn();
-    const snap = snapshot({ repos: [repo('studia-web'), repo('desk-skills', { ready: 12 })] });
-    const s = await open({ list: listOf([usage, ...ITEMS.slice(0, 1)]), snap, go });
-    fireEvent.click(row('usage-limit'));
-    const cards = within(detail()).getAllByRole('radio').map((r) => r.closest('label'));
-    expect(cards.map((c) => c.querySelector('span').textContent.replace(/\d$/, ''))).toEqual(['Wait until Tue 08:00Recommended', '↗Open Subscriptions in Usage & costs']);
-    expect(cards[0].textContent).toContain('The 12 tickets start at Tue 08:00. Nothing else changes.');
-    expect(cards[1].textContent).toContain('Pin desk-skills to another subscription there.');
-    expect(within(detail()).getByText('Every subscription change happens in Usage & costs, not here.')).toBeTruthy();
-    key('2');
-    fireEvent.click(button(/^Open Usage & costs/));
-    expect(go).toHaveBeenCalledWith('/usage');
-    key('1');
-    expect(detail().querySelector('[data-runs]').textContent).toBe('Runs: node ~/.claude/desk/bin/needs-you.mjs record desk-skills usage-limit not-now');
-    fireEvent.click(button(/^Wait until Tue 08:00/));
-    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__desk-skills/tickets/usage-limit/record', body: { action: 'not-now', batch: 'desk-skills' } }]));
+  it('AC14 a usage hold is the list\'s usage note, never a row', async () => {
+    const usage = [{ batch: 'desk-skills', key: 'usage-limit', text: 'held on the weekly usage limit until Tue 24 Nov 08:00: nothing new starts. It carries on by itself once the limit lifts',
+      resets_at: new Date(2026, 10, 24, 8, 0).toISOString() }];
+    await open({ list: listOf(ITEMS.slice(0, 2), { usage }) });
+    expect(rows().map((r) => r.dataset.item).sort()).toEqual(ITEMS.slice(0, 2).map((i) => i.id).sort());
+    expect(row('usage-limit')).toBeUndefined();
   });
 
   it('AC15 an open item answered in Terminal reads as answered elsewhere at the next refresh, with its record line and Next item · j', async () => {
@@ -972,7 +951,7 @@ describe('items that answer differently', () => {
 
   it('AC16 every needs-you kind offers its own actions, each Runs: line naming desk\'s own command', async () => {
     const ACTIONS = { parked: ['resume', 'not-now'], session: ['resume', 'not-now'], spine: ['answer', 'not-now'], plan: ['approve', 'reject'], triage: ['answer', 'not-now'],
-      held: ['start', 'not-now'], stopped: ['requeue', 'drop'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], usage: ['done', 'not-now'], 'base-push': ['approve', 'not-now'],
+      held: ['start', 'not-now'], stopped: ['requeue', 'drop'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], 'base-push': ['approve', 'not-now'],
       config: ['done', 'not-now'], templates: ['done', 'not-now'], unset: ['done', 'not-now'], reviewer: ['done', 'not-now'], step: ['done', 'not-now'], lever: ['keep', 'drop'],
       // The kinds needs-you emits beyond the tips, each with its constructor's actions (a session ask's are its own choices).
       artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], 'offline-runner': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
@@ -980,27 +959,26 @@ describe('items that answer differently', () => {
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], stalled: ['done', 'not-now'],
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'],
       'person-use-hold': ['done', 'not-now'] };
-    // Every kind needs-you.mjs sets, as a literal or through its named constant, has a fixture here.
+    // Every kind needs-you.mjs sets, as a literal or through its named constant, has a fixture here,
+    // except a usage hold's: the list carries it as a `usage` note, never an item.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
     const src = readFileSync(`${process.cwd()}/../bin/needs-you.mjs`, 'utf8');
     const named = Object.fromEntries([...src.matchAll(/^const ([A-Z_]+) = '([a-z-]+)';/gm)].map((m) => [m[1], m[2]]));
     const emitted = new Set([...src.matchAll(/\bkind: (?:'([a-z-]+)'|([A-Z_]+)\b)/g)].map((m) => m[1] ?? named[m[2]]).filter(Boolean));
     expect(emitted.size).toBeGreaterThan(25);
-    expect([...emitted].filter((k) => !(k in ACTIONS))).toEqual([]);
+    expect([...emitted].filter((k) => !(k in ACTIONS) && k !== 'usage')).toEqual([]);
     expect(Object.keys(KIND_TIPS).filter((k) => !(k in ACTIONS))).toEqual([]);
-    const fixtures = Object.entries(ACTIONS).map(([kind, acts], n) => item(kind === 'usage' ? 'usage-limit' : kind === 'step' ? 'step:DS-9:2' : `K-${n + 1}`, 'studia-web', n + 1,
-      { kind, id: `studia-web:${kind}:${kind}`, ...(kind === 'usage' ? { ticket: null, resets_at: new Date(2026, 10, 24, 8, 0).toISOString() } : kind === 'step' ? { ticket: null } : {}),
+    const fixtures = Object.entries(ACTIONS).map(([kind, acts], n) => item(kind === 'step' ? 'step:DS-9:2' : `K-${n + 1}`, 'studia-web', n + 1,
+      { kind, id: `studia-web:${kind}:${kind}`, ...(kind === 'step' ? { ticket: null } : {}),
         actions: acts.map((a) => ({ action: a, recommended: false, why: null, note: null, needs_text: ['resume', 'answer'].includes(a) })) }));
     await open({ list: listOf(fixtures) });
     for (const f of fixtures) {
       fireEvent.click(rows().find((r) => r.dataset.item === f.id));
       const cards = within(detail()).getAllByRole('radio');
-      const own = f.kind === 'usage' ? ['wait', 'usage'] : f.actions.map((a) => a.action);
-      expect(cards.map((r) => r.value)).toEqual(own);
+      expect(cards.map((r) => r.value)).toEqual(f.actions.map((a) => a.action));
       for (const r of cards) {
         fireEvent.click(r);
-        const a = f.kind === 'usage' && r.value === 'wait' ? 'not-now' : r.value;
-        if (f.kind === 'usage' && r.value === 'usage') { expect(detail().querySelector('[data-opens]').textContent).toBe('Opens: Usage & costs'); continue; }
+        const a = r.value;
         const field = within(detail()).queryByRole('textbox');
         if (field) fireEvent.change(field, { target: { value: 'go on' } });
         expect(detail().querySelector('[data-runs]').textContent).toBe(`Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web ${f.key} ${a}${field ? " 'go on'" : ''}`);
