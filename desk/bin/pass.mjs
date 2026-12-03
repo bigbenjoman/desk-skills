@@ -3490,6 +3490,8 @@ const statusPr = (t, here) => {
   if (s?.pr == null || foreign({ url: s.url }, here)) return null;
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
+// How many of the newest merged PRs shippedElsewhere reads: a PR opened before them is not seen.
+const MERGED_WINDOW = 300;
 function shippedElsewhere(t) {
   const recorded = [...(t.result?.pr != null ? [recordedPr(t, t.result.pr)] : []), ...mergedPrs(t)];
   let here, status, mine;
@@ -3501,10 +3503,10 @@ function shippedElsewhere(t) {
   judge(hereRepo());
   try {
     const since = Math.max(...[Date.parse(t.added_at), mine.size ? Date.parse(t.merged_at) : NaN].filter((n) => !Number.isNaN(n)), -Infinity);
-    const search = since === -Infinity ? t.key : `merged:>=${new Date(since).toISOString().slice(0, 10)}`;
-    // 1000 is the most a GitHub search returns.
-    const prs = cached(`merged:${search}`, () => JSON.parse(readOrThrow(`gh pr list --search ${search}`, 'gh',
-      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--search', search, '--limit', '1000', '--json', 'number,headRefName,mergedAt,url'])));
+    // The newest merged PRs, read once a pass for every ticket and matched here, never by a GitHub search,
+    // whose limit is far tighter than ordinary reads. gh lists them newest-created first.
+    const prs = cached('merged-prs', () => JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
+      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,headRefName,mergedAt,url'])));
     const list = Array.isArray(prs) ? prs : [];
     const seen = list.find((p) => p?.url)?.url;
     if (seen) judge(repoOfPr(seen));
@@ -3513,7 +3515,7 @@ function shippedElsewhere(t) {
     // A status read as MERGED was written for the ticket's own result.pr, its merge known before the spawn
     // cleared it. Its own PRs, however recorded, may have merged after merged_at (which keeps only the first
     // merge): they are not news, and neither is anything merged by the last of them. Each one's merge time
-    // is the status's for that PR, else the search's (a capped search may leave that PR out).
+    // is the status's for that PR, else the list's (a capped list may leave that PR out).
     if (status?.merged) mine.add(status.pr);
     let own = mine.size || status?.later ? at : NaN;
     for (const n of mine) {

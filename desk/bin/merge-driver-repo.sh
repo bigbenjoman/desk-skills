@@ -7,7 +7,8 @@
 #     driver to stop for (batch.mjs archiveCheck) is left to be archived; a named batch it leaves out
 #     is logged, with why, once until that changes. The list is read afresh each sweep, so a batch
 #     made before the driver started and one made while it runs are covered alike;
-#   - reads the author's open PRs on every base in one `gh pr list`, into <state>/merge-driver/open-prs.json;
+#   - reads the open PRs on every base in one `gh pr list` and keeps the author's, into
+#     <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
@@ -195,16 +196,22 @@ EOF_P
   if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
   [ -z "$COVER" ] || say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
-  raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \
-      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus 2>"$GH_ERR"); rc=$?
+  # Every author's open PRs, the author's kept here: gh's --author is a GitHub search, refused while
+  # searches are though ordinary reads still work.
+  raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
+      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus,author 2>"$GH_ERR"); rc=$?
   if [ "$rc" -ne 0 ]; then
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
     fi
     say "could not list PRs"; pause 120; continue
   fi
-  printf '%s' "$raw" > "$OPEN_PRS"; shared="$OPEN_PRS"
-  if [ "$(jq length "$OPEN_PRS" 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
+  if ! printf '%s' "$raw" | jq -ce --arg a "$R_AUTHOR" \
+      '[.[] | select($a == "" or ((.author.login // "") | ascii_downcase) == ($a | ascii_downcase))]' > "$OPEN_PRS" 2>/dev/null; then
+    say "could not list PRs"; pause 120; continue
+  fi
+  shared="$OPEN_PRS"
+  if [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
     say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep"; shared=""
   fi
 
