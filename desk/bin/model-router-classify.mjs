@@ -8,7 +8,8 @@
 //    "approval": {"provider": "opencode-go", "origin": "https://opencode.ai", "projection_version": 1,
 //                 "approved_at": "<ISO time>", "revoked_at": null},
 //    "key_file": "~/.config/desk/model-router.key", "deadline_ms": 10000, "request_limit_per_day": 20,
-//    "billing": {"limits_verified": true, "overage": false, "shares_quota_with_workers": false}}
+//    "billing": {"limits_verified": true, "overage": false, "shares_quota_with_workers": false},
+//    "router": {...}}   (the recommendation policy, model-router.mjs; not read here)
 // Every field is required once shadow is on; an unknown field, a wrong type or a missing deadline or
 // request limit is a skip, never a default. The approval must name this module's provider, origin and
 // projection version, and is read again just before the send and before the response is used.
@@ -118,7 +119,7 @@ export function requestBody(state) {
   return JSON.stringify({ model: MODEL, state: JSON.stringify(ordered), questions: QUESTIONS });
 }
 
-const unit = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+export const unit = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
 const MODEL_ID = /^jev-[0-9][A-Za-z0-9.-]{0,40}$/;
 
 // A response body's answers, validated.  -> the assessment's fields | null when anything is malformed
@@ -143,9 +144,10 @@ export function decode(text) {
   };
 }
 
-const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
-const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
-const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing'];
+export const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
+export const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
+// `router` is the recommendation policy, which model-router.mjs reads and checks on its own.
+const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router'];
 const APPROVAL = ['provider', 'origin', 'projection_version', 'approved_at', 'revoked_at'];
 const BILLING = ['limits_verified', 'overage', 'shares_quota_with_workers'];
 const posInt = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
