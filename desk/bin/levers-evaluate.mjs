@@ -857,8 +857,8 @@ export function evaluate({
         decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the lever changed state while it was evaluated` : d.reason, next: d.next,
         ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
-        ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
-        ...(reg.model ? { value_report: valueReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
+        ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
+        ...(reg.model ? { value_report: valueReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
         ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, time: x.time, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
         ...evidence, desk_commit_range: range, claude_versions: versions, inputs_age_s: inputsAge(r, now),
       });

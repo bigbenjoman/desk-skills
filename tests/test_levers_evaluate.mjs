@@ -942,11 +942,13 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const hrow = (slug, v, cost, handoffs) => row(slug, v, null, { cost, handoffs, pin: { set: v === 'config' ? [] : [HT], arms: { [HT]: v }, trial_ids: { [HT]: `${slug}/${HT}/initial` }, fp: null } });
   const HS = 'acme__ht-report';
   const rows = ['config', '20', '30', '45'].flatMap((v, k) => Array.from({ length: 4 }, (_, i) => hrow(HS, v, 10 - k + (i % 2) * 0.5, k + (i % 2))));
-  run([repo(HS, rows)]);
+  const parkedAt20 = Array.from({ length: 4 }, () => ({ ...hrow(HS, '20', 0, 0), merged_at: null, state: 'parked' }));
+  run([repo(HS, [...rows, ...parkedAt20])]);
   const line = evalsOf(HS).filter((e) => e.lever === HT).at(-1);
   const rep = line?.handoff_report ?? {};
   t('AC5 the handoff threshold\'s evaluation line carries a report keyed by value', Object.keys(rep), ['20', '30', '45', 'config']);
   t('AC5 each value: its tickets, dollars per ticket and handoffs per ticket', [rep.config?.tickets, rep.config?.usd_per_ticket, rep.config?.handoffs_per_ticket, rep['45']?.usd_per_ticket, rep['45']?.handoffs_per_ticket], [4, 10.25, 0.5, 7.25, 3.5]);
+  t('the report weighs merged tickets only: tickets parked at $0 make no value read cheaper', [rep['20']?.tickets, rep['20']?.usd_per_ticket], [4, 9.25]);
   t('no other lever\'s line carries one', evalsOf(HS).filter((e) => e.lever !== HT && e.handoff_report).length, 0);
   // In a holdback the arms are adopted and holdback: read as the adopted value and the baseline.
   const held = handoffReport([{ lever: HT, cost: 6, handoffs: 2, pin: { arms: { [HT]: 'adopted' } } }, { lever: HT, cost: 8, handoffs: 1, pin: { arms: { [HT]: 'holdback' } } }], '30', 'config');
