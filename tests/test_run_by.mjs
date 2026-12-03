@@ -45,6 +45,17 @@ if (sub === 'install') {
 }
 `);
 
+// The mirror's fake service install: logs each call to mirror.calls, and answers as a first install,
+// then as one already installed.
+const MIRROR = join(T, 'mirror.mjs');
+writeFileSync(MIRROR, `import { appendFileSync, existsSync } from 'node:fs';
+const log = ${JSON.stringify(join(T, 'mirror.calls'))};
+const had = existsSync(log);
+appendFileSync(log, process.argv.slice(2).join(' ') + '\\n');
+console.log(JSON.stringify({ ok: true, installed: !had, line: had ? 'unchanged' : 'installed' }));
+`);
+const mirrorCalls = () => (existsSync(join(T, 'mirror.calls')) ? readFileSync(join(T, 'mirror.calls'), 'utf8').trim().split('\n').join(' ') : '');
+
 // systemctl --user answers while `systemd` exists, as a WSL computer with systemd=true does.
 const FAKES = join(T, 'fakes');
 mkdirSync(FAKES);
@@ -62,7 +73,7 @@ const run = (cmd, platform = 'darwin') => {
   rmSync(join(T, 'calls'), { force: true });
   const p = spawnSync(process.execPath, [BIN, cmd], { cwd: ROOT, encoding: 'utf8',
     env: { PATH: `${FAKES}:${process.env.PATH}`, HOME: join(T, 'home'), DESK_CONFIG: CFG, DESK_MACHINE: join(T, 'none.md'), DESK_REPO_DIR: ROOT,
-      DESK_SUPERVISOR_MJS: FAKE, DESK_PLATFORM: platform } });
+      DESK_SUPERVISOR_MJS: FAKE, DESK_MIRROR_MJS: MIRROR, DESK_PLATFORM: platform } });
   let out = null;
   try { out = JSON.parse(p.stdout); } catch { out = { raw: p.stdout, err: p.stderr }; }
   return { code: p.status, out, calls: calls() };
@@ -98,6 +109,13 @@ r = run('ensure');
 t('AC3 ensure installs', `${r.code} ${r.out.ok} ${r.out.installed}`, '0 true true');
 t('AC3 status, install, status', r.calls, 'status install status');
 t('AC3 the agent is loaded', readFileSync(join(T, 'state'), 'utf8'), 'loaded');
+t('DS-1249 AC8 ensure installs the mirror service beside it', `${r.out.mirror?.ok} ${r.out.mirror?.installed} ${mirrorCalls()}`, 'true true install');
+r = run('ensure');
+t('DS-1249 AC8 a second ensure leaves the one mirror service as it is', `${r.code} ${r.out.mirror?.installed} ${mirrorCalls()}`, '0 false install install');
+failing('install', 2); setState('none'); rmSync(join(T, 'mirror.calls'), { force: true });
+r = run('ensure');
+t('DS-1249 AC8 a supervisor that fails to install installs no mirror', `${r.code} ${r.out.mirror} ${mirrorCalls()}`, '11 undefined ');
+failing('install', null);
 
 // AC4: supervisor row, already loaded: handed over, nothing installed.
 setState('loaded');
