@@ -1,5 +1,5 @@
 // suite: no background search (desk's background PR lists never use a GitHub search)
-// layer: L1
+// layer: L2
 // covers: desk/bin/*.mjs desk/bin/*.sh desk/bin/pass/*.mjs
 // DS-1332: `gh pr list --author` and `--search` are GitHub searches, which have a far tighter limit than
 // ordinary reads. On 2026-12-02 and 2026-12-03 GitHub refused every search for over 40 minutes while
