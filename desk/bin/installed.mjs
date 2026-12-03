@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { ghCallPath } from './gh-calls.mjs';
-import { agentLoaded, supervisorLabel, backend, systemctl } from './run-by.mjs';
+import { agentLoaded, supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
@@ -34,6 +34,36 @@ export const plistPath = (slug) => join(AGENTS, `${supervisorLabel(slug)}.plist`
 // The systemd user units, `<label>.service` and `<label>.timer`, where systemd reads a user's own.
 export const unitDir = () => join(process.env.XDG_CONFIG_HOME || join(E.HOME, '.config'), 'systemd', 'user');
 export const unitPath = (slug, kind) => join(unitDir(), `${supervisorLabel(slug)}.${kind}`);
+// A launchd job, `job` its keys and values, as plist text.
+const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function plistValue(v, pad) {
+  if (typeof v === 'boolean') return `${pad}<${v}/>`;
+  if (typeof v === 'number') return `${pad}<integer>${v}</integer>`;
+  if (Array.isArray(v)) return `${pad}<array>\n${v.map((x) => plistValue(x, `${pad}\t`)).join('\n')}\n${pad}</array>`;
+  if (v && typeof v === 'object') {
+    const rows = Object.entries(v).map(([k, x]) => `${pad}\t<key>${xml(k)}</key>\n${plistValue(x, `${pad}\t`)}`);
+    return `${pad}<dict>\n${rows.join('\n')}\n${pad}</dict>`;
+  }
+  return `${pad}<string>${xml(v)}</string>`;
+}
+export function plist(job) {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
+}
+// Writes launchd job `job` to `file` and loads it in place of any loaded copy, or leaves it as it is
+// when the file already holds that definition and `loaded()` says it is loaded (unless `reload`).
+//   -> { changed } | { error }
+export function loadLaunchd(job, file, { loaded, reload = false }) {
+  const text = plist(job);
+  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded()) return { changed: false };
+  mkdirSync(AGENTS, { recursive: true });
+  if (loaded()) spawnSync('launchctl', ['bootout', `${launchdDomain()}/${job.Label}`], { encoding: 'utf8' });
+  writeFileSync(file, text);
+  const r = spawnSync('launchctl', ['bootstrap', launchdDomain(), file], { encoding: 'utf8' });
+  if (r.status !== 0) return { error: `launchctl bootstrap ${launchdDomain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}` };
+  return { changed: true };
+}
+// A value inside a systemd unit's double quotes: systemd reads C escapes there and % as a specifier.
+export const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 // The seconds between a repo's supervisor passes when its install names none (supervisor.mjs install).
 export const DEFAULT_PASS_INTERVAL_S = 180;
 // The installed supervisor's interval in seconds: '?' for a plist or timer without one, null when not installed.
