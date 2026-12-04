@@ -4400,7 +4400,7 @@ if (BASE_RED) {
       notes: (jobId) => jobAnnotations(GH_REPO, jobId), flaky: parseFlaky(E.configValues('flaky-checks')).flaky.map((x) => x.name) });
     const refused = [];
     if (first.rerun) {
-      for (const id of first.rerun) { const r = shOut('gh', ['run', 'rerun', id, '--repo', GH_REPO, '--failed']); if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`); }
+      for (const id of first.rerun) { const r = shOut('gh', ['run', 'rerun', id, '--repo', GH_REPO, '--failed']); if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`); else takenRerun(`reran run ${id} on the red base`); }
       // Kept whether GitHub took it or not, so a refusal is one try and the next pass admits the repair.
       const kept = timeouts.filter((t) => Date.now() - Date.parse(t?.at) < TIMEOUT_AGAIN_MS);
       try { writeFileSync(BASE_RERAN_FILE, `${JSON.stringify({ runs: [...new Set([...reran, ...first.rerun])].slice(-500), timeouts: [...kept, ...(first.timeouts ?? [])].slice(-200) }, null, 2)}\n`); } catch {}
@@ -8802,6 +8802,10 @@ let outageHeld = null, outageRerun = [];
 function readOutageHold() {
   try { const v = JSON.parse(readFileSync(OUTAGE_FILE, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
 }
+// A rerun the ci-rerun class took, listed under Taken for you where its standing row is yes (standing.mjs).
+function takenRerun(what, { pr = null, ticket = null } = {}) {
+  try { logTaken(STATE, 'ci-rerun', E.standingAnswer('ci-rerun'), { what, pr, ticket }); } catch { /* the log never undoes the rerun */ }
+}
 function outageRerunRun(a) {
   if (DRY) { out.push(`outage (dry run): would re-run run ${a.run} on PR #${a.pr} (${a.key}) for "${a.name}"`); return { ok: false, why: 'a dry run' }; }
   const perm = E.classPerm('ci-rerun');
@@ -8810,7 +8814,7 @@ function outageRerunRun(a) {
   const slot = a.branch ? previewSlot(null, a.branch) : {};
   if (slot.wait) return { ok: false, wait: true, why: slot.wait };
   const r = shOut('gh', ['run', 'rerun', String(a.run), '--repo', GH_REPO, '--failed']);
-  if (r.ok) keepSlot(slot, a.pr); else freeSlot(slot);
+  if (r.ok) { keepSlot(slot, a.pr); takenRerun(`reran run ${a.run} on PR #${a.pr} for "${a.name}"`, { pr: a.pr, ticket: a.key ?? null }); } else freeSlot(slot);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').pop() };
 }
 // The spells the disk or /tmp was full, kept from pass to pass (fix-tries.mjs hostSpells), and the fix
@@ -9653,7 +9657,7 @@ if (!DRY) {
     // The repo's default branch, not a batch base: a feature batch lands on it through its promotion.
     const mode = revertFirstMode(E.configValue('revert-first')), trunk = E.configValue('default-branch') || DEFAULT_BRANCH;
     out.push(...revertFirstStep({ state: STATE, queue: queue(), branch: trunk, mode, perm: E.classPerm('ci-rerun'),
-      io: revertIo({ state: STATE, repo: GH_REPO, branch: trunk, cwd: MAIN }) }));
+      io: revertIo({ state: STATE, repo: GH_REPO, branch: trunk, cwd: MAIN, taken: (what) => takenRerun(what) }) }));
   } catch (e) { out.push(`revert-first: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 // A lever that did visible harm on one of this batch's tickets is reverted in this repo every pass.

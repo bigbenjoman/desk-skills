@@ -291,6 +291,8 @@ import {
   repoConfigValue,
   repoConfigValues,
   repoDirs,
+  repoClassKey,
+  repoClassPerm,
   repoPermission,
   repoPermissionOrUnset,
   repoPermissionUnset,
@@ -1251,9 +1253,15 @@ const BASE_FIX_START_ITEM = 'base-fix-start';
 const baseFixStartRow = (r) => ((r.q?.base_fix?.start?.failed ?? 0) >= START_TRIES_MAX ? { t: { key: BASE_FIX_START_ITEM }, baseFixStart: true } : null);
 // A batch whose green PRs wait for the person's one tap to merge (the merge driver's merge_tap, under
 // the merge class's tap: standing.mjs) is one item, named by this, with one action: approve, which
-// pins each PR's head as the item shows it and the target (queue.mjs approve-batch).
+// pins each PR's head as the item shows it and the target (queue.mjs approve-batch). Its key carries a
+// digest of what it shows, so an answer naming the key read before a head moved or a PR joined finds
+// no item, and nothing is approved unseen.
 const APPROVE_BATCH_ITEM = 'approve-batch';
-const approveBatchRow = (r) => (tapWaiting(r.q).length ? { t: { key: APPROVE_BATCH_ITEM }, approveBatch: true } : null);
+const tapPin = (q) => { const w = tapWaiting(q); return w.length ? shownOf(q.merge_tap.target, w) : null; };
+const approveBatchRow = (r) => {
+  const shown = tapPin(r.q);
+  return shown ? { t: { key: `${APPROVE_BATCH_ITEM}:${createHash('sha256').update(shown).digest('hex').slice(0, 8)}` }, approveBatch: true, shown } : null;
+};
 const batchRows = (r) => [baseSyncRow(r), baseFixStartRow(r), usageRow(r), basePushRow(r), approveBatchRow(r), subOffRow(r)].filter(Boolean);
 // The base-sync, base-fix-start, base-push and subscription-off items desk-q counts, one per batch of a
 // repo row (each keyed in its batch, `b`): unlike a usage hold none lifts by itself, so each needs the person.
@@ -2623,7 +2631,8 @@ function itemOf(r, x, reads = null, finds = reads) {
     const heads = tapWaiting(r.q);
     const n = heads.length;
     const listed = andList(heads.map((h) => `#${h.pr} at ${h.sha.slice(0, 9)}`));
-    return { kind: 'approve-batch', shown: shownOf(tap.target, heads),
+    // `x.shown` is what the row's key pins (approveBatchRow), not a fresh read of the queue.
+    return { kind: 'approve-batch', shown: x.shown ?? shownOf(tap.target, heads),
       need: `${n === 1 ? '1 PR' : `${n} PRs`} of ${r.name ?? r.slug} ${n === 1 ? 'is' : 'are'} green and ready to merge into ${tap.target}, and the merge driver merges ${n === 1 ? 'it' : 'them'} only on your tap: ${listed}`,
       actions: [['approve', `merges ${n === 1 ? 'it' : 'each'} into ${tap.target} at the head shown, and only there: a PR whose head moves after this is asked again`]] };
   }
@@ -3473,10 +3482,10 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
       const rec = { call: 'filled', why: 'no screenshot cell is left in its body', action: null, sha: v.headRefOid ?? null, carried_from: null, pr, at: new Date(now).toISOString() };
       const m = queueCmd(r, ['set', ticket, 'stuck=null', `undraft=${JSON.stringify(rec)}`]);
       if (!m.ok) return say(false, `GitHub shows no screenshot cell left in PR #${pr}'s body, but recording it was refused: ${m.out}`);
-      // The pass undrafts it itself only as undraftCall's pr-ready gate allows; otherwise it comes back as the person's undraft.
-      const perm = repoPermission(r.slug, 'pr-ready');
+      // The pass undrafts it itself only as undraftCall's undraft-class gate allows; otherwise it comes back as the person's undraft.
+      const perm = repoClassPerm(r.slug, 'undraft');
       const next = perm === 'yes' || (perm === 'ask' && r.q?.approved?.undraft === true) ? 'the next pass takes it out of draft'
-        : `config §3 ${PERMISSION_KEYS['pr-ready']} is "${perm}", so the next pass leaves undrafting #${pr} to you`;
+        : `config §3 ${repoClassKey(r.slug, 'undraft')} is "${perm}", so the next pass leaves undrafting #${pr} to you`;
       return say(true, `GitHub shows no screenshot cell left in PR #${pr}'s body, so it is off your list; ${next}.`);
     }
     const check = { at: new Date(now).toISOString(), state: v.state, draft: v.isDraft === true, head: v.headRefOid ?? null, ...(cells ? { cells } : {}) };

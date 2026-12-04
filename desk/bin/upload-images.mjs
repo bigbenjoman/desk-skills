@@ -185,7 +185,9 @@ async function openPage() {
 
 // Every file uploaded, and the one a stall or upload error stopped on, goes in the machine's
 // upload log; a log that cannot be written never stops an upload.
+let uploadedCount = 0;
 const record = (file, result, at) => {
+  if (result === 'uploaded') uploadedCount += 1;
   try { logUpload({ repo: REPO, pr, file, result, at }); } catch (e) { console.error(`[upload] the upload log was not written: ${e.message}`); return; }
   if (result === 'throttled') console.error(`[upload] stalled on ${file}, logged as throttled in ${uploadLogFile()}`);
 };
@@ -244,7 +246,8 @@ try {
 }
 const say = result.code === 0 || result.code === 4 ? console.log : console.error;
 for (const l of result.lines) say(`[upload] ${l}`);
-if (result.code === 0) {
-  try { logTaken(flags.state || stateDir(), 'upload', standing, { what: `uploaded PR #${pr}'s screenshots`, pr }); } catch { /* the log never undoes the upload */ }
+// Whatever the exit, a run that uploaded an image took the action; one that uploaded none did not.
+if (uploadedCount) {
+  try { logTaken(flags.state || stateDir(), 'upload', standing, { what: `uploaded ${uploadedCount} screenshot(s) to PR #${pr}`, pr }); } catch { /* the log never undoes the upload */ }
 }
 process.exitCode = result.code;

@@ -1264,8 +1264,9 @@ export const classKey = (cls, parsed) => {
 };
 // Another repo's, by slug.
 export const repoClassPerm = (slug, cls, root = deskConfigRoot()) => classPerm(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoClassKey = (slug, cls, root = deskConfigRoot()) => classKey(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
 
-// Whether a batch's green PRs merge without the person (DS-1158): the merge class's standing answer.
+// Whether a batch's green PRs merge without the person: the merge class's standing answer.
 //   yes  `config`: config §3 standing-merge is yes, or, unset, autopilot-merge and pr-merge-green are both yes
 //   tap  `batch`: the merge driver runs, and merges a PR only at the head and into the target the batch's
 //        tap approved (standing.mjs approvalCovers); one it does not cover is put to the person as one

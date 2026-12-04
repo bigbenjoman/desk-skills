@@ -23,6 +23,7 @@
 
 import { behaviourOf } from './behaviours.mjs';
 import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
+import { PROD_ROWS, PROD_REFUSED_WHY } from './standing.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -125,9 +126,8 @@ export function gateReviewersOf(items) {
 // A standing row's tap raises one item with one action (standing.mjs), so only a class that has that
 // item takes it.
 const EXTRA_VALUES = { 'branch-delete': ['merged'], 'standing-merge': ['tap'], 'standing-base-push': ['tap'] };
-// The words a row reads but config refuses: a production action is never yes (DS-1158 AC5).
-const REFUSED_VALUES = { 'standing-prod-deploy': ['yes'], 'standing-prod-migration': ['yes'] };
-const REFUSED_WHY = { 'standing-prod-deploy': 'a production action always waits for a person', 'standing-prod-migration': 'a production action always waits for a person' };
+// The words a row reads but config refuses: a production class (standing.mjs) is never yes.
+const REFUSED_VALUES = Object.fromEntries(PROD_ROWS.map((row) => [row, ['yes']]));
 export const permValues = (key) => ['yes', ...(EXTRA_VALUES[key] ?? []), 'ask', 'no'].filter((w) => !REFUSED_VALUES[key]?.includes(w));
 const permWords = (key) => [...permValues(key), ...(REFUSED_VALUES[key] ?? []), 'never', 'stop'];
 // The refused word a §3 value of row `key` holds, or null (REFUSED_VALUES).
@@ -411,7 +411,7 @@ const permType = (key) => {
   return { parse: (item) => {
     const m = permMatch(key, item);
     // Not fatal: the reader reads it as `no` (standing.mjs), never as yes.
-    if (m && permRefused(key, item)) return fail(`"${item}" is refused: ${REFUSED_WHY[key]}, so it is ${form}`);
+    if (m && permRefused(key, item)) return fail(`"${item}" is refused: ${PROD_REFUSED_WHY}, so it is ${form}`);
     return m ? ok(m) : fail(`"${item}" is not ${form}`);
   } };
 };

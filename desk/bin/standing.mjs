@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Standing answers (DS-1158): config §3 `standing-<class>`, one row per routine action class desk takes.
+// Standing answers: config §3 `standing-<class>`, one row per routine action class desk takes.
 //   yes  desk takes it, and lists it under "Taken for you" in the check-in digest (<state>/taken.jsonl)
 //   tap  desk raises one item with one action when it is due; the approval covers only what it showed
 //   ask  each one is the person's
@@ -26,16 +26,19 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CLASSES = Object.freeze({
-  merge: { row: 'standing-merge', legacy: ['autopilot-merge', 'pr-merge-green'], words: 'merge a green PR' },
-  undraft: { row: 'standing-undraft', legacy: ['pr-ready'], words: 'undraft a clean PR' },
+  merge: { row: 'standing-merge', legacy: ['autopilot-merge', 'pr-merge-green'] },
+  undraft: { row: 'standing-undraft', legacy: ['pr-ready'] },
   // batch-base-push unset is `ask` (desk-env basePushGrant).
-  'base-push': { row: 'standing-base-push', legacy: ['batch-base-push'], unsetIs: 'ask', words: 'push a batch base' },
-  'ci-rerun': { row: 'standing-ci-rerun', legacy: ['ci-rerun'], words: 'rerun a CI run' },
-  upload: { row: 'standing-upload', legacy: ['pr-images'], words: 'upload PR screenshots' },
-  'prod-deploy': { row: 'standing-prod-deploy', prod: true, words: 'deploy to production' },
-  'prod-migration': { row: 'standing-prod-migration', prod: true, words: 'migrate a production database' },
+  'base-push': { row: 'standing-base-push', legacy: ['batch-base-push'], unsetIs: 'ask' },
+  'ci-rerun': { row: 'standing-ci-rerun', legacy: ['ci-rerun'] },
+  upload: { row: 'standing-upload', legacy: ['pr-images'] },
+  'prod-deploy': { row: 'standing-prod-deploy', prod: true },
+  'prod-migration': { row: 'standing-prod-migration', prod: true },
 });
 export const PROD_CLASSES = Object.freeze(Object.keys(CLASSES).filter((c) => CLASSES[c].prod));
+// The rows of the production classes, whose `yes` config refuses (config-schema.mjs), and why.
+export const PROD_ROWS = Object.freeze(PROD_CLASSES.map((c) => CLASSES[c].row));
+export const PROD_REFUSED_WHY = 'a production action always waits for a person';
 const ANSWERS = ['yes', 'tap', 'ask', 'no'];
 
 const classOf = (cls) => {
@@ -51,7 +54,7 @@ export function answerOf(cls, { orUnset, refused = () => false }) {
   const c = classOf(cls);
   const v = orUnset(c.row);
   if (v != null) {
-    if (refused(c.row)) return { answer: 'no', by: 'row', why: `config §3 ${c.row} is "${v}", which config refuses: a production action always waits for a person` };
+    if (refused(c.row)) return { answer: 'no', by: 'row', why: `config §3 ${c.row} is "${v}", which config refuses: ${PROD_REFUSED_WHY}` };
     const answer = ANSWERS.includes(v) ? v : 'no';
     return { answer, by: 'row', why: `config §3 ${c.row} is "${v}"` };
   }
@@ -71,7 +74,7 @@ export function answerOf(cls, { orUnset, refused = () => false }) {
 export const permOf = (a) => (a.answer === 'tap' ? 'ask' : a.answer);
 
 // ---- Taken for you ---------------------------------------------------------------------------------
-export const TAKEN_FILE = 'taken.jsonl';
+const TAKEN_FILE = 'taken.jsonl';
 // Appends one line to <state>/taken.jsonl, only where `a` is the class's row at yes: an action taken
 // under the older rows is not one the person set a standing answer for.
 export function logTaken(state, cls, a, { what, ticket = null, pr = null, at = new Date().toISOString() }) {

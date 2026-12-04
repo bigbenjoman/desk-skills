@@ -23,7 +23,7 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, classPerm, classKey,memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, classPerm, classKey, standingAnswer, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -50,7 +50,7 @@ import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBa
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
-import { tapWaiting, shownOf } from './standing.mjs';
+import { tapWaiting, shownOf, logTaken } from './standing.mjs';
 import { coveredPark } from './covered.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
@@ -1795,6 +1795,7 @@ switch (cmd) {
       try {
         execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
         wakeMergeDriver(stateDir());
+        try { logTaken(stateDir(), 'undraft', standingAnswer('undraft'), { what: `undrafted spine ${key}'s PR #${pr}`, ticket: key, pr }); } catch { /* the log never undoes the undraft */ }
         lines.push(`PR #${pr} is ready for review`);
       } catch (e) {
         needsPerson = true;
@@ -1863,12 +1864,12 @@ switch (cmd) {
   case 'approve-batch': {
     const at = args.indexOf('--shown');
     const shown = at >= 0 ? args[at + 1] : null;
-    if (at >= 0 && !shown) throw new Error('usage: queue.mjs approve-batch [--shown <target>:<pr>@<sha>,…]');
+    if (!shown) throw new Error('usage: queue.mjs approve-batch --shown <target>:<pr>@<sha>,… (what the person was shown)');
     const tap = q.merge_tap;
     const waiting = tapWaiting(q);
     if (!tap?.target || !waiting.length) throw new Error('no PR of this batch is waiting for a tap to merge');
     const now = shownOf(tap.target, waiting);
-    if (shown != null && shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);
+    if (shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);
     const prev = q.approved?.merge && typeof q.approved.merge === 'object' && q.approved.merge.target === tap.target ? q.approved.merge.heads ?? {} : {};
     q.approved = { ...(q.approved ?? {}), merge: { batch: q.batch ?? null, target: tap.target, heads: { ...prev, ...Object.fromEntries(waiting.map((h) => [String(h.pr), h.sha])) }, at: new Date().toISOString(), by: 'tap' } };
     q.merge_tap = null;

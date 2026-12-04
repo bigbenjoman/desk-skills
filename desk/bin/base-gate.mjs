@@ -148,6 +148,10 @@ function gate() {
         : `syncing ${BASE}: ${s.why}`);
     return;
   }
+  // A push the base-push class took is listed under Taken for you where its standing row is yes.
+  if (!s.dry && (s.merged || s.recreated)) {
+    try { logTaken(STATE, 'base-push', E.standingAnswer('base-push'), { what: s.recreated ? `recreated ${BASE} at ${SOURCE}'s head and pushed it` : `merged ${s.merged} commit(s) from ${SOURCE} into ${BASE} and pushed it` }); } catch { /* the log never undoes the push */ }
+  }
   sha = git(path, ['rev-parse', 'HEAD']);
   ours = path;
   const prefix = E.commandPrefix();

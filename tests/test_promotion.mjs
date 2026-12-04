@@ -63,6 +63,8 @@ t('AC4 nothing merged since the ref is empty', promotionFor({ ...inputs(), exec:
 
 // The digest: two repos, one with a range, one with no Promotion ref, one with nothing merged.
 const root = scratch('desk-promotion-');
+// A promotion holds the prod lease (promotion.mjs prodHold): this suite's own lease store.
+process.env.DESK_LEASE_DIR = join(root, 'leases');
 const repo = (slug) => {
   const state = join(root, 'state', slug);
   mkdirSync(state, { recursive: true });
@@ -168,6 +170,23 @@ t('DS-1164 AC3 and runs in the directory it names', promotionCommand('deploy: ./
 t('an unset command refuses', promotionCommand(null, { sha: TO, target: 'x' }).why, 'config §4 "Promotion command" is unset');
 t('DS-1164 AC2 the promoted SHA leaves the standing item answered', promotedAlready(readPromotionState(S.state), { sha: TO, target: 'origin/production' }), true);
 t('a go is used once', promoteApproved({ inputs: sInputs, state: S.state, target: 'origin/production', cmd: CMD, exec: standExec(), shell }).ok, false);
+
+// DS-1158 AC6: an approved promotion runs only holding the prod lease, released after; a lease it cannot
+// take runs nothing and keeps the go for another try.
+const SL = repo('acme__sl');
+const slIn = inputs({ slug: 'acme__sl' });
+const leaseLog = [];
+const holding = { ok: true, release: () => leaseLog.push('released') };
+const gl = goPromote({ inputs: slIn, state: SL.state, sha: TO, cmd: CMD, by: 'Ben', exec: standExec(),
+  shell: (c, d) => { leaseLog.push('ran'); return shell(c, d); }, prod: (a) => { leaseLog.push(`took ${a.repo}`); return holding; } });
+t('DS-1158 AC6 the promotion runs holding the prod lease, and releases it after', `${gl.ok} ${leaseLog.join(',')}`, 'true took acme/a,ran,released');
+const SL2 = repo('acme__sl2');
+const sl2In = inputs({ slug: 'acme__sl2' });
+let ranHeld = false;
+const gh2 = goPromote({ inputs: sl2In, state: SL2.state, sha: TO, cmd: CMD, by: 'Ben', exec: standExec(),
+  shell: () => { ranHeld = true; return 'ok'; }, prod: () => ({ ok: false, why: 'the prod lease is held by another promotion' }) });
+const kept = readPromotionState(SL2.state).approvals?.[0] ?? {};
+t('DS-1158 AC6 with the prod lease held elsewhere nothing runs, and the go is kept unclaimed', `${gh2.ok} ${ranHeld} ${kept.started_at ?? 'unclaimed'} ${kept.promoted_at ?? 'unpromoted'}`, 'false false unclaimed unpromoted');
 
 // AC4: main moved on after the go, before the promotion ran.
 const S4 = repo('acme__s4');

@@ -148,7 +148,7 @@ export function poolOf(kind, key, caps) {
     case 'merge':
       if (!/^[\w.-]+\/[\w.-]+@\S+$/.test(k)) throw usage(`a merge lease's key is <owner>/<repo>@<base>, not "${k}"`);
       return { pool: `merge:${k}`, key: k, capacity: 1, one: `merges into ${k}`, many: `merges into ${k}` };
-    // One production action at a time per repo (merge-lease.mjs prod, DS-1158).
+    // One production action at a time per repo (merge-lease.mjs prod, promotion.mjs prodHold).
     case 'prod':
       if (!/^[\w.-]+\/[\w.-]+$/.test(k)) throw usage(`a prod lease's key is <owner>/<repo>, not "${k}"`);
       return { pool: `prod:${k}`, key: k, capacity: 1, one: `production actions in ${k}`, many: `production actions in ${k}` };

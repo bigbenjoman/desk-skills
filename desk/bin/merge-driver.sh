@@ -956,7 +956,10 @@ stale_approval(){
     ok=""
     if [ -n "$jid" ]; then gh run rerun --job "$jid" --repo "$REPO" >/dev/null 2>&1 && ok=1
     elif [ -n "$rid" ]; then gh run rerun "$rid" --repo "$REPO" --failed >/dev/null 2>&1 && ok=1; fi
-    if [ -n "$ok" ]; then STALE="$STALE$name"$'\n'; else log "#$1 rerun of \"$name\" refused"; fi
+    if [ -n "$ok" ]; then
+      STALE="$STALE$name"$'\n'
+      node "$DESK_RUN_BIN/standing.mjs" taken ci-rerun "reran \"$name\" on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true
+    else log "#$1 rerun of \"$name\" refused"; fi
   done <<EOF_STALE
 $reds
 EOF_STALE

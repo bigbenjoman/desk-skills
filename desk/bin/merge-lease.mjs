@@ -97,7 +97,7 @@ export function take({ pr, sha, repo, base, by, pid, ttl, wait, env, dir = lease
   return out(EXIT_OK, lease, [...lines, `shadow: ${why}, which on would refuse; merging as before`]);
 }
 
-// A production action's start (DS-1158 AC5, AC6): whether it may run, then the prod lease, always on.
+// A production action's start: whether it may run, then the prod lease, always on.
 // `answer` is the class's standing answer (desk-env standingAnswer). -> { code, lease, why }.
 const PROD_TTL_S = 600;
 export function prodTake({ cls, answer, approved, worker, repo, by, pid, ttl, wait, env, dir = leaseDir() }) {
@@ -137,12 +137,23 @@ async function prodCli(rest) {
   if (r.code !== EXIT_OK || !r.lease) { console.error(`merge-lease: NOT run: ${r.why}`); return r.code === EXIT_OK ? EXIT_REFUSED : r.code; }
   console.error(`merge-lease: ${pos[0]} runs holding the prod lease for ${opt.repo} (${r.lease})`);
   const req = { kind: 'prod', key: opt.repo, units: 1, ttl, label: `${opt.by} ${pos[0]}`, pid };
-  const keep = setInterval(() => { try { renew(r.lease, req, { env }); } catch { /* it lapses at its TTL */ } }, (ttl * 1000) / 2);
+  // A renewal that fails is said each time: the action is never cut off mid-way, but whoever watches it knows
+  // the lease may lapse under it.
+  const keep = setInterval(() => {
+    let why = null;
+    try { const k = renew(r.lease, req, { env }); if (k?.code != null && k.code !== EXIT_OK) why = k.why ?? `exit ${k.code}`; } catch (e) { why = e.message; }
+    if (why) console.error(`merge-lease: the prod lease ${r.lease} was not renewed (${why}); it lapses at its TTL while ${pos[0]} still runs`);
+  }, (ttl * 1000) / 2);
+  // The lease's owner is this process, so a stop sent to it reaches the action too: the lease is never
+  // released, nor swept as its owner gone, while the action runs on.
+  const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
   const code = await new Promise((done) => {
     const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' });
+    for (const s of SIGNALS) process.on(s, () => { try { child.kill(s); } catch { /* already gone */ } });
     child.on('error', (e) => { console.error(`merge-lease: ${cmd[0]} could not start: ${e.message}`); done(127); });
     child.on('exit', (c, sig) => done(c ?? (sig ? 128 : 1)));
   });
+  for (const s of SIGNALS) process.removeAllListeners(s);
   clearInterval(keep);
   try { release(r.lease, pid, { env }); } catch { /* it lapses at its TTL */ }
   return code;

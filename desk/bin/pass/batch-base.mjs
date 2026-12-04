@@ -327,6 +327,7 @@ export function* decideBaseSync(s) {
     const mergedGone = (r) => `${BASE} is missing on origin, and its last known head ${sha(r.last)} is in ${SOURCE} (merged, then deleted)`;
     if (sync.recreated) yield baseLine(`base sync: ${mergedGone(sync.recreated)}, so it was recreated at ${SOURCE}'s head ${sha(sync.recreated.at)} and pushed`);
     // Under config §3 standing-base-push yes it is listed under Taken for you (standing.mjs).
+    if (sync.ok && !sync.dry && sync.recreated) yield { type: 'taken', class: 'base-push', what: `recreated ${BASE} at ${SOURCE}'s head ${sha(sync.recreated.at)} and pushed it` };
     if (sync.ok && !sync.dry && sync.merged) yield { type: 'taken', class: 'base-push', what: `merged ${sync.merged} commit(s) from ${SOURCE} into ${BASE} and pushed it` };
     if (sync.ok && sync.dry && sync.recreate) {
       yield baseLine(`base sync (dry run): ${mergedGone(sync.recreate)}: would recreate it at ${SOURCE}'s head ${sha(sync.recreate.at)}; nothing pushed`);
