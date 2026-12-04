@@ -3,11 +3,10 @@
 # is asked for the open PRs once per sweep however many batches there are. Each sweep:
 #   - lists the repo's batches (batches.mjs runBatches: every batch, or only the one an explicit
 #     DESK_BATCH, DESK_QUEUE or DESK_AUTOPILOT_STATE names) and covers each that is handed over, has
-#     tickets (the standing batch is covered with none) and a merge grant, and has no driver of its own
-#     running; a batch the archive told its driver to stop for (batch.mjs archiveCheck) is left to be
-#     archived; a named batch it leaves out is logged, with why, once until that changes. The list is
-#     read afresh each sweep, so a batch made before the driver started and one made while it runs are
-#     covered alike;
+#     tickets and a merge grant, and has no driver of its own running; a batch the archive told its
+#     driver to stop for (batch.mjs archiveCheck) is left to be archived; a named batch it leaves out
+#     is logged, with why, once until that changes. The list is read afresh each sweep, so a batch
+#     made before the driver started and one made while it runs are covered alike;
 #   - reads the open PRs on every base in one `gh pr list` and keeps the author's, into
 #     <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
@@ -89,9 +88,7 @@ point(){
 unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$1/merge-driver.lock.d"; fi; }
 
 # The batches to cover, as lines `<name, or : for the standing batch>\t<state>\t<tickets>`, and each
-# named batch it leaves out as `!\t<name>\t<why>`, so a batch is never left out unsaid. A named batch
-# with no tickets has nothing to merge; the standing batch is covered with none, as its loop still
-# merges the PRs it takes in beside its tickets (the desk PRs no ticket owns). Then, where
+# named batch it leaves out as `!\t<name>\t<why>`, so a batch is never left out unsaid. Then, where
 # no one batch is named and §3's own grant stands (a PR no ticket owns never merges by a Stage 3
 # approval), one line `@light\t-\t<bases>\t<production>`: every base a live batch (with tickets, not
 # archived, handed over or run by a session's own driver) owns, and §0 Default branch, then the pattern
@@ -120,7 +117,7 @@ for (const b of runBatches()) {
   if (keys.length && !archived) live.add(typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home);
   const grant = E.mergeGrant(q);
   if (q.supervised !== true) out(b, 'not handed over (queue.mjs set-batch supervised=true)');
-  else if (!keys.length && b.name) out(b, 'no tickets');
+  else if (!keys.length) out(b, 'no tickets');
   else if (archived) out(b, 'left to be archived');
   else if (!grant.by) out(b, `no merge grant: ${grant.why}`);
   else console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
