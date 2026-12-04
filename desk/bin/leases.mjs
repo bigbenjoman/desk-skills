@@ -436,12 +436,12 @@ const servable = (x) => x.away == null || x.offered != null;
 // Pool `p`'s wants in the order they are served at `t` under `order` (lockOrder): `inOrder` is arrival
 // order; `bounded` keeps the standing wants in arrival order and puts the repairs' wants (lock-priority.mjs)
 // before them, but after the last one that is overdue: passed over by repairs `passLimit` times, waiting
-// over `capMs`, or holding a slot offered for its resume. `live` is `bounded` with lock-order
-// fifo-repair-bounded, else `inOrder`.
+// over `capMs`, or holding a slot offered for its resume, before or after the resume came (`handoff`).
+// `live` is `bounded` with lock-order fifo-repair-bounded, else `inOrder`.
 function poolOrder(store, p, order, t) {
   const inOrder = (store.wants ?? []).filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
   if (order.mode === 'fifo') return { inOrder, bounded: inOrder, live: inOrder };
-  const overdue = (x) => servable(x) && (x.offered != null || (x.passedOver ?? 0) >= order.passLimit || t - placeOf(x) > order.capMs);
+  const overdue = (x) => servable(x) && (x.offered != null || x.handoff != null || (x.passedOver ?? 0) >= order.passLimit || t - placeOf(x) > order.capMs);
   const standing = inOrder.filter((x) => x.priority !== 'repair');
   const k = standing.findLastIndex(overdue) + 1;
   const bounded = [...standing.slice(0, k), ...inOrder.filter((x) => x.priority === 'repair'), ...standing.slice(k)];
@@ -535,8 +535,10 @@ function joinQueue(store, log, req, p, owner, t, durable) {
   const away = resumable && wants.find((w) => w.pool === p.pool && w.away != null && sameResume(w.resumable, resumable));
   if (away) {
     log({ event: 'resume', ...wantBrief(away), was: away.owner, away: away.away, ...(away.offered ? { offered: away.offered } : {}), owner });
-    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'idle', 'priority']) delete away[k];
-    return Object.assign(away, { owner, units: req.units, label: req.label, worktree: q.worktree, cmd: q.cmd, express: !!q.express, ...repairOf(q) });
+    // A resume that comes for a slot held for it keeps that slot's hold as `handoff` (poolOrder).
+    const handoff = away.offered;
+    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'idle', 'priority', 'handoff']) delete away[k];
+    return Object.assign(away, { owner, units: req.units, label: req.label, worktree: q.worktree, cmd: q.cmd, express: !!q.express, ...repairOf(q), ...(handoff ? { handoff } : {}) });
   }
   const back = wants.filter((w) => w.pool === p.pool && w.left != null && w.worktree === q.worktree && w.cmd === q.cmd).sort(byArrival)[0];
   if (back) {

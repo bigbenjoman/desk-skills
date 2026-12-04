@@ -1076,6 +1076,8 @@ try {
         askD(d, b, { wt: '/w/b', rows });
         const g = askD(d, q, { wt: '/w/q', repair: true, rows });
         t('DS-1150 a repair does not take the slot held for an away request\'s resume', [g.lease, g.at?.position, events(d, 'offer').length], [undefined, 2, 1]);
+        const back = askD(d, owner(), { wt: '/w/resume', resume: 'DS-9', rows });
+        t('DS-1150 and when the resume comes, it is granted that slot ahead of the repair', [!!back.lease, askD(d, q, { wt: '/w/q', repair: true, rows }).lease], [true, undefined]);
       }
       {
         const d = fresh(); holdD(d); const r = owner(); const b = owner();
