@@ -43,8 +43,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { ghCallPath } from '../gh-calls.mjs';
-import { parseHttp } from '../base-red.mjs';
+import { ghCallPath, httpHeader, splitHttp } from '../gh-calls.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
@@ -65,11 +64,9 @@ const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
 // What `gh api -i` printed, read: { status, etag, json, rate, err }, `rate` the answer's rate-limit
 // headers ({ resource, limit, remaining, reset }) or null where it carried none.
 export function answerOf(r) {
-  const out = String(r?.stdout ?? '');
-  const { status, etag, body } = parseHttp(out);
-  const cut = /\r?\n\r?\n/.exec(out);
-  const head = cut ? out.slice(0, cut.index) : out;
-  const h = (name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(head)?.[1] ?? null;
+  const { status, head, body } = splitHttp(r?.stdout);
+  const h = (name) => httpHeader(head, name);
+  const etag = h('etag');
   const num = (v) => (v == null ? null : Number(v));
   const rate = h('x-ratelimit-remaining') == null ? null
     : { resource: h('x-ratelimit-resource'), limit: num(h('x-ratelimit-limit')), remaining: num(h('x-ratelimit-remaining')), reset: num(h('x-ratelimit-reset')) };
@@ -472,7 +469,7 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
       const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
       try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
       if (live) {
-        process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+        process.env.PATH = ghCallPath(process.env.PATH);
         cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt });
       }
     } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS });

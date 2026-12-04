@@ -38,6 +38,7 @@ import { originIs, lsRemoteTip } from './remote-git.mjs';
 import { openCache } from './read-cache.mjs';
 import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
+import { parseHttp } from './gh-calls.mjs';
 
 export const FILE = 'base-red.json';
 // How many of the base's newest first-parent commits are read for a check's latest completed run.
@@ -493,15 +494,7 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
 }
 
 const json = (s) => { try { return s == null ? null : JSON.parse(s); } catch { return null; } };
-// What `gh api -i` printed: the status line, the headers, a blank line, the body. gh exits non-zero on
-// a 304, so the status is read from here rather than from its exit code.
-export function parseHttp(out) {
-  const s = String(out ?? ''), cut = /\r?\n\r?\n/.exec(s);
-  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
-  const status = Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null;
-  const etag = /^etag:[ \t]*(.+?)[ \t]*$/im.exec(head)?.[1] ?? null;
-  return { status, etag, body };
-}
+export { parseHttp };
 // The buffer is set as desk-ci.mjs sets it: past Node's 1 MiB default, spawnSync cuts stdout short.
 const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 // How long a kept ETag lasts. It outlives cachedRead's own entries (CACHE_MS), and is set again on every
