@@ -52,10 +52,10 @@ export function shimmedPath(path, on, dir = SHIM_DIR) {
 // wrapper is also what drops gh's cached rate-limit answers.
 export const ghCallPath = (path) => shimmedPath(path, true);
 
-// gh's response cache: $XDG_CACHE_HOME/gh, else ~/.cache/gh. Each answer is one file named by its
-// request's SHA-256, `<2 hex>/<2 hex>/<the rest>`, holding the HTTP response as gh read it; gh serves
-// it while it is younger than the call's TTL, and stores any answer below 500, a refusal included.
-export const ghCacheDir = (env = process.env) => join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), '.cache'), 'gh');
+// gh's response cache: $GH_CACHE_DIR, else $XDG_CACHE_HOME/gh, else ~/.cache/gh. Each answer is one
+// file named by its request's SHA-256, `<2 hex>/<2 hex>/<the rest>`, holding the HTTP response as gh
+// read it; gh serves it while it is younger than the call's TTL, and stores any answer below 500, a refusal included.
+export const ghCacheDir = (env = process.env) => env.GH_CACHE_DIR || join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), '.cache'), 'gh');
 const CACHE_ENTRY = /^[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]+$/;
 // When the last sweep began, in ms, kept in the cache folder so it goes with the entries it covers.
 export const SWEPT_FILE = '.desk-rate-limit-sweep';
@@ -63,13 +63,25 @@ export const SWEPT_FILE = '.desk-rate-limit-sweep';
 const SWEEP_SLACK_MS = 5000;
 const HEAD_BYTES = 8192;
 
+// An HTTP response as gh prints it (`gh api -i`) or caches it: the status line, the headers, a blank
+// line, the body. -> { status, head, body }, status null where there is no status line.
+function splitHttp(out) {
+  const s = String(out ?? ''), cut = /\r?\n\r?\n/.exec(s);
+  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
+  return { status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null, head, body };
+}
+// What `gh api -i` printed. gh exits non-zero on a 304, so the status is read from here rather than
+// from its exit code. -> { status, etag, body }.
+export function parseHttp(out) {
+  const { status, head, body } = splitHttp(out);
+  return { status, etag: /^etag:[ \t]*(.+?)[ \t]*$/im.exec(head)?.[1] ?? null, body };
+}
+
 // -> true when an HTTP response, as gh caches it, is GitHub refusing for a rate limit: a 429; a 403
 // with no requests left, a Retry-After or a body naming a rate limit (the secondary limits); or a
 // GraphQL 200 whose error is RATE_LIMITED.
 export function rateLimitAnswer(text) {
-  const s = String(text ?? ''), cut = /\r?\n\r?\n/.exec(s);
-  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
-  const status = Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]);
+  const { status, head, body } = splitHttp(text);
   if (status === 429) return true;
   if (status === 403) return /^x-ratelimit-remaining:[ \t]*0[ \t\r]*$/im.test(head) || /^retry-after:/im.test(head) || /rate limit/i.test(body);
   if (status === 200) return /"type"\s*:\s*"RATE_LIMITED"/.test(body);
@@ -274,14 +286,13 @@ function prune(dir, now) {
 }
 
 // Adds one call's line, unless the machine profile turns the log off (one it cannot read leaves it
-// on). desk-env.mjs, for that and for the repo a call
-// names nowhere, and base-red.mjs, for the status `gh api -i` printed, load only now, after gh has run.
+// on). desk-env.mjs, for that and for the repo a call names nowhere, loads only now, after gh has run.
 async function logCall(args, { exit, head, cacheRemoved, env }) {
   const E = await import('./desk-env.mjs');
   let on = true;
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
   if (!on) return;
-  const status = head == null ? null : (await import('./base-red.mjs')).parseHttp(head).status;
+  const status = head == null ? null : parseHttp(head).status;
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
   appendRecord(record({ args, exit, status, cacheRemoved, env, gitRemote }));
 }
