@@ -65,6 +65,9 @@ t('AC4 nothing merged since the ref is empty', promotionFor({ ...inputs(), exec:
 const root = scratch('desk-promotion-');
 // A promotion holds the prod lease (promotion.mjs prodHold): this suite's own lease store.
 process.env.DESK_LEASE_DIR = join(root, 'leases');
+// And its own config root: a repo's rows (Promotion: standing item, standing-prod-deploy) are read by
+// slug, never from whatever this machine's config holds for acme__a.
+process.env.DESK_CONFIG_ROOT = join(root, 'config-root');
 const repo = (slug) => {
   const state = join(root, 'state', slug);
   mkdirSync(state, { recursive: true });
@@ -187,7 +190,6 @@ const gh2 = goPromote({ inputs: sl2In, state: SL2.state, sha: TO, cmd: CMD, by: 
   shell: () => { ranHeld = true; return 'ok'; }, prod: () => ({ ok: false, why: 'the prod lease is held by another promotion' }) });
 const kept = readPromotionState(SL2.state).approvals?.[0] ?? {};
 // The row read is the promoted repo's own, whatever the session's config says.
-process.env.DESK_CONFIG_ROOT = join(root, 'config-root');
 const prodRow = (slug, v) => { mkdirSync(join(root, 'config-root', 'repos', slug), { recursive: true });
   writeFileSync(join(root, 'config-root', 'repos', slug, 'config.md'), `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`standing-prod-deploy\` | Deploy | \`ask\` | \`${v}\` |\n`); };
 prodRow('acme__pno', 'no'); prodRow('acme__pask', 'ask');
@@ -256,8 +258,11 @@ t('a go for a SHA already promoted runs nothing', `${p8b.ok} ${/was already prom
 const S9 = repo('acme__s9');
 const s9In = inputs({ slug: 'acme__s9' });
 let late9 = null;
-goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Ben', now: new Date('2026-12-01T10:00:00Z'), exec: standExec(),
-  shell: () => { late9 = goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Bea', now: new Date('2026-12-01T10:40:00Z'), exec: standExec(), shell }); return 'ok'; } });
+// The claim's timeout is the subject here: a run that died has left its prod lease to lapse with its
+// process, so neither go waits on a lease this one live test process still holds (DS-1158 AC6 covers the lease).
+const lapsed = () => ({ ok: true, release: () => {} });
+goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Ben', now: new Date('2026-12-01T10:00:00Z'), exec: standExec(), prod: lapsed,
+  shell: () => { late9 = goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Bea', now: new Date('2026-12-01T10:40:00Z'), exec: standExec(), shell, prod: lapsed }); return 'ok'; } });
 t('a claim left by a run that died holds the SHA only until the command times out', late9?.ok, true);
 
 // The claim is taken after the checks, just before the command: a second go arriving while the first is
