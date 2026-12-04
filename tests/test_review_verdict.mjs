@@ -80,6 +80,8 @@ t('DS-1278 AC6 a codex seat that ran through desk-codex with no subscription is 
 t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: { refuter: 'gpt-6.1-sol:low' } })), NEEDS_SUB)
 t('DS-1278 AC6 a codex seat that died needs no subscription', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'timed out' }], codex: { finder: 'gpt-6.1-sol:medium' } })), 'accepted')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
+const ACCEPT = { gap: 'AC3', by: 'bigbenjoman', at: '2026-12-01', url: 'https://github.com/o/r/pull/1#issuecomment-1' }
+t('DS-1278 AC6 an accepted re-verdict of a round saved with no subscription still renders', refused(base({ accepted: [ACCEPT], codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low' } })), 'accepted')
 for (const subscription of ['', 'Codex Pro', '#4 Codex', '#4 Codex Pro\n', '#x Codex Pro', 4]) t(`DS-1278 a subscription not as desk-codex prints it is refused: ${JSON.stringify(subscription)}`, refused(base({ codex: { subscription } })), 'codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
 
 // ---- refutation outcomes and the vendor

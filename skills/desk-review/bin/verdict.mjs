@@ -297,9 +297,12 @@ export function tally(r) {
     if ('subscription' in r.codex && !SUBSCRIPTION.test(String(r.codex.subscription))) no('codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
     // A codex role's settings are recorded only where desk-codex ran the calls (the codex lever on),
     // and every desk-codex call names its subscription, so a codex seat that ran there without one
-    // is a verdict that cannot say which subscription reviewed it (DS-1278 AC6).
+    // is a verdict that cannot say which subscription reviewed it (DS-1278 AC6). A file with accepted
+    // gaps is exempt: an accepted re-verdict re-renders a round's saved results with only its gaps
+    // moved (fix-tries.mjs acceptedReverdict), and a round saved before desk-codex named subscriptions
+    // has none a worker could truthfully add.
     const desk = CODEX_ROLES.some((role) => role in r.codex)
-    if (desk && !('subscription' in r.codex) && [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
+    if (desk && !accepted.length && !('subscription' in r.codex) && [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
