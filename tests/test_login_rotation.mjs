@@ -58,6 +58,7 @@ case "$1" in
     printf '{"loggedIn":true,"email":"%s@example.com"}\\n' "$(cat "$d/.account" 2>/dev/null || basename "$d")" ;;
   --cloud) echo "$d" >> "${CLOUD_CALLS}"
     if grep -qx "$d" "${CLOUD_FAIL}" 2>/dev/null; then cat "${join(FIXTURES, 'print-refused.txt')}" >&2; exit 1; fi
+    if grep -qx "mode $d" "${CLOUD_FAIL}" 2>/dev/null; then cat "${join(FIXTURES, 'mode-refused.txt')}" >&2; exit 1; fi
     cat "${join(FIXTURES, 'created.txt')}" ;;
   -p) lim="$(grep -F "$d " "${LIMITED}" 2>/dev/null | head -n 1 | cut -d' ' -f2)"
     if [ "$lim" = none ]; then echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}}'; echo '{"type":"result","is_error":true}'; exit 1; fi
@@ -318,9 +319,9 @@ t('issue-1894 AC2 one line says why', out.split('cloud sessions: none starts thi
 env = cloudWorld({ 'CL-3': CLOUD('CL-3'), 'CL-4': CLOUD('CL-4') });
 writeFileSync(CLOUD_FAIL, `${dirOf('c')}\n`);
 out = pass(env);
-// The start goes in Auto (§3b "Cloud sessions start in Auto", on by default), and a refused Auto start is
-// made once more without the mode (#1976): two calls, both on c, none on b.
-t('issue-1894 AC2 a failed cloud start on the fallback is tried on the fallback only', cloudCalls().join(' '), `${dirOf('c')} ${dirOf('c')}`);
+// The start goes in Auto (§3b "Cloud sessions start in Auto", on by default) and is made once: a refused
+// start is never made again without the mode (DS-1220). One call, on c, none on b.
+t('issue-1894 AC2 a failed cloud start on the fallback is tried once, on the fallback only', cloudCalls().join(' '), dirOf('c'));
 t('issue-1894 AC2 the failed ticket is not parked, and waits for a local worker', `${row('CL-3').state} ${row('CL-3').stage ?? null} ${row('CL-3').start_place?.where} ${row('CL-3').location ?? null}`, 'triaged null local null');
 t('issue-1894 AC2 the failed start is said in one line', /CL-3: cloud worker did not start on fallback login c, where new work runs: .*--cloud cannot be combined with --print.*It runs on this computer on c instead, not in the cloud on the default/.test(out), true);
 t('issue-1894 AC2 the next cloud-able ticket runs on this computer on the fallback', `${row('CL-4').state} ${on('CL-4')} ${row('CL-4').start_place?.where}`, 'running c local');
@@ -336,6 +337,17 @@ t('issue-1894 AC2 and one line says why', /cloud sessions: none starts this pass
 env = cloudWorld({ 'CL-6': CLOUD('CL-6') }, { fallbackOn: false });
 out = pass(env);
 t('issue-1894 on the default a cloud ticket starts there as before', `${row('CL-6').state} ${cloudCalls().join(' ')} ${out.includes('CL-6 in a cloud session on b@example.com (login b): ')}`, `running ${dirOf('b')} true`);
+// DS-1220 AC4: a Claude Code that refuses --permission-mode with --cloud (mode-refused.txt). The start is
+// tried once and not again without the flag; the ticket is not parked but waits for a local worker, the
+// cloud-able ticket after it runs here, and the lines name the refused flag.
+env = cloudWorld({ 'CL-7': CLOUD('CL-7'), 'CL-8': CLOUD('CL-8') }, { fallbackOn: false });
+writeFileSync(CLOUD_FAIL, `mode ${dirOf('b')}\n`);
+out = pass(env);
+t('DS-1220 AC4 a start refused the mode is tried once', cloudCalls().join(' '), dirOf('b'));
+t('DS-1220 AC4 its ticket is not parked, and waits for a local worker', `${row('CL-7').state} ${row('CL-7').stage ?? null} ${row('CL-7').start_place?.where} ${row('CL-7').location ?? null}`, 'triaged null local null');
+t('DS-1220 AC4 its line names the refused flag', /CL-7: cloud worker did not start: claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode'.*It runs on this computer instead, not in a cloud session that would open in Accept edits/.test(out), true);
+t('DS-1220 AC4 the next cloud-able ticket runs on this computer', `${row('CL-8').state} ${row('CL-8').start_place?.where}`, 'running local');
+t('DS-1220 AC4 and the line says why it does', out.includes('cloud sessions: none starts this pass, claude --cloud refused --permission-mode auto'), true);
 
 // AC8, AC9: a worker whose session ended at b's limit, c with room.
 const PAUSED = { key: 'K-2', state: 'running', open_questions: 0, session_id: 'sess-2', branch: 'fix/K-2', worktree: join(W, 'wt', 'K-2'), stage: '4/9', login: { name: 'b', config_dir: dirOf('b') } };

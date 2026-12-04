@@ -406,6 +406,14 @@ export function firstRunPrompt(out) {
   return best;
 }
 
+// The line a start's output refuses its permission mode in, as a Claude Code that will not take it with
+// --cloud would print it (`error: unknown option '--permission-mode'`, an argument it rejects, or Auto
+// mode not available to the account), or null.
+function modeRefusal(out) {
+  return clean(out).split('\n').map((l) => l.trim())
+    .find((l) => /\berror\b/i.test(l) && /--permission-mode|permission[ -]mode|\bauto mode\b/i.test(l)) ?? null;
+}
+
 // Starts one cloud session. `claude --cloud` will not run in print mode, so `script` gives it a
 // terminal: BSD script takes the command as arguments, util-linux script a shell string, which
 // reads the prompt from the environment rather than quoting it in. `name` is the session's display
@@ -414,17 +422,16 @@ export function firstRunPrompt(out) {
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
 // captured output ends at (firstRunPrompt), when it shows one. `mode` is passed as `--permission-mode`;
-// a start the CLI refuses with it (a non-zero exit) is made once more without it, marked
-// `modeRefused: true` unless that one is refused too, which returns the first refusal.
+// a start the CLI refuses it on is an error naming the flag, marked `modeRefused: true`, and is never
+// made again without it: that session would open in Accept edits and wait on its first prompt (DS-1220).
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
   const [got, refused] = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
-  if (!mode || !refused) return got;
-  const [again, refusedAgain] = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
-  return refusedAgain ? got : { ...again, modeRefused: true };
+  return mode && refused ? { error: `claude --cloud refused --permission-mode ${mode}: ${refused}`, modeRefused: true } : got;
 }
 
-// -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero]
+// -> [parseCloudStart's result, the line refusing `mode` (modeRefusal, with its exit code) where the
+//    start gave no session, or null]
 function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd }) {
   const args = platform === 'darwin' || platform.endsWith('bsd')
     ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...(mode ? ['--permission-mode', mode] : [])]
@@ -435,11 +442,14 @@ function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cw
   });
   if (r.error?.code === 'ETIMEDOUT') {
     const waits = firstRunPrompt(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-    return [{ error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) }, false];
+    return [{ error: `no answer in ${timeout / 1000}s`, timedOut: true, ...(waits ? { waits } : {}) }, null];
   }
-  if (r.error) return [{ error: r.error.message }, false];
-  const got = parseCloudStart(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
-  return got.error && r.status ? [{ error: `${got.error} (exit ${r.status})` }, true] : [got, false];
+  if (r.error) return [{ error: r.error.message }, null];
+  const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
+  const got = parseCloudStart(out);
+  const refused = got.error ? modeRefusal(out) : null;
+  const exit = r.status ? ` (exit ${r.status})` : '';
+  return [got.error && r.status ? { error: `${got.error}${exit}` } : got, refused ? `${refused}${exit}` : null];
 }
 
 // The PR a cloud session opened, from `gh pr list --json number,title,url,headRefName,createdAt,state`

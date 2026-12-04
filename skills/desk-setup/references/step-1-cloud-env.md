@@ -60,9 +60,11 @@ held (`local` for a new config), and you say so.
    plainly: every variable in the one shared environment reaches every desk repo's sessions in it,
    so a secret set for this repo is readable by the others' sessions too.
 3. **The first start.** Run `$CE first-start`. It starts `claude --cloud` under this repo's
-   Subscription login, so a first-run prompt (allowing environment variables) is answered now, not
-   by a background start that nothing answers. Where it prints a command to run instead, ask the
-   person to run it in their own terminal and answer what it asks, then go on.
+   Subscription login, in Auto mode as every desk cloud session starts (unless §3b "Cloud sessions
+   start in Auto" is `off`), so a first-run prompt (allowing environment variables) is answered
+   now, not by a background start that nothing answers. Where it prints a command to run instead, ask the person to run it in their own terminal
+   and answer what it asks, then go on. Where it says this Claude Code will not start a cloud session
+   in Auto mode, ask the person to update Claude Code, then run it again.
 4. **The smoke.** Run `node ~/.claude/desk/bin/cloud-smoke.mjs` in the repo once the person says the environment is
    saved. It starts a smoke session under the same login that checks the environment, toolchain,
    services, migrate and seed, the dev server, one unit test and one signed-in browser test, as this
