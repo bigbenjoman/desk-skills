@@ -22,9 +22,12 @@
 // 304 when nothing changed and does not count; then, when due, one snapshot, the batched GraphQL query
 // for every open PR, 100 to a page. A snapshot is due on the daemon's first cycle (it reconciles the
 // repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
-// says it changed, and otherwise every SNAPSHOT_IDLE_MS. A snapshot GitHub answers 502 or 504 is asked
-// again at half the page, down to MIN_PAGE; the repo's next snapshot starts at the size it ended at, and
-// one failing at MIN_PAGE is not tried again for BACKOFF_MS, doubling to MAX_BACKOFF_MS. A 304 with nothing running counts every
+// says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS. A
+// snapshot page GitHub fails with a 5xx or a timeout is asked again at half the size, down to MIN_PAGE,
+// and the repo's next snapshot starts at the size this one ended at. A snapshot GitHub fails is not tried
+// again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
+// snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with
+// nothing running and no change waiting for a snapshot counts every
 // stored PR as fetched then. A snapshot that changes any stored PR, or the open set, bumps the repo's
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
 // its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
@@ -50,12 +53,10 @@ import { appAuth } from './app-token.mjs';
 export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
 const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
-// A snapshot page GitHub answers 502 or 504 (the query took too long) is asked again at half as many
-// PRs, down to MIN_PAGE. One that still fails there backs the repo off: no snapshot for BACKOFF_MS,
-// doubling after each further failure up to MAX_BACKOFF_MS.
+// A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
+// as many PRs, down to MIN_PAGE.
 const MIN_PAGE = 10;
-const BACKOFF_MS = 2 * 60 * 1000, MAX_BACKOFF_MS = 30 * 60 * 1000;
-const TOO_SLOW = new Set([502, 504]);
+const tooHeavy = (a) => a.status >= 500 || (a.json?.errors ?? []).some((e) => /time(d)? ?out/i.test(e.message ?? ''));
 
 const ghRun = (args, env) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
 const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
@@ -193,26 +194,30 @@ function moreThreads(owner, name, number, cursor, ctx) {
 }
 
 // One snapshot of a repo's open PRs, `page` to a query, every request held to the graphql bucket. A page
-// answered 502 or 504 is asked again from the same cursor at half the size, down to MIN_PAGE; `page` in
-// the answer is the size the snapshot ended at. `slow` marks one that failed so at MIN_PAGE.
-//   -> { prs, calls, cost, page } | { error, calls, cost, page, slow }
+// GitHub fails with a 5xx or a timeout is asked again from the same cursor at half the size, down to
+// MIN_PAGE, and the rest of the snapshot keeps the size that answered. `page` in the answer is the size
+// the snapshot ended at, and `calls` counts every request sent, failed ones too.
+//   -> { prs, calls, cost, page } | { error, calls, cost, page, slow, unanswered }: `slow` when GitHub
+//      failed it with a 5xx or a timeout at MIN_PAGE; `unanswered` when GitHub did not fail it: the
+//      graphql bucket stopped it, or no HTTP answer came back
 export function snapshot(owner, name, ctx, page = PAGE) {
   const nodes = [];
   let calls = 0, cost = 0;
   for (let after = null; ;) {
     // A page that empties the bucket stops the snapshot: a part of the open PRs is never stored.
-    if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page };
+    if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page, unanswered: true };
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name, page)}`, ...(after ? ['-f', `after=${after}`] : [])]);
     calls++;
     noteRate(ctx, a.rate, 'graphql');
-    if (TOO_SLOW.has(a.status) && page > MIN_PAGE) {
+    const conn = a.json?.data?.repository?.pullRequests;
+    const ok = a.status === 200 && !a.json?.errors?.length && conn;
+    if (!ok && tooHeavy(a) && page > MIN_PAGE) {
       const half = Math.max(MIN_PAGE, Math.floor(page / 2));
-      ctx.log(`${owner}/${name}: the snapshot at ${page} PRs a page was answered HTTP ${a.status}, so it is asked again at ${half}`);
+      ctx.log(`${owner}/${name}: the snapshot at ${page} PRs a page was answered ${failure(a)}, so it is asked again at ${half}`);
       page = half;
       continue;
     }
-    const conn = a.json?.data?.repository?.pullRequests;
-    if (a.status !== 200 || a.json?.errors?.length || !conn) return { error: failure(a), calls, cost, page, slow: TOO_SLOW.has(a.status) };
+    if (!ok) return { error: failure(a), calls, cost, page, slow: tooHeavy(a), unanswered: a.status == null };
     cost += a.json.data.rateLimit?.cost ?? 0;
     nodes.push(...(conn.nodes ?? []));
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
@@ -318,26 +323,35 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     repo.list_at = at;
     repo.list_status = list.status;
     if (list.status !== 200 && list.status !== 304) ctx.log(`${ghRepo}: the open-PR list read failed: ${failure(list)}`);
+    // A changed list is kept as read, so the next read of it costs a 304, and stays pending until a
+    // snapshot has read what changed.
+    if (list.status === 200) {
+      if (list.etag) repo.etag = list.etag;
+      repo.list_pending = true;
+    }
   }
   const last = repo.snapshot_at ? Date.parse(repo.snapshot_at) : 0;
-  const due = !had || last < Date.parse(ctx.startedAt) || repo.running || now - last >= S.SNAPSHOT_IDLE_MS || list?.status === 200;
-  const backingOff = repo.backoff_until && now < Date.parse(repo.backoff_until);
+  const due = !had || last < Date.parse(ctx.startedAt) || repo.running || now - last >= S.SNAPSHOT_IDLE_MS || !!repo.list_pending;
+  // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
+  const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
   if (due && !backingOff && bucketOpen(ctx, 'graphql')) {
     const snap = snapshot(owner, name, ctx, repo.page ?? PAGE);
     ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null });
-    // The next snapshot starts at the size this one ended at.
+    // The next snapshot starts at the size this one ended at, so a run of failures does not ask for every
+    // size again each time.
     if (snap.page !== (repo.page ?? PAGE)) repo.page = snap.page;
-    if (snap.error) {
-      ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
-      if (snap.slow) {
-        repo.backoff_ms = repo.backoff_ms ? Math.min(2 * repo.backoff_ms, MAX_BACKOFF_MS) : BACKOFF_MS;
-        repo.backoff_until = new Date(now + repo.backoff_ms).toISOString();
-        ctx.log(`${ghRepo}: the snapshot fails at ${snap.page} PRs a page too, so the repo is backing off: no snapshot until ${repo.backoff_until} (${repo.backoff_ms / 60000} minutes)`);
-      }
-    } else {
-      delete repo.backoff_ms;
-      delete repo.backoff_until;
+    if (snap.error) ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
+    if (snap.error && !snap.unanswered) {
+      const n = (repo.snapshot_failures ?? 0) + 1;
+      repo.snapshot_failures = n;
+      repo.snapshot_failed_since ??= at;
+      repo.snapshot_error = snap.error;
+      repo.backoff_ms = S.snapshotBackoffMs(n);
+      repo.backoff_until = new Date(now + repo.backoff_ms).toISOString();
+      const why = snap.slow ? `the snapshot fails at ${snap.page} PRs a page too` : `the snapshot failed ${n} time${n === 1 ? '' : 's'} in a row`;
+      ctx.log(`${ghRepo}: ${why}, so the repo is backing off: no snapshot until ${repo.backoff_until} (${repo.backoff_ms / 60000} minutes)`);
+    } else if (!snap.error) {
       const prs = {};
       for (const pr of snap.prs) prs[pr.number] = { value: pr, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(pr) };
       const next = { at, prs };
@@ -357,14 +371,14 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       repo.snapshot_cost = snap.cost;
       repo.snapshot_calls = snap.calls;
       repo.running = snap.prs.some(running);
-      // The list's new ETag is kept only once a snapshot has read what changed.
-      if (list?.status === 200 && list.etag) repo.etag = list.etag;
+      for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'backoff_ms', 'backoff_until']) delete repo[k];
     }
   }
-  // An unchanged list with no check running: every stored PR is as it was, so it counts as fetched now,
-  // except one a process has asked to fetch again (a write the list does not show, such as a review).
+  // An unchanged list with no check running, and none changed since the last snapshot: every stored PR
+  // is as it was, so it counts as fetched now, except one a process has asked to fetch again (a write
+  // the list does not show, such as a review).
   const asked = ctx.requests.filter((q) => q.slug === slug);
-  if (!snapped && list?.status === 304 && !repo.running && had) {
+  if (!snapped && list?.status === 304 && !repo.running && !repo.list_pending && had) {
     for (const [n, p] of Object.entries(had.prs ?? {})) {
       if (S.asksPast(asked.find((q) => String(q.number) === n), p)) continue;
       p.fetched_at = at; p.source = 'list 304';
