@@ -618,7 +618,8 @@ How to turn what you find into rows:
   canvases in when the design scan found one. It is relative to the repo root; a shared artifact
   link alone is not an answer, because only the account that made it can edit it. Canvases are
   published on `refs/desk/designs`, never committed to a branch: desk's PR gate and the merge driver
-  refuse a PR that adds or changes a file there (`gate.mjs design-files`). **Where the repo's
+  refuse a PR that adds or changes a file there (`gate.mjs design-files`), naming the fix, outside
+  any folder the default branch still tracks (a legacy folder stays editable). **Where the repo's
   `.gitignore` does not cover the directory**, propose adding it: `git check-ignore -v --no-index
   <dir>/.desk-check` prints nothing, or names a source other than a `.gitignore` in the repo (a
   `.git/info/exclude` or a global excludes file covers only this clone). Show the line, `/<dir>/`

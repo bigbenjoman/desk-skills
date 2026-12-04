@@ -926,6 +926,32 @@ rmSync(gtmp, { recursive: true, force: true });
     JSON.stringify([ch('added', 'docs/design/a.html'), ch('modified', 'b.ts'), ch('removed', 'docs/design/c.html'), ch('renamed', 'new.ts', 'old.ts'), ch('copied', 'copy.ts', 's.ts')]));
   t('DS-1293 the refusal names each file and the dir', designRefusal(['docs/design/a.html', 'docs/design/b.html'], dir),
     'adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/a.html, docs/design/b.html');
+  const { designCheck, readTrackedDesignFolders } = await import('../desk/bin/gate.mjs');
+  const legacyDiff = [ch('modified', 'docs/design/T-1/board.html'), ch('added', 'docs/design/T-1/notes.md'), ch('added', 'docs/design/T-2/board.html'),
+    ch('added', 'docs/design/T-3/board.html'), ch('removed', 'docs/design/T-4/board.html')];
+  const checked = designCheck(legacyDiff, dir, { tracked: new Set(['docs/design/T-1', 'docs/design/T-4']), published: new Set(['T-3']) });
+  t('DS-1293 AC5 files in a folder the default branch tracks are legacy, named by folder, and not refused',
+    JSON.stringify([checked.files, checked.legacy]), JSON.stringify([['docs/design/T-2/board.html', 'docs/design/T-3/board.html'], ['docs/design/T-1']]));
+  t('DS-1293 AC2 each refused folder gets its fix: migrate for one committed on the branch, git rm -r --cached for a published one unpacked',
+    JSON.stringify(checked.fixes.map((f) => [f.folder, f.kind, f.fix])),
+    JSON.stringify([['docs/design/T-2', 'committed', 'desk-design migrate'], ['docs/design/T-3', 'unpacked', 'git rm -r --cached docs/design/T-3']]));
+  t('DS-1293 AC2 the refusal names the files and each fix', designRefusal(checked.files, dir, checked.fixes),
+    'adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-2/board.html, docs/design/T-3/board.html.'
+    + ' Fix: for docs/design/T-2/, committed on the branch, run `desk-design migrate`; for docs/design/T-3/, an unpacked design, run `git rm -r --cached docs/design/T-3`');
+  t('DS-1293 an unpacked folder with a space is quoted in its command',
+    designCheck([ch('added', 'docs/design/my board/a.html')], dir, { published: new Set(['my board']) }).fixes[0].fix, "git rm -r --cached 'docs/design/my board'");
+  t('DS-1293 AC5 a diff only in legacy folders refuses nothing',
+    designCheck(legacyDiff.slice(0, 2), dir, { tracked: new Set(['docs/design/T-1']) }).files.length, 0);
+  let contentsAsk = null;
+  t('DS-1293 the folders the default branch tracks come from gh\'s contents of the dir at that branch',
+    JSON.stringify([...readTrackedDesignFolders({ repo: 'a/b', dir, branch: 'main', run: (args) => { contentsAsk = args; return 'docs/design/T-1\ndocs/design/T-4\n'; }, git: () => { throw new Error('no git'); } })]),
+    JSON.stringify(['docs/design/T-1', 'docs/design/T-4']));
+  t('DS-1293 asked at the branch', contentsAsk[1], 'repos/a/b/contents/docs/design?ref=main');
+  const notFound = Object.assign(new Error('Command failed'), { stderr: 'gh: Not Found (HTTP 404)' });
+  t('DS-1293 a 404 is a dir the default branch does not track', readTrackedDesignFolders({ repo: 'a/b', dir, branch: 'main', run: () => { throw notFound; }, git: () => { throw new Error('no git'); } }).size, 0);
+  let threwRead = false;
+  try { readTrackedDesignFolders({ repo: 'a/b', dir, branch: 'main', run: () => { throw new Error('HTTP 502'); }, git: () => { throw new Error('no git'); } }); } catch { threwRead = true; }
+  t('DS-1293 gh failing and git unreadable throws, so the driver reads the PR as not evaluated', threwRead, true);
   // gh asked with the status jq answers.
   let asked = null;
   t('DS-1293 readPrChanges asks gh for each file\'s status',
@@ -961,16 +987,30 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1293 a fetch that fails still compares with the last fetch', designFiles(localChanges({ base: 'main', git: (args) => { if (args[0] === 'fetch') throw new Error('offline'); return g(args); } }), dir).length, 2);
   // The command desk-pr runs before each push: exit 3 naming each file, exit 0 on a delete-only branch.
   const cfg = join(repo, '..', `${repo.split('/').pop()}-config.md`);
+  let cliErr = '';
   const cli = (row, base = 'main') => {
     writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`a/b\` |\n| Default branch | \`main\` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n${row}\n`);
     const env = { ...process.env, DESK_CONFIG: cfg }; delete env.DESK_DESIGN_DIR;
     const r = spawnSync(process.execPath, [join(import.meta.dirname, '../desk/bin/gate.mjs'), 'design-files', '--local', '--base', base], { cwd: repo, encoding: 'utf8', env });
+    cliErr = r.stderr;
     return `${r.status} ${r.stdout.trim().split('\n').join(',')}`;
   };
   t('DS-1293 a --base git would read as an option is refused before any git runs', cli('| Primary repo root | `/x` |', '--upload-pack=touch x'), '1 ');
   g(['branch', '-q', 'rel+1', 'main']); g(['update-ref', 'refs/remotes/origin/rel+1', 'main']);
-  t('DS-1293 a branch name git allows, + included, is a base', cli('| Primary repo root | `/x` |', 'rel+1'), '3 docs/design/T-1/board.html,docs/design/T-3/board.html');
-  t('DS-1293 AC2 gate.mjs design-files --local refuses with exit 3, printing each file', cli('| Primary repo root | `/x` |'), '3 docs/design/T-1/board.html,docs/design/T-3/board.html');
+  t('DS-1293 a branch name git allows, + included, is a base, the folders main tracks legacy on it too', cli('| Primary repo root | `/x` |', 'rel+1'), '3 docs/design/T-3/board.html');
+  t('DS-1293 AC2 gate.mjs design-files --local refuses with exit 3, printing each file outside the folders main tracks', cli('| Primary repo root | `/x` |'), '3 docs/design/T-3/board.html');
+  t('DS-1293 AC2 and names the fix for a design committed on the branch', cliErr.includes('docs/design/T-3/board.html. Fix: for docs/design/T-3/, committed on the branch, run `desk-design migrate`'), true);
+  t('DS-1293 AC5 and names the legacy folder it lets through', cliErr.includes('changes 1 legacy design folder(s) the default branch still tracks, which stay editable: docs/design/T-1/'), true);
+  // T-3 published on refs/desk/designs: the folder in the tree was unpacked from it, so the fix untracks it.
+  g(['update-ref', 'refs/desk/designs/T-3', 'HEAD']);
+  t('DS-1293 AC2 an unpacked design is refused naming git rm -r --cached for its folder', cli('| Primary repo root | `/x` |') === '3 docs/design/T-3/board.html'
+    && cliErr.includes('Fix: for docs/design/T-3/, an unpacked design, run `git rm -r --cached docs/design/T-3`'), true);
+  g(['update-ref', '-d', 'refs/desk/designs/T-3']);
+  // A branch changing only the folder main tracks: it passes, naming the folder as legacy.
+  g(['checkout', '-q', '-b', 'legacy-only', 'main']);
+  writeFileSync(join(repo, 'docs/design/T-1/board.html'), 'one, revised\n'); writeFileSync(join(repo, 'docs/design/T-1/notes.md'), 'n\n'); commit('revise legacy');
+  t('DS-1293 AC5 a branch changing only a folder the default branch tracks passes', cli('| Primary repo root | `/x` |'), '0 ');
+  t('DS-1293 AC5 naming that folder as legacy', cliErr.includes('docs/design/T-1/') && cliErr.includes('legacy'), true);
   t('DS-1293 with the row none it passes', cli('| Design canvases directory | `none` |'), '0 ');
   g(['checkout', '-q', 'delete-only']);
   t('DS-1293 AC4 on a delete-only branch it passes', cli('| Design canvases directory | `docs/design/` |'), '0 ');

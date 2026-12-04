@@ -344,12 +344,13 @@ q add T-83 Task A; q set T-83 branch=chore/T-83 state=done result.pr=183
 : > "$T/merges.log"; : > "$T/gh.log"
 dloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$1" 2>&1); rc=$?; }
 dloop "T-81 T-82"; dloop "T-81 T-82"
-check "DS-1293 AC3: a PR adding and changing design files on a feature base is not merged, and the log names each file" \
-  '! grep -q "^18[12] " "$T/merges.log" && echo "$out" | grep -q "#181 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html — not merging"'
-check "DS-1293 AC3: the files are recorded as why it is blocked, and its armed auto-merge is disarmed" \
-  '[ "$(qf T-81 .merge_blocked)" = "design files: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-80/source.json, docs/design/T-81/board.html" ] && grep -q "^pr merge 181 --repo acme/widgets --disable-auto" "$T/gh.log"'
+R81='adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-80/source.json, docs/design/T-81/board.html. Fix: for docs/design/T-80/, docs/design/T-81/, committed on the branch, run `desk-design migrate`'
+check "DS-1293 AC3: a PR adding and changing design files on a feature base is not merged, and the log names each file and the fix" \
+  '! grep -q "^18[12] " "$T/merges.log" && echo "$out" | grep -qF "#181 HELD: $R81 — not merging"'
+check "DS-1293 AC3: the files and the fix are recorded as why it is blocked, and its armed auto-merge is disarmed" \
+  '[ "$(qf T-81 .merge_blocked)" = "design files: $R81" ] && grep -q "^pr merge 181 --repo acme/widgets --disable-auto" "$T/gh.log"'
 check "DS-1293 AC3: a file renamed into the design directory is refused too" \
-  'echo "$out" | grep -q "#182 HELD: adds or changes design files under docs/design/, which live on refs/desk/designs: docs/design/T-82/board.html"'
+  'echo "$out" | grep -qF "#182 HELD: adds or changes 1 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-82/board.html. Fix:"'
 dloop T-83; dloop T-83
 check "DS-1293 AC4: a PR that only deletes design files (or renames one out) merges" '[ "$(merged)" = 183 ] && [ "$(qf T-83 .merge_blocked)" = null ] && ! grep -q "^18[12] " "$T/merges.log"'
 # Changes neither gh nor git can give, on a feature base: not merged, and its armed auto-merge disarmed,
@@ -368,6 +369,29 @@ q add T-84 Story A; q set T-84 branch=feat/T-84 state=done result.pr=184
 out=$(DESK_CONFIG="$T/config-nodesign.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
 out=$(DESK_CONFIG="$T/config-nodesign.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-84 2>&1)
 check "DS-1293 with the design directory none, a file under docs/design/ is not refused" '[ "$(merged)" = "183 184" ]'
+# AC5/AC6: a folder the default branch still tracks (migrate left it) is legacy: a PR changing only such
+# folders, an epic PR into main included, is not held by its design files; one adding a new folder is.
+mkdir -p "$T/contents/docs/design/T-60"; : > "$T/contents/docs/design/T-60/board.html"
+SHA86=a866666666666666666666666666666666666666; SHA87=a877777777777777777777777777777777777777
+cat > "$T/prs.json" <<EOF
+{ "186": { "head": "feat/T-86", "base": "feat/epics", "sha": "$SHA86", "state": "open", "draft": false, "autoMerge": true, "checks": [["test", "SUCCESS"]],
+           "changes": [["modified", "docs/design/T-60/board.html"], ["added", "docs/design/T-60/notes.md"]] },
+  "187": { "head": "feat/T-87", "base": "feat/epics", "sha": "$SHA87", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]],
+           "changes": [["modified", "docs/design/T-60/board.html"], ["added", "docs/design/T-87/board.html"]] } }
+EOF
+q init merge-design-legacy; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
+q add T-86 Story A; q set T-86 branch=feat/T-86 state=done result.pr=186
+q add T-87 Story A; q set T-87 branch=feat/T-87 state=done result.pr=187
+: > "$T/merges.log"; : > "$T/gh.log"
+dloop T-87; dloop T-87
+check "DS-1293 AC2/AC3: a PR adding a new folder beside a legacy one is held naming only the new folder's file, and its fix" \
+  '[ -z "$(merged)" ] && [ "$(qf T-87 .merge_blocked)" = "design files: adds or changes 1 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-87/board.html. Fix: for docs/design/T-87/, committed on the branch, run \`desk-design migrate\`" ]'
+check "DS-1293 the tracked folders are read from the default branch" 'grep -q "contents/docs/design?ref=main" "$T/gh.log"'
+dloop T-86; dloop T-86
+check "DS-1293 AC6: a PR changing only a legacy folder the default branch tracks is not held by it, and merges" \
+  '[ "$(merged)" = 186 ] && [ "$(qf T-86 .merge_blocked)" = null ] && ! grep -q "^pr merge 186 --repo acme/widgets --disable-auto" "$T/gh.log" && ! echo "$out" | grep -q "#186 HELD"'
+check "DS-1293 AC5: the driver names the legacy folder" 'echo "$out" | grep -qF "#186 changes legacy design folder(s) main still tracks, which do not hold it: docs/design/T-60/"'
+rm -rf "$T/contents/docs"
 
 # ---- DS-1129: a missing self-hosted runner the health check recorded pauses every merge -----------
 SHA81=e811111111111111111111111111111111111111

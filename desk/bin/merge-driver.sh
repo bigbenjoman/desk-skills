@@ -49,9 +49,12 @@
 #   - adds or changes a design file          on any base: a file under §2 Design canvases directory the
 #                                            diff adds, changes, or renames or copies in (gate.mjs
 #                                            designFiles; canvases live on refs/desk/designs). Each file
-#                                            is named in the log and as merge_blocked (`design files:
-#                                            …`), and an armed auto-merge is disarmed. A diff that only
-#                                            deletes them merges
+#                                            and its folder's fix (`desk-design migrate`, or `git rm -r
+#                                            --cached <folder>` for an unpacked design) is named in the
+#                                            log and as merge_blocked (`design files: …`), and an armed
+#                                            auto-merge is disarmed. A diff that only deletes them, or
+#                                            changes only folders §0 Default branch still tracks
+#                                            (legacy), merges
 #   - touches a §4 Merge holds path         held for a person, with the hold's reason, when its base
 #                                            is §0 Default branch; into any other base it merges, and
 #                                            the hold falls on that base's own PR. A hold whose reason
@@ -1712,15 +1715,18 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   [ "$(printf '%s' "$g" | jq -r .base)" = "$want" ] || { log "#$n is not based on $want — not the batch's to merge"; return 1; }
   # A diff adding or changing a file under §2 Design canvases directory merges on no base: canvases
   # live on refs/desk/designs. Deleting them passes.
+  # A folder §0 Default branch still tracks is legacy and stays editable: it holds nothing.
   out=$(printf '%s' "$g" | jq -r '(.designFiles // []) | join(", ")')
   if [ -n "$out" ]; then
     disarm "$n" "$g"
-    out="adds or changes design files under $(printf '%s' "$g" | jq -r .designDir)/, which live on refs/desk/designs: $out"
+    out=$(printf '%s' "$g" | jq -r '.designRefusal // ("adds or changes design files under " + .designDir + "/, which live on refs/desk/designs: " + ((.designFiles // []) | join(", ")))')
     log "#$n HELD: $out — not merging"
     queue_note "$key" "design files: $out"
     return 1
   fi
   blocked_clear "$key" "design files:"
+  out=$(printf '%s' "$g" | jq -r '(.designLegacy // []) | map(. + "/") | join(", ")')
+  [ -n "$out" ] && log "#$n changes legacy design folder(s) $(printf '%s' "$g" | jq -r .defaultBranch) still tracks, which do not hold it: $out"
   # Its title at this head gives the bump: Dependabot retitles a PR it moves to a newer version.
   if [ -n "$DEPENDABOT_PR" ] && ! bump=$(node "$DEPENDABOT" admits "$(dependabot_row)" "$(printf '%s' "$g" | jq -r '.title // ""')" 2>/dev/null); then
     log "#$n a Dependabot ${bump:-major} bump at ${sha:0:9}: §4 Dependabot merge does not admit it — not merging it"; return 1
