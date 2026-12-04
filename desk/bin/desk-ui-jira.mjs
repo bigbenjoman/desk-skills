@@ -99,6 +99,26 @@ export function sanitiseHtml(html, site = null) {
   return out;
 }
 
+// sanitiseHtml's output as plain text: a line per block, a list item as `- `, every tag gone and its
+// entities read.
+function plainText(html) {
+  return decode(String(html ?? '')
+    .replace(/<br>/g, '\n').replace(/<hr>/g, '\n---\n').replace(/<li>/g, '\n- ')
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|pre|blockquote|dt|dd|table|caption|ul|ol|dl)>/g, '\n').replace(/<\/t[dh]>/g, ' ')
+    .replace(/<[^>]*>/g, ''))
+    .split('\n').map((l) => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// A ticket the Jira tab reads (fromJira's issue) as the text a conversation is seeded with: the same
+// fields the tab shows, in the same order.
+export function jiraQuote(issue) {
+  const facts = [issue.type, issue.status, issue.priority && `priority ${issue.priority}`, issue.assignee && `assigned to ${issue.assignee}`,
+    issue.updated && `updated ${issue.updated}`].filter(Boolean).join(' · ');
+  const comments = issue.comments.map((c) => `${c.author}${c.at ? `, ${c.at}` : ''}:\n${plainText(c.html)}`);
+  return [`${issue.key}: ${issue.summary}`, facts, issue.url, plainText(issue.description_html) || '(no description)',
+    ...(comments.length ? [`Comments, newest first (${comments.length} of ${issue.comments_total}):`, ...comments] : [])].filter(Boolean).join('\n\n');
+}
+
 // ---- the reader ------------------------------------------------------------------------------
 
 const asNone = (t, repo) => {
