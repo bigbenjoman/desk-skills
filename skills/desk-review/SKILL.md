@@ -214,12 +214,14 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
 - `codex`: with the codex lever on, `{"finder": "<model>:<effort>", "refuter": "<model>:<effort>"}`
   as `desk-codex settings` prints them, and `login` and `subscription` (Phase 0); left out otherwise.
   Where a codex seat ran, `subscription` is required: the script refuses the file without it.
-- `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3).
+- `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3). The
+  `codex` seat's `vendor` is `codex`, or, where desk-codex printed `desk-codex: vendor <v>` (a review
+  on a Claude login or an OpenCode Go subscription), that `<v>`; its refutations' `refuted_by` too.
 - `reason`, on a seat that died, says why, where known (`"timed out"`).
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not
   simplicity or domain: general-purpose by design).
 - `findings`: every finding any seat raised, kept even when `REJECTED` or `DUPLICATE`, with its
-  refutation `result` and the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude` or `codex`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
+  refutation `result` and the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
   Scope findings are Bea's (`"seat": "requirements"`); `PREMISE` findings carry no result. `deferred: true` for a
   finding deliberately left unfixed; `carried: true` for a carried P2 (above). A
   merged duplicate is `"result": "DUPLICATE"` with `duplicate_of` naming the finding kept, and it

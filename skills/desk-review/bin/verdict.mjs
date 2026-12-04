@@ -210,7 +210,9 @@ const ANCHOR_MISSING = 'missing'
 const FOLLOW_UP = /^[A-Z][A-Z0-9_]*-\d+$/
 const SEVERITIES = ['P0', 'P1', 'P2', 'PREMISE']
 const RESULTS = ['CONFIRMED', 'REJECTED', 'DUPLICATE', 'UNREFUTED']
-export const VENDORS = ['claude', 'codex']
+// The vendors a seat or a refuter can be: the codex seat is the reviews subscription's kind, so a
+// review on a Claude login or an OpenCode Go subscription records claude or opencode-go there.
+export const VENDORS = ['claude', 'codex', 'opencode-go']
 
 // The seats that have a named agent. One that ran as general-purpose is a fallback even without the
 // flag, and the heading names it, so a fleet that became one model checking itself never reads as a full run.
@@ -292,7 +294,7 @@ export function tally(r) {
     keysOf(s, SEAT, `seats[${i}]`)
     if (!s.role || typeof s.role !== 'string') no(`seats[${i}].role is required`)
     if (seats.has(s.role)) no(`seat ${s.role} is listed twice`)
-    if (!VENDORS.includes(s.vendor)) no(`seat ${s.role}: vendor must be claude or codex`)
+    if (!VENDORS.includes(s.vendor)) no(`seat ${s.role}: vendor must be one of ${VENDORS.join(', ')}`)
     if (s.status !== 'ran' && s.status !== 'died') no(`seat ${s.role}: status must be ran or died`)
     if (s.fallback != null && typeof s.fallback !== 'boolean') no(`seat ${s.role}: fallback must be true or false`)
     if (s.reason != null && (s.status !== 'died' || typeof s.reason !== 'string' || !s.reason.trim())) no(`seat ${s.role}: reason says why a seat died, as "timed out"`)
@@ -310,7 +312,7 @@ export function tally(r) {
     // re-rendered for an accepted re-verdict (`--reverdict`, savedRound) is exempt: a round saved
     // before desk-codex named subscriptions has none a worker could truthfully add.
     const desk = CODEX_ROLES.some((role) => role in r.codex)
-    if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
+    if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => (s.vendor === 'codex' || s.role === 'codex') && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -369,7 +371,7 @@ export function tally(r) {
       if (f.refuted_by != null) no(`${name}: an UNREFUTED finding has no refuted_by`)
       cross = false
     } else if (!anchorless && !f.checked) {
-      if (!VENDORS.includes(f.refuted_by)) no(`${name}: refuted_by must be the refuter's vendor, claude or codex, not its agent (${JSON.stringify(f.refuted_by ?? null)})`)
+      if (!VENDORS.includes(f.refuted_by)) no(`${name}: refuted_by must be the refuter's vendor, one of ${VENDORS.join(', ')}, not its agent (${JSON.stringify(f.refuted_by ?? null)})`)
       if (f.refuted_by === seat.vendor) cross = false
     }
     if (f.result === 'DUPLICATE' && (f.duplicate_of == null || f.duplicate_of === f.id)) no(`${name}: a DUPLICATE names the finding it duplicates in duplicate_of`)

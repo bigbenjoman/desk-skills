@@ -164,9 +164,58 @@ newReview();
 pinned([['acme__widgets', 'codex gone']], ['codex-2', 'default']);
 r = codex('refuter', 'x');
 t('DS-1278 a pin naming no subscription: exit 75, and the call does not move to the default', [r.status, r.calls, /acme__widgets's reviewer pin, codex gone, names no subscription/.test(r.err)], [75, 0, true]);
-pinned([['acme__widgets', 'claude default']], ['codex-2', 'default']);
+// DS-1279 AC1: a reviewer pin on a Claude login: every call runs on claude under that login's folder,
+// read-only, at opus, and names the subscription and the vendor the verdict records.
+const CL = join(H, '.claude-logins', 'rev');
+mkdirSync(CL, { recursive: true });
+writeFileSync(join(CL, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'r@x.io', planDisplayName: 'Claude Ultra' } }));
+writeFileSync(join(T, 'bin', 'claude'), `#!/usr/bin/env bash
+if [ "$1" = auth ]; then [ -e "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/signed-out" ] && { echo '{"loggedIn":false}'; exit 1; }; echo '{"loggedIn":true}'; exit 0; fi
+printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${T}/claude-dir"
+printf '%s\\n' "$@" > "${T}/claude-argv"
+echo x >> "${T}/claude-calls"
+if [ -e "\${CLAUDE_CONFIG_DIR}/at-limit" ]; then echo '{"type":"result","is_error":true,"api_error_status":429,"result":"You have hit your limit"}'; exit 1; fi
+echo '{"type":"result","is_error":false,"result":"CODEX_OK"}'
+`);
+chmodSync(join(T, 'bin', 'claude'), 0o755);
+const claudeRow = `| claude | rev | ${CL} | unused |`;
+const withClaude = (pin) => {
+  pinned([['acme__widgets', pin]], ['codex-2', 'default']);
+  writeFileSync(SUBS, readFileSync(SUBS, 'utf8').replace(/(\| codex \| codex-2 [^\n]*\n)/, `$1${claudeRow}\n`));
+};
+newReview();
+rmSync(join(T, 'claude-calls'), { force: true });
+withClaude('claude rev');
+r = codex('probe');
+const claudeArgv = () => read('claude-argv').trim().split('\n');
+t('DS-1279 AC1 the probe runs on claude, on the pinned login\'s folder, and codex is not run', [r.status, r.out, r.calls, read('claude-dir'), count('claude-calls')], [0, 'CODEX_OK\n', 0, CL, 1]);
+t('DS-1279 AC1 it names the subscription and the vendor the verdict records', [r.sub, /^desk-codex: vendor claude$/m.test(r.err)], ['#2 Claude Ultra', true]);
+r = codex('refuter', 'Refute: a.ts:1');
+const pairOf = (flag) => claudeArgv()[claudeArgv().indexOf(flag) + 1];
+t('DS-1279 AC1 the refuter runs read-only on claude, at opus and the refuter\'s effort, the prompt after --',
+  [r.status, r.out, claudeArgv()[0], pairOf('--tools'), pairOf('--permission-mode'), pairOf('--model'), pairOf('--effort'), claudeArgv().slice(-2), read('claude-dir')],
+  [0, 'CODEX_OK\n', '-p', 'Read,Grep,Glob', 'dontAsk', 'opus', 'low', ['--', 'Refute: a.ts:1'], CL]);
+t('DS-1279 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
+// DS-1279 AC3: the Claude reviewer cannot start: the review waits, and nothing runs on Codex.
+writeFileSync(join(CL, 'at-limit'), '');
 r = codex('refuter', 'x');
-t('DS-1278 a pin on a kind desk cannot review on yet: exit 75 and codex is not run', [r.status, r.calls, /desk cannot review on Claude yet/.test(r.err)], [75, 0, true]);
+t('DS-1279 AC3 an account answering 429: exit 76, the review waits, codex is not run', [r.status, r.calls, /the review waits: answered that it is at its usage limit/.test(r.err)], [76, 0, true]);
+const claudeQ = r.err.match(/^desk-codex: park question: (.+)$/m)?.[1] ?? '';
+t('DS-1279 AC3 its park question is a review wait naming the Claude subscription', [reviewWaitOf({ question: claudeQ })?.subscription, parkCauseOf({ question: claudeQ }).cause], ['#2 Claude Ultra', REVIEW_WAIT]);
+rmSync(join(CL, 'at-limit'));
+writeFileSync(join(CL, 'signed-out'), '');
+newReview();
+r = codex('probe');
+t('DS-1279 AC3 a signed-out Claude reviewer: exit 76 before any call, and codex is not run', [r.status, r.calls, /acme__widgets's reviewer pin, #2 claude rev, is not signed in/.test(r.err)], [76, 0, true]);
+rmSync(join(CL, 'signed-out'));
+// DS-1279 AC2: an OpenCode Go reviews default with no model reviews on nothing, not on Codex.
+newReview();
+writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | default |\n| opencode-go | go7 | ${join(H, 'go7.key')} | unused |\n\n| Reviews default |\n|---|\n| opencode-go go7 |\n`);
+r = codex('refuter', 'x');
+t('DS-1279 AC2 a Go reviews default with no model: exit 75, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no OpenCode Go model/.test(r.err)], [75, 0, true]);
+writeFileSync(SUBS, `${readFileSync(SUBS, 'utf8')}\n## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| go7 | - | Go | opencode-go/kimi-k3.1-pro |\n`);
+r = codex('refuter', 'x');
+t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no key desk can use/.test(r.err)], [76, 0, true]);
 // DS-1278 AC5: the pinned subscription at its limit: the review waits, and is not reviewed on the default.
 newReview();
 pinned([['acme__widgets', 'codex codex-3']], ['codex-2', 'default'], ['codex-3', 'unused']);

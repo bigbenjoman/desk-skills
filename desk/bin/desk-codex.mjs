@@ -75,7 +75,7 @@ function finderFor(cd, base) {
   return finderRun(cfg, riskyGlobs, files);
 }
 
-const describe = () => `finder ${cfg.finder.model} at ${cfg.finder.effort} · refuter ${cfg.refuter.model} at ${cfg.refuter.effort} · timeout ${cfg.timeout}s`;
+const describe = () => { const f = runAt(cfg.finder), r = runAt(cfg.refuter); return `finder ${f.model} at ${f.effort} · refuter ${r.model} at ${r.effort} · timeout ${cfg.timeout}s`; };
 
 // The subscription a review runs on, recorded at its probe for the checkout it runs from, so its finder
 // and refuters stay there when the reviews default changes mid-review; the next review's probe resolves
@@ -116,7 +116,9 @@ const choose = (role) => {
   if (role === 'probe') writeHeld(slug, pick.sub);
   if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
 };
-const onLogin = () => pick.login?.name ?? null;
+// A Claude or Go reviewer's login is named with its kind, so a probe passed on one never stands for a
+// Codex login of the same name.
+const onLogin = () => (!pick.login ? null : pick.runner === 'claude' ? `${pick.sub.tool} ${pick.login.name}` : pick.login.name);
 // The vendor a review records for its codex seat: the reviewing subscription's kind.
 const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
 // What a role runs at on a Claude or Go reviewer: Claude at CLAUDE_REVIEW_MODEL and the role's effort;
@@ -161,8 +163,14 @@ const [role, ...rest] = process.argv.slice(2);
 const riskyNote = (at) => (at.risky === undefined ? '' : ` risky=${at.risky ?? 'no'}`);
 if (role === 'settings') {
   const { cd, base } = cdAndPrompt(rest, say, usage, { base: true, prompt: false });
-  const at = finderFor(cd, base);
-  console.log(`finder=${at.model}:${at.effort} refuter=${cfg.refuter.model}:${cfg.refuter.effort} timeout=${cfg.timeout}${riskyNote(at)}`);
+  cdDir = cd;
+  // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
+  // the probe, and settings prints the models the roles run at there.
+  const slug = repo();
+  try { const p = codexCallLogin({ slug, held: readHeld(slug) }); if (p.runner === 'claude' && p.sub) pick = p; } catch { /* Codex's settings */ }
+  const at = runAt(finderFor(cd, base));
+  const ref = runAt(cfg.refuter);
+  console.log(`finder=${at.model}:${at.effort} refuter=${ref.model}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}`);
 } else if (role === 'probe') {
   cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
   choose(role);
@@ -170,8 +178,9 @@ if (role === 'settings') {
   const age = r?.ok === true && (r.login ?? null) === onLogin() ? Date.now() - Date.parse(r.at) : NaN;
   if (age >= 0 && age < PROBE_FRESH_MS) {
     console.log('CODEX_OK');
-    say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
+    say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() && pick.runner === 'codex' ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
     if (pick.label) say(`on subscription ${pick.label}`);
+    if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   } else run('probe', PROBE_PROMPT);
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });

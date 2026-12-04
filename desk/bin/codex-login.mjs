@@ -39,9 +39,10 @@ export function reviewerLabel(sub, reading = null) {
 }
 
 // A Claude login's newest reading (its worker logs and its own usage probe's output) and when the
-// window at its limit lifts, in epoch seconds, or null.
+// window at its limit lifts, in epoch seconds, or null, as with no reading to read.
 export function claudeUntil(login, now = Date.now()) {
-  const full = fullWindow(newestReading({ files: [loginProbeLog(undefined, login)], login, now }), now);
+  let full = null;
+  try { full = fullWindow(newestReading({ files: [loginProbeLog(undefined, login)], login, now }), now); } catch { /* no reading */ }
   return full ? full.resetsAt : null;
 }
 

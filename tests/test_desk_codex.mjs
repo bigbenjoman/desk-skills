@@ -228,6 +228,40 @@ t('DS-857 AC5 a hung lever-off call is ended at the timeout, exit 124, saying ti
 t('DS-857 AC5 codex and its children are gone', [alive(join(T, 'pid')), alive(join(T, 'sleep'))], [false, false]);
 t('DS-857 the review form takes no codex flag', [review(['-m', 'x', 'y']).status, review(['a', '--model', 'b']).status], [2, 2]);
 
+// DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake
+// claude, and a fake node standing in for worker-endpoint.mjs's, record their argv and answer as claude -p
+// --output-format json does.
+const recorder = (name) => {
+  const p = join(T, 'bin', name);
+  writeFileSync(p, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${T}/${name}-argv"\nprintf '%s' "$PWD" > "${T}/${name}-cwd"\necho '{"type":"result","is_error":false,"result":"FINDINGS"}'\n`);
+  chmodSync(p, 0o755);
+  return p;
+};
+const lines = (name) => readFileSync(join(T, `${name}-argv`), 'utf8').trim().split('\n');
+const { claudeReviewCall } = await import('../desk/bin/codex-exec.mjs');
+const fakeClaude = recorder('fake-claude');
+let c = await claudeReviewCall({ prompt: 'Find bugs in the diff', cd: repo, model: 'opus', effort: 'medium', timeout: 5, bin: fakeClaude });
+t('DS-1279 a Claude reviewer\'s call: claude -p, JSON out, read-only tools only, no settings or MCP, opus at the role\'s effort, the prompt after --, in --cd',
+  [c.code, c.message, lines('fake-claude'), readFileSync(join(T, 'fake-claude-cwd'), 'utf8')],
+  [0, 'FINDINGS', ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff'], repo]);
+const fakeNode = recorder('fake-node');
+c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+const goArgv = lines('fake-node');
+const after = (flag) => goArgv[goArgv.indexOf(flag) + 1];
+t('DS-1279 a Go reviewer\'s call runs claude through worker-endpoint.mjs on the subscription\'s key and model',
+  [c.code, c.message, goArgv[0].endsWith('desk/bin/worker-endpoint.mjs'), goArgv[1], after('--ticket'), after('--key-file'), after('--model'), goArgv[goArgv.indexOf('--') + 1]],
+  [0, 'FINDINGS', true, 'run', 'review', '/keys/go7.key', 'opencode-go/kimi-k3.1-pro', 'claude']);
+const goClaude = goArgv.slice(goArgv.indexOf('--') + 2);
+t('DS-1279 and claude there is read-only, at the subscription\'s model with no effort, the prompt last',
+  [goClaude[goClaude.indexOf('--tools') + 1], goClaude[goClaude.indexOf('--model') + 1], goClaude.includes('--effort'), goClaude.slice(-2)],
+  ['Read,Grep,Glob', 'opencode-go/kimi-k3.1-pro', false, ['--', 'Refute: a.ts:1']]);
+writeFileSync(fakeNode, '#!/usr/bin/env bash\necho "worker-endpoint: refusing to start review on opencode-go/kimi-k3.1-pro: #7 Go is at its 5-hour limit" >&2\nexit 1\n');
+c = await claudeReviewCall({ prompt: 'x', timeout: 5, node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+t('DS-1279 AC3 an endpoint that refuses the subscription is named as a call that could not start', [c.code, c.refused], [1, 'refusing to start review on opencode-go/kimi-k3.1-pro: #7 Go is at its 5-hour limit']);
+writeFileSync(fakeClaude, '#!/usr/bin/env bash\necho \'{"type":"result","is_error":true,"api_error_status":429,"result":"limit reached"}\'\nexit 1\n');
+c = await claudeReviewCall({ prompt: 'x', timeout: 5, bin: fakeClaude });
+t('DS-1279 AC3 an account answering 429 is a limit, with no answer read', [c.limit, c.message], [true, '']);
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'desk-codex: all checks passed');
 process.exit(fails ? 1 : 0);
