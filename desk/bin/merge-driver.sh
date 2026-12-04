@@ -588,11 +588,14 @@ case "$VERDICT_SECS" in ''|*[!0-9]*) echo "FAIL: MERGE_DRIVER_VERDICT_SECS is '$
 # exports reaches this script.
 CONFIG_FILE="$(DESK_CONFIG_PATH=""; desk_where >/dev/null 2>&1; printf '%s' "$DESK_CONFIG_PATH")"
 # The config the gate reads: the repo's file, and DESK_CONFIG_FILE's rows where it is set (its ~/
-# expanded, as desk-env reads it). `unread` where neither could be read, and no verdict is reused on it.
+# expanded, as desk-env reads it), and the gate that read the verdict (its path, which names the install's
+# release, and its contents), so a verdict an earlier gate read, without a field a newer one gives (as
+# autoMergeHold), is read afresh. `unread` where any could not be read, and no verdict is reused on it.
 config_tag(){
   local cf="${DESK_CONFIG_FILE:-}" tag
   cf="${cf/#\~/$HOME}"
-  tag=$( { { [ ! -f "$CONFIG_FILE" ] || cksum < "$CONFIG_FILE"; } && { [ -z "$cf" ] || cksum < "$cf"; }; } 2>/dev/null ) || tag=""
+  tag=$( { { [ ! -f "$CONFIG_FILE" ] || cksum < "$CONFIG_FILE"; } && { [ -z "$cf" ] || cksum < "$cf"; } \
+    && printf '%s ' "$GATE" && cksum < "$GATE"; } 2>/dev/null ) || tag=""
   echo "${tag:-unread}"
 }
 # pr_state <n> -> one JSON line, nothing where no list holds a head and checks for #n.
