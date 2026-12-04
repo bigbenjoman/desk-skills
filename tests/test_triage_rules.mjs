@@ -36,18 +36,23 @@ t('AC4 a design finding on a canvas no worker can read is admitted parked, not r
 t('AC4 a design finding on a saved canvas still refuses',
   rulesVerdict({ lint: [lint('design', 'design https://c/1 not saved')], design: { canvases: [{ url: 'https://c/1', saved: true }] } })?.verdict, 'refuse');
 t('AC4 an issue or ticket file has its criteria and design filled by /desk-admit',
-  ['issue', 'work-id', 'slug', 'tracker'].map((kind) => rulesVerdict({ lint: [lint('criteria', 'none'), lint('design', 'none')] }, { kind })?.verdict ?? null),
+  ['issue', 'work-id', 'slug', 'tracker'].map((kind) => rulesVerdict({ lint: [lint('criteria', 'none'), lint('design', 'none')] }, { kind, fills: true })?.verdict ?? null),
   [null, null, null, 'refuse']);
+t('AC4 outside a by-hand admission nothing fills them, so an issue or ticket file refuses on them',
+  ['issue', 'work-id', 'slug'].map((kind) => rulesVerdict({ lint: [lint('criteria', 'none'), lint('design', 'none')] }, { kind })?.verdict ?? null),
+  ['refuse', 'refuse', 'refuse']);
 // DS-1230: /desk-admit fills a Jira ticket's missing "No UI." line, and its unset Size where §4 Size field
 // is set (ticket-fill.mjs fillJira), from what the model finds, so neither refuses before it.
 const noUi = lint('design', 'no design link and no "No UI." line: put the Figma or Claude Design URL in a Design section, or write "No UI." (or "Terminal output only.") there');
 const unsized = lint('size', 'Size is unset: set the Size field (XS, S, M, L or XL)');
 t('AC4 a Jira ticket missing only its "No UI." line or Size is left for the model to fill',
-  rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', sizeField: 'customfield_10001' }), null);
+  rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', sizeField: 'customfield_10001', fills: true }), null);
 t('AC4 with no Size field set, an unset Size still refuses a Jira ticket',
-  rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker' })?.why, `lint (blocking): ${unsized.message}`);
+  rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', fills: true })?.why, `lint (blocking): ${unsized.message}`);
 t('AC4 a Jira ticket still refuses on missing criteria',
-  rulesVerdict({ lint: [noUi, lint('criteria', 'no acceptance criteria')] }, { kind: 'tracker', sizeField: 'customfield_10001' })?.why, 'lint (blocking): no acceptance criteria');
+  rulesVerdict({ lint: [noUi, lint('criteria', 'no acceptance criteria')] }, { kind: 'tracker', sizeField: 'customfield_10001', fills: true })?.why, 'lint (blocking): no acceptance criteria');
+t('AC4 in standing intake or push (no fills) a Jira ticket missing its "No UI." line or Size refuses with the lint line',
+  rulesVerdict({ lint: [noUi, unsized] }, { kind: 'tracker', sizeField: 'customfield_10001' })?.why, `lint (blocking): ${noUi.message}; lint (blocking): ${unsized.message}`);
 t('AC4 an issue still refuses on other blocking rules',rulesVerdict({ lint: [lint('size', 'no size')] }, { kind: 'issue' })?.verdict, 'refuse');
 t('unread facts or lint settle nothing', [rulesVerdict({ facts_error: 'x', lint: [lint('c', 'm')] }), rulesVerdict({ lint_error: 'x', lint: [lint('c', 'm')] })], [null, null]);
 const step = { stepLabels: ['ben-step'], inputLabels: ['ben-input'] };

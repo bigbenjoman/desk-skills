@@ -514,8 +514,15 @@ function triageLeft(key, state, t) {
 // `env` for an admission's triage (triage-rules.mjs): DESK_TRIAGE_ADMISSION lets a rule settle the ticket
 // with no model call (exit 4), which only an admission can act on, never a session's plan or an epic's
 // children, which need a record; DESK_TRIAGE_PEERS, the keys of this admission, whose blockers among them
-// are waited for here, so no rule holds a ticket on one.
-const withPeers = (env, keys) => ({ ...env, DESK_TRIAGE_ADMISSION: '1', DESK_TRIAGE_PEERS: [...keys].join(',') });
+// are waited for here, so no rule holds a ticket on one. With `fills` (a by-hand admission, which runs
+// fillTicket on what triage drafted), DESK_TRIAGE_FILLS leaves the lint findings it fills to the model;
+// elsewhere nothing fills them, so a rule refuses on them before any model call.
+const withPeers = (env, keys, { fills = false } = {}) => {
+  const out = { ...env, DESK_TRIAGE_ADMISSION: '1', DESK_TRIAGE_PEERS: [...keys].join(',') };
+  if (fills) out.DESK_TRIAGE_FILLS = '1';
+  else delete out.DESK_TRIAGE_FILLS;
+  return out;
+};
 // Run triage.sh for one ticket, in the batch `env` names, and wait for it.
 const triage = (key, state, env = process.env) =>
   triageOutcome(key, state, spawnSync(join(HERE, 'triage.sh'), [key], { encoding: 'utf8', env, maxBuffer: 64 << 20 }));
@@ -1101,6 +1108,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   const lines = [];
   const say = (line) => { lines.push(line); onLine(line); };
   const admitted = [];
+  // The admitted tickets a rule routed into another repo: in no batch of this repo, so they neither hand
+  // a batch started here (--base) to the supervisor nor wait on this repo's supervisor.
+  const routed = [];
   // The admitted tickets placed in a batch a session runs: that session's next pass picks them up, not
   // the supervisor's tick.
   const ours = [];
@@ -1233,6 +1243,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       reg.tickets[key] = { at: now.toISOString(), outcome: 'admitted', by, repo: t.rule.repo?.ghRepo ?? null, text: s.routed };
       writeIntake(state, reg);
       admitted.push(key);
+      routed.push(key);
       return say(`${key} ${s.routed}`);
     }
     if (!t.rec) { if (t.limit) limited.add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
@@ -1371,7 +1382,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       if (taken(key)) { unsettled.delete(key); continue; }
       const start = Date.now();
       // Said here, not below, which may be busy starting an epic or joining a ticket to a batch.
-      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links))).then((t) => {
+      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links), { fills: true })).then((t) => {
         say(t.rule ? `triage: done ${key} settled by rule (${elapsed(Date.now() - start)})` : triageDone(key, t.rec, Date.now() - start));
         say(callsLine(key, t));
         return [key, t];
@@ -1400,8 +1411,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     const these = untriaged.join(' ');
     say(`not triaged (usage limit${limit.resets ? `, resets ${limit.resets}` : ''}): ${these}: run /desk-admit ${these} again once the limit lifts`);
   }
-  // A batch started here hands over once its ticket is in, and is taken back if it took none.
-  if (onto?.started && admitted.length) {
+  // A batch started here hands over once its ticket is in, and is taken back if it took none: a ticket a
+  // rule routed into another repo is in no batch here, so it leaves the batch empty.
+  if (onto?.started && admitted.length > routed.length) {
     const h = queueCmdIn(batchEnv(onto), ['set-batch', 'supervised=true']);
     if (h.status === 0) clearStartMark(onto);
     say(h.status === 0 ? `batch ${onto.name} on ${base} is handed to the supervisor` : `batch ${onto.name} on ${base} was not handed to the supervisor (${lastLine(h)}): queue.mjs --batch ${onto.name} set-batch supervised=true hands it over`);
@@ -1411,7 +1423,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       : s.removed ? `batch ${onto.name} on ${base} took no ticket, so it is removed; ${base} is left as it was`
         : `batch ${onto.name} on ${base} took no ticket and is neither removed nor handed to the supervisor (${s.why}): queue.mjs --batch ${onto.name} set-batch supervised=true hands it over`);
   }
-  const theirs = admitted.length + epics.length - ours.length;
+  const theirs = admitted.length - routed.length + epics.length - ours.length;
   // A session ends its loop once a pass finds the batch idle, and a lost loop runs none either: then
   // nothing runs the next pass until this session restarts the loop.
   const beat = lastBeat(state, E.queueFile());

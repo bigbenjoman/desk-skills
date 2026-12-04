@@ -129,7 +129,7 @@ rm -f "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"
 [ -f "$T/recs/\$1.badrec" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.json"; echo "FAIL: \$1 triage record is malformed" >&2; exit 1; }
 [ -f "$T/recs/\$1.limit" ] && { echo "[triage] reading \$1" >&2; echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.limit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
 [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchlimit" ] && { echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.batchlimit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
-echo "\$1 \${DESK_TRIAGE_ADMISSION:-unset} \${DESK_TRIAGE_PEERS:-}" >> "$T/triage.admission"
+echo "\$1 \${DESK_TRIAGE_ADMISSION:-unset} \${DESK_TRIAGE_PEERS:-} fills=\${DESK_TRIAGE_FILLS:-0}" >> "$T/triage.admission"
 [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchrules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.batchrules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 [ -f "$T/recs/\$1.rules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.rules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.json"
@@ -1127,6 +1127,16 @@ check "DS-1319 discarding a batch with no epic leaves its branch on origin" \
   '[ $rc -eq 0 ] && [ ! -e "$FY" ] && grep -qx "feat/y left on origin: batch feat-y names no epic, so the branch was there before it" <<< "$out" && [ -n "$(git -C "$T/repo" ls-remote --heads origin feat/y)" ]'
 hg push -q origin --delete feat/y
 rm -rf "$FX" "$FXS"
+# DS-1136: a ticket a rule routes into another repo (its Repository field) is in no batch here, so a batch
+# --base started for it alone is taken back, never handed to the supervisor empty. The other repo's admit
+# is a stub in DESK_HOME's bin that admits it.
+mkdir -p "$T/other" "$T/desk/bin"
+printf '%s\n' 'const key = process.argv[3];' 'console.log(JSON.stringify({ ran: true, lines: [`admitted ${key} by ben into batch o1 (lane A, size S)`], admitted: [key], refused: [] }));' > "$T/desk/bin/intake.mjs"
+printf '{"ticket":"S-9","mode":"on","verdict":"route","why":"its Repository field names acme/other","settles":true,"hard_lane":null,"model_calls":0,"repository":"acme/other","repo":{"slug":"acme__other","ghRepo":"acme/other","root":"%s"}}\n' "$T/other" > "$T/recs/S-9.rules.json"
+out=$(admit S-9 --base feat/x); rc=$?
+check "DS-1136: admit --base whose only ticket a rule routes to another repo leaves no batch on that base" \
+  'grep -q "^S-9 routed to acme/other by its Repository field: admitted S-9" <<< "$out" && [ ! -e "$FX" ] && [ ! -e "$FXS" ] && grep -qx "batch feat-x on feat/x took no ticket, so it is removed; feat/x is left as it was" <<< "$out" && ! grep -q "is handed to the supervisor" <<< "$out"'
+rm -rf "$T/other" "$T/desk/bin" "$FX" "$FXS"; rm -f "$T/recs/S-9.rules.json"
 hg push -q origin --delete h2 epic/H4 feat/x h6 h7
 printf '%s\n' '[{"number":5,"state":"MERGED","title":"fix: M-1 x","headRefName":"fix/M-1-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]' > "$T/prs.json"
 check "DS-811 one merged only into main is not elsewhere" '[ "$(unpromoted M-1)" = null ]'
@@ -2003,6 +2013,8 @@ check "DS-1136 AC7: every admission logs its model calls: none for a rule, the r
   'grep -q "triage: RR-1 made 0 model calls (settled by rule: refuse)" <<< "$out" && grep -q "triage: RH-1 made 0 model calls (settled by rule: hold)" <<< "$out" && grep -q "triage: RA-1 made 2 model calls" <<< "$out" && [ "$(qget tickets.RA-1.state)" = triaged ]'
 check "DS-1136: intake triages as an admission, naming this run's keys as peers" \
   'grep -q "^RR-1 1 .*RR-1" "$T/triage.admission" && grep -q "^RA-1 1 .*RH-1" "$T/triage.admission"'
+check "DS-1136 AC4: standing intake fills nothing, so its triage leaves no lint finding to the model (no DESK_TRIAGE_FILLS)" \
+  'grep -q "^RR-1 1 .* fills=0$" "$T/triage.admission" && ! grep -q "fills=1$" "$T/triage.admission"'
 n=$(grep -cx RH-1 "$T/triage.calls")
 status X-9 'To Do' new
 # Three new tickets beside the held one: a hold that still holds takes none of the run's three triages.
@@ -2043,6 +2055,8 @@ check "DS-1136 by hand: a held ticket is refused, to admit again once its blocke
   '[ $rc -eq 11 ] && grep -q "RH-3.*blocked by X-9.*run /desk-admit RH-3 again once it has landed" <<< "$out" && [ "$(qget tickets.RH-3)" = undefined ] && grep -q "triage: RH-3 made 0 model calls" <<< "$out"'
 check "DS-1136 AC5 by hand: the hold is registered on its typed condition, for intake to check in code" \
   '[ "$(jget "$T/state/intake.json" tickets.RH-3.outcome)" = held ] && [ "$(jget "$T/state/intake.json" tickets.RH-3.until)" = "[\"X-9\"]" ]'
+check "DS-1136 AC4: a by-hand admission, which fills what triage drafted, says so to its triage (DESK_TRIAGE_FILLS)" \
+  'grep -q "^RH-3 1 .* fills=1$" "$T/triage.admission" && grep -q "^RH-2 1 .* fills=0$" "$T/triage.admission"'
 
 out=$(cat "$T/gate.timeouts" 2>/dev/null)
 check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
