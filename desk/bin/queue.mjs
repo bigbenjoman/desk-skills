@@ -1985,6 +1985,8 @@ switch (cmd) {
     const t = ticket(q, key);
     // A running ticket's worker is in its worktree, so that is left where it is.
     const running = t.state === 'running';
+    // A session that claimed the park after the caller read it keeps its record: checked here, under the lock.
+    if (t.park?.claim?.session) throw new Error(`${key} is claimed by interactive session ${t.park.claim.session}, which is working it: leave it to that session: nothing dropped`);
     const removed = running ? null : dropWorktree(key, t);
     delete q.tickets[key];
     // The person's step never merges, so a hold behind it here would never release. Dropped, it is held

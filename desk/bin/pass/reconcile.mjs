@@ -59,7 +59,7 @@ export const waitSubject = (key, text) => `${key}|${parkClass(text).class}|${sub
 // Every ticket key a line of prose names, once each.
 export const keysNamed = (text, pattern) => {
   const own = pattern ? [...String(text ?? '').matchAll(new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'gi'))].map((m) => m[0]) : [];
-  const other = String(text ?? '').match(/(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]*-\d+(?![A-Za-z0-9_])/g) ?? [];
+  const other = String(text ?? '').match(/(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*-\d+(?![A-Za-z0-9_])/g) ?? [];
   return [...new Set([...own, ...other].map((k) => k.toUpperCase()))];
 };
 
@@ -197,8 +197,12 @@ function* retry(t, s, ledger) {
   const moved = !!was && was.cause === cause && was.episode === episode && was.head !== ev.head;
   let r = was;
   if (!same || was.episode !== episode) {
-    const failures = same ? was.failures + 1 : 1;
-    r = { cause, head: ev.head, base: ev.base, sig, episode, failures,
+    // Counted per cause and head, so failures alternating between two classes still reach the limit.
+    const ck = `${cause}|${ev.head}`;
+    const counts = { ...(was?.counts ?? (was ? { [`${was.cause}|${was.head}`]: was.failures } : {})) };
+    const failures = (counts[ck] ?? 0) + 1;
+    counts[ck] = failures;
+    r = { cause, head: ev.head, base: ev.base, sig, episode, failures, counts,
       due: failures < FAILURES_MAX ? new Date(now + RETRY_WAIT_MS[failures - 1]).toISOString() : null,
       ...(same && was.raised ? { raised: was.raised } : {}) };
     ledger.retries[t.key] = r;
