@@ -276,6 +276,8 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1126 AC3 a cap ask no row of the batch is marked with goes only where the batch recorded the red',
     j([decide({ recorded: esc, red: null, line: null, capAsks: [{ key: null, id: 4 }] }).filter((a) => a.type === 'drop-cap-ask'), decide({ red: null, line: null, capAsks: [{ key: null, id: 4 }] })]),
     j([[{ type: 'drop-cap-ask', key: null, id: 4 }], []]));
+  t('DS-1126 AC3 the cap asks are taken off before the record is cleared, so a failed one can keep it',
+    j(decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask', 'set-batch']));
   t('DS-1126 AC3 a stale driver record, or a dry run, takes nothing off', j([decide({ recorded: esc, red: null, known: false, line: null, capAsks: [{ key: 'k', id: 3 }] }), decide({ recorded: esc, red: null, line: null, dry: true, capAsks: [{ key: 'k', id: 3 }] })]), '[[],[]]');
 }
 

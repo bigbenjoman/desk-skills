@@ -4464,20 +4464,21 @@ function redRunHolds(w) {
 }
 // Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
 // still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
-// (cap_asked) so a later pass, or a done on it, does not raise it again. -> the batch line.
+// (cap_asked, with the spell it was asked in, cap_spell) so a later pass of that spell, or a done on it, does
+// not raise it again; a later spell past the cap asks afresh, as green may have taken the ask off. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
   const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (newest.cap_asked != null) asked = 'asked on needs-you';
+  if (newest.cap_asked != null && newest.cap_spell === BASE_RED.since) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
       // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
-      qTry(['set', newest.key, `cap_asked=${id}`]);
+      qTry(['set', newest.key, `cap_asked=${id}`, `cap_spell=${BASE_RED.since}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
@@ -4550,7 +4551,7 @@ function replaceStalled(repair, second) {
   } else if (d.follow) {
     const p = d.follow;
     baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it` };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -10430,6 +10431,7 @@ runPhase({
 // only once the driver has removed its record (a green read): one left stale, or caught mid-write and
 // unreadable, says nothing about the base now, so the batch's is kept as it is.
 let baseRedNotice = null;
+let capDropFailed = false;
 {
   const kept = readBaseRed(STATE);
   runPhase({
@@ -10444,13 +10446,15 @@ let baseRedNotice = null;
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
-    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), notice: (a) => { baseRedNotice = a.line; },
+    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists
+    // before it, so the next pass, still holding it, tries again.
+    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!(capDropFailed && a.fields.includes('base_red=null'))) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
       // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it,
       // so a later red past the cap asks again.
       'drop-cap-ask': (a) => {
         let gone;
-        try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
-        if (a.key) qTry(['set', a.key, 'cap_asked=null']);
+        try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { capDropFailed = true; report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
+        if (a.key) qTry(['set', a.key, 'cap_asked=null', 'cap_spell=null']);
         if (gone) report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id}${a.key ? ` (on ${a.key})` : ''} is taken off needs-you, as ${DEFAULT_BRANCH} reads green`);
       } },
     report,
