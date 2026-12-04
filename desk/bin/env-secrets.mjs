@@ -33,7 +33,13 @@ const PEM_PRIVATE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const SERVICE_ACCOUNT = /\\?"type\\?"\s*:\s*\\?"service_account/;
 const SECRET_ANYWHERE = new RegExp(`${PEM_PRIVATE.source}|${SERVICE_ACCOUNT.source}`);
 const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
-const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];
+// Each webhook URL prefix, with what free text must hold after it for keyPrefixesIn to name it: a Slack
+// incoming, workflow, trigger or interaction URL's team, id and secret; a Discord webhook's id and token.
+const SLACK_BODY = /^(?:services|workflows|triggers|actions|app-actions)\/T[A-Z0-9]{8,}\/[A-Za-z0-9]+\/[A-Za-z0-9/]{20,}/;
+const DISCORD_BODY = /^\d{17,}\/[\w-]{50,}/;
+const WEBHOOK_BODY = [['https://hooks.slack.com/', SLACK_BODY], ['https://discord.com/api/webhooks/', DISCORD_BODY],
+  ['https://discordapp.com/api/webhooks/', DISCORD_BODY]];
+const WEBHOOKS = WEBHOOK_BODY.map(([p]) => p);
 const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-', ...WEBHOOKS]);
 // More provider prefixes, each a key only in a word shaped like a generated one (keyShaped), since a
@@ -48,15 +54,13 @@ const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_
 const WHOLE_VALUE = [[/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, 'pat'], [/^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/, 'dp.']];
 const WEBHOOK = prefixes(WEBHOOKS);
 // What free text must hold after a provider's prefix for keyPrefixesIn to name it: the length or shape
-// that provider generates. A prefix not listed needs a key's shape after it (keyShaped).
+// that provider generates (webhooks: WEBHOOK_BODY). A prefix not listed needs a key's shape after it (keyShaped).
 const GITHUB_BODY = /^[A-Za-z0-9]{36}/;
 const STRIPE_BODY = /^[A-Za-z0-9]{24}/;
-const DISCORD_BODY = /^\d{17,}\/[\w-]{50,}/;
 const KEY_BODY = new Map([
   ['ghp_', GITHUB_BODY], ['gho_', GITHUB_BODY], ['ghu_', GITHUB_BODY], ['ghs_', GITHUB_BODY], ['ghr_', GITHUB_BODY],
   ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY],
-  ['https://hooks.slack.com/', /^services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}/],
-  ['https://discord.com/api/webhooks/', DISCORD_BODY], ['https://discordapp.com/api/webhooks/', DISCORD_BODY],
+  ...WEBHOOK_BODY,
 ]);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
