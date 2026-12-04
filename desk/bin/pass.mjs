@@ -733,6 +733,7 @@ import {
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideBaseRelease,
+  decideConflictReads,
   decideFixTries,
   decideOutage,
   decideRefunds,
@@ -3429,6 +3430,12 @@ for (const t of Object.values(queue().tickets)) {
 // holds (pass/parks.mjs decideClears). The reads its checks make, cached for the pass:
 const clearsCache = new Map();
 const cached = memo(clearsCache);
+// A red check is read against the default branch before a fix try is spent on it, with the
+// failure-class lever on or off (fix-tries.mjs againstBase), through base-reads.mjs, as the merge driver
+// reads it (stale-base.mjs): each read once per pass, cached with the pass's other reads. A conflict
+// try reads where its head stands through it too.
+const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached });
+const { baseAtOf } = BASE_READS;
 const clearsRead = {
   pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt']))),
   // The latest run of each check, as the gate reads them (gate.mjs latestPerCheck).
@@ -4692,6 +4699,26 @@ runSteps({
   report,
 });
 
+// ---- a conflict try saved without where its head stood --------------------------
+// Its base reads are filled before any step judges the PR's conflict tries (pass/fix-tries.mjs
+// decideConflictReads): the merge base by the try's own head, the base's tip from origin as fetched now.
+runSteps({
+  name: 'conflict try reads',
+  snapshot: () => ({ tickets: Object.values(queue().tickets).filter((t) => t.state !== 'done'), dry: DRY }),
+  decide: decideConflictReads,
+  report,
+  handlers: {
+    ...PHASE_HANDLERS,
+    'merge-base': (a) => baseAtOf(a.head)?.merge_base ?? null,
+    'base-tip': (a) => {
+      try { cached(`fetch:${DEFAULT_BRANCH}`, () => readOrThrow(`git fetch ${DEFAULT_BRANCH}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}`])); } catch { return null; }
+      const r = mainGit(['rev-list', '-1', '--first-parent', `--before=${a.at}`, `origin/${DEFAULT_BRANCH}`]);
+      return r.ok ? r.out.trim() : null;
+    },
+    fill: (a) => q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`),
+  },
+});
+
 // ---- a Stage 7 resume whose PR is in conflict (issue-1669) -----------------------
 // A requeued ticket about to resume at Stage 7, or one its Stage 7 session finished with its PR in
 // conflict (pass/advance.mjs), goes to a conflict fix try, or is parked naming the conflict
@@ -4721,6 +4748,7 @@ runSteps({
       ...PHASE_HANDLERS,
       'human-seen': (a) => humanSeen(a.pr),
       'conflict-files': (a) => conflictFiles(a.branch),
+      'base-at': (a) => baseAtOf(a.head),
       // Its handoff stage is kept, so a requeue once the person has resolved it resumes at Stage 7, as
       // spawnHandoff's parks keep it.
       park: (a) => { q('set', a.key, 'handoff=null'); q('park', a.key, a.question); },
@@ -8749,11 +8777,6 @@ const faultOf = (f) => {
 };
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
-// A red check is read against the default branch before a fix try is spent on it, with the
-// failure-class lever on or off (fix-tries.mjs againstBase), through base-reads.mjs, as the merge driver
-// reads it (stale-base.mjs): each read once per pass, cached with the pass's other reads.
-const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached });
-const { baseAtOf } = BASE_READS;
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
 // Whether a person put a draft back: { hold } as personHold gives it, or { unread } with why the PR's events could not say.
 const draftHold = (t, n) => {
