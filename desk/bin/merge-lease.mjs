@@ -29,12 +29,14 @@
 //       runs one production action (a standing.mjs production class: prod-deploy, prod-migration) holding
 //       the prod lease for the repo (leases.mjs, the `prod` kind), always on whatever the machine profile
 //       says, renewed every half TTL (default 600) while it runs and released when it ends. Config §3
-//       standing-<class> must be `ask` (unset is ask), and --approved says the person approved this run:
+//       standing-<class> of the repo --repo names (its own config, not this checkout's; none refuses)
+//       must be `ask` (unset is ask), and --approved says the person approved this run:
 //       `no`, a refused `yes`, no --approved, or an autopilot worker (DESK_AUTOPILOT_WORKER=1) runs nothing.
 //       Exit: the command's own code; 3 refused or the lease held (after --wait, default 0); 4 the lease
 //       store unreadable; 2 usage.
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
@@ -109,6 +111,16 @@ export function prodTake({ cls, answer, approved, worker, repo, by, pid, ttl, wa
   return { code: r.code, lease: r.lease?.id ?? null, why: r.why ?? `holding the prod lease for ${repo}` };
 }
 
+// The class's standing answer for the repo --repo names (`owner/name`), from that repo's own config,
+// never the config of the checkout the command runs in. A repo with no desk config answers no.
+// `env` is desk-env's exports; `root` its config root. -> as desk-env standingAnswer.
+export function prodAnswer(cls, repo, env, root = env.deskConfigRoot()) {
+  const slug = env.slugOf(String(repo));
+  const path = join(root, 'repos', slug, 'config.md');
+  if (!existsSync(path)) return { answer: 'no', by: 'missing', why: `${repo} has no desk config (${path})` };
+  return env.repoStandingAnswer(slug, cls, root);
+}
+
 const USAGE = 'usage: merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> --by <merger> (--pid <owner pid> | --owner claude) [--ttl <seconds>] [--wait <seconds>]\n'
   + '       merge-lease.mjs prod <class> --repo <owner/name> --by <who> --approved [--ttl <seconds>] [--wait <seconds>] -- <command> [args…]';
 
@@ -128,7 +140,7 @@ async function prodCli(rest) {
   const pid = process.pid;
   let r;
   try {
-    r = prodTake({ cls: pos[0], answer: env.standingAnswer(pos[0]), approved: !!opt.approved, worker: process.env.DESK_AUTOPILOT_WORKER === '1',
+    r = prodTake({ cls: pos[0], answer: prodAnswer(pos[0], opt.repo, env), approved: !!opt.approved, worker: process.env.DESK_AUTOPILOT_WORKER === '1',
       repo: opt.repo, by: opt.by, pid, ttl, wait: opt.wait == null ? 0 : whole(opt.wait, '--wait'), env });
   } catch (e) {
     if (e instanceof LeaseStoreError) { console.error(`merge-lease: the lease store could not be read (${e.message}): no production action runs without the prod lease; a person moves it aside with ${RESET_COMMAND}`); return EXIT_UNREADABLE; }

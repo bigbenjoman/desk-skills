@@ -4,13 +4,13 @@
 // standing.mjs's readers against stub row readers, the config schema's parse of each row, the merge
 // class's pinned approval read from a queue, the Taken for you log and its digest section, and
 // merge-lease.mjs prodTake against a scratch lease directory.
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { answerOf, permOf, approvalCovers, tapWaiting, shownOf, logTaken, readTaken, CLASSES, PROD_CLASSES } from '../desk/bin/standing.mjs';
 import { ROWS, checkRow, permValues } from '../desk/bin/config-schema.mjs';
-import { prodTake } from '../desk/bin/merge-lease.mjs';
+import { prodAnswer, prodTake } from '../desk/bin/merge-lease.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { psRows } from '../desk/bin/desk-env.mjs';
 
@@ -82,5 +82,20 @@ const first = take();
 t('AC6: approved, it holds the prod lease, even with the kind set off', `${first.code} ${!!first.lease}`, '0 true');
 const second = take({ cls: 'prod-migration' });
 t('AC6: a second production action in the repo waits for it', `${second.code} ${second.lease}`, '3 null');
+
+// ---- the hand-run prod reads the --repo target's own row, never the invoking checkout's -----------------
+const cfgRoot = join(S, 'config');
+const repoCfg = (slug, value) => {
+  mkdirSync(join(cfgRoot, 'repos', slug), { recursive: true });
+  writeFileSync(join(cfgRoot, 'repos', slug, 'config.md'), tmpl.replace(/^(\| `standing-prod-deploy` \|[^\n]*\| `ask` \| )`TODO`( \|)$/m, `$1\`${value}\`$2`));
+};
+repoCfg('acme__one', 'ask'); repoCfg('acme__two', 'no');
+const E = await import('../desk/bin/desk-env.mjs');
+const pa = (repo) => prodAnswer('prod-deploy', repo, E, cfgRoot);
+t('prod: the target repo at ask reads ask', pa('acme/one').answer, 'ask');
+t('prod: the target repo at no reads no, whatever the caller\'s row says', pa('Acme/Two').answer, 'no');
+const none = pa('acme/three');
+t('prod: a target with no desk config refuses', `${none.answer} ${none.why.includes('has no desk config')}`, 'no true');
+t('prod: so the action is refused', take({ answer: pa('acme/two') }).code, 3);
 
 process.exit(fails ? 1 : 0);
