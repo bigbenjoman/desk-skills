@@ -264,6 +264,7 @@ import { gzipSync } from 'node:zlib';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir, platform, totalmem, freemem, release } from 'node:os';
@@ -2498,6 +2499,93 @@ export function ghRepoSettings(repo) {
   try { return JSON.parse(execFileSync('gh', ['api', `repos/${repo}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })); } catch { return null; }
 }
 
+// ---- a gateway test key's provider-side budget ------------------------------------------------
+// The second line behind desk's spend ledger: the AI Gateway's own per-key budget. A repo whose spend
+// source (spend-check.mjs sources.json) names a gateway key is checked: drift warns where the key has
+// no active budget, or one that would allow more than the repo's monthly budget in a calendar month.
+// The most refreshes of each period one calendar month can hold: a 31-day month starting on a Sunday
+// touches six weeks (from Monday 00:00 UTC), and a budget that never resets is spent once.
+export const BUDGET_PERIODS_PER_MONTH = Object.freeze({ daily: 31, weekly: 6, monthly: 1, none: 1 });
+export const GATEWAY_BUDGETS = 'https://api.vercel.com/ai-gateway/budgets/list';
+const BUDGET_PAGES = 20;
+
+// The budgets in one page of GET /ai-gateway/budgets/list, checked field by field: -> { budgets:
+// [{ scopeType, scopeId, limitAmount (dollars), refreshPeriod, active, archived }], nextCursor }. Throws
+// naming what was unexpected rather than reading a malformed budget as none.
+export function parseBudgetList(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.budgets)) throw new Error('unexpected gateway budget list: no budgets');
+  const budgets = body.budgets.map((b) => {
+    const limit = typeof b?.limitAmount === 'string' && /^\d+(\.\d+)?$/.test(b.limitAmount) ? Number(b.limitAmount) : b?.limitAmount;
+    if (typeof b?.scopeType !== 'string' || typeof b?.scopeId !== 'string') throw new Error('unexpected gateway budget list: a budget without its scope');
+    if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0) throw new Error('unexpected gateway budget list: a budget without a limitAmount');
+    if (!Object.hasOwn(BUDGET_PERIODS_PER_MONTH, b.refreshPeriod)) throw new Error(`unexpected gateway budget list: refreshPeriod ${JSON.stringify(b.refreshPeriod)}`);
+    if (typeof b.active !== 'boolean' || typeof b.archived !== 'boolean') throw new Error('unexpected gateway budget list: a budget without active and archived');
+    return { scopeType: b.scopeType, scopeId: b.scopeId, limitAmount: limit, refreshPeriod: b.refreshPeriod, active: b.active, archived: b.archived };
+  });
+  return { budgets, nextCursor: typeof body.nextCursor === 'string' && body.nextCursor ? body.nextCursor : null };
+}
+
+// The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
+// token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
+// and no error names it. -> budgets; throws with the reason.
+export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
+  if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
+  const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
+  const got = resolve(String(source.tokenSecret));
+  if (!got?.value) throw new Error(`the Vercel token ${source.tokenSecret} could not be resolved: ${got?.error ?? 'no value'}`);
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < BUDGET_PAGES; page++) {
+    const q = new URLSearchParams({ scopeType: 'api-key', includeDefaultCovered: 'true', limit: '200', ...(source.teamId ? { teamId: String(source.teamId) } : {}), ...(cursor ? { cursor } : {}) });
+    let res;
+    try { res = await fetch(`${GATEWAY_BUDGETS}?${q}`, { headers: { Authorization: `Bearer ${got.value}` }, signal: AbortSignal.timeout(30_000) }); } catch (e) {
+      throw new Error(`the gateway budget list could not be fetched: ${e?.cause?.code ?? e?.name ?? 'error'}`);
+    }
+    if (!res.ok) throw new Error(`the gateway budget list answered HTTP ${res.status}`);
+    let body;
+    try { body = await res.json(); } catch { throw new Error('unexpected gateway budget list: not JSON'); }
+    const p = parseBudgetList(body);
+    out.push(...p.budgets);
+    if (!p.nextCursor) return out;
+    cursor = p.nextCursor;
+  }
+  throw new Error(`the gateway budget list ran past ${BUDGET_PAGES} pages`);
+}
+
+// The doctor's budget findings for `repo` (as the spend rows name it) with gateway source `source`
+// ({ apiKeyId, … }), against `monthlyCents`, its monthly budget: [] when its key's budget allows no more
+// than that in a month, else [{ repo, kind: 'none' | 'over' | 'unread', … }]. `list(source)` returns the
+// key budgets (listGatewayBudgets, or a test's stub). No source, no finding.
+export async function gatewayBudgetDrift({ repo, source, monthlyCents, list = listGatewayBudgets }) {
+  if (!source) return [];
+  if (!source.apiKeyId) return [{ repo, kind: 'unread', why: 'its gateway source names no apiKeyId' }];
+  let budgets;
+  try { budgets = await list(source); } catch (e) { return [{ repo, kind: 'unread', key: source.apiKeyId, why: e.message }]; }
+  const id = String(source.apiKeyId).replace(/^api_key_id_/, '');
+  const mine = budgets.filter((b) => b.scopeType === 'api-key' && b.scopeId === id && b.active && !b.archived);
+  if (!mine.length) return [{ repo, kind: 'none', key: source.apiKeyId, monthlyCents }];
+  // Several budgets on one key: the tightest one stops spend first.
+  const allow = mine.map((b) => ({ ...b, monthCents: Math.round(b.limitAmount * 100) * BUDGET_PERIODS_PER_MONTH[b.refreshPeriod] }))
+    .sort((a, b) => a.monthCents - b.monthCents)[0];
+  return allow.monthCents > monthlyCents ? [{ repo, kind: 'over', key: source.apiKeyId, monthlyCents, budget: allow }] : [];
+}
+export function budgetLine(b) {
+  if (b.kind === 'unread') return `BUDGET   ${b.repo}'s gateway test key${b.key ? ` ${b.key}` : ''} has an unverified provider-side budget: ${b.why}`;
+  if (b.kind === 'none') return `BUDGET   ${b.repo}'s gateway test key ${b.key} has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most ${dollars(b.monthlyCents)} a month`;
+  const { limitAmount, refreshPeriod, monthCents } = b.budget;
+  return `BUDGET   ${b.repo}'s gateway test key ${b.key} has a ${refreshPeriod} budget of ${dollars(Math.round(limitAmount * 100))}, which allows up to ${dollars(monthCents)} in a month, over its monthly budget of ${dollars(b.monthlyCents)}: lower it`;
+}
+// The budget findings of the repo `parsed` configures, from the spend sources on this computer.
+export async function repoBudgetDrift(parsed) {
+  let repo = null;
+  try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
+  if (unset(repo) || isNone(repo)) return [];
+  const name = spendRepoName(repo);
+  let sources;
+  try { sources = readSources(sourcesFile()); } catch (e) { return [{ repo: name, kind: 'unread', why: `${sourcesFile()} could not be read: ${e.message}` }]; }
+  return gatewayBudgetDrift({ repo: name, source: sources[name]?.gateway, monthlyCents: spendRow(name).monthly });
+}
+
 // The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
 // ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
 // writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
@@ -2857,13 +2945,14 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
     ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
+    ...budgets.map(budgetLine),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
     ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
@@ -3868,7 +3957,7 @@ if (isMain) {
           const root = configRepoRoot(parsed, { cwd: !slug });
           const premerge = driftValues(parsed, 'pre-merge-steps');
           const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
+          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
           if (lines[0] !== 'no drift') drift = true;
           // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
           if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
