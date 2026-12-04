@@ -2,8 +2,9 @@
 // hangs. Every limit sits inside the read-only repo refresh's, itself well inside the supervisor's
 // limit on a pass. Once one call runs out, later remote calls in the same process fail at once, so a
 // hung remote costs a pass one limit, not one per call.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { READ_REPO_REFRESH_MS } from './read-repos.mjs';
+import { ownerRepoFromUrl } from './desk-env.mjs';
 
 export const REMOTE_GIT_MS = Math.min(120000, READ_REPO_REFRESH_MS);
 // A push runs the repo's pre-push hook first, which can take minutes, so it gets the whole refresh limit.
@@ -39,4 +40,21 @@ export function execGit(cmd, args, opts = {}) {
     markRemoteHung(`git ${sub} ran past its ${ms / 1000} seconds earlier in this run`);
     throw unreached(`git ${sub} ran past its ${ms / 1000} seconds`);
   }
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+// Whether this checkout's origin is `repo`, so its branches are the ones a read of `repo` means. The URL
+// is read as desk-env reads it (ownerRepoFromUrl), an ssh host alias included.
+const originUrl = () => { const r = spawnSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout : null; };
+export const originIs = (repo, url = originUrl()) => url != null && ownerRepoFromUrl(url)?.toLowerCase() === String(repo).toLowerCase();
+// The SHA `branch` points at on origin, read with git rather than the REST API, which a driver loop
+// would otherwise spend a core call on every time. Null when it cannot be read.
+export function lsRemoteTip(branch, run = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })) {
+  let out;
+  try { out = String(run(['ls-remote', 'origin', `refs/heads/${branch}`])); } catch { return null; }
+  for (const line of out.split('\n')) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (ref === `refs/heads/${branch}` && SHA.test(sha ?? '')) return { sha };
+  }
+  return null;
 }
