@@ -50,8 +50,7 @@ const onTicket = (slug, key, lever, o = {}, id = 'initial') => ({
 const queueOf = (...tickets) => ({ tickets: Object.fromEntries(tickets.map((x) => [x.key, x])) });
 const run = (slug, queue, states = AUTO) => runTrips({ slug, name: slug.split('__')[1], state: stateOf(slug), queue, states, now: NOW });
 const stateIn = (slug, lever) => leverStatesIn(read(slug).events)[lever].state;
-// DS-1327: a trip other than a confirmed P0 no longer reverts: it holds the lever and raises one needs-you
-// item. Those items, with the trip's reason code as a revert once carried it.
+// The held-trip items, with reason_code remapped to the snake-cased trip id (the tests below name each trip by it).
 const heldOf = (slug) => eventsOf(slug, 'needs_you').filter((e) => e.reason_code === 'trip_held').map((e) => ({ ...e, reason_code: e.trip.replace(/-/g, '_') }));
 // Worker log lines in claude's stream-json shape.
 const init = (session) => ({ type: 'system', subtype: 'init', session_id: session });

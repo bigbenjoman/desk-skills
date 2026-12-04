@@ -124,6 +124,21 @@ t('a second evaluation the same day writes nothing more', evalsOf(A1).length, a1
     [th.decision, th.reason_code, th.state, transitionOf(TH).length, eventsOf(TH, 'needs_you').filter((x) => x.reason_code === 'trip_held').length], ['hold', 'trip_held', 'trial', 0, 1]);
 }
 
+// ---- DS-1327 AC1: a breach with no upper bound holds a lever, and asks Ben once -------------------------------
+{
+  // CI reds on the lever's arm against one on the off arm: a ratio over a near-empty denominator, whose bootstrap has no upper bound.
+  const NB = 'acme__nobound';
+  const nbRows = arms(NB, initial(NB), 25, (i) => ({ ...better.on(i), ci_reds: i % 2 ? 3 : 2 }), (i) => ({ denials: 1, ci_reds: i === 0 ? 1 : 0 }));
+  const nbRepo = repo(NB, nbRows);
+  run([nbRepo]);
+  const nb = wrappersRow(NB);
+  const nbItems = () => eventsOf(NB, 'needs_you').filter((x) => x.reason_code === 'revert_held_no_bound');
+  t('DS-1327 AC1 an unbounded breach holds the lever where it is', [nb.decision, nb.reason_code, nb.state, transitionOf(NB).length], ['hold', 'revert_held_no_bound', 'trial', 0]);
+  t('DS-1327 AC1 one needs-you item names the guardrail', nbItems().map((x) => [x.lever, x.guardrail, x.state_id ?? null]), [['wrappers', 'ci-reds', null]]);
+  run([nbRepo], NOW + DAY);
+  t('DS-1327 AC1 a repeat evaluation asks nothing more', [transitionOf(NB).length, nbItems().length], [0, 1]);
+}
+
 // ---- AC2: a guardrail breach reverts before the minimum sample ---------------------------------------------------
 const A2 = 'acme__breach';
 run([repo(A2, arms(A2, initial(A2), 12, (i) => ({ ...better.on(i), parks: 4, parks_by_class: { 'agent mistake': 3 + (i % 3) } }), (i) => ({ denials: 1, parks: 1, parks_by_class: { 'agent mistake': i % 3 } })))]);
