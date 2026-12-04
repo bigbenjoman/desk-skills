@@ -215,7 +215,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@31 bash32=self-hosted@97 shard=self-hosted@126 bash32_shard=self-hosted@192 tests=self-hosted@241 record=self-hosted@297');
+t('own workflow classifies', placed(own), 'plan=self-hosted@31 bash32=self-hosted@102 shard=self-hosted@131 bash32_shard=self-hosted@197 tests=self-hosted@246 record=self-hosted@302');
 t('own workflow lints clean', linted(own), '');
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 

@@ -138,9 +138,10 @@
 //                                             user for an app it runs (NOSIGNIN); and, read from Clerk, each
 //                                             §4 Test sign-in permissions name that user lacks (NOPERM), or
 //                                             why it could not be read (PERMREAD); exit 1 if any
-//   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [--note "<text>"]
+//   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
-//                                             value; prints ADDED, and a §3 row's perm read back
+//                                             value (a list row: one span per value); prints ADDED, and a
+//                                             §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
@@ -815,8 +816,8 @@ try {
       const i = args.indexOf('--note');
       const note = i >= 0 ? args[i + 1] ?? '' : '';
       const pos = i >= 0 ? [...args.slice(0, i), ...args.slice(i + 2)] : args;
-      if (pos.length !== 3) throw new Error('usage: desk-env.mjs add-row <section> <§3 key | "row name"> <value> [--note "<text>"]');
-      const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos[2], note });
+      if (pos.length < 3) throw new Error('usage: desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]');
+      const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos.slice(2), note });
       console.log(`ADDED §${r.section} ${r.label}: ${r.line}`);
       if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
       break;

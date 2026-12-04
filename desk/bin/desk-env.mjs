@@ -2745,14 +2745,16 @@ export function templateRowLine({ section, row, value, template = templatePath()
 }
 
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
-// `value` in its setting column and `note` after it, placed after the nearest row above it in the
+// `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
+// placed after the nearest row above it in the
 // template's table that the config has (else before the nearest below). Only a row `drift` names as
 // MISSING: one the config has is refused, never overwritten. -> { section, label, line }
 export function addTemplateRow({ config, section, row, value, note = '', template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
   const id = norm(String(row).replace(/^"(.*)"$/, '$1'));
-  const v = String(value ?? '').trim();
-  if (!v || v.includes('`') || /\n/.test(v)) throw new DeskConfigError('desk-env add-row: the value must be one line with no backticks');
+  const vs = [].concat(value ?? '').map((x) => String(x ?? '').trim());
+  if (!vs.length || vs.some((x) => !x || x.includes('`') || /\n/.test(x))) throw new DeskConfigError('desk-env add-row: each value must be one line with no backticks');
+  const v = vs[0];
   if (!existsSync(template)) throw new DeskConfigError(`desk-env add-row: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env add-row: no config at ${config ?? configPathHint()}: run /desk-setup`);
   const tRows = tableRows(readFileSync(template, 'utf8'));
@@ -2762,13 +2764,15 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const cRows = tableRows(text);
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
+  const entry = ROWS.find((r) => r.section === sec && norm(r.label) === t.id);
+  if (vs.length > 1 && (sec === '3' || !entry || !readsAsList(entry))) throw new DeskConfigError(`desk-env add-row: §${sec} ${t.label} takes one value, not ${vs.length}`);
   // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
   if (sec === '3' && t.header[0] === 'key') {
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const line = withSetting(t, `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
+  const line = withSetting(t, `${vs.map((x) => `\`${x}\``).join(' ')}${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
