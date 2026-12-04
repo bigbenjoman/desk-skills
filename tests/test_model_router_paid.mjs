@@ -6,7 +6,7 @@
 // step names through the gate, and containment adapters made for the test. A fixture adapter refuses
 // file and socket operations to node processes through a preload; it stands in for an adapter so the
 // gates can be exercised, and is not one. No real provider, key or account is touched.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -393,6 +393,20 @@ console.log(r.refusal ? r.refusal.type : r.row.attempt_id);
   t('AC6 the shared qualification ledger and the bench quota ledger are unchanged', [readFileSync(resultsLedger).equals(before[0]), readFileSync(quotaLedger).equals(before[1])], [true, true]);
   const s = P.paidStatus(out);
   t('AC6 the provider allowance is accounted against the trial account in the trial ledger', [Object.keys(s.accounts), s.accounts[PROV].known_usd > 0], [[PROV], true]);
+}
+
+{
+  // A run stopped part way, then resumed: the resumed run's blind sheets are where the report reads them.
+  clearProvider();
+  const { out } = pilot();
+  let calls = 0;
+  run(out, { meter: () => (++calls === 3 ? { used_usd: 0, cap_usd: 99, overage: false } : null) });
+  const rowsIn = (d) => readFileSync(join(d, 'scores.csv'), 'utf8').trim().split('\n').length - 1;
+  const before = rowsIn(join(out, 'trial', 'blind'));
+  run(out);
+  const kept = readdirSync(join(out, 'trial')).filter((f) => f.startsWith('blind-before-'));
+  t('AC5 a resumed run re-exports every arm to trial/blind and keeps the earlier export beside it',
+    [before, rowsIn(join(out, 'trial', 'blind')), kept.length, kept.length ? rowsIn(join(out, 'trial', kept[0])) : null], [2, 4, 1, 2]);
 }
 
 const raised = [];

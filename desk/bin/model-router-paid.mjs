@@ -46,7 +46,7 @@
 // and <out>/trial/run.json, as the fixture trial does, so `model-router-trial.mjs report` reads it.
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -433,11 +433,12 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
   const records = [...st.attempts.values()].map((a) => a.record).filter(Boolean);
   writeFileSync(resultsFile(out), records.map((r) => `${JSON.stringify(r)}\n`).join(''));
   writeFileSync(join(trialDir(out), 'run.json'), `${JSON.stringify({ seed: String(plan.seed), plan_digest: plan.digest, paid: true, tasks: report, ...(stopped ? { stopped } : {}) }, null, 2)}\n`);
-  // Blind sheets only when this run made an attempt; an earlier run's export is kept, so a later one
-  // goes to a folder of its own.
+  // Blind sheets only when this run made an attempt. They go where the report reads them, trial/blind;
+  // an earlier run's export there, on outcomes since superseded, is kept beside it under this run's id.
   if (ranNow && report.some((t) => t.runs.some((r) => r.dir))) {
-    const first = join(trialDir(out), 'blind');
-    exportBlind({ tasks: join(out, 'tasks.json'), out: trialDir(out), dest: existsSync(join(first, 'key.json')) ? join(trialDir(out), `blind-${run.slice(0, 8)}`) : first });
+    const blind = join(trialDir(out), 'blind');
+    if (existsSync(blind)) renameSync(blind, join(trialDir(out), `blind-before-${run.slice(0, 8)}`));
+    exportBlind({ tasks: join(out, 'tasks.json'), out: trialDir(out), dest: blind });
   }
   return { records, refusals, stopped, path: resultsFile(out) };
 }
