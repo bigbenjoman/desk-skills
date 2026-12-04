@@ -215,6 +215,7 @@ export function auditJoin(state = stateDir(), { dir = usageDir(), slug = repoSlu
       assessment: o?.assessment ? { status: o.assessment.status, ...(o.assessment.reason ? { reason: o.assessment.reason } : {}), ...(o.assessment.cached !== undefined ? { cached: o.assessment.cached } : {}) } : null,
       assessment_key: o?.assessment_key ?? null,
       decision_id: o?.decision?.decision_id ?? null,
+      policy_digest: o?.decision?.policy_digest ?? null,
       snapshot: o?.decision?.snapshot ?? null,
       recommendations: o?.decision ? { fallback: o.decision.fallback, control: o.decision.control, jev: o.decision.jev, diverges: o.decision.diverges } : null,
     };
