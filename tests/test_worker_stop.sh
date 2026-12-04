@@ -52,7 +52,7 @@ check "AC4: the worker log records the broken rule"        'grep -q "^\[stop-hoo
 task b2
 transcript "$T/t2.jsonl" b1 b2
 stop s1 "$T/t2.jsonl" worker
-check "a newly started task blocks once more, naming only it" 'blocked && [[ "$(reason)" == *b2* ]] && [[ "$(reason)" != *b1* ]]'
+check "a newly started task blocks once more, naming only it" 'blocked && [[ "$(reason)" == *"b2 (Run the suite b2)"* ]] && [[ "$(reason)" != *"b1 (Run the suite b1)"* ]]'
 
 stop s2 "$T/t1.jsonl"
 check "AC3: not a worker, task running: nothing blocked"   '[ $rc -eq 0 ] && [ -z "$out" ]'
