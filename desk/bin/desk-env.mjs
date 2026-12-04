@@ -85,6 +85,13 @@
 //   node desk-env.mjs identity                print GITHUB_HANDLE= and JIRA_NAME= (fails if unset)
 //   node desk-env.mjs git-author              print §1 Git author name / email as NAME<TAB>EMAIL (gitAuthor);
 //                                             exit 3 if unset or `none`, 4 if it is neither form
+//   node desk-env.mjs sentry                  §4 Sentry as SENTRY=on|off and its rows (sentryConfig), each reason
+//                                             it is off on stderr, exit 3 when off
+//   node desk-env.mjs sentry api [--approved] <path>
+//                                             GET https://sentry.io/api/0/<path> with curl, the token handed to it
+//                                             as a config on its stdin (curl -K -), so it is on no argv and never
+//                                             printed; exit 4 short of §3 sentry-read (`ask`: --approved, never
+//                                             in an autopilot worker), else curl's own exit
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
 //                                             state and its last run (vmmem-reclaim.mjs)
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
@@ -235,6 +242,7 @@ import { gzipSync } from 'node:zlib';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir, platform, totalmem, freemem, release } from 'node:os';
@@ -257,7 +265,7 @@ import {
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf, testSigninOf,
+  signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -1434,6 +1442,50 @@ export function reviewAccount() {
   }
   return acct;
 }
+// §4 Sentry with the §3b rows that go with it. Sentry is on only where the org, projects, environment
+// and token file are all set and not `none`, and the token file is a non-empty regular file of yours
+// that nobody else can read. Each reason it is off is in problems, which never hold the token.
+//   -> { on, org, projects, environment, tokenFile, rule: { query, events, users } | null, perDay, labels, problems }
+function sentryConfig() {
+  const problems = [];
+  const row = (id) => { const r = CONFIG_ROWS[id]; return `§${r.section} "${r.row}"`; };
+  const one = (id) => {
+    const v = configValue(id);
+    if (v == null || isNone(v)) { problems.push(`${row(id)} is ${v == null ? 'unset' : 'none'}`); return null; }
+    return v;
+  };
+  const org = one('sentry-org');
+  const environment = one('sentry-environment');
+  const listed = configValues('sentry-projects');
+  const projects = listed == null || isNone(listed) ? [] : listed;
+  if (!projects.length) problems.push(`${row('sentry-projects')} is ${listed == null ? 'unset' : 'none'}`);
+  const raw = one('sentry-token-file');
+  const tokenFile = raw ? expandHome(raw) : null;
+  if (tokenFile) {
+    let st = null;
+    try { st = statSync(tokenFile); } catch { problems.push(`the Sentry token file ${tokenFile} is missing`); }
+    if (st && !st.isFile()) problems.push(`the Sentry token file ${tokenFile} is not a file`);
+    else if (st && typeof process.getuid === 'function' && st.uid !== process.getuid()) problems.push(`the Sentry token file ${tokenFile} is not yours`);
+    else if (st && st.mode & 0o077) problems.push(`the Sentry token file ${tokenFile} is readable by others (mode ${(st.mode & 0o777).toString(8)}): chmod 600 ${tokenFile}`);
+    else if (st && st.size === 0) problems.push(`the Sentry token file ${tokenFile} is empty`);
+  }
+  const ruleRaw = configValue('sentry-anomaly-rule');
+  const rule = ruleRaw == null || isNone(ruleRaw) ? null : sentryRuleOf(ruleRaw);
+  const perDayRaw = configValue('investigations-per-day');
+  const perDayRow = perDayRaw == null ? null : checkRow(ROW_ENTRY.get('investigations-per-day'), [String(perDayRaw)]);
+  const perDay = perDayRow && !perDayRow.errors.length ? perDayRow.value : 0;
+  const labels = configValues('investigator-labels');
+  return { on: !problems.length, org, projects, environment, tokenFile, rule, perDay,
+    labels: labels == null || isNone(labels) ? [] : labels, problems };
+}
+// A curl config that sends the Sentry token as a bearer header, for `curl -K -` to read on stdin, so the
+// token is never on an argv. Throws where Sentry is off.
+function sentryCurlConfig(s = sentryConfig()) {
+  if (!s.on) throw new DeskConfigError(`desk: Sentry is off: ${s.problems.join('; ')}`);
+  const tok = readFileSync(s.tokenFile, 'utf8').trim();
+  if (!tok || /\s/.test(tok)) throw new DeskConfigError(`desk: the Sentry token file ${s.tokenFile} does not hold one token`);
+  return `header = "Authorization: Bearer ${tok.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
+}
 // A §4 Review account value as { login, dir }, null where it is unset, a TODO or `none`, and
 // undefined where it is malformed.
 function reviewAccountIn(value) {
@@ -1675,21 +1727,24 @@ export const baseFixKey = (base) => `base-${String(base).replace(/[^A-Za-z0-9._-
 // spell's repair is a ticket of its own and an earlier one's row, steps and worktree are left as they are.
 // A branch name too long to fit beside the spell within a ticket id's 100 characters (SAFE_ID) is cut,
 // with a hash of the whole name kept so two long branches sharing a start still get two keys.
-export const baseRedKey = (branch, since = null) => {
+// `n` above 1 is a later repair of the same spell, started when an earlier one stalled, suffixed `-<n>`.
+export const baseRedKey = (branch, since = null, n = 1) => {
   const slug = String(branch).replace(/[^A-Za-z0-9._-]/g, '-');
   const t = Date.parse(since ?? '');
   if (!Number.isFinite(t)) return `base-red-${slug}`;
   const spell = new Date(t).toISOString().replace(/\D/g, '').slice(0, 14);
-  const k = `base-red-${slug}-${spell}`;
+  const rep = n > 1 ? `-${n}` : '';
+  const k = `base-red-${slug}-${spell}${rep}`;
   if (k.length <= 100) return k;
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - 2)}-${h}-${spell}`;
+  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`;
 };
-// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's.
+// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
 export const isBaseRedKey = (k, branch) => {
   if (k === baseRedKey(branch)) return true;
-  const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(k);
-  return !!m && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`);
+  const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:-([1-9]\d{0,2}))?$/.exec(k);
+  const n = Number(m?.[7] ?? 1);
+  return !!m && (m[7] == null || n > 1) && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n);
 };
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
@@ -2427,6 +2482,93 @@ export function ghRepoSettings(repo) {
   try { return JSON.parse(execFileSync('gh', ['api', `repos/${repo}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })); } catch { return null; }
 }
 
+// ---- a gateway test key's provider-side budget ------------------------------------------------
+// The second line behind desk's spend ledger: the AI Gateway's own per-key budget. A repo whose spend
+// source (spend-check.mjs sources.json) names a gateway key is checked: drift warns where the key has
+// no active budget, or one that would allow more than the repo's monthly budget in a calendar month.
+// The most refreshes of each period one calendar month can hold: a 31-day month starting on a Sunday
+// touches six weeks (from Monday 00:00 UTC), and a budget that never resets is spent once.
+export const BUDGET_PERIODS_PER_MONTH = Object.freeze({ daily: 31, weekly: 6, monthly: 1, none: 1 });
+export const GATEWAY_BUDGETS = 'https://api.vercel.com/ai-gateway/budgets/list';
+const BUDGET_PAGES = 20;
+
+// The budgets in one page of GET /ai-gateway/budgets/list, checked field by field: -> { budgets:
+// [{ scopeType, scopeId, limitAmount (dollars), refreshPeriod, active, archived }], nextCursor }. Throws
+// naming what was unexpected rather than reading a malformed budget as none.
+export function parseBudgetList(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.budgets)) throw new Error('unexpected gateway budget list: no budgets');
+  const budgets = body.budgets.map((b) => {
+    const limit = typeof b?.limitAmount === 'string' && /^\d+(\.\d+)?$/.test(b.limitAmount) ? Number(b.limitAmount) : b?.limitAmount;
+    if (typeof b?.scopeType !== 'string' || typeof b?.scopeId !== 'string') throw new Error('unexpected gateway budget list: a budget without its scope');
+    if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0) throw new Error('unexpected gateway budget list: a budget without a limitAmount');
+    if (!Object.hasOwn(BUDGET_PERIODS_PER_MONTH, b.refreshPeriod)) throw new Error(`unexpected gateway budget list: refreshPeriod ${JSON.stringify(b.refreshPeriod)}`);
+    if (typeof b.active !== 'boolean' || typeof b.archived !== 'boolean') throw new Error('unexpected gateway budget list: a budget without active and archived');
+    return { scopeType: b.scopeType, scopeId: b.scopeId, limitAmount: limit, refreshPeriod: b.refreshPeriod, active: b.active, archived: b.archived };
+  });
+  return { budgets, nextCursor: typeof body.nextCursor === 'string' && body.nextCursor ? body.nextCursor : null };
+}
+
+// The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
+// token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
+// and no error names it. -> budgets; throws with the reason.
+export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
+  if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
+  const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
+  const got = resolve(String(source.tokenSecret));
+  if (!got?.value) throw new Error(`the Vercel token ${source.tokenSecret} could not be resolved: ${got?.error ?? 'no value'}`);
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < BUDGET_PAGES; page++) {
+    const q = new URLSearchParams({ scopeType: 'api-key', includeDefaultCovered: 'true', limit: '200', ...(source.teamId ? { teamId: String(source.teamId) } : {}), ...(cursor ? { cursor } : {}) });
+    let res;
+    try { res = await fetch(`${GATEWAY_BUDGETS}?${q}`, { headers: { Authorization: `Bearer ${got.value}` }, signal: AbortSignal.timeout(30_000) }); } catch (e) {
+      throw new Error(`the gateway budget list could not be fetched: ${e?.cause?.code ?? e?.name ?? 'error'}`);
+    }
+    if (!res.ok) throw new Error(`the gateway budget list answered HTTP ${res.status}`);
+    let body;
+    try { body = await res.json(); } catch { throw new Error('unexpected gateway budget list: not JSON'); }
+    const p = parseBudgetList(body);
+    out.push(...p.budgets);
+    if (!p.nextCursor) return out;
+    cursor = p.nextCursor;
+  }
+  throw new Error(`the gateway budget list ran past ${BUDGET_PAGES} pages`);
+}
+
+// The doctor's budget findings for `repo` (as the spend rows name it) with gateway source `source`
+// ({ apiKeyId, … }), against `monthlyCents`, its monthly budget: [] when its key's budget allows no more
+// than that in a month, else [{ repo, kind: 'none' | 'over' | 'unread', … }]. `list(source)` returns the
+// key budgets (listGatewayBudgets, or a test's stub). No source, no finding.
+export async function gatewayBudgetDrift({ repo, source, monthlyCents, list = listGatewayBudgets }) {
+  if (!source) return [];
+  if (!source.apiKeyId) return [{ repo, kind: 'unread', why: 'its gateway source names no apiKeyId' }];
+  let budgets;
+  try { budgets = await list(source); } catch (e) { return [{ repo, kind: 'unread', key: source.apiKeyId, why: e.message }]; }
+  const id = String(source.apiKeyId).replace(/^api_key_id_/, '');
+  const mine = budgets.filter((b) => b.scopeType === 'api-key' && b.scopeId === id && b.active && !b.archived);
+  if (!mine.length) return [{ repo, kind: 'none', key: source.apiKeyId, monthlyCents }];
+  // Several budgets on one key: the tightest one stops spend first.
+  const allow = mine.map((b) => ({ ...b, monthCents: Math.round(b.limitAmount * 100) * BUDGET_PERIODS_PER_MONTH[b.refreshPeriod] }))
+    .sort((a, b) => a.monthCents - b.monthCents)[0];
+  return allow.monthCents > monthlyCents ? [{ repo, kind: 'over', key: source.apiKeyId, monthlyCents, budget: allow }] : [];
+}
+export function budgetLine(b) {
+  if (b.kind === 'unread') return `BUDGET   ${b.repo}'s gateway test key${b.key ? ` ${b.key}` : ''} has an unverified provider-side budget: ${b.why}`;
+  if (b.kind === 'none') return `BUDGET   ${b.repo}'s gateway test key ${b.key} has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most ${dollars(b.monthlyCents)} a month`;
+  const { limitAmount, refreshPeriod, monthCents } = b.budget;
+  return `BUDGET   ${b.repo}'s gateway test key ${b.key} has a ${refreshPeriod} budget of ${dollars(Math.round(limitAmount * 100))}, which allows up to ${dollars(monthCents)} in a month, over its monthly budget of ${dollars(b.monthlyCents)}: lower it`;
+}
+// The budget findings of the repo `parsed` configures, from the spend sources on this computer.
+export async function repoBudgetDrift(parsed) {
+  let repo = null;
+  try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
+  if (unset(repo) || isNone(repo)) return [];
+  const name = spendRepoName(repo);
+  let sources;
+  try { sources = readSources(sourcesFile()); } catch (e) { return [{ repo: name, kind: 'unread', why: `${sourcesFile()} could not be read: ${e.message}` }]; }
+  return gatewayBudgetDrift({ repo: name, source: sources[name]?.gateway, monthlyCents: spendRow(name).monthly });
+}
+
 // The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
 // ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
 // writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
@@ -2786,13 +2928,14 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
     ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
+    ...budgets.map(budgetLine),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
     ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
@@ -3208,7 +3351,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
+  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
 
@@ -3496,6 +3639,44 @@ if (isMain) {
         console.log(`${a.name}\t${a.email}`);
         break;
       }
+      case 'sentry': {
+        // `sentry` says what it read and exits 3 where Sentry is off; `sentry api <path>` runs curl on one
+        // Sentry API path, handing it the token on stdin, so only curl's output is printed.
+        const approved = args.includes('--approved');
+        const rest = args.filter((a) => a !== '--approved');
+        const isApi = rest[0] === 'api' && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
+        if (rest.length ? !isApi : approved) { console.error('usage: desk-env.mjs sentry [api [--approved] <path under /api/0/>]'); process.exit(2); }
+        const s = sentryConfig();
+        for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
+        if (!isApi) {
+          const q = (v) => shellQuote(v ?? '');
+          console.log(`SENTRY=${s.on ? 'on' : 'off'}`);
+          console.log(`ORG=${q(s.org)}`);
+          console.log(`PROJECTS=${q(s.projects.join(' '))}`);
+          console.log(`ENVIRONMENT=${q(s.environment)}`);
+          console.log(`TOKEN_FILE=${q(s.tokenFile)}`);
+          console.log(`RULE=${q(s.rule?.query)}`);
+          console.log(`MIN_EVENTS=${s.rule?.events ?? ''}`);
+          console.log(`MIN_USERS=${s.rule?.users ?? ''}`);
+          console.log(`PER_DAY=${s.perDay}`);
+          console.log(`LABELS=${q(s.labels.join(' '))}`);
+          if (!s.on) process.exit(3);
+          break;
+        }
+        if (!s.on) process.exit(3);
+        const grant = permission('sentry-read');
+        const worker = process.env.DESK_AUTOPILOT_WORKER === '1';
+        if (!(grant === 'yes' || (grant === 'ask' && approved && !worker))) {
+          const why = grant !== 'ask' ? '' : worker ? ' and this is an autopilot worker' : ': pass --approved once the user has said yes to this read';
+          console.error(`desk-env sentry api: refused: §3 sentry-read is ${grant}${why}`);
+          process.exit(4);
+        }
+        const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
+          { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        process.exit(r.status ?? 1);
+        break;
+      }
       case 'mem': {
         const what = args[0] ?? 'status';
         if (what === 'avail') console.log(availableGiB().toFixed(1));
@@ -3693,7 +3874,7 @@ if (isMain) {
           const root = configRepoRoot(parsed, { cwd: !slug });
           const premerge = driftValues(parsed, 'pre-merge-steps');
           const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
+          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
           if (lines[0] !== 'no drift') drift = true;
           // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
           if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));

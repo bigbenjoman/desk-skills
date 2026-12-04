@@ -152,7 +152,8 @@ cat > "$T/fakes/gh" <<EOF
 case "\$*" in
   "pr list "*"--head "*) [ -f "$T/promos.fails" ] && exit 1
     node -e 'const a = process.argv, h = a[a.indexOf("--head") + 1], b = a[a.indexOf("--base") + 1], s = a[a.indexOf("--state") + 1]; let v = []; try { v = JSON.parse(require("fs").readFileSync("$T/promos.json", "utf8")); } catch {} console.log(JSON.stringify(v.filter((p) => p.headRefName === h && p.baseRefName === b && (!p.state || p.state === s))))' -- "\$@" ;;
-  "pr list "*) cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
+  "pr list "*"--search"*|"pr list "*"--author"*) echo "\$*" >> "$T/search.calls"; echo "GraphQL: API rate limit exceeded for search" >&2; exit 1 ;;
+  "pr list "*) echo "\$*" >> "$T/prlist.calls"; cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
   "issue view "*"--json assignees"*) cat "$T/issues/\$3.assignees" 2>/dev/null || echo '{"assignees":[{"login":"someone"}]}' ;;
   "issue edit "*"--add-assignee @me"*) echo "\$*" >> "$T/assign.calls"; echo '{"assignees":[{"login":"me"}]}' > "$T/issues/\$3.assignees" ;;
   "issue view "*) cat "$T/issues/\$3.md" ;;
@@ -514,8 +515,10 @@ check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget
 # reads as done. desk's own PRs, and a merged PR that only mentions it in its body, do not count.
 pr_json(){ printf '{"number":%s,"state":"%s","title":"%s","headRefName":"%s","body":"%s","author":{"login":"%s"},"baseRefName":"main"}' "$@"; }
 printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E "Children: O-2, O-9" alice)" \
-  "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" > "$T/prs.json"
-rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; n=$(count "$T/triage.calls")
+  "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" \
+  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(JSON.parse(process.argv[1])); console.log(JSON.stringify(a))' \
+    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" > "$T/prs.json"
+rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
 out=$(DESK_GITHUB_HANDLE=me admit O-1 O-2); rc=$?
 check "admit: a ticket another person has an open PR for is refused, naming the PR and its author" '[ $rc -eq 11 ] && grep -qx "not admitted O-1: already in progress by alice in #41" <<< "$out"'
 check "admit: so is one an open PR of theirs names in its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
@@ -524,6 +527,16 @@ out=$(DESK_GITHUB_HANDLE=me admit O-3); rc=$?
 check "admit: one another person's merged PR names reads as done, not admitted" '[ $rc -eq 0 ] && grep -qx "O-3 is already done by bob in #43 (merged): nothing triaged or admitted" <<< "$out" && [ "$(qget tickets.O-3)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)
 check "admit: desk's own PR, or another person's merged PR only mentioning it, is no refusal" '! grep -q "already in progress\|already done by" <<< "$out" && [ "$(qget tickets.O-4.state)" = triaged ] && [ "$(qget tickets.O-5.state)" = triaged ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-6); rc=$?
+check "DS-1332 AC2: a PR whose branch alone names the ticket is still found, read with no GitHub search" \
+  '[ $rc -eq 11 ] && grep -qx "not admitted O-6: already in progress by carol in #47" <<< "$out" && [ ! -s "$T/search.calls" ] && grep -q -- "--state open" "$T/prlist.calls" && grep -q -- "--state merged" "$T/prlist.calls"'
+# An open list that reaches its limit may have left out the one PR that matters, however old: unread.
+cp "$T/prs.json" "$T/prs.few.json"
+node -e 'const a = []; for (let n = 1; n <= 1000; n++) a.push({ number: 5000 + n, state: "OPEN", title: "other", headRefName: `x/${n}`, body: "", author: { login: "dave" } }); console.log(JSON.stringify(a))' > "$T/prs.json"
+rec O-7 A; out=$(DESK_GITHUB_HANDLE=me admit O-7); rc=$?
+check "DS-1332 AC2: an open PR list that reaches its limit is unread, so the admit is refused, never taken as no PR" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted O-7: whether another person already has a PR for it could not be read" <<< "$out" && [ "$(qget tickets.O-7)" = undefined ]'
+cp "$T/prs.few.json" "$T/prs.json"
 config yes; search O-9; rec O-9 A; n=$(count "$T/triage.calls")
 out=$(DESK_GITHUB_HANDLE=me intake)
 config yes '`none`'
@@ -1310,10 +1323,29 @@ owner E-6
 q0=$(pq E-5); answer E-5 "not now"; out=$(btick)
 check "DS-354: a not-now answer leaves the plan waiting" '[ "$(pq E-5)" = "$q0" ] && [ -e "$EB/E-5" ]'
 
+# DS-1342 AC1: "discard" or "reject" with a reason is a discard; one naming a child drops that child.
+kinds=$(node --input-type=module -e "import { answerKind, discardReason } from '$B/epic-plan.mjs'; const c = ['E-6', 'E-7']; for (const a of ['discard', 'discard: moved to standing', 'Reject - not needed now', 'discard it, moved to standing', 'discarded E-6', 'discard E-6', 'no', 'no, make E-7 own AC1']) console.log(answerKind(a, c), discardReason(a, c))")
+check "DS-1342 AC1: an answer starting discard or reject with a reason is a discard, with its reason; one naming a child is an edit" '[ "$kinds" = "$(printf "discard null\ndiscard moved to standing\ndiscard not needed now\ndiscard moved to standing\nedit null\nedit null\ndiscard null\nedit null")" ]'
+
 # AC4: discarded on the answer, and the children released.
-answer E-5 discard; out=$(btick)
+answer E-5 "discard: moved to standing"; out=$(btick)
 check "DS-354 AC4: a rejected plan discards the feature batch and its branch" '[ ! -e "$EB/E-5" ] && [ ! -e "$ES/E-5" ] && [ -z "$(git -C "$T/repo" ls-remote --heads origin feat/E-5-a-feature)" ]'
-check "DS-354 AC4: the standing log says the children are released" 'grep -q "^discarded on your answer to its plan; E-6, E-7, E-10 are released: no batch holds them" "$SL"'
+check "DS-354 AC4, DS-1342 AC1: the standing log records the reason and says the children are released" 'grep -q "^discarded on your answer to its plan (moved to standing); E-6, E-7, E-10 are released: no batch holds them" "$SL"'
+
+# DS-1342 AC3: moving the last child out of a plan's batch closes the plan item, naming where the
+# children went. E-9's plan waits with E-19 held behind it, beside a finished base-red ticket.
+hg push -q origin origin/main:refs/heads/feat/dest
+(cd "$T/repo" && node "$T/bin/batch.mjs" start feat-dest feat/dest --no-epic > /dev/null 2>&1)
+jq '.tickets["CU-2"] = {key: "CU-2", state: "triaged"} | .supervised = true' "$EB/feat-dest/queue.json" > "$T/dest.json" && mv "$T/dest.json" "$EB/feat-dest/queue.json"
+jq '.tickets["base-red-e9"] = {key: "base-red-e9", state: "done", spawned_at: "2026-12-03T00:00:00Z"}' "$EB/E-9/queue.json" > "$T/e9.json" && mv "$T/e9.json" "$EB/E-9/queue.json"
+out=$(btick)
+check "DS-1342 AC3: a plan nothing was moved out of still waits" '[ -e "$EB/E-9" ] && [ "$(eget E-9 tickets.E-9.state)" = parked ]'
+out=$(cd "$T/repo" && env -u DESK_QUEUE -u DESK_AUTOPILOT_STATE node "$T/bin/queue.mjs" --batch E-9 transfer E-19 feat-dest 2>&1)
+check "DS-1342 AC3: transfer notes on the epic where its child went" '[ "$(eget E-9 tickets.E-9.moved_out.0.key) $(eget E-9 tickets.E-9.moved_out.0.to)" = "E-19 batch feat-dest" ] && [ "$(eget feat-dest tickets.E-19.state)" = triaged ]'
+out=$(btick)
+check "DS-1342 AC3: the next tick closes the plan item by itself, discarding its batch" '[ ! -e "$EB/E-9" ] && [ ! -e "$ES/E-9" ] && [ -e "$EB/feat-dest" ]'
+check "DS-1342 AC3: the standing log says where the children went" 'grep -q "^E-9: its plan item closed, with no child left to build: E-19 to batch feat-dest (on feat/dest)$" "$SL" && grep -q "^discarded by itself: every child left its plan (E-19 to batch feat-dest (on feat/dest))$" "$SL"'
+rm -rf "$EB/feat-dest" "$ES/feat-dest"; hg push -q origin --delete feat/dest
 out=$(admit E-10 --by ben); rc=$?
 check "DS-354 AC4: a released child can be admitted again" '[ $rc -eq 0 ] && [ "$(qget tickets.E-10.state)" = triaged ]'
 

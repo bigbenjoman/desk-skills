@@ -22,7 +22,7 @@
 // no entries.
 
 import { behaviourOf } from './behaviours.mjs';
-import { parseHostActions } from './host-actions.mjs';
+import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -90,6 +90,14 @@ export function gitAuthorOf(items) {
   const [name, email] = (one ? one.slice(1) : items.length === 2 ? items : []).map((x) => String(x).trim());
   if (!name || !email || !/^[^\s@<>]+@[^\s@<>]+$/.test(email) || /[<>\u0000-\u001f\u007f]/.test(name)) return undefined;
   return { name, email };
+}
+
+// §3b Sentry anomaly rule: a Sentry issue search query, then the least events and users a matching
+// issue must have, `<query>; events >= <n>; users >= <n>`. The counts are the last two clauses, so the
+// query may hold a `;` of its own. -> { query, events, users }, or null where it is not that form.
+export function sentryRuleOf(value) {
+  const m = /^(.*\S)\s*;\s*events\s*>=\s*(\d+)\s*;\s*users\s*>=\s*(\d+)$/i.exec(String(value ?? '').trim());
+  return m ? { query: m[1].trim(), events: Number(m[2]), users: Number(m[3]) } : null;
 }
 
 // A GitHub login, a bot's included: what §4 Review account and §4 Gate reviewers both name.
@@ -531,26 +539,38 @@ export function parseLiveReads(items) {
 // `<glob>#<key>` holds a JSON file only when the PR changes that key (dotted for a nested one), so
 // `package.json#scripts` holds a PR that edits the scripts but not one that only bumps versions.
 // `glob` is the item as written, for reporting; `path` is the part matched against file names.
-// `<why>; desk runs: <command>` names the routine that clears the hold (null when none is named):
-// the merge driver runs it before merging where §3 merge-hold-routine is yes.
+// `<why>; desk checks: <handler id>` names the merge hold check desk ships (host-actions.mjs, a
+// handler marked `hold`) that clears the hold: the merge driver runs it before merging where §3
+// merge-hold-routine is yes. An item carrying command text (`; desk runs: <command>`) or naming an id
+// that is no hold check desk ships is refused: `refused` says why, `handler` is null, and the path stays
+// held for a person.
 // NO_REASON is the reason desk writes itself for a hold item with none: it names no check an agent
 // could run, so it is a person's. gate.mjs re-exports these.
-export const ROUTINE_MARK = '; desk runs: ';
+export const CHECK_MARK = '; desk checks: ';
+export const COMMAND_MARK = '; desk runs: ';
 export const NO_REASON = '(no reason given in §4 Merge holds)';
-export function parseHolds(items) {
+const HOLD_FORM = '`<glob>: <why>; desk checks: <handler id>`';
+export function parseHolds(items, registry = REGISTRY) {
   if (!items) return [];
   return items.filter((x) => x && !/^none$/i.test(x.trim())).map((x) => {
     const i = x.indexOf(': ');
     const glob = (i < 0 ? x : x.slice(0, i)).trim();
     let why = i < 0 ? NO_REASON : x.slice(i + 2).trim();
-    let routine = null;
-    const m = why.indexOf(ROUTINE_MARK);
-    if (m >= 0) {
-      routine = why.slice(m + ROUTINE_MARK.length).trim() || null;
-      why = why.slice(0, m).trim() || NO_REASON;
+    let handler = null, refused = null;
+    const cmd = why.indexOf(COMMAND_MARK);
+    const chk = why.indexOf(CHECK_MARK);
+    if (cmd >= 0) {
+      refused = `\`${x.trim()}\` carries command text, which desk does not run: name a merge hold check desk ships, as ${HOLD_FORM} (/desk-update proposes the rewrite)`;
+      why = why.slice(0, cmd).trim() || NO_REASON;
+    } else if (chk >= 0) {
+      const id = why.slice(chk + CHECK_MARK.length).trim();
+      why = why.slice(0, chk).trim() || NO_REASON;
+      const ids = holdCheckIds(registry);
+      if (registry.get(id)?.hold) handler = id;
+      else refused = `\`${x.trim()}\` names \`${id}\`, which is no merge hold check desk ships${ids.length ? ` (it ships ${ids.join(', ')})` : ' (it ships none yet)'}`;
     }
     const k = glob.indexOf('#');
-    return { glob, path: k < 0 ? glob : glob.slice(0, k), key: k < 0 ? null : glob.slice(k + 1), why, routine };
+    return { glob, path: k < 0 ? glob : glob.slice(0, k), key: k < 0 ? null : glob.slice(k + 1), why, handler, refused };
   });
 }
 
@@ -560,6 +580,7 @@ export const TYPES = Object.freeze({
   'perm-merged': permType('branch-delete'),
   whole: matching('a whole number', (s) => WHOLE.test(s), Number),
   'whole-or-none': matching('a whole number or `none`', (s) => WHOLE.test(s) || isNone(s), (s) => (isNone(s) ? 'none' : Number(s))),
+  'sentry-rule': matching('`<query>; events >= <n>; users >= <n>` or `none`', (s) => isNone(s) || sentryRuleOf(s) != null, (s) => (isNone(s) ? 'none' : sentryRuleOf(s))),
   'promotion-slice': matching('a whole number from 5 to 10', (s) => WHOLE.test(s) && Number(s) >= 5 && Number(s) <= 10, Number),
   number: matching('a number', (s) => NUMBER.test(s), Number),
   'number-or-off': matching('a number or `off`', (s) => NUMBER.test(s) || /^off$/i.test(s), (s) => (/^off$/i.test(s) ? 'off' : Number(s))),
@@ -577,6 +598,7 @@ export const TYPES = Object.freeze({
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
   'overlap-holds': oneOf('merge', 'start'),
+  'done-when': oneOf('merge', 'production'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'batch-priority': oneOf('normal', 'high'),
@@ -610,7 +632,7 @@ export const TYPES = Object.freeze({
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
-  'merge-hold': matching('`<glob>[#<key>]: <why>[; desk runs: <command>]`', (s) => parseHolds([s]).length > 0, (s) => parseHolds([s])[0]),
+  'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
 
@@ -675,6 +697,7 @@ const LOCAL_DB_NONE = settledBy('local-db', 'none', 'no', 'there is no local dat
 const noTracker = forces(settledBy('tracker', 'none', 'no', 'there is no Jira to act on'));
 const noLocalDb = forces(LOCAL_DB_NONE);
 const noServices = forces(settledBy('local-services', 'none', 'no', 'there are no local services to act on'));
+const noSentry = forces(settledBy('sentry-org', 'none', 'no', 'there is no Sentry to read'));
 
 export const ROWS = Object.freeze([
   // §0 This repo
@@ -705,7 +728,7 @@ export const ROWS = Object.freeze([
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
-  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'),
+  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('sentry-read', noSentry),
   // §3 Jira
   p('jira-assign-self', noTracker), p('jira-comment', noTracker), p('jira-create', noTracker), p('jira-edit', noTracker),
   p('jira-transition', noTracker), p('jira-close-own-merged', noTracker), p('jira-close', noTracker), p('jira-route', noTracker),
@@ -721,7 +744,7 @@ export const ROWS = Object.freeze([
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
   p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'), p('desk-file-findings'),
   p('worker-dependency-install'), p('worker-screenshots'), p('worker-local-services', noServices), p('worker-web-read'),
-  p('worker-workflow-dispatch'), p('worker-preview-db'),
+  p('worker-workflow-dispatch'), p('worker-preview-db'), p('investigator-run', noSentry),
   // §3 Local and shared state
   p('db-per-ticket', noLocalDb), p('db-clone-staging', forces(LOCAL_DB_NONE, STAGING_NONE('there is no staging to clone'))),
   p('staging-write', forces(STAGING_NONE('there is no staging to write to'))),
@@ -779,6 +802,9 @@ export const ROWS = Object.freeze([
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
+  v('sentry-anomaly-rule', '3b', 'Sentry anomaly rule', 'sentry-rule', 'is:unresolved level:error; events >= 20; users >= 3', dflt('none')),
+  v('investigations-per-day', '3b', 'Investigations per day', 'whole', '3', dflt('0')),
+  l('investigator-labels', '3b', 'Investigator labels', 'text', ['sentry'], dflt(['none'])),
   v('triage-concurrency', '3b', 'Triage concurrency', 'whole', '1', dflt('1')),
   v('slot-candidates', '3b', 'Propose candidates for a free slot', 'on-off', 'off', behaviour('slot-candidates')),
   v('admit-candidates', '3b', 'Admit candidates for a free slot', 'on-off', 'off', behaviour('admit-candidates')),
@@ -793,6 +819,7 @@ export const ROWS = Object.freeze([
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
   v('triage-rules-first', '3b', 'Triage rules first', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
@@ -805,6 +832,7 @@ export const ROWS = Object.freeze([
   v('in-progress-state', '4', 'In-progress state', 'text', 'In Progress'),
   v('review-state', '4', 'Review state', 'text', 'In Review'),
   v('done-state', '4', 'Done state', 'text', 'Done'),
+  v('done-when', '4', 'Done when', 'done-when', 'production', dflt('merge')),
   l('jira-priority', '4', 'Priority', 'text', ['customfield_10300', 'P0', 'P1', 'P2']),
   l('jira-other-fields', '4', 'Other fields', 'text', ['customfield_10210']),
   l('jira-required-fields', '4', 'Required fields', 'required-fields', ['Epic, Story, Task, Bug: customfield_10208, customfield_10207']),
@@ -829,6 +857,7 @@ export const ROWS = Object.freeze([
   l('check-builds', '4', 'Check builds', 'operator-check', ['Flows image: ./scripts/ensure-flows-image.sh']),
   l('live-reads', '4', 'Live reads', 'live-read', ['gateway-models: ./scripts/fetch-gateway-models.sh staging']),
   l('host-actions', '4', 'Host actions', 'host-action', ['none'], dflt(['none'])),
+  l('smoke-tier', '4', 'Smoke tier', 'text', ['anthropic/claude-haiku-5-5'], dflt(['none'])),
   l('pre-merge-steps', '4', 'Pre-merge steps', 'operator-check', ["Check portal schema mirror: apply the PR's migrations to staging first"]),
   l('evidence-workflow', '4', 'Evidence workflow', 'text', ['pr-evidence.yml']),
   l('worker-workflows', '4', 'Worker workflows', 'text', ['e2e-manual.yml -f environment=staging -f suite=all']),
@@ -860,6 +889,7 @@ export const ROWS = Object.freeze([
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
+  v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),
@@ -887,9 +917,16 @@ export const ROWS = Object.freeze([
   v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
   v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
+  v('promotion-cmd', '4', 'Promotion command', 'command', './scripts/promote.sh {sha} {target}'),
+  v('promotion-standing-item', '4', 'Promotion: standing item', 'on-off', 'off', behaviour('promotion-standing-item')),
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),
+  // §4 Sentry
+  v('sentry-org', '4', 'Sentry org', 'text', 'acme'),
+  l('sentry-projects', '4', 'Sentry projects', 'text', ['voicepa-web', 'voicepa-api']),
+  v('sentry-environment', '4', 'Sentry environment', 'text', 'production'),
+  v('sentry-token-file', '4', 'Sentry token file', 'text', '~/.config/desk/repos/<slug>/sentry-token'),
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
   v('infra-owner', '4', 'Infra and security owner', 'text', 'you', unread),

@@ -8,7 +8,8 @@
 //   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
 //
 // A variable holds a key when its name says so (*_KEY, *_TOKEN, *_PASS, *_PWD, *_CREDENTIALS, *SECRET*,
-// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, `-` and `.` read as `_`), its value starts with a
+// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, a cloud profile or credentials path (CLOUD_NAME),
+// `-` and `.` read as `_`), its value starts with a
 // known key prefix (SECRET_VALUE) or holds a private key or service account on any of its lines
 // (SECRET_ANYWHERE). A DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id),
 // though its value still can be. A value public by design (PUBLIC_VALUE: a publishable key) is not a
@@ -28,7 +29,9 @@ const STRONG_NAME = /(_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PA
 const SECRET_NAME = /(_KEY|_TOKEN)$|APIKEY/i;
 // A key whatever its name or where in the value, its quotes escaped or not: a PEM private key, a cloud
 // service-account file.
-const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\\?"type\\?"\s*:\s*\\?"service_account/;
+const PEM_PRIVATE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const SERVICE_ACCOUNT = /\\?"type\\?"\s*:\s*\\?"service_account/;
+const SECRET_ANYWHERE = new RegExp(`${PEM_PRIVATE.source}|${SERVICE_ACCOUNT.source}`);
 const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
 const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];
 const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
@@ -40,8 +43,9 @@ const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_te
 const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_',
   'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'ghr_', 'secret_', 'ntn_', 'r8_', 'sk.', 'figd_', 'glc_', 'glsa_', 'pypi-']);
 // Keys whose prefix is too short, or whose body holds dots, for the prefix-and-shape rule, each matched
-// whole: an Airtable personal access token, a Doppler token (`dp.st.<config>.<token>`).
-const WHOLE_VALUE = [/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, /^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/];
+// whole: an Airtable personal access token, a Doppler token (`dp.st.<config>.<token>`). Each with the
+// prefix it is named by.
+const WHOLE_VALUE = [[/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, 'pat'], [/^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/, 'dp.']];
 const WEBHOOK = prefixes(WEBHOOKS);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
@@ -54,6 +58,16 @@ const RUNTIME = /^CLAUDE_|^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_FOU
 // Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
 // (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
 const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
+// A cloud profile, or the path of a file or endpoint a cloud CLI reads its credentials or token cache
+// from: a key by name whatever its value, since it reaches the key without holding it. On Bedrock the
+// worker process keeps the AWS ones it may sign in with (CLOUD_BEDROCK), as it keeps BEDROCK_RUNTIME.
+const CLOUD_NAMES = ['AWS_PROFILE', 'AWS_DEFAULT_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE',
+  'AWS_WEB_IDENTITY_TOKEN_FILE', 'AWS_ROLE_ARN', 'AWS_CONTAINER_CREDENTIALS_FULL_URI', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE', 'CLOUDSDK_CONFIG', 'CLOUDSDK_ACTIVE_CONFIG_NAME', 'CLOUDSDK_AUTH_ACCESS_TOKEN_FILE',
+  'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE', 'AZURE_CONFIG_DIR', 'AZURE_FEDERATED_TOKEN_FILE', 'AZURE_CLIENT_CERTIFICATE_PATH',
+  'KUBECONFIG', 'DOCKER_CONFIG'];
+const CLOUD_NAME = new RegExp(`^(${CLOUD_NAMES.join('|')})$`);
+const CLOUD_BEDROCK = new RegExp(`^(${CLOUD_NAMES.filter((n) => n.startsWith('AWS_')).join('|')})$`);
 
 const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
 export const isSecret = (name, value) => {
@@ -67,7 +81,7 @@ export const isSecret = (name, value) => {
     || words(raw).some((w) => WEBHOOK.test(w) || keyWord(w))) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
-  if (STRONG_NAME.test(n)) return true;
+  if (STRONG_NAME.test(n) || CLOUD_NAME.test(n.toUpperCase())) return true;
   // A public value is not a key under a _KEY or _TOKEN name (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
   return !PUBLIC_VALUE.test(v) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()));
 };
@@ -90,18 +104,36 @@ function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); 
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
+// -> the key's prefix, or null.
 function keyWord(w) {
-  if (WHOLE_VALUE.some((r) => r.test(w))) return true;
-  const p =SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
-  if (!p) return false;
+  const whole = WHOLE_VALUE.find(([r]) => r.test(w));
+  if (whole) return whole[1];
+  const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
+  if (!p) return null;
   const cut = w.slice(p[0].length).search(/[.:/@]/);
-  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut));
+  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null;
 }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
+
+// The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
+// shaped like a generated key (keyWord: a transcript names hosts like sk-learn-inference, which an env
+// file's stray line would not), `private key` for a PEM private key and `service account` for a service
+// account file. Never more of a key than its prefix, so the answer can be shown and logged.
+export function keyPrefixesIn(text) {
+  const raw = String(text ?? '');
+  const out = new Set();
+  if (PEM_PRIVATE.test(raw)) out.add('private key');
+  if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
+  for (const w of words(raw)) {
+    const p = keyWord(w);
+    if (p) out.add(p);
+  }
+  return [...out];
+}
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
-const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
+const pemOpen = (text) => PEM_PRIVATE.test(text) && !PEM_END.test(text);
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
 // (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
@@ -218,7 +250,7 @@ export function stripEnvText(text) {
 // ones, since they may be any account's.
 export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWorker = false } = {}) => {
   const bedrock = !!env.CLAUDE_CODE_USE_BEDROCK && !/^(0|false)?$/i.test(env.CLAUDE_CODE_USE_BEDROCK);
-  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && BEDROCK_RUNTIME.test(k));
+  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && (BEDROCK_RUNTIME.test(k) || CLOUD_BEDROCK.test(k)));
   return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
 };
 

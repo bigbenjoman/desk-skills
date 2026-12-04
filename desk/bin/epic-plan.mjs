@@ -13,11 +13,11 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { FEATURE_PLAN_PREFIX, readQueue, planPark, callsLeft, modelCallsOf } from './batch-state.mjs';
+import { FEATURE_PLAN_PREFIX, readQueue, planPark, callsLeft, modelCallsOf, ticketFinished } from './batch-state.mjs';
 import { listBatches, markStart, startMark, clearStartMark, settleStarted } from './batches.mjs';
 import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
-import { admissionRefusal } from './gate.mjs';
+import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { callLogin } from './call-login.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 
@@ -141,7 +141,7 @@ function ensureBranch(branch) {
 function untriggeredOn(base, branches) {
   let required = [];
   try { required = [].concat(E.configValues('required-checks') ?? []).filter((c) => c && !E.isNone(c)); } catch { return null; }
-  return admissionRefusal(base, { required, branches, defaultBranch: E.configValue('default-branch') || 'main', repo: E.ghRepo() });
+  return admissionRefusal(base, { required, branches, defaultBranch: E.configValue('default-branch') || 'main', repo: E.ghRepo(), cache: workflowsCache(E.cacheDir) });
 }
 
 // ---- what a drafted spine files as ---------------------------------------------------------------
@@ -519,10 +519,19 @@ export async function startEpic(key, rec, { by = 'hand', claude = 'claude', say 
 export const EDIT_MARK = 'PLAN_EDIT:';
 const START_WORDS = /^(start|start it|approve|approved|yes|go|ok|okay)[.!]?$/i;
 const DISCARD_WORDS = /^(discard|discard it|reject|rejected|no)[.!]?$/i;
+// "discard" or "reject" and then a reason: "discard: moved to standing".
+const DISCARD_WITH = /^(?:discard(?: it)?|reject(?:ed)?)\b[\s:;,.!()–—-]*([\s\S]*)$/i;
+// The reason given with a discard, or null: a reason naming one of the batch's `children` is an edit
+// dropping that child ("discard DS-12"), not a discard of the whole plan.
+export const discardReason = (text, children = []) => {
+  const m = DISCARD_WITH.exec(String(text ?? '').trim());
+  const why = m?.[1].trim();
+  return why && !children.some((c) => new RegExp(`(^|[^\\w-])${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(why)) ? why : null;
+};
 // What an answer asks for: 'start', 'discard', or 'edit' (anything else).
-export const answerKind = (text) => {
+export const answerKind = (text, children = []) => {
   const s = String(text ?? '').trim();
-  return START_WORDS.test(s) ? 'start' : DISCARD_WORDS.test(s) ? 'discard' : 'edit';
+  return START_WORDS.test(s) ? 'start' : DISCARD_WORDS.test(s) || discardReason(s, children) ? 'discard' : 'edit';
 };
 
 // The park asked again when an answer could not be carried out: the needs-you plan item, naming why.
@@ -705,8 +714,9 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   return s.why ? { why: `${did}, but ${s.why}` } : { lines: [did, ...s.lines] };
 }
 
-// Removes the batch on the person's word: -> {lines, gone} or {why}.
-function discardPlan({ name, env, children }) {
+// Removes the batch on the person's word (`said`: what the discard says, after "discarded"):
+// -> {lines, gone} or {why}.
+function discardPlan({ name, env, children, said = 'on your answer to its plan' }) {
   const q = queueIn(env);
   const sup = q(['set-batch', 'supervised=false']);
   if (sup) return { why: `discarding it was refused (${sup})` };
@@ -716,7 +726,7 @@ function discardPlan({ name, env, children }) {
     return { why: `discarding it was refused (${lastLine(d).replace(/^batch: /, '')})` };
   }
   const freed = children.length ? `; ${children.join(', ')} ${children.length === 1 ? 'is' : 'are'} released: no batch holds ${children.length === 1 ? 'it' : 'them'}, and /desk-admit or intake can take ${children.length === 1 ? 'it' : 'each'} again` : '';
-  return { gone: true, lines: [...d.stdout.trim().split('\n').filter(Boolean), `discarded on your answer to its plan${freed}`] };
+  return { gone: true, lines: [...d.stdout.trim().split('\n').filter(Boolean), `discarded ${said}${freed}`] };
 }
 
 // The answer waiting on batch `b`'s plan: {q, epic, last}, or null when there is none to act on.
@@ -731,15 +741,59 @@ function pendingAnswer(b) {
   return !last || NOT_NOW.test(last.text) ? null : { q, epic, last };
 }
 
+// A batch whose plan waits on the person and whose children have all been moved out (queue.mjs
+// transfer, noted on the epic as moved_out) or finished: {q, epic, moved}, or null.
+function emptiedPlan(b) {
+  let q;
+  try { q = readQueue(b.queue); } catch { return null; }
+  const epic = q.epic ?? b.name;
+  const t = q.tickets?.[epic];
+  if (q.supervised !== true || !planPark(t) || !Array.isArray(t.moved_out) || !t.moved_out.length) return null;
+  return Object.values(q.tickets).some((o) => o.key !== epic && !ticketFinished(o)) ? null : { q, epic, moved: t.moved_out };
+}
+
+// Where the moved children went: "DS-2, DS-3 to the standing batch (on main)".
+const movedTo = (moved) => {
+  const by = new Map();
+  for (const m of moved) {
+    const to = `${m.to ?? 'another batch'}${m.base ? ` (on ${m.base})` : ''}`;
+    by.set(to, [...(by.get(to) ?? []), m.key]);
+  }
+  return [...by].map(([to, keys]) => `${keys.join(', ')} to ${to}`).join('; ');
+};
+
+// Closes the plan of a batch emptied by transfers: discards it, saying where its children went. Should
+// the discard be refused, the plan is asked again naming why, and the note is cleared so the next tick
+// does not try again; the person's discard answer then settles it.
+function closeEmptied(b, lock) {
+  const none = { acted: null, lines: [], gone: false };
+  if (!lock.take()) return none;
+  try {
+    const e = emptiedPlan(b);
+    if (!e) return none;
+    const env = batchEnv(b.name);
+    const where = movedTo(e.moved);
+    lock.drop();
+    const r = discardPlan({ name: b.name, env, children: [], said: `by itself: every child left its plan (${where})` });
+    if (!r.why) return { acted: 'discard', lines: [`${e.epic}: its plan item closed, with no child left to build: ${where}`, ...r.lines], gone: true };
+    const q = queueIn(env);
+    const p = q(['park', e.epic, replanQuestion(e.epic, `every child was moved out (${where}), but ${r.why}`, planFile(b.state))]) ?? q(['set', e.epic, 'moved_out=null']);
+    return { acted: 'asked', gone: false, lines: [`${e.epic}: every child left its plan (${where}), but ${r.why}; ${p ? `and asking again failed (${p})` : 'asked again in /desk-needs-you'}`] };
+  } finally { lock.drop(); }
+}
+
 // Acts on the person's answer to the plan of feature batch `b` ({name, queue, state}), if one came since
-// the epic parked: -> {acted: null | 'start' | 'edit' | 'discard' | 'asked', lines, gone}. `gone`: the
-// batch's folders are removed, so its lines belong in the standing batch's log. `lock` is the batch's
-// run lock: take() -> whether it was taken, drop(). It is held from reading the answer to re-parking,
-// so a tick that overlaps this one (an edit runs for minutes) does not act on the same answer, and
-// dropped before a discard, which refuses a batch any run holds.
+// the epic parked, or closes a plan every child was moved out of: -> {acted: null | 'start' | 'edit' |
+// 'discard' | 'asked', lines, gone}. `gone`: the batch's folders are removed, so its lines belong in
+// the standing batch's log. `lock` is the batch's run lock: take() -> whether it was taken, drop(). It
+// is held from reading the answer to re-parking, so a tick that overlaps this one (an edit runs for
+// minutes) does not act on the same answer, and dropped before a discard, which refuses a batch any
+// run holds.
 export function actOnPlan(b, { claude = 'claude', lock = { take: () => true, drop: () => {} } } = {}) {
   const none = { acted: null, lines: [], gone: false };
-  if (!b?.name || !pendingAnswer(b) || !lock.take()) return none;
+  if (!b?.name) return none;
+  if (emptiedPlan(b)) return closeEmptied(b, lock);
+  if (!pendingAnswer(b) || !lock.take()) return none;
   try {
     // Read again under the lock: a run that held it may have acted on the answer since.
     const a = pendingAnswer(b);
@@ -747,9 +801,10 @@ export function actOnPlan(b, { claude = 'claude', lock = { take: () => true, dro
     const { q, epic, last } = a;
     const env = batchEnv(b.name);
     const children = Object.keys(q.tickets).filter((k) => k !== epic);
-    const kind = answerKind(last.text);
+    const kind = answerKind(last.text, children);
+    const reason = kind === 'discard' ? discardReason(last.text, children) : null;
     if (kind === 'discard') lock.drop();
-    const r = kind === 'discard' ? discardPlan({ name: b.name, env, children })
+    const r = kind === 'discard' ? discardPlan({ name: b.name, env, children, ...(reason ? { said: `on your answer to its plan (${reason})` } : {}) })
       : kind === 'start' ? startPlan({ epic, state: b.state, env, children })
         : editPlan({ epic, state: b.state, env, children, edit: last.text, claude });
     if (!r.why) return { acted: kind, lines: r.lines, gone: r.gone === true };

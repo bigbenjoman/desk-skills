@@ -9,7 +9,10 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$S/.." && pwd)"
 J="$SRC/bin/desk-jira"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/repos" "$T/state"
+# Under $TMPDIR by name: a Mac's mktemp -d with no template takes the system temp dir, not
+# $TMPDIR, and run.sh gives each suite a TMPDIR of its own, which desk-jira counts as a temp dir a
+# body may be sent from (the lint checks run in one repo on a draft kept in another).
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-jira.XXXXXX")"; mkdir -p "$T/home" "$T/repos" "$T/state"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" DESK_ENV_MJS="$SRC/desk/bin/desk-env.mjs"
 unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG JIRA_SITE JIRA_TOKEN JIRA_EMAIL DESK_STATE DESK_REPO_DIR DESK_AUTOPILOT_WORKER \
   DESK_DEFAULT_BRANCH DESK_BATCH DESK_QUEUE DESK_AUTOPILOT_STATE

@@ -1,7 +1,8 @@
 // Claude's fallback login (logins.mjs fallbackOf): new work of a repo following the default starts there
 // while the default is full, and on the default again once it has room. Only new sessions move: a
-// resumed one stays on the login it started on, waiting for that login's reset, so nothing moves
-// mid-session. The pass reads the default each time; these decide on what it read, and run nothing.
+// worker paused at the default's limit is requeued as a fresh session on the fallback (pass/advance.mjs
+// decideUsageLimit), never switched mid-session. The pass reads the default each time; these decide on
+// what it read, and run nothing.
 import { fullWindow } from './usage-pace.mjs';
 import { limitName } from './usage-limit.mjs';
 import { untilText } from './pass/shared.mjs';
@@ -29,11 +30,11 @@ const atLimit = (w, at) => at >= 100 || w.pct >= 100;
 const shareText = (w, at, past = 'the switch to the fallback') => (atLimit(w, at) ? `at ${limitName(w.type)}` : `at ${w.pct}% of ${limitName(w.type)}, past ${past} at ${at}%`);
 
 // Why the fallback login has no room at the switch share `at`, from its newest reading, or null: a
-// fallback at or past the share the default switches at would only switch back. At 100 this is never
-// asked.
+// fallback at or past the share the default switches at would only switch back, and one at its own
+// limit would only pause the work moved there, so with no login that has room the work waits for the
+// default's reset.
 export function fallbackPast({ reading = null, at = 100, now = Date.now() } = {}) {
-  if (at >= 100) return null;
-  const w = fullWindow(reading, now, at);
+  const w = fullWindow(reading, now, Math.min(at, 100));
   return w ? `is itself ${shareText(w, at, 'the switch')}${untilText(w)}` : null;
 }
 
