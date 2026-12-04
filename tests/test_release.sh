@@ -117,16 +117,6 @@ step 2026-10-27T09:09:00Z
 check "AC3 a pass that cannot take the release lock still returns the push, so its key is kept" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$new" <<< "$out" && grep -q "release: skipped" <<< "$out"'
 kill "$(cat "$T/holder")"; rm -r "$T/maint/release.lock.d"
 
-# ---- DS-1126 AC4: a later head that fails in the same red spell keeps the spell's push key -------
-# A head still pending drops the push; the next head failing, with no pass between, brings back the
-# same key (the supervisor has it as sent), its text naming the new head.
-spell=$new; upstream two-b; new=$(originhead); echo pending > "$T/check.$new"; refetch
-step 2026-10-27T09:10:00Z
-check "DS-1126 AC4 while main's newest head is pending the push drops out" '[ "$(pushes)" = 0 ]'
-upstream two-c; new=$(originhead); refetch
-step 2026-10-27T09:11:00Z
-check "DS-1126 AC4 a later head failing with no pass between keeps the first failure's key, naming the new head" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$spell" <<< "$out" && ! grep -q "release-failed-$new" <<< "$out" && grep -q "check failed (failure) on ${new:0:12}" <<< "$out"'
-
 # ---- AC4: a worker at Stage 7 ------------------------------------------------------------------
 upstream three; new=$(originhead); echo success > "$T/check.state"
 mkdir -p "$T/desk/repos/other"
@@ -325,6 +315,20 @@ d2=$(originhead)
 check "DS-1167 AC2 the clone is fast-forwarded and installed while the source checkout has uncommitted changes" \
   '[ "$(installed)" = "$d2" ] && [ "$(git -C "$T/desk/src" rev-parse HEAD)" = "$d2" ] && [ "$(calls install)" = $((inst + 1)) ] && [ "$(srchead)" = "$src_was" ] && grep -q "^changed$" "$T/desk-src/install.sh"'
 git -C "$T/desk-src" checkout -q -- install.sh
+
+# ---- DS-1126 AC4: a later head that fails in the same red spell keeps the spell's push key -------
+# A head still pending drops the push; the next head failing, with no pass between, brings back the
+# same key (the supervisor has it as sent), its text naming the new head. A head that passes ends the spell.
+upstream r1; r1=$(originhead); echo failure > "$T/check.$r1"; refetch; step 2026-10-27T10:58:10Z
+check "DS-1126 AC4 main's first failed head is pushed under its own key" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$r1" <<< "$out"'
+upstream r2; r2=$(originhead); echo pending > "$T/check.$r2"; refetch; step 2026-10-27T10:58:20Z
+check "DS-1126 AC4 while main's newest head is pending the push drops out" '[ "$(pushes)" = 0 ]'
+upstream r3; r3=$(originhead); echo failure > "$T/check.$r3"; refetch; step 2026-10-27T10:58:30Z
+check "DS-1126 AC4 a later head failing with no pass between keeps the first failure's key, naming the new head" \
+  '[ "$(pushes)" = 1 ] && grep -q "release-failed-$r1" <<< "$out" && ! grep -q "release-failed-$r3" <<< "$out" && grep -q "check failed (failure) on ${r3:0:12}" <<< "$out"'
+upstream r4; r4=$(originhead); echo success > "$T/check.$r4"; refetch; step 2026-10-27T10:58:40Z
+upstream r5; r5=$(originhead); echo failure > "$T/check.$r5"; refetch; step 2026-10-27T10:58:50Z
+check "DS-1126 AC4 a head failing after main passed again starts a new spell, under its own key" '[ "$(installed)" = "$r4" ] && [ "$(pushes)" = 1 ] && grep -q "release-failed-$r5" <<< "$out"'
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------
