@@ -496,7 +496,6 @@ import {
   workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
-import { shadowRead } from './mirror/shadow.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
@@ -647,6 +646,7 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
+import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,

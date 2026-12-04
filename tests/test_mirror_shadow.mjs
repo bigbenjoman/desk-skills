@@ -202,7 +202,7 @@ else console.log('[]');
   const src = readFileSync(join(BIN, 'pass.mjs'), 'utf8');
   const body = src.slice(src.indexOf('function readPrStatus('), src.indexOf('\n}\n', src.indexOf('function readPrStatus(')));
   t('the pass compares its readPrStatus read, after parsing it and before building the status',
-    /if \(!v\?\.state\) return null;[\s\S]*shadowRead\(\{ repo: GH_REPO, n, reader: 'pass', view: v \}\);[\s\S]*return \{/.test(body), true);
+    /if \(!v\?\.state\) return null;[\s\S]*shadowRead\(\{ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup \}\);[\s\S]*return \{/.test(body), true);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
