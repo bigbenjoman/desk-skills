@@ -792,7 +792,7 @@ function archived(b, standing) {
 }
 
 // A feature batch whose epic's plan the person answered (epic-plan.mjs actOnPlan): started, edited and
-// started, asked again, or discarded. A discarded batch's lines go in the standing batch's log, since
+// started, asked again, or discarded, as is one every child was moved out of. A discarded batch's lines go in the standing batch's log, since
 // its own log went with it. -> whether the batch is gone.
 function planAnswered(b, standing) {
   const lock = { take: () => { mkdirSync(b.state, { recursive: true }); return !takeLock(b.state); }, drop: () => dropLock(b.state) };
@@ -1002,8 +1002,10 @@ function configRefused(state, s, log, intake) {
 // One notification for the pushes whose keys have not gone out, from this batch or another this tick:
 // -> { sent, line }. sent is false only when the notification failed, so the caller records nothing
 // and the next run tries again; line is what the log says, null with nothing to push. named(pushes)
-// names them in the log, and `again` is what tries again.
-function pushFresh(state, s, pushes, named, again) {
+// names them in the log, and `again` is what tries again. A `keep` push (report.mjs heldGreenPushes),
+// which the pass's verdict lists under `push_keep` and never in `push`, is never sent.
+function pushFresh(state, s, all, named, again) {
+  const pushes = all.filter((p) => !p.keep);
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
   const { shown, held, note, prefs, route } = sortPushes(fresh);
@@ -1198,12 +1200,16 @@ function runPass(state, q, s, log, stamp, intake = []) {
   const asks = due.push;
   // "Something new needs me" skips a ticket a push going out names (recorded as told with it), and one a
   // session has claimed, as the other pushes do; that one is not recorded, so it goes once the claim ends.
-  const told = [...passPush.push, ...asks];
+  // A `keep` push is never sent, so it names nothing the person is told.
+  const told = [...passPush.push, ...asks].filter((p) => !p.keep);
   const needsAll = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, told);
   const needs = { ...pushList(needsAll.pushes, held), covered: needsAll.covered };
   const pushes = [...passPush.push, ...asks, ...needs.push];
   for (const l of [...passPush.left, ...due.left, ...needs.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
-  const items = [...pushes.map((p) => p.key), ...needs.covered];
+  // A key in the verdict's `push_keep` (report.mjs verdictPushes) is never sent, and stays among the keys
+  // sent only once it was sent, so green again at that head sends nothing.
+  const kept = (Array.isArray(v.push_keep) ? v.push_keep : []).filter((k) => typeof k === 'string' && s.notified.includes(k));
+  const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...needs.covered, ...kept])];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
   if (sent) out.push(...markPushed(state, shownOnly(s, asks), { queue: qf }));

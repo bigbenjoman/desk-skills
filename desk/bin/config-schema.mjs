@@ -22,7 +22,7 @@
 // no entries.
 
 import { behaviourOf } from './behaviours.mjs';
-import { parseHostActions } from './host-actions.mjs';
+import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -540,26 +540,38 @@ export function parseLiveReads(items) {
 // `<glob>#<key>` holds a JSON file only when the PR changes that key (dotted for a nested one), so
 // `package.json#scripts` holds a PR that edits the scripts but not one that only bumps versions.
 // `glob` is the item as written, for reporting; `path` is the part matched against file names.
-// `<why>; desk runs: <command>` names the routine that clears the hold (null when none is named):
-// the merge driver runs it before merging where §3 merge-hold-routine is yes.
+// `<why>; desk checks: <handler id>` names the merge hold check desk ships (host-actions.mjs, a
+// handler marked `hold`) that clears the hold: the merge driver runs it before merging where §3
+// merge-hold-routine is yes. An item carrying command text (`; desk runs: <command>`) or naming an id
+// that is no hold check desk ships is refused: `refused` says why, `handler` is null, and the path stays
+// held for a person.
 // NO_REASON is the reason desk writes itself for a hold item with none: it names no check an agent
 // could run, so it is a person's. gate.mjs re-exports these.
-export const ROUTINE_MARK = '; desk runs: ';
+export const CHECK_MARK = '; desk checks: ';
+export const COMMAND_MARK = '; desk runs: ';
 export const NO_REASON = '(no reason given in §4 Merge holds)';
-export function parseHolds(items) {
+const HOLD_FORM = '`<glob>: <why>; desk checks: <handler id>`';
+export function parseHolds(items, registry = REGISTRY) {
   if (!items) return [];
   return items.filter((x) => x && !/^none$/i.test(x.trim())).map((x) => {
     const i = x.indexOf(': ');
     const glob = (i < 0 ? x : x.slice(0, i)).trim();
     let why = i < 0 ? NO_REASON : x.slice(i + 2).trim();
-    let routine = null;
-    const m = why.indexOf(ROUTINE_MARK);
-    if (m >= 0) {
-      routine = why.slice(m + ROUTINE_MARK.length).trim() || null;
-      why = why.slice(0, m).trim() || NO_REASON;
+    let handler = null, refused = null;
+    const cmd = why.indexOf(COMMAND_MARK);
+    const chk = why.indexOf(CHECK_MARK);
+    if (cmd >= 0) {
+      refused = `\`${x.trim()}\` carries command text, which desk does not run: name a merge hold check desk ships, as ${HOLD_FORM} (/desk-update proposes the rewrite)`;
+      why = why.slice(0, cmd).trim() || NO_REASON;
+    } else if (chk >= 0) {
+      const id = why.slice(chk + CHECK_MARK.length).trim();
+      why = why.slice(0, chk).trim() || NO_REASON;
+      const ids = holdCheckIds(registry);
+      if (registry.get(id)?.hold) handler = id;
+      else refused = `\`${x.trim()}\` names \`${id}\`, which is no merge hold check desk ships${ids.length ? ` (it ships ${ids.join(', ')})` : ' (it ships none yet)'}`;
     }
     const k = glob.indexOf('#');
-    return { glob, path: k < 0 ? glob : glob.slice(0, k), key: k < 0 ? null : glob.slice(k + 1), why, routine };
+    return { glob, path: k < 0 ? glob : glob.slice(0, k), key: k < 0 ? null : glob.slice(k + 1), why, handler, refused };
   });
 }
 
@@ -621,7 +633,7 @@ export const TYPES = Object.freeze({
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
-  'merge-hold': matching('`<glob>[#<key>]: <why>[; desk runs: <command>]`', (s) => parseHolds([s]).length > 0, (s) => parseHolds([s])[0]),
+  'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
 
@@ -807,6 +819,7 @@ export const ROWS = Object.freeze([
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
+  v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
