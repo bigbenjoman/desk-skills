@@ -243,7 +243,7 @@ import {
   harmRecord, harmSample, harmStep, harmThresholds, heavyProcesses, leverOn, leverStates, leverValue, levers, leversFrozen, lightLockSlots,
   lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
-  readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
+  readHarmRecord, readStops, reclaimLogFile, repoBudgetDrift, reclaimSettings, releaseChannel, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
   repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
@@ -792,7 +792,7 @@ try {
         const root = configRepoRoot(parsed, { cwd: !slug });
         const premerge = driftValues(parsed, 'pre-merge-steps');
         const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
+        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
         if (lines[0] !== 'no drift') drift = true;
         // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
         if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
