@@ -13,7 +13,6 @@ import {
   parkFields,
   shadowLine,
 } from './ask-gate.mjs';
-import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import {
   ASK_BY_ENV,
   measure as measureAsks,
@@ -377,6 +376,7 @@ import {
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
+import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import { diagnose } from './diagnose.mjs';
 import {
   checkin,
