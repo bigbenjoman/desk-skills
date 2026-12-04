@@ -498,6 +498,7 @@ import {
   workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
+import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
@@ -625,6 +626,7 @@ import {
   readSubscriptions,
   repoSubscription,
   signInCommand,
+  subTitle,
   untrustedRepos,
 } from './logins.mjs';
 import {
@@ -888,13 +890,18 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  goWaitWhy,
   limitPreflight,
   loginVars,
+  onSubscription,
   preflight,
   preflightHitLimit,
   preflightNote,
   refusedOf,
   repoLogin,
+  reviewOf,
+  reviewPick,
+  reviewVars,
   signedOut,
 } from './pass/start-login.mjs';
 import {
@@ -1215,7 +1222,11 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
-import { endpointStartWhy } from './worker-endpoint.mjs';
+import {
+  endpointStartWhy,
+  subscriptionAccount,
+  subscriptionFullWhy,
+} from './worker-endpoint.mjs';
 import {
   endProcs,
   processRows,
@@ -1570,6 +1581,9 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS);
+// A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
+// goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
+const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
 const DEFAULT_LOGIN = INHERITS ? OWN_LOGIN : REPO_SUB.login;
 // A repo's row pinned to a subscription set off is one item for the person (needs-you subscription-off)
@@ -1706,7 +1720,8 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
   get onFallback() { return ON_FALLBACK; },
   get fallbackCheck() { return FALLBACK_CHECK; },
@@ -4853,7 +4868,10 @@ let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
 const noReading = !READING.seven_day && !READING.none?.includes('seven_day') && !PACE.bad && !/pacing off/.test(PACE.line)
   && noReadingProbeDue({ dir: usageDir(), login: PACE_LOGIN });
-if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
+// A repo that codes on an OpenCode Go subscription spends no Claude login on its new sessions: that
+// subscription's own windows (goStartGate, goWaitWhy) are what hold them, so pacing reads nothing here.
+if (REPO_GO && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (this repo codes on ${subTitle(REPO_GO.sub)}, held to its own limits)` };
+else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
@@ -5615,7 +5633,10 @@ const CLOUD_GAPS = new Map();
 let fallbackCloudFailed = null;
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
+// No cloud session runs on OpenCode Go, so a repo that codes there runs its cloud-eligible tickets here.
+const GO_CLOUD_GAP = REPO_GO ? { why: `this repo codes on ${subTitle(REPO_GO.sub)}, and no cloud session runs on OpenCode Go` } : null;
 function cloudGap() {
+  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -6386,7 +6407,20 @@ function startModel(t, base) {
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  let drawn = drew !== base && drew === startModel(t, base);
+  // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
+  // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
+  // count the Go model's run under the drawn arm.
+  // Its baseline arm (base) included: a Go run is evidence for no arm. The baseline's model is `base`,
+  // which is '' where §3b Worker models is `default`: that arm's model is read as `default`, so a
+  // baseline-arm start on the Go model is recorded as fallen back too, not counted as baseline evidence.
+  const leverDrew = startModel(t, base);
+  let pinned = null;
+  try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
+  const armModel = pinned ? (leverDrew || 'default') : null;
+  if (workerEnv.AUTOPILOT_GO_KEY && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  }
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
@@ -6574,7 +6608,7 @@ function spawnCloud(t, pick, { handoff = false } = {}) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
   const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
-  const who = email ? `${email} (${as})` : as;
+  const who = `${email ? `${email} (${as})` : as}${onSubscription(CTX, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
@@ -6967,6 +7001,8 @@ async function spawnBaseFix({ wt, fix: asked }) {
   const model = models.off ? '' : models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(CTX, { key }, wt, texts.brief(ctx), { notes: true });
+  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  if (goWaitWhy(CTX, pick)) { unstart(); return; }
   const pre = preflight(CTX,key, wt, workerEnv);
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { unstart(); preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return; }
@@ -9756,7 +9792,8 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const first = repoLogin(CTX);
+  // On its own fixed model: never on a Go-coding repo's subscription model and key (reviewPick).
+  const first = reviewPick(CTX);
   if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
@@ -9772,7 +9809,9 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   // On the login new work starts on: refused on the default with new work moved to the fallback, it
   // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
   // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
-  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const limited = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  const { pre, wait } = limited;
+  const pick = reviewOf(CTX, limited.pick);
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };

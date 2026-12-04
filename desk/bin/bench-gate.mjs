@@ -14,7 +14,7 @@
 // under the machine's cap and reserve (bench-quota.mjs goGate). A provider with no guard desk can read
 // is never drawn.
 import { readFileSync } from 'node:fs';
-import { GO, accountFor, armVendor, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
+import { GO, accountFor, armVendor, benchLines, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
 import { chooseBaseline, loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
@@ -95,7 +95,8 @@ export function allowanceCheck(model, standing, { ledger = ledgerPath(), setting
   const { arm, ...l } = standingLimit(model, standing, plansOf);
   const account = accountFor(GO, env, arm);
   if (l.why) return cannot(`the allowance of ${account.name} cannot be read: ${l.why}`);
-  const use = goUse(readLedger(ledger), account, l.limit, now);
+  // Only the bench key's spend: a repo's own Go subscription key fills its own windows (go-usage.mjs).
+  const use = goUse(benchLines(readLedger(ledger)), account, l.limit, now);
   const why = goGate({ account, use, settings: s });
   return why ? { why, unreadable: !!use.unknown } : null;
 }

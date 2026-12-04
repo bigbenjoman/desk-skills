@@ -4367,7 +4367,7 @@ if (isMain) {
           const target = said(() => L.subscriptionAt(read, rest[1]));
           const why = L.takeRefusal(target, role);
           if (why) throw nothing(why);
-          const r = said(() => L.setDefault(read, { tool: target.tool, who: target.name }));
+          const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setDefault(read, { tool: target.tool, who: target.name })));
           console.log(writeWithBackup(path, r.text));
           const was = r.was && L.numbered(read).find((s) => s.tool === r.was.tool && s.dir === r.was.dir);
           console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);
@@ -4404,6 +4404,7 @@ if (isMain) {
           try { benched = L.benchedModels(readFileSync(join(usageDirPath(), 'bench-results.jsonl'), 'utf8')); } catch { /* no bench run yet */ }
           if (sub === 'model') {
             const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
+            if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
             if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
             console.log(writeWithBackup(path, said(() => L.setGoModel(read, target, model))));
             console.log(`${L.subLabel(target)}: codes with ${model}`);
@@ -4423,6 +4424,13 @@ if (isMain) {
         }
         if (sub === undefined || (sub === '--json' && !rest.length)) {
           const r = thisRepoSubscription(L, subs);
+          if (r.go) {
+            // No login: its workers run claude on OpenCode's endpoint with this key file and model.
+            const s = { email: r.email, source: r.source, kind: L.GO, name: r.go.name, keyFile: r.go.folder, model: r.go.model ?? null };
+            if (json) console.log(JSON.stringify(s, null, 2));
+            else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['KEY_FILE', s.keyFile], ['MODEL', s.model], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
+            break;
+          }
           if (!r.login) {
             throw new DeskConfigError(`desk-env subscription: ${r.from} names ${r.email ?? r.pin}, which is not one of this computer's subscriptions, so this repo has none (it never falls back to the default): sign that account in and add it in desk-q view 6 (Usage), or change ${r.fix}`);
           }
