@@ -6,7 +6,7 @@
 // It reads again whenever the snapshot changes. A ready or waiting row is moved by dragging it or with
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { useRead } from './connection.jsx';
@@ -123,7 +123,8 @@ const keepsPlace = (x) => !x.kind && (x.group === 'running' || x.group === 'merg
 
 function List({ q, name, open, known, mover }) {
   const [toggled, setToggled] = useState({});
-  const [dragging, setDragging] = useState(null);
+  // The key being dragged: read by the drop in the same event turn as the drag's start, so not state.
+  const dragging = useRef(null);
   const by = (g) => q.rows.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
   const noSlot = q.figures?.workers?.ready_no_place ?? 0;
@@ -139,8 +140,8 @@ function List({ q, name, open, known, mover }) {
   };
   const drop = (x) => (e) => {
     e.preventDefault();
-    const key = dragging;
-    setDragging(null);
+    const key = dragging.current;
+    dragging.current = null;
     if (key && key !== x.key && !busy) move(key, x.pos);
   };
   const row = (x, i) => {
@@ -148,12 +149,12 @@ function List({ q, name, open, known, mover }) {
     const moving = pending?.key === x.key && !x.kind;
     return (
     <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} data-moving={moving || undefined} tabIndex={can ? 0 : undefined}
-      onKeyDown={can ? keys(x) : undefined} onDragOver={can && dragging && dragging !== x.key ? (e) => e.preventDefault() : undefined}
+      onKeyDown={can ? keys(x) : undefined} onDragOver={can ? (e) => { if (dragging.current && dragging.current !== x.key) e.preventDefault(); } : undefined}
       onDrop={can ? drop(x) : undefined}
       className={`group border-b border-faint align-top hover:bg-muted ${moving ? 'border-l-2 border-l-run' : ''}`}>
       <td className="w-10 px-2 py-2 text-right font-mono text-xs whitespace-nowrap text-muted-fg tabular-nums" title={keepsPlace(x) ? KEEP_PLACE : undefined}>
         <GripCell movable={can} moving={moving} busy={busy}
-          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); setDragging(x.key); }} onDragEnd={() => setDragging(null)} />
+          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); dragging.current = x.key; }} onDragEnd={() => { dragging.current = null; }} />
         {moving ? null : x.pos ?? '–'}
       </td>
       <td className="px-3 py-2 whitespace-nowrap"><Key x={x} browse={q.jira_browse} /></td>
