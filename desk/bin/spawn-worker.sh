@@ -125,6 +125,15 @@ MODEL_ARGS=()
 if [ -n "${AUTOPILOT_LOGIN_DIR+set}" ]; then
   if [ -n "$AUTOPILOT_LOGIN_DIR" ]; then export CLAUDE_CONFIG_DIR="$AUTOPILOT_LOGIN_DIR"; else unset CLAUDE_CONFIG_DIR; fi
 fi
+# Where pass.mjs put the GitHub call log's wrapper on PATH (gh-calls.mjs), it stays first in the
+# worker's own shell too, which its login profile may have reordered; its calls are logged as a worker's.
+export DESK_GH_ROLE=worker
+case ":$PATH:" in
+  *"/gh-shim:"*)
+    DESK_GH_SHIM=":$PATH:"; DESK_GH_SHIM="${DESK_GH_SHIM%%/gh-shim:*}"; DESK_GH_SHIM="${DESK_GH_SHIM##*:}/gh-shim"
+    export DESK_GH_SHIM CLAUDE_ENV_FILE="$DESK_GH_SHIM/env.sh" ;;
+  *) unset DESK_GH_SHIM ;;
+esac
 # Workers keep the 1-hour prompt cache: they often pause longer than 5 minutes between requests.
 unset FORCE_PROMPT_CACHING_5M
 
@@ -138,6 +147,8 @@ if ! EFFORT="$(node "$DESK_ENV_MJS" effort "$START" 2>/dev/null </dev/null)"; th
   echo "FAIL: $(node "$DESK_ENV_MJS" effort "$START" 2>&1 >/dev/null </dev/null) — refusing to spawn $TICKET" >&2
   exit 1
 fi
+# A fix try's own effort (AUTOPILOT_EFFORT: a Fable escalation try's, fix-tries.mjs escalationStep) wins.
+case "${AUTOPILOT_EFFORT:-}" in low|medium|high|xhigh|max) EFFORT="$AUTOPILOT_EFFORT" ;; esac
 EFFORT_ARGS=()
 [ "$EFFORT" != default ] && EFFORT_ARGS=(--effort "$EFFORT")
 

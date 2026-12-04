@@ -24,7 +24,11 @@ const COMPOUND = /[;&|<>`$()\n]/;
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const FLAG = { jest: /^(?:--maxWorkers(?:=|$)|-w$)/, turbo: /^--concurrency(?:=|$)/ };
 
-const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
+export const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
+// A turbo glob (`*` any run of characters) as a RegExp matching a whole name.
+export const globRe = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+// A command that names jest as a word of its own, here or as a path's last part.
+export const MENTIONS_JEST = /(?:^|[\s/])jest(?:\s|$)/;
 // The words before the first `--`: a tool's own flags.
 const flagsOf = (ws) => (ws.includes('--') ? ws.slice(0, ws.indexOf('--')) : ws);
 const readScripts = (cwd) => { try { return JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts ?? {}; } catch { return {}; } };
@@ -65,7 +69,7 @@ function scriptOf(ws) {
 // turbo's flags that take their value as the next word, which is then not a task.
 const TURBO_VALUE = new Set(['--concurrency', '--cache-dir', '--output-logs', '--log-order', '--log-prefix', '--env-mode', '--cache', '--ui', '--profile', '--team', '--token', '--scope', '--since', '--ignore']);
 // The tasks a `turbo run`'s args name (a `<package>#<task>` as its task) and its --filter values.
-function turboArgs(args) {
+export function turboArgs(args) {
   const tasks = [];
   const filters = [];
   const f = flagsOf(args);
@@ -83,8 +87,7 @@ function turboArgs(args) {
 // narrows nothing, so the result always holds every package turbo would run.
 export function filtered(pkgs, filters) {
   const plain = (g) => /^[@\w*][\w@*/.-]*$/.test(g) && !g.includes('...');
-  const re = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-  const hits = (globs) => pkgs.filter((p) => p.name && globs.some((g) => re(g).test(p.name)));
+  const hits = (globs) => pkgs.filter((p) => p.name && globs.some((g) => globRe(g).test(p.name)));
   const keep = filters.filter((x) => !x.startsWith('!'));
   const kept = keep.length && keep.every(plain) ? hits(keep) : [];
   const drop = new Set(hits(filters.filter((x) => x.startsWith('!') && plain(x.slice(1))).map((x) => x.slice(1))));
@@ -98,7 +101,7 @@ const LAUNCHERS = /^(?:node|sh|bash|zsh|dash|turbo|nx|lerna|env|cross-env|mise)$
 export function classify(body) {
   const t = COMPOUND.test(body) ? null : toolOf(words(body));
   if (t?.tool === 'jest') return flagsOf(t.args).some((a) => FLAG.jest.test(a)) ? 'capped' : t.args.includes('--') ? 'unknown' : 'jest';
-  if (/(?:^|[\s/])jest(?:\s|$)/.test(body) || t) return 'unknown';
+  if (MENTIONS_JEST.test(body) || t) return 'unknown';
   const opaque = body.split(/&&|\|\||[;|]/).some((part) => {
     const w = past(words(part));
     const first = basename(w[0] ?? '');
@@ -136,18 +139,19 @@ function scriptState(ws, opts) {
 }
 
 // What `ws` starts, with `scripts` (else `cwd`'s package.json) for a script it runs:
-// -> { tool, via: null | script, pm, simple, has, npm, dashed, at, passed, jest } or null where it starts
+// -> { tool, via: null | script, pm, simple, has, npm, dashed, at, passed, jest, args } or null where it starts
 // neither tool, `pm` the package manager running the script. `simple` is false for a script that is not one simple command or holds a `--`, `has`
 // whether the bound is set already, `at` where it goes in (a script's: the end), `passed` how many words
 // reach the script, `jest` for a turbo run what its tasks start (turboJest's states), and `dashed`
-// for a turbo run of its own whether it has a `--` already.
+// for a turbo run of its own whether it has a `--` already. `args` are the tool's own words after it
+// (for a script, its flags and the flags passed to it).
 export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = null } = {}) {
   const after = (xs) => (xs.includes('--') ? xs.slice(xs.indexOf('--') + 1) : []);
   const jestOf = (args, extra = []) => ([...after(args), ...extra].some((a) => FLAG.jest.test(a)) ? 'capped' : turboJest(args, { cwd, workspaces }));
   const own = toolOf(ws);
   if (own) {
     return { tool: own.tool, via: null, pm: null, simple: true, has: flagsOf(own.args).some((a) => FLAG[own.tool].test(a)), npm: false,
-      dashed: own.args.includes('--'), at: own.at, passed: 0, jest: own.tool === 'turbo' ? jestOf(own.args) : null };
+      dashed: own.args.includes('--'), at: own.at, passed: 0, jest: own.tool === 'turbo' ? jestOf(own.args) : null, args: own.args };
   }
   const s = scriptOf(ws);
   if (!s) return null;
@@ -161,7 +165,15 @@ export function analyse(ws, { cwd = process.cwd(), scripts = null, workspaces = 
   const passed = npm ? (dashed ? s.extra.slice(s.extra.indexOf('--') + 1) : []) : s.extra;
   const simple = !COMPOUND.test(body) && !t.args.includes('--') && !passed.includes('--') && (npm || !dashed);
   return { tool: t.tool, via: s.script, pm: s.pm, simple, has: [...t.args, ...passed].some((a) => FLAG[t.tool].test(a)), npm, dashed, at: ws.length,
-    passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null };
+    passed: passed.length, jest: t.tool === 'turbo' ? jestOf(t.args, after(passed)) : null, args: [...flagsOf(t.args), ...flagsOf(passed)] };
+}
+
+// The command a wrapper runs: run-for.mjs's timed one (`node run-for.mjs <ms> -- <command...>`) or a
+// `sh -c '<string>'`'s words. -> { via: 'run-for' | 'sh', inner } or null for any other command.
+export function unwrap(ws) {
+  if (basename(ws[1] ?? '') === 'run-for.mjs' && ws[3] === '--') return { via: 'run-for', inner: ws.slice(4) };
+  if (ws.length === 3 && ws[1] === '-c' && /^(?:ba|z|da)?sh$/.test(basename(ws[0]))) return { via: 'sh', inner: words(ws[2]) };
+  return null;
 }
 
 export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--concurrency=${n}`);
@@ -179,12 +191,13 @@ export const flagFor = (tool, n) => (tool === 'jest' ? `--maxWorkers=${n}` : `--
 // -> { words, added: [{ tool, flag, via }], env: null | { JEST_WORKER_CAP }, why }.
 export function bound(ws, limits, opts = {}) {
   const none = { words: ws, added: [], env: null, why: null };
-  if (basename(ws[1] ?? '') === 'run-for.mjs' && ws[3] === '--') {
-    const r = bound(ws.slice(4), limits, opts);
+  const w = unwrap(ws);
+  if (w?.via === 'run-for') {
+    const r = bound(w.inner, limits, opts);
     return { ...r, words: [...ws.slice(0, 4), ...r.words] };
   }
-  if (ws.length === 3 && ws[1] === '-c' && /^(?:ba|z|da)?sh$/.test(basename(ws[0]))) {
-    const inner = words(ws[2]);
+  if (w?.via === 'sh') {
+    const { inner } = w;
     if (COMPOUND.test(ws[2])) return none;
     const r = bound(inner, limits, opts);
     if (!r.added.length) return { ...none, env: r.env, why: r.why };

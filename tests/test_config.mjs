@@ -267,6 +267,53 @@ t('DS-1135 AC3 drift --rows lists every §3 row with its expected asks after the
 t('DS-1135 AC3 the listing is not drift: it exits 0', d.code, 0);
 t('DS-1135 AC3 without --rows there is no listing', drift(conf({ perms: { 'batch-base-push': 'ask' } })).out, 'no drift');
 
+// DS-1176 AC8 the doctor warns where a repo's gateway test key has no provider-side budget, or one that
+// would allow more than the repo's monthly budget in a month. The budget listing is stubbed.
+{
+  const { gatewayBudgetDrift, budgetLine, parseBudgetList, listGatewayBudgets, repoBudgetDrift } = await import('../desk/bin/desk-env.mjs');
+  const j = JSON.stringify;
+  const src = { keyFile: '~/k', apiKeyId: 'api_key_id_abc', teamId: 'team_1', tokenSecret: 'desk/vercel-token' };
+  const budget = (o) => ({ scopeType: 'api-key', scopeId: 'abc', limitAmount: 5, refreshPeriod: 'monthly', active: true, archived: false, ...o });
+  const lines = async (budgets, monthlyCents = 500, source = src) => (await gatewayBudgetDrift({ repo: 'ai-agents', source, monthlyCents, list: async () => budgets })).map(budgetLine).join('\n') || 'none';
+  t('DS-1176 AC8 a key with no budget is warned of', await lines([budget({ scopeId: 'other' })]),
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most $5.00 a month");
+  t('DS-1176 AC8 an inactive or archived budget is no budget', (await lines([budget({ active: false }), budget({ archived: true })])).includes('has no provider-side budget'), true);
+  t('DS-1176 AC8 a monthly budget within the repo\'s monthly budget is no finding', await lines([budget()]), 'none');
+  t('DS-1176 AC8 a daily budget that allows more in a month is warned of', await lines([budget({ limitAmount: 1, refreshPeriod: 'daily' })]),
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has a daily budget of $1.00, which allows up to $31.00 in a month, over its monthly budget of $5.00: lower it");
+  t('DS-1176 AC8 a weekly budget counts the six weeks a month can touch', (await lines([budget({ limitAmount: 1, refreshPeriod: 'weekly' })], 500)).includes('up to $6.00 in a month'), true);
+  t('DS-1176 AC8 with several budgets on the key, the tightest one counts', await lines([budget({ limitAmount: 1, refreshPeriod: 'daily' }), budget({ limitAmount: 2 })]), 'none');
+  t('DS-1176 AC8 a listing that fails leaves the budget unverified, naming why', (await gatewayBudgetDrift({ repo: 'ai-agents', source: src, monthlyCents: 500, list: async () => { throw new Error('the gateway budget list answered HTTP 403'); } })).map(budgetLine)[0],
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has an unverified provider-side budget: the gateway budget list answered HTTP 403");
+  t('DS-1176 AC8 a source naming no key id is unverified too', (await lines([], 500, { keyFile: '~/k' })).includes('names no apiKeyId'), true);
+  t('DS-1176 AC8 a repo with no gateway source is not checked', (await gatewayBudgetDrift({ repo: 'x', source: undefined, monthlyCents: 0, list: async () => { throw new Error('read'); } })).length, 0);
+
+  // The real listing: one GET per page, its token resolved as the check runs, its body checked field by field.
+  const calls = [];
+  const pages = [{ budgets: [budget({ limitAmount: '3' })], nextCursor: 'c2' }, { budgets: [budget({ scopeId: 'z' })], nextCursor: null }];
+  const fetch = async (url, init) => { calls.push([url, init.headers.Authorization]); return { ok: true, json: async () => pages[calls.length - 1] }; };
+  const got = await listGatewayBudgets(src, { fetch, resolveSecret: (id) => (id === 'desk/vercel-token' ? { value: 'tok' } : { error: 'nope' }) });
+  t('DS-1176 AC8 the listing reads every page of api-key budgets for the team, with the resolved token', j([got.map((b) => [b.scopeId, b.limitAmount]), calls.map(([u, a]) => [new URL(u).pathname, new URL(u).searchParams.get('scopeType'), new URL(u).searchParams.get('teamId'), new URL(u).searchParams.get('cursor'), a])]),
+    j([[['abc', 3], ['z', 5]], [['/ai-gateway/budgets/list', 'api-key', 'team_1', null, 'Bearer tok'], ['/ai-gateway/budgets/list', 'api-key', 'team_1', 'c2', 'Bearer tok']]]));
+  const err = async (p) => { try { await p; return 'no error'; } catch (e) { return e.message; } };
+  t('DS-1176 AC8 a token that does not resolve reads nothing', await err(listGatewayBudgets(src, { fetch, resolveSecret: () => ({ error: 'AccessDenied' }) })), 'the Vercel token desk/vercel-token could not be resolved: AccessDenied');
+  t('DS-1176 AC8 a source with no token secret reads nothing', (await err(listGatewayBudgets({ apiKeyId: 'x' }, { fetch }))).includes('names no tokenSecret'), true);
+  t('DS-1176 AC8 a malformed budget is an error, not no budget', (() => { try { parseBudgetList({ budgets: [budget({ refreshPeriod: 'hourly' })] }); return 'read'; } catch (e) { return e.message; } })(), 'unexpected gateway budget list: refreshPeriod "hourly"');
+
+  // drift itself: the repo's source is read from the spend sources on this computer.
+  const spend = join(T, 'spend-ac8');
+  mkdirSync(spend, { recursive: true });
+  writeFileSync(join(spend, 'sources.json'), JSON.stringify({ widgets: { gateway: { keyFile: '~/k' } } }));
+  const was = process.env.DESK_SPEND_DIR;
+  process.env.DESK_SPEND_DIR = spend;
+  const c = join(T, 'ac8.md');
+  writeFileSync(c, `${P0}${conf()}`);
+  try { t('DS-1176 AC8 drift checks the repo its config names, from its spend source', (await repoBudgetDrift(parseConfigFile(c))).map(budgetLine).join(), "BUDGET   widgets's gateway test key has an unverified provider-side budget: its gateway source names no apiKeyId"); }
+  finally { if (was == null) delete process.env.DESK_SPEND_DIR; else process.env.DESK_SPEND_DIR = was; }
+  const r = spawnSync(process.execPath, [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, DESK_SPEND_DIR: spend, PATH: '/usr/bin:/bin' }) });
+  t('DS-1176 AC8 desk-env drift prints the BUDGET line and exits 1', `${r.stdout.trim().split('\n').find((l) => l.startsWith('BUDGET')) ? 'BUDGET' : r.stdout + r.stderr} ${r.status}`, 'BUDGET 1');
+}
+
 // §4 Suite weight comes from the repo's committed settings (env.DESK_SUITE_WEIGHT in
 // .claude/settings.json) over the config's row, and drift names a row that disagrees.
 const settings = join(repoDir, '.claude', 'settings.json');
@@ -408,6 +455,8 @@ rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 // #1526 AC4: a Unit tests or Typecheck item starting Jest with no worker cap, or turbo run with no
 // --concurrency, directly or through its package.json script, is named UNBOUND with its bounded form.
 writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { test: 'jest --ci', typecheck: 'turbo run typecheck', both: 'jest && eslint .' } }));
+// The Jest config reads the JEST_WORKER_CAP `bun run both` falls back to, so that item is not NOCAP (#1946).
+writeFileSync(join(repoDir, 'jest.config.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
 const UNBOUND = (row, item, why, bounded) => `UNBOUND  §4 ${row} item "${item}" ${why}, so one locked run can take the whole machine: set it to \`${bounded}\``;
 d = drift(`${conf()}| Unit tests | \`bun run test\` \`npm test\` |\n| Typecheck | \`bun run typecheck\` \`apps/web: turbo run typecheck\` |\n`);
 t('#1526 AC4 each unbounded Unit tests and Typecheck item is named with its bounded form', d.out, [
@@ -420,6 +469,31 @@ t('#1526 AC4 and exits 1', d.code, 1);
 t('#1526 AC4 items that bound themselves, or whose script is not one simple command, are not drift',
   drift(`${conf()}| Unit tests | \`bun run test --maxWorkers=2\` \`bun run both\` |\n| Typecheck | \`turbo run typecheck --concurrency=2\` |\n`).out, 'no drift');
 rmSync(join(repoDir, 'package.json'), { force: true });
+rmSync(join(repoDir, 'jest.config.js'), { force: true });
+
+// #1946 AC1: a Unit tests item taking the JEST_WORKER_CAP fallback where turbo's strict env mode or the
+// Jest config keeps it from Jest is named NOCAP, once per file, with what to add to it.
+{
+  const pk = (dir, p) => { mkdirSync(join(repoDir, dir), { recursive: true }); writeFileSync(join(repoDir, dir, 'package.json'), JSON.stringify(p)); };
+  pk('.', { workspaces: ['pkgs/*'], scripts: { test: 'turbo run test' } });
+  pk('pkgs/web', { name: 'web', scripts: { test: 'jest' } });
+  pk('pkgs/docs', { name: 'docs', scripts: { test: 'node check.js' } });
+  writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ tasks: { test: { env: ['CI'] } } }));
+  writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: '50%' };\n");
+  const NOCAP = (file, why, add) => `NOCAP    §4 Unit tests item "turbo run test --concurrency=1" sets JEST_WORKER_CAP, the test cap, as not every task the turbo run names is a script that starts Jest as one simple command, but it will not reach Jest: ${why}: add ${add} to ${file}`;
+  // The item bounds its own turbo run, so NOCAP is all drift prints and alone makes it exit 1.
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC1 turbo stripping the variable and a Jest config not reading it are each named NOCAP', d.out, [
+    NOCAP('turbo.json', 'turbo runs the test task in strict env mode and turbo.json passes it no JEST_WORKER_CAP', '"JEST_WORKER_CAP" to tasks["test"].passThroughEnv'),
+    NOCAP('pkgs/web/jest.config.js', 'pkgs/web/jest.config.js does not read JEST_WORKER_CAP', "maxWorkers: process.env.JEST_WORKER_CAP ?? '50%'"),
+  ].join('\n'));
+  t('#1946 AC1 and exits 1', d.code, 1);
+  writeFileSync(join(repoDir, 'turbo.json'), JSON.stringify({ globalPassThroughEnv: ['JEST_WORKER_CAP'], tasks: { test: {} } }));
+  writeFileSync(join(repoDir, 'pkgs/web/jest.config.js'), "module.exports = { maxWorkers: process.env.JEST_WORKER_CAP ?? '50%' };\n");
+  d = drift(`${conf()}| Unit tests | \`turbo run test --concurrency=1\` |\n`);
+  t('#1946 AC3 with both in place no NOCAP is named', d.out, 'no drift');
+  for (const f of ['turbo.json', 'package.json', 'pkgs']) rmSync(join(repoDir, f), { recursive: true, force: true });
+}
 
 // #1539 AC3: a §2 handoff row that the median start-up share of the last 10 worker sessions on its
 // window already reaches is named STARTUP, with that share. The hook's state stamps each session's start.
@@ -475,12 +549,14 @@ t('DS-804 AC3 and exits 1', d.code, 1);
 t('DS-804 AC3 an item for another app only still names this one', drift(appRows(...both, '`apps/web: web-dev@example.test`'), '--app', 'apps/portal').out, NOSIGNIN('apps/portal', 'apps/portal: '));
 t('DS-804 AC3 a Test sign-in row of none is a decision, not a gap', drift(appRows(...both, '`none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC2 an app whose items sit second in each row is not named missing from them', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: portal-dev@example.test`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
+t('DS-1232 AC3 an app whose Test sign-in item is none is no sign-in gap', drift(appRows(...both, '`apps/web: web-dev@example.test` `apps/portal: none`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 AC3 the root app\'s item is a bare email', drift(appRows('`pnpm dev`', '`.env.local`', '`apps/web: web-dev@example.test`'), '--app', '.').out, NOSIGNIN('.', ''));
 t('DS-804 AC3 an app with no Dev server item is no sign-in gap', drift(appRows('`apps/web: pnpm dev`', '`apps/portal/.env.local`', null), '--app', 'apps/api').out, 'no setup gaps for apps/api');
 rmSync(join(repoDir, 'apps'), { recursive: true, force: true });
 t('no env files in the checkout proposes none', drift(appRows('`none`', '`apps/web/.env.local`'), '--app', 'apps/portal').out, 'no setup gaps for apps/portal');
 t('DS-804 a Test sign-in item that is not an email is INVALID', drift(`${conf()}| Test sign-in | \`apps/portal: hunter2\` |\n`).out,
-  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>`');
+  'INVALID  §4 Test sign-in: "apps/portal: hunter2" is not `[<app dir>: ]<email>` or `<app dir>: none`');
+t('DS-1232 AC3 drift does not call an app\'s Test sign-in item of none INVALID', drift(`${conf()}| Test sign-in | \`dev@example.test\` \`apps/portal/apps/web: none\` |\n`).out.includes('Test sign-in'), false);
 
 // DS-1026: the app's Test sign-in user is read from Clerk for the permissions §4 Test sign-in
 // permissions names, with a stubbed Clerk users response.
@@ -883,20 +959,41 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
     'cloud-env|3b|Cloud environment',
+    'pushed-cloud|3b|Cloud for pushed handoffs and fix tries', // #1964
+    'cloud-auto-mode|3b|Cloud sessions start in Auto', // #1976
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
+    'epic-sibling-sync|3b|Epic sibling sync', // DS-1142
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
     'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
+    'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
+    'sentry-anomaly-rule|3b|Sentry anomaly rule', // DS-210
+    'investigations-per-day|3b|Investigations per day', // DS-210
+    'investigator-labels|3b|Investigator labels', // DS-210
+    'sentry-org|4|Sentry org', // DS-210
+    'sentry-projects|4|Sentry projects', // DS-210
+    'sentry-environment|4|Sentry environment', // DS-210
+    'sentry-token-file|4|Sentry token file', // DS-210
+    'dependabot-merge|4|Dependabot merge', // DS-1155
+    'codex-risky-paths|3b|Codex risky paths',
+    'promotion-cmd|4|Promotion command', // DS-1164
+    'promotion-standing-item|4|Promotion: standing item', // DS-1164
+    'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
+    'stall-restart|3b|Restart a hung worker', // DS-1105
+    'smoke-tier|4|Smoke tier', // DS-1176
   ];
-  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
+  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run']; // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));
@@ -933,27 +1030,29 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   // One good and one bad item per type: [type, good, bad or null where nothing is refused, fatal].
   const CASES = [
     ['text', 'anything at all', null], ['perm', 'ask', 'maybe', false], ['perm-merged', 'merged', 'gone', false],
-    ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['promotion-slice', '5', '11', false],
+    ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['sentry-rule', 'is:unresolved; events >= 1; users >= 1', 'is:unresolved', false], ['promotion-slice', '5', '11', false],
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
-    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['off-shadow-on', 'shadow', 'dry-run', false],
-    ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
+    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false],
+    ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
-    ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true],
+    ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
-    ['merge-hold', 'package.json#scripts: changes CI; desk runs: ./ci.sh', '', false],
+    ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
   ];
-  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').value),
-    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', routine: './ci.sh' }));
+  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
+    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));
+  t('DS-1157 AC2 a merge-hold item carrying command text is refused when config is read, naming it and the handler-id form',
+    /^`package\.json#scripts: changes CI; desk runs: \.\/ci\.sh` carries command text.*desk checks: <handler id>/.test(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').error ?? ''), true);
   t('DS-869 the Merge holds row declares the merge-hold type', ROWS.find((e) => e.id === 'merge-holds').type, 'merge-hold');
   t('DS-868 every type has a parse case', Object.keys(TYPES).filter((n) => !CASES.some(([c]) => c === n)).join(' '), '');
   for (const [name, good, badItem, fatal] of CASES) {

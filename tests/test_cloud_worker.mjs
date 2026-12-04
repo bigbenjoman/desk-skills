@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR, CLOUD_MODE_ARGS } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -17,7 +17,7 @@ import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
-import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -290,30 +290,38 @@ let gave = '';
 try { gave = readFileSync(join(S, 'name.txt'), 'utf8'); } catch { /* not run */ }
 t('a session started with a name gets --name <name> after its prompt', gave, '--name|widgets-ticket-K-1');
 t('the name is <repo>-ticket-<KEY>, from the repo part of owner/name', cloudName('acme/widgets', 'K-1'), 'widgets-ticket-K-1');
-// DS-1220: every start passes the Auto permission mode and reads the recording, through this machine's
-// own script (BSD argv on macOS, util-linux's shell string on Linux CI): the other's form does not run here.
-const argsOf = fake('claude-args', `printf '%s\\n' "$@" > "${join(S, 'args.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
-const argsSent = (opts) => { rmSync(join(S, 'args.txt'), { force: true }); const got = startCloud('P', { claude: argsOf, timeout: 30_000, ...opts }); try { return { got, args: readFileSync(join(S, 'args.txt'), 'utf8').split('\n').slice(0, -1) }; } catch { return { got, args: [] }; } };
-const js = JSON.stringify;
-const named1220 = argsSent({ name: 'widgets-ticket-K-1' });
-t(`DS-1220 AC1 a start passes --permission-mode auto after its prompt and name (${process.platform} script)`, js(named1220.args), js(['--cloud', 'P', '--name', 'widgets-ticket-K-1', '--permission-mode', 'auto']));
-t('DS-1220 AC1 and the recorded start still gives its session', named1220.got.session, 'session_01Vy49H7Z4T3CSgAhSxsuhqj');
-t('DS-1220 AC1 a start with no name passes it too', js(argsSent({}).args), js(['--cloud', 'P', '--permission-mode', 'auto']));
-t('DS-1220 the mode is Auto, as its flag', js(CLOUD_MODE_ARGS), js(['--permission-mode', 'auto']));
-// AC4: a Claude Code that refuses the flag (tests/fixtures/cloud/mode-refused.txt) is an error naming
-// it, marked modeRefused, never a session.
-const modeNo = fake('claude-mode-no', `cat "${join(FIX, 'mode-refused.txt')}" >&2\nexit 1`);
-const refusedStart = startCloud(prompt, { claude: modeNo, timeout: 30_000 });
-t('DS-1220 AC4 a start the CLI refuses the mode on is an error naming the refused flag', refusedStart.error, "claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode' (exit 1)");
-t('DS-1220 AC4 marked modeRefused, with no session', js([refusedStart.modeRefused, refusedStart.session ?? null]), js([true, null]));
-const badValue = "error: option '--permission-mode <mode>' argument 'auto' is invalid. Allowed choices are default, plan.";
-const valueNo = startCloud(prompt, { claude: fake('claude-mode-value', `echo "${badValue}" >&2\nexit 1`), timeout: 30_000 });
-t('DS-1220 AC4 an argument it rejects is a refusal too', js([valueNo.modeRefused, valueNo.error]), js([true, `claude --cloud refused --permission-mode auto: ${badValue} (exit 1)`]));
-t('DS-1220 AC4 any other refused start is not marked modeRefused', startCloud(prompt, { claude: fake('claude-no-2', `cat "${join(FIX, 'print-refused.txt')}" >&2\nexit 1`), timeout: 30_000 }).modeRefused, undefined);
-t('DS-1220 AC4 nor is a start that gives its session', named1220.got.modeRefused, undefined);
 const refuses = fake('claude-no', `cat "${join(FIX, 'print-refused.txt')}" >&2\nexit 1`);
 t('AC4 a start the CLI refuses returns its error', startCloud(prompt, { claude: refuses, timeout: 30_000 }).error?.startsWith('Error: --cloud cannot be combined with --print.'), true);
 t('AC4 a claude that is not there is an error, not a session', !!startCloud(prompt, { claude: join(S, 'missing'), timeout: 30_000 }).error, true);
+// #1976: §3b "Cloud sessions start in Auto" on passes --permission-mode auto to claude --cloud; off, nothing.
+const argvOf = fake('claude-argv', `shift 2\nprintf '%s|' "$@" > "${join(S, 'argv.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: cloudStartMode(row), timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
+t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+// DS-1220 AC4: a start the CLI refuses the mode on (tests/fixtures/cloud/mode-refused.txt, an argument it
+// rejects, or Auto not available) is an error naming the flag, marked modeRefused, and is made once:
+// never again without the mode, as that session would open in Accept edits. Each fake below would start
+// a session without the flag, and counts its starts.
+const js = JSON.stringify;
+const countedNoMode = (name, refusal) => fake(name, `printf x >> "${join(S, `${name}.starts`)}"\nfor a in "$@"; do [ "$a" = --permission-mode ] && { ${refusal} >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const startsOf = (name) => { try { return readFileSync(join(S, `${name}.starts`), 'utf8').length; } catch { return 0; } };
+const refusedStart = startCloud(prompt, { claude: countedNoMode('claude-mode-no', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 a start the CLI refuses the mode on is an error naming the refused flag', refusedStart.error, "claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode' (exit 1)");
+t('DS-1220 AC4 marked modeRefused, with no session, started once and not again without the mode', js([refusedStart.modeRefused, refusedStart.session ?? null, startsOf('claude-mode-no')]), js([true, null, 1]));
+const badValue = "error: option '--permission-mode <mode>' argument 'auto' is invalid. Allowed choices are default, plan.";
+const valueNo = startCloud(prompt, { claude: countedNoMode('claude-mode-value', `echo "${badValue}"`), mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 an argument it rejects is a refusal too', js([valueNo.modeRefused, valueNo.error, startsOf('claude-mode-value')]), js([true, `claude --cloud refused --permission-mode auto: ${badValue} (exit 1)`, 1]));
+const unavailable = startCloud(prompt, { claude: countedNoMode('claude-mode-account', "echo 'Error: Auto mode is not available for this account.'"), mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 so is Auto not available to the account', js([unavailable.modeRefused, unavailable.session ?? null, startsOf('claude-mode-account')]), js([true, null, 1]));
+const refusedOther = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 any other refused start returns its own error, not marked modeRefused', `${refusedOther.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedOther.modeRefused}`, 'true undefined');
+t('DS-1220 AC4 nor is a start that gives its session', startCloud(prompt, { claude: argvOf, mode: 'auto', timeout: 30_000 }).modeRefused, undefined);
+t('DS-1220 with the row off no mode is passed, so the start is made as before', startCloud(prompt, { claude: countedNoMode('claude-mode-off', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: cloudStartMode('off'), timeout: 30_000 }).session, 'session_01Vy49H7Z4T3CSgAhSxsuhqj');
+const unparsed = fake('claude-unparsed', `printf x >> "${join(S, 'starts.txt')}"\necho 'Starting session...'`);
+rmSync(join(S, 'starts.txt'), { force: true });
+const once = startCloud(prompt, { claude: unparsed, mode: 'auto', timeout: 30_000 });
+t('#1976 a start that exits 0 with output it cannot read is not made again', `${!!once.error} ${readFileSync(join(S, 'starts.txt'), 'utf8')}`, 'true x');
 // #1581: the session starts under the login whose env it is given, the repo's subscription's folder.
 const whose = fake('claude-whose', `printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${join(S, 'login.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const loginOf = (env) => { rmSync(join(S, 'login.txt'), { force: true }); startCloud(prompt, { claude: whose, timeout: 30_000, env }); try { return readFileSync(join(S, 'login.txt'), 'utf8'); } catch { return 'not run'; } };
@@ -324,8 +332,8 @@ const hangs = fake('claude-hangs', 'sleep 5');
 const hung = startCloud(prompt, { claude: hangs, timeout: 1_000 });
 t('#1581 AC3 a start with no answer in its timeout says so, marked timed out', `${hung.error} ${hung.timedOut}`, 'no answer in 1s true');
 t('#1581 AC3 a refused start is not marked timed out', startCloud(prompt, { claude: refuses, timeout: 30_000 }).timedOut, undefined);
-t('#1581 AC3 the one-time command for a login is its cloud start, run in its folder', cloudStartCommand(studia), 'CLAUDE_CONFIG_DIR=~/.claude-logins/studia claude --cloud "<any prompt>" --permission-mode auto');
-t('#1581 AC3 and for the default login, with no prefix', cloudStartCommand({ tool: 'claude', name: 'default', folder: '~/.claude', configDir: null }), 'claude --cloud "<any prompt>" --permission-mode auto');
+t('#1581 AC3 the one-time command for a login is its cloud start, run in its folder', cloudStartCommand(studia), 'CLAUDE_CONFIG_DIR=~/.claude-logins/studia claude --cloud "<any prompt>"');
+t('#1581 AC3 and for the default login, with no prefix', cloudStartCommand({ tool: 'claude', name: 'default', folder: '~/.claude', configDir: null }), 'claude --cloud "<any prompt>"');
 
 // ---- issue-1642: first-run prompts ------------------------------------------
 // A start that times out on a first-run prompt names it, and the fix is run from the checkout.
@@ -350,7 +358,7 @@ t('issue-1642 AC4 a captured trust-dialog start parks naming trust', startPark.i
 t('issue-1642 AC4 and the checkout the fix runs from', startPark.includes(`from the checkout: cd ${tilde(ck)} && `), true);
 t('issue-1642 AC4 a timeout showing no prompt parks on the one-time cloud start', cloudStartPark(hung, { who: 'w', login: lg, checkout: ck }).endsWith(`answer it: ${cloudStartCommand(lg)}`), true);
 t('issue-1642 AC4 a refused start parks on what it said', cloudStartPark({ error: 'refused: x' }, { who: 'w', login: lg, checkout: ck }), 'refused: x');
-t('issue-1642 AC1 the environment-variables prompt is answered from a cloud start', firstRunPark(['env'], { who: 'w', login: lg, checkout: ck }).endsWith(`cd ${tilde(ck)} && CLAUDE_CONFIG_DIR=${lg.folder} claude --cloud "<any prompt>" --permission-mode auto, then answer it, and exit`), true);
+t('issue-1642 AC1 the environment-variables prompt is answered from a cloud start', firstRunPark(['env'], { who: 'w', login: lg, checkout: ck }).endsWith(`cd ${tilde(ck)} && CLAUDE_CONFIG_DIR=${lg.folder} claude --cloud "<any prompt>", then answer it, and exit`), true);
 {
   const was = process.env.HOME;
   process.env.HOME = S;
@@ -655,6 +663,10 @@ t('issue-1552 AC1 a checks try lists the red checks to fix and those to leave', 
 t('issue-1552 AC1 it says to push to the same branch and open no new PR', fm.includes('push to that same branch: open no new PR'), true);
 const rm = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', verdict: 'P1=1', findings: [{ sev: 'P1', text: 'x leaks' }], gaps: ['AC2 unmet'] } });
 t('issue-1552 AC1 a review try lists its findings and gaps', rm.includes('- P1: x leaks') && rm.includes('- AC2 unmet') && rm.includes('`P1=1`'), true);
+t('issue-1923 AC1 a cloud review try is told to dispute a finding in a PR comment', rm.includes(CLOUD_DISPUTE_LINE) && CLOUD_DISPUTE_LINE.includes('in a PR comment posted before your last push') && CLOUD_DISPUTE_LINE.includes('AUTOPILOT_DISPUTE: {"finding"'), true);
+const um = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', findings: [{ sev: 'P1', text: 'x leaks' }], upheld: [{ finding: 'P1: x leaks', reasoning: 'it does leak at a.ts:3', judge: 'codex' }] } });
+t('issue-1923 AC1 and the findings a judge upheld are quoted with its reasoning, not to be disputed again', um.includes('- P1: x leaks\n  > it does leak at a.ts:3') && um.includes('may not be disputed again'), true);
+t('issue-1923 a try with no findings says nothing of disputes', cloudFixMsg({ pr: 40, branch: 'b', fix: checksFix }).includes('AUTOPILOT_DISPUTE'), false);
 t('issue-1552 AC3 every try ends with a push, an empty commit where no code changes, as only a moved head reads it done', [fm, rm].every((m) => m.includes('always end it with a push') && m.includes('git commit --allow-empty')), true);
 const fb = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 1, of: 2, pr: 40, kind: 'feedback', threads: [{ id: 'T1', text: 'rename it' }, { body: true, text: 'add a test' }] } });
 t('issue-1552 AC1 a feedback try lists its threads and body findings apart', fb.includes('Its unresolved review threads:\n\n- rename it') && fb.includes('Findings in the review body:\n\n- add a test'), true);
@@ -917,4 +929,36 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     '0 true true true ["2026-11-29T01:00:00.000Z"]');
 }
 console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks passed');
+// ---- issue-1974: an idle cloud session with nothing pushed is nudged once, then parked ----------
+{
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  const ago = (m) => new Date(now - m * 60_000).toISOString();
+  const win = 20 * 60_000;
+  const at1974 = (o) => cloudIdleNudge({ windowMs: win, now, started: ago(25), ...o });
+  t('issue-1974 AC4 an idle session with no push past the window gets one nudge', at1974({}), 'nudge');
+  t('issue-1974 AC4 inside the window it is left alone', at1974({ started: ago(10) }), null);
+  t('issue-1974 AC4 once nudged it gets no second nudge inside the next window', at1974({ nudged: ago(5) }), 'wait');
+  t('issue-1974 AC4 a second window with no push raises the needs-you park', at1974({ nudged: ago(21) }), 'park');
+  t('issue-1974 a session that pushed its branch is left to the ETA retry', at1974({ pushed: true, nudged: ago(60) }), null);
+  t('issue-1974 a window of 0 turns it off', at1974({ windowMs: 0 }), null);
+  t('issue-1974 an unrecorded start is never nudged', at1974({ started: null }), null);
+  const idle = idleSessions('widgets-ticket-K-1, session_abc');
+  t('issue-1974 an idle session matches by its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_x' }), true);
+  t('issue-1974 an idle session matches by its id', sessionIdle(idle, { name: 'other', session: 'session_abc' }), true);
+  t('issue-1974 a session not named idle does not match', sessionIdle(idle, { name: 'widgets-ticket-K-2', session: 'session_y' }), false);
+  t('issue-1974 AC4 with no --cloud-idle a session is running, so left alone', sessionIdle(idleSessions(undefined), { name: 'widgets-ticket-K-1', session: 'session_x' }), false);
+  const gone = [{ key: 'K-1', name: 'widgets-ticket-K-1', session: 'session_old' }];
+  t('issue-1974 AC4 a requeued ticket\'s new running session is not named idle by its abandoned namesake', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_new' }, gone), false);
+  t('issue-1974 its own id still names it idle then', sessionIdle(idleSessions('session_new'), { name: 'widgets-ticket-K-1', session: 'session_new' }, gone), true);
+  t('issue-1974 its own row on the archive list does not block its name', sessionIdle(idle, { name: 'widgets-ticket-K-1', session: 'session_old' }, gone), true);
+  const row = 'Nudge an idle cloud session after (minutes)';
+  t('issue-1974 AC1 the window row is unset: 20 minutes', cloudNudgeWindow(null, row).ms, 20 * 60_000);
+  t('issue-1974 AC1 the window row set: its minutes', cloudNudgeWindow('`45`', row).ms, 45 * 60_000);
+  t('issue-1974 AC1 the window row none: off', cloudNudgeWindow('none', row).ms, 0);
+  t('issue-1974 AC1 a window row that does not read is the default, said', cloudNudgeWindow('soon', row).bad?.includes('want a whole number of minutes') && cloudNudgeWindow('soon', row).ms === 20 * 60_000, true);
+  t('issue-1974 AC1 the nudge names the next step: carry on, or push and a draft PR with the blocker', ['carry on', 'open the draft PR', 'the blocker in its body'].every((x) => CLOUD_NUDGE_MSG.includes(x)), true);
+  t('issue-1974 AC3 the brief says never to end a turn waiting on a background command', prompt.includes('never end your turn while a background command is still running') && prompt.includes('in the foreground'), true);
+  t('issue-1974 AC5 the nudge and the brief line name no repo or person', /widgets|acme|ticket-|@/.test(`${CLOUD_NUDGE_MSG}\n${CLOUD_FOREGROUND}`), false);
+}
+
 process.exit(fails ? 1 : 0);

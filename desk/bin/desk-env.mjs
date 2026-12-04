@@ -55,6 +55,8 @@
 //   node desk-env.mjs branch-check <name>     exit 1, saying why, if the name is no usable ticket branch
 //   node desk-env.mjs perm-or-unset <id>      as perm, but exit 3 (no output) when the row is unset
 //   node desk-env.mjs ticket-kind <id>        print tracker|work-id|base|base-red|audit|issue|slug, exit 2 if the id is not accepted
+//   node desk-env.mjs ticketless-label <id>   print the §4 Ticketless PR label a PR for <id> opens with, nothing for a
+//                                             ticketed id or row `none`; with §3 pr-edit short of yes, why on stderr, exit 3
 //   node desk-env.mjs tracker-change <from> <to>  print what changing §4 Tracker does to the tickets in flight
 //                                             (trackerChangeLines), nothing when it changes none of them
 //   node desk-env.mjs perm <permission id>    print yes|ask|no|never|stop, or merged for branch-delete (PERMISSION_KEYS; unset -> no),
@@ -83,6 +85,13 @@
 //   node desk-env.mjs identity                print GITHUB_HANDLE= and JIRA_NAME= (fails if unset)
 //   node desk-env.mjs git-author              print §1 Git author name / email as NAME<TAB>EMAIL (gitAuthor);
 //                                             exit 3 if unset or `none`, 4 if it is neither form
+//   node desk-env.mjs sentry                  §4 Sentry as SENTRY=on|off and its rows (sentryConfig), each reason
+//                                             it is off on stderr, exit 3 when off
+//   node desk-env.mjs sentry api [--approved] <path>
+//                                             GET https://sentry.io/api/0/<path> with curl, the token handed to it
+//                                             as a config on its stdin (curl -K -), so it is on no argv and never
+//                                             printed; exit 4 short of §3 sentry-read (`ask`: --approved, never
+//                                             in an autopilot worker), else curl's own exit
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
 //                                             state and its last run (vmmem-reclaim.mjs)
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
@@ -125,7 +134,10 @@
 //                                             item with no service name (UNLISTED), an app directory other command rows
 //                                             name with no Dev server item (NODEV), a §4 Unit tests or Typecheck
 //                                             item starting Jest with no worker cap or turbo run with no
-//                                             --concurrency, with its bounded form (UNBOUND), a §4 Pre-merge steps item
+//                                             --concurrency, with its bounded form (UNBOUND), a §4 Unit tests item
+//                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
+//                                             config that does not read it keeps from Jest, with the file and
+//                                             what to add to it (NOCAP), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
@@ -230,6 +242,7 @@ import { gzipSync } from 'node:zlib';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir, platform, totalmem, freemem, release } from 'node:os';
@@ -242,16 +255,17 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
-import { unbounded as unboundedRun } from './run-bounds.mjs';
+import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
+import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, spawnGateOf,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
-  signinPermissionsOf,
+  signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
 export const HOME = process.env.HOME || homedir();
@@ -361,7 +375,7 @@ export { PERMISSION_KEYS, CONFIG_ROWS };
 export {
   DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
-  CODEX_DEFAULTS, parseCodexReview,
+  CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
 
 // No config file resolves (outside a repo, or setup never ran): nothing was read, so nothing may be
@@ -957,6 +971,55 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Ticketless PR label: the label the repo's PR-title gate takes in place of a ticket key (a waiver,
+// e.g. `no-jira`), as written. null when the row is unset or `none`.
+// This repo's, or repo `slug`'s.
+export function ticketlessLabel(slug = null) {
+  try {
+    const v = slug == null ? configValue('ticketless-label') : repoConfigValue(slug, 'ticketless-label');
+    return v && !isNone(v) ? String(v).trim() : null;
+  } catch { return null; }
+}
+// What a PR desk opens for `key` carries at creation where its title holds no ticket key (ticketKind
+// reads `key` as anything but a tracker key: a red-base repair, a slug, a work id): §4 Ticketless PR
+// label, under §3 pr-edit. -> null (a ticketed key, or no label set) | { label } | { label: null, why }.
+export function ticketlessLabelFor(key) {
+  return ticketKind(key).kind === 'tracker' ? null : ticketlessWaiver();
+}
+// §4 Ticketless PR label under §3 pr-edit, for a PR known to carry no key: this repo's, or repo `slug`'s.
+// -> null (row unset or none) | { label } | { label: null, why }.
+export function ticketlessWaiver(slug = null) {
+  const label = ticketlessLabel(slug);
+  if (!label) return null;
+  let perm = 'no';
+  try { perm = slug == null ? permission('pr-edit') : repoPermission(slug, 'pr-edit'); } catch { /* unreadable is no */ }
+  return perm === 'yes' ? { label } : { label: null, why: `config §3 ${permissionKey('pr-edit')} is "${perm}", so it opened without §4 Ticketless PR label ${label}` };
+}
+// `gh pr create` (`create`, its arguments) with `waiver`'s label added (ticketlessWaiver). `run(args)`
+// runs gh -> { ok, out }; `opened()` reads the open PR from the same head -> { ok, out }. A create that
+// fails is read for a PR it opened before its label step failed; one refused over the label itself is
+// tried once without it, so a misnamed row never keeps a PR from opening. Any other failure stands.
+// -> { made: run's answer for the create that stands, note: a line to report, or null }.
+export function createLabelled(run, create, waiver, opened) {
+  if (!waiver?.label) return { made: run(create), note: waiver?.why ?? null };
+  const made = run([...create, '--label', waiver.label]);
+  if (made.ok) return { made, note: null };
+  const last = String(made.out ?? '').trim().split('\n').pop();
+  const was = opened();
+  if (was.ok && /\/pull\/\d+/.test(was.out)) return { made: { ...was, ok: true }, note: `gh pr create with §4 Ticketless PR label ${waiver.label} failed (${last}), but the PR is open: check it carries the label` };
+  if (!/label/i.test(made.out ?? '')) return { made, note: null };
+  const plain = run(create);
+  return { made: plain, note: plain.ok ? `gh pr create refused §4 Ticketless PR label ${waiver.label} (${last}), so it opened without it: check the row names a label the repo has` : null };
+}
+// A ticketless PR's title in the repo's conventional form: where §5 PR title is conventional commits
+// (`type(scope): …`), a subject that is not one takes `<type>: ` before it. This repo's §5, or repo `slug`'s.
+const CONVENTIONAL = /^[a-z]+(\([a-z0-9./_-]+\))?!?: \S/;
+export function ticketlessTitle(subject, { type = 'fix', slug = null } = {}) {
+  let row = null;
+  try { row = slug == null ? configValue('pr-title') : repoConfigValue(slug, 'pr-title'); } catch { /* unset */ }
+  const s = String(subject ?? '').trim();
+  return /type\(|conventional/i.test(row ?? '') && !CONVENTIONAL.test(s) ? `${type}: ${s}` : s;
+}
 // §4 Priority proposal labels: patterns for a label proposing a new priority, which a person promotes or
 // rejects (priority-proposal.mjs), as written: a pattern is not lowercased, so its groups stay as given.
 export function proposalLabelPatterns(slug = null) {
@@ -1329,6 +1392,10 @@ export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(co
 export function codexReview() {
   try { return parseCodexReview(configValues('codex-models')); } catch (e) { if (e instanceof NoRepoConfigError) return parseCodexReview(null); throw e; }
 }
+// §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
+export function codexRiskyPaths() {
+  try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
+}
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
@@ -1369,6 +1436,50 @@ export function reviewAccount() {
     throw new DeskConfigError(`desk: config §${r.section} "${r.row}" (${v}) is not \`<login>: <gh config directory>\` or \`none\` in ${configPathHint()}. Refusing to guess.`);
   }
   return acct;
+}
+// §4 Sentry with the §3b rows that go with it. Sentry is on only where the org, projects, environment
+// and token file are all set and not `none`, and the token file is a non-empty regular file of yours
+// that nobody else can read. Each reason it is off is in problems, which never hold the token.
+//   -> { on, org, projects, environment, tokenFile, rule: { query, events, users } | null, perDay, labels, problems }
+function sentryConfig() {
+  const problems = [];
+  const row = (id) => { const r = CONFIG_ROWS[id]; return `§${r.section} "${r.row}"`; };
+  const one = (id) => {
+    const v = configValue(id);
+    if (v == null || isNone(v)) { problems.push(`${row(id)} is ${v == null ? 'unset' : 'none'}`); return null; }
+    return v;
+  };
+  const org = one('sentry-org');
+  const environment = one('sentry-environment');
+  const listed = configValues('sentry-projects');
+  const projects = listed == null || isNone(listed) ? [] : listed;
+  if (!projects.length) problems.push(`${row('sentry-projects')} is ${listed == null ? 'unset' : 'none'}`);
+  const raw = one('sentry-token-file');
+  const tokenFile = raw ? expandHome(raw) : null;
+  if (tokenFile) {
+    let st = null;
+    try { st = statSync(tokenFile); } catch { problems.push(`the Sentry token file ${tokenFile} is missing`); }
+    if (st && !st.isFile()) problems.push(`the Sentry token file ${tokenFile} is not a file`);
+    else if (st && typeof process.getuid === 'function' && st.uid !== process.getuid()) problems.push(`the Sentry token file ${tokenFile} is not yours`);
+    else if (st && st.mode & 0o077) problems.push(`the Sentry token file ${tokenFile} is readable by others (mode ${(st.mode & 0o777).toString(8)}): chmod 600 ${tokenFile}`);
+    else if (st && st.size === 0) problems.push(`the Sentry token file ${tokenFile} is empty`);
+  }
+  const ruleRaw = configValue('sentry-anomaly-rule');
+  const rule = ruleRaw == null || isNone(ruleRaw) ? null : sentryRuleOf(ruleRaw);
+  const perDayRaw = configValue('investigations-per-day');
+  const perDayRow = perDayRaw == null ? null : checkRow(ROW_ENTRY.get('investigations-per-day'), [String(perDayRaw)]);
+  const perDay = perDayRow && !perDayRow.errors.length ? perDayRow.value : 0;
+  const labels = configValues('investigator-labels');
+  return { on: !problems.length, org, projects, environment, tokenFile, rule, perDay,
+    labels: labels == null || isNone(labels) ? [] : labels, problems };
+}
+// A curl config that sends the Sentry token as a bearer header, for `curl -K -` to read on stdin, so the
+// token is never on an argv. Throws where Sentry is off.
+function sentryCurlConfig(s = sentryConfig()) {
+  if (!s.on) throw new DeskConfigError(`desk: Sentry is off: ${s.problems.join('; ')}`);
+  const tok = readFileSync(s.tokenFile, 'utf8').trim();
+  if (!tok || /\s/.test(tok)) throw new DeskConfigError(`desk: the Sentry token file ${s.tokenFile} does not hold one token`);
+  return `header = "Authorization: Bearer ${tok.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
 }
 // A §4 Review account value as { login, dir }, null where it is unset, a TODO or `none`, and
 // undefined where it is malformed.
@@ -1448,6 +1559,11 @@ function defaultBranchFrom() {
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
 export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+// desk's own source checkout, as install.sh records it, or null.
+export function sourceCheckout() {
+  if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
+  try { return readFileSync(join(deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
+}
 export const binDir = () => join(deskHome(), 'bin');
 // The bin a running script starts desk's other scripts from: the release folder it was loaded from
 // (node loads a script by its real path), so an install mid-run never mixes two releases. Paths shown
@@ -1606,21 +1722,24 @@ export const baseFixKey = (base) => `base-${String(base).replace(/[^A-Za-z0-9._-
 // spell's repair is a ticket of its own and an earlier one's row, steps and worktree are left as they are.
 // A branch name too long to fit beside the spell within a ticket id's 100 characters (SAFE_ID) is cut,
 // with a hash of the whole name kept so two long branches sharing a start still get two keys.
-export const baseRedKey = (branch, since = null) => {
+// `n` above 1 is a later repair of the same spell, started when an earlier one stalled, suffixed `-<n>`.
+export const baseRedKey = (branch, since = null, n = 1) => {
   const slug = String(branch).replace(/[^A-Za-z0-9._-]/g, '-');
   const t = Date.parse(since ?? '');
   if (!Number.isFinite(t)) return `base-red-${slug}`;
   const spell = new Date(t).toISOString().replace(/\D/g, '').slice(0, 14);
-  const k = `base-red-${slug}-${spell}`;
+  const rep = n > 1 ? `-${n}` : '';
+  const k = `base-red-${slug}-${spell}${rep}`;
   if (k.length <= 100) return k;
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - 2)}-${h}-${spell}`;
+  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`;
 };
-// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's.
+// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
 export const isBaseRedKey = (k, branch) => {
   if (k === baseRedKey(branch)) return true;
-  const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(k);
-  return !!m && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`);
+  const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:-([1-9]\d{0,2}))?$/.exec(k);
+  const n = Number(m?.[7] ?? 1);
+  return !!m && (m[7] == null || n > 1) && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n);
 };
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
@@ -1752,10 +1871,18 @@ const SLUG_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 // A ticket desk files in Jira at `size` (create's lint asks every ticket for one): the §4 Size field's
 // create argument, or, where there is none, a `Size:` line atop the body. -> {body, args}
-export function jiraSized(body, size = 'S') {
-  let field = '';
-  try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+// `field`: the Size field as another repo's config gives it (desk-findings.mjs files in desk's home repo).
+export function jiraSized(body, size = 'S', field = undefined) {
+  if (field === undefined) {
+    field = '';
+    try { field = String(configValue('jira-size-field') ?? '').trim(); } catch { /* unread: no field */ }
+  }
+  field = String(field ?? '').trim();
   return field && !isNone(field) ? { body, args: [`${field}=${size}`] } : { body: `Size: ${size}\n\n${body}`, args: [] };
+}
+// §4 Size field's custom field id, or null where it is unset or unread.
+export function jiraSizeFieldId() {
+  try { return /customfield_\d+/.exec(String(configValue('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
 }
 // The key `desk-jira create` printed (`created <KEY>`), or null.
 export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
@@ -2350,6 +2477,93 @@ export function ghRepoSettings(repo) {
   try { return JSON.parse(execFileSync('gh', ['api', `repos/${repo}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })); } catch { return null; }
 }
 
+// ---- a gateway test key's provider-side budget ------------------------------------------------
+// The second line behind desk's spend ledger: the AI Gateway's own per-key budget. A repo whose spend
+// source (spend-check.mjs sources.json) names a gateway key is checked: drift warns where the key has
+// no active budget, or one that would allow more than the repo's monthly budget in a calendar month.
+// The most refreshes of each period one calendar month can hold: a 31-day month starting on a Sunday
+// touches six weeks (from Monday 00:00 UTC), and a budget that never resets is spent once.
+export const BUDGET_PERIODS_PER_MONTH = Object.freeze({ daily: 31, weekly: 6, monthly: 1, none: 1 });
+export const GATEWAY_BUDGETS = 'https://api.vercel.com/ai-gateway/budgets/list';
+const BUDGET_PAGES = 20;
+
+// The budgets in one page of GET /ai-gateway/budgets/list, checked field by field: -> { budgets:
+// [{ scopeType, scopeId, limitAmount (dollars), refreshPeriod, active, archived }], nextCursor }. Throws
+// naming what was unexpected rather than reading a malformed budget as none.
+export function parseBudgetList(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.budgets)) throw new Error('unexpected gateway budget list: no budgets');
+  const budgets = body.budgets.map((b) => {
+    const limit = typeof b?.limitAmount === 'string' && /^\d+(\.\d+)?$/.test(b.limitAmount) ? Number(b.limitAmount) : b?.limitAmount;
+    if (typeof b?.scopeType !== 'string' || typeof b?.scopeId !== 'string') throw new Error('unexpected gateway budget list: a budget without its scope');
+    if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0) throw new Error('unexpected gateway budget list: a budget without a limitAmount');
+    if (!Object.hasOwn(BUDGET_PERIODS_PER_MONTH, b.refreshPeriod)) throw new Error(`unexpected gateway budget list: refreshPeriod ${JSON.stringify(b.refreshPeriod)}`);
+    if (typeof b.active !== 'boolean' || typeof b.archived !== 'boolean') throw new Error('unexpected gateway budget list: a budget without active and archived');
+    return { scopeType: b.scopeType, scopeId: b.scopeId, limitAmount: limit, refreshPeriod: b.refreshPeriod, active: b.active, archived: b.archived };
+  });
+  return { budgets, nextCursor: typeof body.nextCursor === 'string' && body.nextCursor ? body.nextCursor : null };
+}
+
+// The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
+// token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
+// and no error names it. -> budgets; throws with the reason.
+export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
+  if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
+  const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
+  const got = resolve(String(source.tokenSecret));
+  if (!got?.value) throw new Error(`the Vercel token ${source.tokenSecret} could not be resolved: ${got?.error ?? 'no value'}`);
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < BUDGET_PAGES; page++) {
+    const q = new URLSearchParams({ scopeType: 'api-key', includeDefaultCovered: 'true', limit: '200', ...(source.teamId ? { teamId: String(source.teamId) } : {}), ...(cursor ? { cursor } : {}) });
+    let res;
+    try { res = await fetch(`${GATEWAY_BUDGETS}?${q}`, { headers: { Authorization: `Bearer ${got.value}` }, signal: AbortSignal.timeout(30_000) }); } catch (e) {
+      throw new Error(`the gateway budget list could not be fetched: ${e?.cause?.code ?? e?.name ?? 'error'}`);
+    }
+    if (!res.ok) throw new Error(`the gateway budget list answered HTTP ${res.status}`);
+    let body;
+    try { body = await res.json(); } catch { throw new Error('unexpected gateway budget list: not JSON'); }
+    const p = parseBudgetList(body);
+    out.push(...p.budgets);
+    if (!p.nextCursor) return out;
+    cursor = p.nextCursor;
+  }
+  throw new Error(`the gateway budget list ran past ${BUDGET_PAGES} pages`);
+}
+
+// The doctor's budget findings for `repo` (as the spend rows name it) with gateway source `source`
+// ({ apiKeyId, … }), against `monthlyCents`, its monthly budget: [] when its key's budget allows no more
+// than that in a month, else [{ repo, kind: 'none' | 'over' | 'unread', … }]. `list(source)` returns the
+// key budgets (listGatewayBudgets, or a test's stub). No source, no finding.
+export async function gatewayBudgetDrift({ repo, source, monthlyCents, list = listGatewayBudgets }) {
+  if (!source) return [];
+  if (!source.apiKeyId) return [{ repo, kind: 'unread', why: 'its gateway source names no apiKeyId' }];
+  let budgets;
+  try { budgets = await list(source); } catch (e) { return [{ repo, kind: 'unread', key: source.apiKeyId, why: e.message }]; }
+  const id = String(source.apiKeyId).replace(/^api_key_id_/, '');
+  const mine = budgets.filter((b) => b.scopeType === 'api-key' && b.scopeId === id && b.active && !b.archived);
+  if (!mine.length) return [{ repo, kind: 'none', key: source.apiKeyId, monthlyCents }];
+  // Several budgets on one key: the tightest one stops spend first.
+  const allow = mine.map((b) => ({ ...b, monthCents: Math.round(b.limitAmount * 100) * BUDGET_PERIODS_PER_MONTH[b.refreshPeriod] }))
+    .sort((a, b) => a.monthCents - b.monthCents)[0];
+  return allow.monthCents > monthlyCents ? [{ repo, kind: 'over', key: source.apiKeyId, monthlyCents, budget: allow }] : [];
+}
+export function budgetLine(b) {
+  if (b.kind === 'unread') return `BUDGET   ${b.repo}'s gateway test key${b.key ? ` ${b.key}` : ''} has an unverified provider-side budget: ${b.why}`;
+  if (b.kind === 'none') return `BUDGET   ${b.repo}'s gateway test key ${b.key} has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most ${dollars(b.monthlyCents)} a month`;
+  const { limitAmount, refreshPeriod, monthCents } = b.budget;
+  return `BUDGET   ${b.repo}'s gateway test key ${b.key} has a ${refreshPeriod} budget of ${dollars(Math.round(limitAmount * 100))}, which allows up to ${dollars(monthCents)} in a month, over its monthly budget of ${dollars(b.monthlyCents)}: lower it`;
+}
+// The budget findings of the repo `parsed` configures, from the spend sources on this computer.
+export async function repoBudgetDrift(parsed) {
+  let repo = null;
+  try { repo = configValueIn(parsed, 'gh-repo'); } catch { /* unset or unreadable */ }
+  if (unset(repo) || isNone(repo)) return [];
+  const name = spendRepoName(repo);
+  let sources;
+  try { sources = readSources(sourcesFile()); } catch (e) { return [{ repo: name, kind: 'unread', why: `${sourcesFile()} could not be read: ${e.message}` }]; }
+  return gatewayBudgetDrift({ repo: name, source: sources[name]?.gateway, monthlyCents: spendRow(name).monthly });
+}
+
 // The asks a §3 row's setting brings, as `drift --rows` lists them: yes, no and never ask nothing;
 // ask asks on each use, which with autopilot-workers yes stalls the worker that reached it; stop
 // writes the case up and waits on each use; branch-delete's merged deletes merged branches unasked.
@@ -2464,7 +2678,25 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   const w = suiteWeightIn(parsed, root);
   const weight = w.committed && w.row != null && w.row !== w.committed.value ? { row: w.row, committed: w.committed.value, file: w.committed.file } : null;
   return { missing, stalls, unlisted, invalid: invalidRows(parsed), conflicts: forcedConflicts(parsed), noDev: root ? devServerGaps(parsed, root) : [], unbound: unboundRuns(parsed, root), weight,
-    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null };
+    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [] };
+}
+
+// §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
+// where the variable cannot reach Jest (jest-cap-reach.mjs capReach): -> [{ row, item, why, drop }],
+// one per file to change.
+export function noCapRuns(parsed, root) {
+  const values = driftValues(parsed, 'test-cmd');
+  if (!values || isNone(values)) return [];
+  const out = [];
+  for (const item of values) {
+    const { dir, cmd } = parseCommandItem(item);
+    const ws = cmd.trim().split(/\s+/).filter(Boolean);
+    const cwd = join(root, dir);
+    const r = boundRun(ws, { jest: 4, turbo: 1 }, { cwd });
+    if (!r.env) continue;
+    for (const drop of capReach(r.words, { cwd, root })) out.push({ row: CONFIG_ROWS['test-cmd'].row, item, why: r.why, drop });
+  }
+  return out;
 }
 
 // §4 Unit tests and Typecheck items that start Jest with no worker cap or `turbo run` with no
@@ -2635,7 +2867,7 @@ export async function appPermissionGaps(parsed, root, dir, { fetch = globalThis.
   if (!named || isNone(named)) return [];
   const need = [...new Set(named.map(signinPermissionsOf).filter((x) => x && appDirOf(x.dir) === app).flatMap((x) => x.perms))];
   const signin = configValuesIn(parsed, 'test-signin');
-  const email = !need.length || !signin || isNone(signin) ? null : signin.map((x) => parseCommandItem(x)).find((x) => appDirOf(x.dir) === app)?.cmd;
+  const email = !need.length || !signin || isNone(signin) ? null : signin.map(testSigninOf).find((x) => x && appDirOf(x.dir) === app)?.email;
   if (!email) return [];
   const gap = (more) => [{ row: 'Test sign-in permissions', dir: app, email, need, ...more }];
   const env = configValuesIn(parsed, 'env-files');
@@ -2691,15 +2923,17 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
     ...grants.map((g) => `GRANT    §3 ${g.key} is ${g.value}, but ${g.setting} is off in ${g.repo}'s GitHub settings (${g.field} false), so the grant does nothing: set the row to no, or turn ${g.setting} on in GitHub`),
+    ...budgets.map(budgetLine),
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
+    ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
@@ -2764,6 +2998,37 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   renameSync(tmp, config);
   snapshot = null;
   return { section: sec, label: t.label, line };
+}
+
+// Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
+// a lone `none` replaced, the row's note kept; the row added from the template where the config has
+// none. A lever the row already names changes nothing.  -> { slug, was: [item], now: [item], changed }
+export function addRepoLever(slug, lever, root = deskConfigRoot()) {
+  const config = join(root, 'repos', String(slug), 'config.md');
+  if (!/^[\w.-]+$/.test(String(slug)) || !existsSync(config)) throw new DeskConfigError(`desk-env add-lever: no repo config for "${slug}" under ${join(root, 'repos')}`);
+  if (!LEVERS.includes(lever)) throw new DeskConfigError(`desk-env add-lever: ${lever} is not a lever desk knows`);
+  const row = CONFIG_ROWS.levers.row;
+  const text = readFileSync(config, 'utf8');
+  const r = tableRows(text).find((x) => x.section === '3b' && x.id === norm(row));
+  if (!r) {
+    addTemplateRow({ config, section: '3b', row, value: lever });
+    return { slug, was: [], now: [lever], changed: true };
+  }
+  const col = settingCol(r.header);
+  const cell = r.cells[col] ?? '';
+  const was = cellItems(cell);
+  if (leverRow(was).on.includes(lever)) return { slug, was, now: was, changed: false };
+  const now = [...was.filter((x) => !leverWords([x]).every((w) => isNone(w))), lever];
+  const note = cell.trim().slice(stripTrailingNote(cell.trim()).length).trim();
+  const cells = r.cells.slice();
+  cells[col] = `${now.map((x) => `\`${x}\``).join(' ')}${note ? ` ${note}` : ''}`;
+  const lines = text.split('\n');
+  lines[r.i] = joinRow(cells);
+  const tmp = `${config}.tmp-${process.pid}`;
+  writeFileSync(tmp, lines.join('\n'));
+  renameSync(tmp, config);
+  snapshot = null;
+  return { slug, was, now, changed: true };
 }
 
 // Sets a declared row's value in place, keeping its note. false when the config has no such row.
@@ -3080,8 +3345,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The subcommands the CLI handles: any other is refused with this usage. tests/test_desk_env_commands.mjs
 // holds the switch below equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
-  'levers', 'lines', 'batch-base', 'ticket-kind', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'mem', 'heavy', 'test-scope', 'workspace-test',
+  'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
+  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
   'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
 
@@ -3247,6 +3512,13 @@ if (isMain) {
         console.log(r.kind);
         break;
       }
+      case 'ticketless-label': {
+        if (!args[0]) { console.error('usage: desk-env ticketless-label <TICKET>'); process.exit(2); }
+        const w = ticketlessLabelFor(args[0]);
+        if (w?.label) console.log(w.label);
+        else if (w?.why) { console.error(`desk: ${w.why}`); process.exit(3); }
+        break;
+      }
       case 'tracker-change': {
         if (!args[1]) { console.error('usage: desk-env tracker-change <from> <to>'); process.exit(2); }
         for (const line of trackerChangeLines(args[0], args[1])) console.log(line);
@@ -3360,6 +3632,44 @@ if (isMain) {
         const a = gitAuthor();
         if (!a) process.exit(3);
         console.log(`${a.name}\t${a.email}`);
+        break;
+      }
+      case 'sentry': {
+        // `sentry` says what it read and exits 3 where Sentry is off; `sentry api <path>` runs curl on one
+        // Sentry API path, handing it the token on stdin, so only curl's output is printed.
+        const approved = args.includes('--approved');
+        const rest = args.filter((a) => a !== '--approved');
+        const isApi = rest[0] === 'api' && rest.length === 2 && /^(?![/-])(?!.*\.\.)(?!.*:\/\/)\S+$/.test(rest[1]);
+        if (rest.length ? !isApi : approved) { console.error('usage: desk-env.mjs sentry [api [--approved] <path under /api/0/>]'); process.exit(2); }
+        const s = sentryConfig();
+        for (const p of s.problems) console.error(`desk-env sentry: ${p}`);
+        if (!isApi) {
+          const q = (v) => shellQuote(v ?? '');
+          console.log(`SENTRY=${s.on ? 'on' : 'off'}`);
+          console.log(`ORG=${q(s.org)}`);
+          console.log(`PROJECTS=${q(s.projects.join(' '))}`);
+          console.log(`ENVIRONMENT=${q(s.environment)}`);
+          console.log(`TOKEN_FILE=${q(s.tokenFile)}`);
+          console.log(`RULE=${q(s.rule?.query)}`);
+          console.log(`MIN_EVENTS=${s.rule?.events ?? ''}`);
+          console.log(`MIN_USERS=${s.rule?.users ?? ''}`);
+          console.log(`PER_DAY=${s.perDay}`);
+          console.log(`LABELS=${q(s.labels.join(' '))}`);
+          if (!s.on) process.exit(3);
+          break;
+        }
+        if (!s.on) process.exit(3);
+        const grant = permission('sentry-read');
+        const worker = process.env.DESK_AUTOPILOT_WORKER === '1';
+        if (!(grant === 'yes' || (grant === 'ask' && approved && !worker))) {
+          const why = grant !== 'ask' ? '' : worker ? ' and this is an autopilot worker' : ': pass --approved once the user has said yes to this read';
+          console.error(`desk-env sentry api: refused: §3 sentry-read is ${grant}${why}`);
+          process.exit(4);
+        }
+        const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
+          { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        process.exit(r.status ?? 1);
         break;
       }
       case 'mem': {
@@ -3559,7 +3869,7 @@ if (isMain) {
           const root = configRepoRoot(parsed, { cwd: !slug });
           const premerge = driftValues(parsed, 'pre-merge-steps');
           const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), jobKeyed });
+          const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
           if (lines[0] !== 'no drift') drift = true;
           // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
           if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));

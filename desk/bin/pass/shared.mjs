@@ -3,7 +3,7 @@
 // A helper that does any of those stays in pass.mjs as an action handler.
 import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
-import { HANDOFF_STAGES } from '../handoff.mjs';
+import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
 
 export { UPLOAD_STEP, uploadPr, staleUpload };
@@ -12,6 +12,8 @@ import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { openFindings } from '../fix-tries.mjs';
+import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -38,6 +40,49 @@ export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registr
 export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
+// Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
+export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+// The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or
+// null: how both Done steps pick the move.
+export const transitionTo = (list, state) => (list ?? []).find((x) => sameState(x.to, state)) ?? null;
+
+// How long a base sync waits for the preview-build slot before it claims the next free unit
+// (pass/batch-base.mjs), as desk-q's note on the wait says.
+export const SLOT_FRONT_MS = 30 * 60 * 1000;
+
+// ---- disputed review findings --------------------------------------------------
+// A review fix answer `rf` (fix-tries.mjs reviewFix) for PR `pr` at `head`, with each dispute on the
+// ticket whose finding the review still lists ruled on (dispute-judge.mjs): the `judge` action -> the
+// ruling, recorded on the ticket's `rulings` and applied by withRulings, with the earlier rulings whose
+// finding the review still lists: those stand on every pass, so an escalation stays with the person
+// and an upheld finding's reasoning stays on the next try. `body` is the review's, read for its findings
+// where `rf` is stuck; `gate` marks a §4 Gate reviewer's review. A dry run asks no judge.
+// `refix(t)` reads the review fix again for the ticket with this pass's rulings on it (reviewFix): a try
+// that disputed every finding pushed nothing, so `rf` is stuck at its own head, and an all-uphold ruling
+// sends the next try that must address them, not the person. A requeue is read again too: `rf` was read
+// before the ruling, so it took that try for a stall and may carry its escalation step, which the uphold
+// excuses.
+export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
+  if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
+  // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
+  // A requeue's findings carry the check each was frozen with (withChecks), which is no part of the finding
+  // a judge rules on.
+  const listed = rf.call === 'requeue' ? (rf.fix?.findings ?? []).map(({ check: _c, semantic: _s, ...f }) => f) : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
+  const standing = standingRulings(t, listed);
+  const open = pendingDisputes(t, listed);
+  if (!open.length) return withRulings(rf, standing);
+  if (dry) { yield waitOn(t.key, 'rerun', `${t.key} (dry run): would ask a judge on ${open.length} disputed review finding(s) on PR #${pr}`); return withRulings(rf, standing); }
+  const rulings = [];
+  for (const x of open) {
+    const r = yield { type: 'judge', key: t.key, pr, head, gate, dispute: x.dispute, finding: x.finding };
+    if (r) rulings.push(r);
+  }
+  if (!rulings.length) return withRulings(rf, standing);
+  const all = [...(t.rulings ?? []), ...rulings];
+  yield set(t.key, `rulings=${JSON.stringify(all)}`);
+  const upheld = refix && rulings.every((r) => r.outcome === 'uphold');
+  return withRulings((upheld && refix({ ...t, rulings: all })) || rf, [...standing, ...rulings]);
+}
 
 // ---- logins, subscriptions and usage holds ----------------------------------
 // A paused worker whose session is still live is quiet, not wedged, until this long after the reset.
@@ -58,11 +103,14 @@ export const sameLogin = (repoLogin, login) => !!repoLogin && !!login && login.d
 // How a limit lifted, once it has: its reset passed, else the probe call succeeded.
 export const liftedHow = (l, now = Date.now()) => (l.resetsAt != null && now >= l.resetsAt * 1000 ? `its reset at ${resetText(l.resetsAt)} passed` : 'a probe call succeeded');
 export const untilText = (l) => (l.resetsAt != null ? ` until ${resetText(l.resetsAt)}` : '');
+// When a paused worker resumes: at its limit's reset, which no probe is made before (pass.mjs lifted),
+// or, with no reset time known, once a probe call succeeds.
+export const resumeText = (l) => (l.resetsAt != null ? 'then it resumes' : 'then it resumes, or sooner once a probe call succeeds');
 // A worker waiting at a usage limit until it lifts (or the grace after its reset) is paused, not quiet.
 // The limit passed in is one the worker has not answered since (usageLimit's `resumed` is false).
 export const pausedOn = (limit, now = Date.now()) => !!limit && !limit.resumed && (limit.resetsAt == null || now < limit.resetsAt * 1000 + LIMIT_GRACE_MS);
 // The batch's usage hold `h` ({ type, resetsAt }), in a line.
-export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts or a probe call succeeds`;
+export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts${h.resetsAt != null ? '' : ' or a probe call succeeds'}`;
 
 // ---- base fix tries -----------------------------------------------------------
 // What a base_fix try is for: a conflict, a merge §4 Merged-tree check failed, the epic PR's review
@@ -165,8 +213,9 @@ export function conflictFilesIn(o) {
 // reviewer's review that reviewer, so a try failed while the base was red on those checks, or while that
 // reviewer was down, can be given back (fix-tries.mjs refundsFor). Under the progress budget a try also
 // keeps the failing checks it was sent at (`failing`), so the next try's can be compared with them
-// (fix-tries.mjs budgetSpent).
-export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}) });
+// (fix-tries.mjs budgetSpent), and an escalation try its step (`escalate`), so a step is made once
+// (fix-tries.mjs escalationStep).
+export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing) ? { failing: f.failing } : {}), ...(f.escalate ? { escalate: f.escalate } : {}) });
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
@@ -297,6 +346,31 @@ export function cloudArchiveWait(t, archived) {
   if (f.kind === 'conflict' && t.cloud.abandoned_at && t.cloud.abandoned_after_send) return null;
   return t.cloud.url ?? s;
 }
+// How long a fix try waits on that archive before it runs on this computer anyway (DS-1296): archiving
+// has no API, so only the person can do it, and an away person would otherwise stall the try for good.
+export const ARCHIVE_WAIT_LOCAL_MS = 30 * 60 * 1000;
+// When ticket `t`'s archive wait began, in ms, or null where nothing says: the later of its session's
+// recorded abandon (the wait abandons a live session on its first pass, pass.mjs abandonCloud; queue.mjs
+// stopCloud abandons one too) and its fix try's queueing (`fix.at`), since a session abandoned long
+// before this try was queued held nothing until then.
+export function archiveWaitSince(t) {
+  const at = [t?.cloud?.abandoned_at, t?.fix?.at].map((x) => (typeof x === 'string' ? Date.parse(x) : NaN)).filter(Number.isFinite);
+  return at.length && Number.isFinite(Date.parse(t?.cloud?.abandoned_at ?? '')) ? Math.max(...at) : null;
+}
+// Whether ticket `t`'s archive wait has lasted longer than `ms` at `now` (an ISO string or ms). A wait
+// whose start is not recorded never lapses: it waits on the archive as before.
+export function archiveWaitLapsed(t, now, ms = ARCHIVE_WAIT_LOCAL_MS) {
+  const since = archiveWaitSince(t);
+  const n = typeof now === 'number' ? now : Date.parse(now ?? '');
+  return since != null && Number.isFinite(n) && n - since > ms;
+}
+// Whether ticket `t`'s archive-held fix try runs on this computer now (DS-1296): its wait has lapsed
+// (archiveWaitLapsed at `now`), and it may run here. One whose try is placed as a cloud-able ticket
+// (`cloudFix` 'new') while the person is using this computer (`personUse`) may go only to the cloud
+// (placeAtStart), which the archive still bars, so it keeps waiting on the archive as before. The
+// session stays on needs-you's archive list either way.
+export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } = {}) =>
+  archiveWaitLapsed(t, now) && !(cloudFix === 'new' && personUse);
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
@@ -347,13 +421,14 @@ export function unpushedIn(wt, { git, exists }) {
 // fromCloudPr hold (a start that stops before its session runs is never a fresh cloud start, and a later
 // local try works from the pushed branch), and `cloud.local_pr`, so its PR's later tries other than a
 // conflict's stay local (cloudFixRoute). -> the `queue.mjs set` fields to write.
-export function placeTicket(t, { where, why, cloudFix, at }) {
+// A try placed there by the pushed-branch row (pushedCloud, `pushed`) already says why in `why`.
+export function placeTicket(t, { where, why, cloudFix, at, pushed = false }) {
   const cloudOk = startsInCloud(t);
   const localPr = where === 'cloud' && cloudFix === 'new' && !cloudPrHere(t);
   if (localPr) t.cloud = { ...(t.cloud ?? {}), pr_at: t.cloud?.pr_at ?? at, local_pr: true };
   t.location = where === 'cloud' ? 'cloud' : (cloudPrHere(t) || pinnedLocal(t) ? t.location : null);
   if (cloudOk) t.cloud_ok = true;
-  t.start_place = { where, why: localPr ? `${why}; a conflict-only try, from PR #${t.fix.pr}'s pushed branch` : why, at };
+  t.start_place = { where, why: localPr && !pushed ? `${why}; a conflict-only try, from PR #${t.fix.pr}'s pushed branch` : why, at };
   return [`location=${t.location ?? 'auto'}`, ...(cloudOk ? ['cloud_ok=true'] : []), `start_place=${JSON.stringify(t.start_place)}`,
     ...(localPr ? [`cloud=${JSON.stringify(t.cloud)}`] : [])];
 }
@@ -366,6 +441,61 @@ export function placeTicket(t, { where, why, cloudFix, at }) {
 // that worktree would be forked, so the try stays local.
 export const localConflictCloud = (t, unpushed = () => null) => t?.cloud_ok === true && !pinnedLocal(t) && !cloudPrHere(t)
   && t.cloud?.pr_at == null && t.fix?.pr != null && conflictOnly(t) && !toResume(t) && !toHandoff(t) && unpushed() === 0;
+// The §3b row that lets a handoff or a fix try of a ticket worked on this computer go to a cloud session
+// from its pushed branch while no local slot is free and a cloud session is. Off by default.
+export const PUSHED_CLOUD_ROW = 'pushed-cloud';
+// Whether ticket `t`'s next start is a handoff or a fix try that may run in a new cloud session from its
+// pushed branch, read before the spawn loop knows its slots (decideSpawn weighs those): -> null where the
+// row is off (`on`) or it is neither, else { kind: 'handoff' | 'fix', ok, why }, `ok` where it may and
+// `why` why not. A resume of a killed worker is neither: its session is on this computer. A fix try goes
+// so only where cloudFixRoute (`route`) gave it no cloud route of its own, its kind is one a cloud
+// session takes (cloudTakes), its PR is one built here (one a cloud session opened is cloudFixRoute's),
+// and it is no escalation step (fix-tries.mjs escalationStep), which sets its model and effort at a local start.
+// A handoff goes so only with no PR yet (`pr()` -> its open PR's number, or null), since a new cloud
+// session opens its own and the pass adopts the PR opened after it started (so no Decisions restart,
+// which needs a PR, reaches one). Nor one whose last round parked past the stage it handed off to
+// (requeueStage): spawnHandoff resumes that round, with its park and the person's answer in the
+// briefing, and a cloud session would be given neither. Nor one the person has spoken on: a saved
+// answer (`answered()` -> true where the ticket's answer file or briefing holds one), a park it was
+// requeued from (`prev_park`) or a park a pass cleared (`cleared`). writeBrief carries each of those,
+// binding, into every local handoff's briefing, and the cloud handoff's brief carries none. Either needs a ticket the
+// triage record lets run in the cloud (cloud_ok), not pinned here (location=auto), with no effort lever
+// (no cloud session can be given an effort), and a worktree holding nothing origin lacks (`unpushed()`,
+// unpushedIn's count, or null where git could not say).
+export function pushedCloud(t, { on = false, route = null, effort = false, unpushed = () => null, pr = () => null, answered = () => false } = {}) {
+  if (!on || !t || toResume(t)) return null;
+  const f = t.fix && !t.fix.finished ? t.fix : null;
+  const kind = toHandoff(t) ? 'handoff' : f && f.pr != null && !f.escalate && !route && cloudTakes(f) && (!cloudPrHere(t) || t.cloud?.local_pr) ? 'fix' : null;
+  if (!kind) return null;
+  const no = (why) => ({ kind, ok: false, why });
+  if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
+  if (pinnedLocal(t)) return no('it is pinned to this computer (location=local)');
+  if (effort) return no('the effort lever is on, and a cloud session cannot be given an effort');
+  if (!t.branch) return no('it has no branch recorded');
+  const n = unpushed();
+  if (n == null) return no('its worktree could not be read for work origin lacks');
+  if (n > 0) return no(`its worktree holds ${n} commit(s) or file(s) origin lacks`);
+  if (kind === 'handoff') {
+    const open = t.result?.pr ?? t.draft_pr ?? (t.cloud?.pr_at != null ? null : pr());
+    if (open != null || t.cloud?.pr_at != null) return no(`it has a PR already${open != null ? ` (#${open})` : ''}, which a new cloud session would not take over`);
+    const next = requeueStage(t);
+    if (next?.from === 'round') return no(`its last round parked at Stage ${next.stage}, past the Stage ${t.handoff_stage} it handed off to, so it resumes that round here with the answer it was given`);
+    const heard = t.prev_park?.question ? 'it was requeued from a park' : t.cleared?.what ? 'a pass cleared its last park' : answered() ? 'it has an answer from you' : null;
+    if (heard) return no(`${heard}, which its briefing here carries as binding and a cloud session would not be given`);
+  }
+  return { kind, ok: true, why: null };
+}
+// Where a pushed-branch candidate (pushedCloud's `p`) starts, as decideSpawn reads its slots: -> the
+// placeAtStart place it keeps, with why the row did not move it said, or a cloud place. `place` is
+// placeAtStart's for it; `localRoom`, `cloudRoom` and `count` (the cloud count placeAtStart says) this pass's.
+export function pushedPlace(p, { place, localRoom, cloudRoom, untrusted = null, count = '', branch = null }) {
+  const what = p.kind === 'handoff' ? 'handoff' : 'fix try';
+  const row = `§3b "Cloud for pushed handoffs and fix tries"`;
+  if (localRoom) return { ...place, why: `a local slot is free, so its ${what} runs on this computer (${row} sends one to the cloud only while none is)` };
+  const stay = !p.ok ? p.why : untrusted ? untrusted : !cloudRoom ? `the cloud is full too${count}` : null;
+  if (stay) return { ...place, why: `${place.why}; not to the cloud (${row}): ${stay}` };
+  return { where: 'cloud', why: `no local slot is free and a cloud session is${count}, and ${branch ? `\`${branch}\`` : 'its branch'} is pushed with nothing unpushed, so its ${what} runs in a new cloud session from it (${row})` };
+}
 // Pinned to this computer (queue.mjs set <KEY> location=local, or `local <KEY>`; the pass pins a cloud
 // ticket whose session went idle on a WIP PR, pass.mjs cloudUnfinished): placement at start never
 // sends it to the cloud. Its work goes on from its cloud PR's branch where it has one (fromCloudPr).
@@ -553,9 +683,12 @@ export const startsInCloud = (t) => cloudAble(t) && !toResume(t) && !toHandoff(t
 // local-only tickets: a cloud-able one takes one only with the cloud full, a local slot free for the
 // whole last pass, one free now beyond those the local-only tickets still to come want, and the person
 // not using the computer.
+// The cloud count a placement line says, ` (N of M running, <whose cap>)`, or '' with no limit read.
+export const cloudCount = ({ cloudRunning, cloudLimit = null, cloudAdjusted = false }) =>
+  (cloudLimit != null ? ` (${cloudRunning} of ${cloudLimit} running, ${cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '');
 export function placeAtStart({ able, untrusted = null, cloudRoom, localRoom, localSpare = false, reserve = 0, free = 0, personUse = false, cloudRunning = null, cloudLimit = null, cloudAdjusted = false }) {
   if (!able) return localRoom ? { where: 'local', why: untrusted ? `${untrusted}, so it runs on this computer` : 'it must run on this computer' } : { where: null, why: 'waits for a local slot', full: 'local' };
-  const count = cloudLimit != null ? ` (${cloudRunning} of ${cloudLimit} running, ${cloudAdjusted ? 'the cloud cap, adjusted from data' : '§3b "Cloud sessions at once"'})` : '';
+  const count = cloudCount({ cloudRunning, cloudLimit, cloudAdjusted });
   if (cloudRoom) return { where: 'cloud', why: `cloud first: a cloud session is free${count}` };
   if (personUse) return { where: null, why: `you're using this computer, so it goes only to the cloud, which is full${count}`, full: 'cloud' };
   if (localRoom && localSpare && free > reserve) return { where: 'local', why: `the cloud is full${count}, and a local slot stayed free all last pass` };

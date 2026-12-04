@@ -935,11 +935,16 @@ q add W-2; q set W-2 state=triaged lane=A branch=fix/W-2
 out=$(node "$B/pass.mjs" 2>&1)
 check "a worker paused at the limit is not reported not progressing, however old its last progress" '! echo "$out" | grep -q "W-1: NOT PROGRESSING" && [ "$(field W-1 waits)" = null ]'
 check "DS-344 AC1 a worker that exited at the weekly limit is not failed, and is paused with the reset time" '[ "$(field W-1 state)" = "\"running\"" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && [ "$(field W-1 usage_paused.resets_at)" = "$wreset" ] && echo "$out" | grep -q "^paused on the usage limit: W-1 on the weekly usage limit until .* UTC" && ! spawned_for W-1'
-check "DS-344 AC1 the batch holds every spawn on it, after one probe" '[ "$(field W-2 state)" = "\"triaged\"" ] && ! grep -qx W-2 "$T/preflights" && echo "$out" | grep -q "the weekly usage limit until .* holds every spawn and resume" && [ "$(wc -l < "$T/probes" | tr -d " ")" = 1 ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ]'
-# AC3: a subscription switch, so a probe succeeds days before the reset.
+check "DS-344 AC1 the batch holds every spawn on it, with no probe made before its known reset (DS-1127 AC1)" '[ "$(field W-2 state)" = "\"triaged\"" ] && ! grep -qx W-2 "$T/preflights" && echo "$out" | grep -q "the weekly usage limit until .* holds every spawn and resume" && [ ! -s "$T/probes" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ]'
+# DS-1127 AC1: a probe that would succeed is still not made before the known reset, so nothing lifts.
 probe_says ok
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-344 AC3 once a probe succeeds before the reset, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
+check "DS-1127 AC1 a limit with a known reset is not probed before it, and the worker stays paused" '[ ! -s "$T/probes" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && ! spawned_for W-1 && [ "$(field W-2 state)" = "\"triaged\"" ]'
+# AC3: the same limit naming no reset time lifts once a probe succeeds. The earlier cases' probes were
+# rejected at limits with resets still ahead, so this stands for a pass after them.
+resets_passed; usage_exit W-1 0 seven_day
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-344 AC3 once a probe succeeds on a limit with no reset time, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
 check "its resumed session starts its progress clock again: no earlier progress time, and nothing reported not progressing" '[ "$(field W-1 progress_at)" = null ] && ! echo "$out" | grep -q "W-1: NOT PROGRESSING"'
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
@@ -978,12 +983,16 @@ cp "$T/claude.saved" "$T/stub/claude"
 
 # AC2: P-1's preflight is refused at the limit. It is not failed, P-2 is not preflighted, and the
 # batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
-probe_says limited "$wreset" seven_day; : > "$T/preflights"
+# The probe's limit names no reset time, so the hold lifts on a probe (DS-1127: a known reset is not
+# probed before it).
+resets_passed; probe_says limited 0 seven_day; : > "$T/preflights"
 echo P-1 > "$T/limit-preflight"
 for k in P-1 P-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 a preflight refused at the limit leaves its ticket as it was, not failed" '[ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 spawn_failed)" = null ] && ! echo "$out" | grep -q "P-1: preflight failed"'
 check "DS-344 AC2 nothing else is preflighted or spawned that pass, and the batch is held on the limit" '[ "$(cat "$T/preflights")" = P-1 ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
+check "DS-1259 AC1 an attempt refused at the limit records the route its preflight ran on" \
+  '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"default\",null]" ]'
 : > "$T/preflights"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 while the probe is refused, the next pass preflights nothing" '[ ! -s "$T/preflights" ] && [ "$(field P-1 state)" = "\"triaged\"" ]'
@@ -1309,6 +1318,10 @@ parking R-3 "5/9 evidence" "which page shows it?"; resumefile R-3 fix/R-3-old
 parking R-4 "4/9 verify" "which size?"
 parking R-5 "6/9 hygiene" "which reviewer?"
 parking R-6 "4/9 verify" "which border?"; stateresume R-6 fix/R-6-old
+# issue-1955: R-7's and R-8's sessions started at their handoffs to Stage 4b, finished it, and parked at
+# Stage 5. R-8's resume file is for another branch, so its round cannot be resumed.
+parking R-7 "5/9 evidence" "which test sign-in does the portal app use?"; q set R-7 handoff_stage=4b handoff_cost=1.25
+parking R-8 "5/9 evidence" "which page shows the badge?"; q set R-8 handoff_stage=4b; resumefile R-8 fix/R-8-old
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-156 a worker's park records the stage its round reached and its question" '[ "$(field R-1 state)" = "\"parked\"" ] && [ "$(field R-1 last_round.stage)" = "\"4/9\"" ] && [ "$(field R-1 last_round.question)" = "\"which colour does the badge take?\"" ]'
 node "$B/answer.mjs" R-1 "green, as on the cards" >/dev/null 2>&1
@@ -1350,6 +1363,19 @@ check "DS-339 AC2 a worker's resume file in the state dir on another branch star
 check "DS-339 the not-resumed briefing names the state-dir file it rejected" 'brief R-6 | grep -qF "do not resume from its resume file $DESK_AUTOPILOT_STATE/resume/R-6.json"'
 check "DS-339 a round started at Stage 0 moves the stale state-dir resume file aside" '[ ! -e "$DESK_AUTOPILOT_STATE/resume/R-6.json" ] && [ -f "$DESK_AUTOPILOT_STATE/resume/R-6.json.old" ]'
 q set R-6 state=done
+check "issue-1955 AC1 a park at Stage 5 after a handoff to 4b records Stage 5 on the ticket" '[ "$(field R-7 state)" = "\"parked\"" ] && [ "$(field R-7 last_round.stage)" = "\"5/9\"" ]'
+handoff1955(){ printf '{"ticket":"%s","criteria":["AC1: the badge shows"],"lane":"A","verification":["tests: pass"]}' "$1" > "$T/state-h/handoffs/$1.json"; }
+handoff1955 R-7; rq=$(node "$B/queue.mjs" requeue R-7 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1955 AC3 a ticket handed off at 4b and parked at 5 resumes at 5 on a plain requeue, not at 4b" \
+  'echo "$rq" | grep -qF "it resumes at Stage 5, where its last round parked, not at Stage 4b, where its handoff began" && spawned_for R-7 | grep -q "^R-7 [0-9a-f-]* stage=5 branch=fix/R-7 " && echo "$out" | grep -qF "R-7 fresh session from Stage 5 (handed off at Stage 4b; resumed at Stage 5, where its last round parked)"'
+check "issue-1955 the resumed round's briefing keeps its handoff, then the round it resumes" \
+  'b=$(brief R-7); for s in "## Handoff: this session starts at Stage 5" "AC1: the badge shows" "## Last round: this session resumes at Stage 5" "which test sign-in does the portal app use?"; do grep -qF -- "$s" <<< "$b" || exit 1; done'
+check "issue-1955 the resumed round keeps the cost of the sessions before its handoff" '[ "$(field R-7 handoff_cost | tr -d "\"")" = 1.25 ]'
+q set R-7 state=done
+handoff1955 R-8; rq=$(node "$B/queue.mjs" requeue R-8 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1955 a round past its handoff that cannot be resumed starts at the handoff's stage, saying why" \
+  'spawned_for R-8 | grep -q "^R-8 [0-9a-f-]* stage=4b " && echo "$out" | grep -qF "R-8 fresh session from Stage 4b (handed off at Stage 4b; not resumed at Stage 5, where its last round parked: its resume file is for branch fix/R-8-old" && brief R-8 | grep -qF "## Handoff: this session starts at Stage 4b" && ! brief R-8 | grep -q "## Last round"'
+q set R-8 state=done
 
 # ---- #1465: a requeue after the ticket file's Decisions change restarts at Stage 3 ---------------
 # Each ticket has a PR, opened 2026-11-01 with no desk review, and a ticket file. Q-1 and Q-2 handed off

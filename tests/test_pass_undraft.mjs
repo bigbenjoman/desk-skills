@@ -1,5 +1,6 @@
 // suite: pass phase: reopen and undraft (the decisions)
 // layer: L1
+import { readFileSync } from 'node:fs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReopen, decideRenames, decideUndraft, decideRelease, undraftWrite, uploadPush } from '../desk/bin/pass/undraft.mjs';
 import { conflictFilesIn, fixTryQuote, cloudHead } from '../desk/bin/pass/shared.mjs';
@@ -149,7 +150,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const carrySnap = (tk) => undraftSnap([{ t: tk, s: status() }], { reads: { ...undraftSnap([]).reads, baseMoves: () => ({ carry: (sha) => sha === OLD, scope: () => null, baseMerge: () => true, behind: () => null }) } });
   const carriedCloud = drive(decideUndraft, carrySnap(cloudT(OLD)), { 'pr-view': view([at(OLD)]) }).actions;
   t('issue-1556 AC3 a cloud verdict carried to the head is recorded, where it was reviewed', j(carriedCloud.filter((a) => a.type === 'verdict-read').map((a) => [a.head === HEAD, a.location])), j([[true, 'cloud']]));
-  t('issue-1556 AC3 a local verdict carried to the head is recorded as local', j(drive(decideUndraft, carrySnap(ticket('A')), { 'pr-view': view([at(OLD)]) }).actions.filter((a) => a.type === 'verdict-read').map((a) => a.location)), '["local"]');
+  t('DS-1122 AC2 a verdict carried to the head is marked carried, so it is not kept as one posted there; one posted there is not', j([...carriedCloud, ...local].filter((a) => a.type === 'verdict-read').map((a) => a.carried)), '[true,false]');
+  t('issue-1556 AC3 a local verdict carried to the head is recorded as local',j(drive(decideUndraft, carrySnap(ticket('A')), { 'pr-view': view([at(OLD)]) }).actions.filter((a) => a.type === 'verdict-read').map((a) => a.location)), '["local"]');
   t('issue-1556 cloudHead: the head a cloud ticket\'s session left', cloudHead(cloudT()), HEAD);
   t('issue-1556 cloudHead: none for a local ticket, or one with no head kept', j([cloudHead(ticket('A', { cloud: { head: HEAD } })), cloudHead(ticket('A', { location: 'cloud', cloud: { started: AT } }))]), '[null,null]');
   t('issue-1556 cloudHead: none once a local review try has reviewed that head', j([cloudHead(cloudT(HEAD, { fix_tries: [{ try: 1, head: HEAD, kind: 'rereview' }] })), cloudHead(cloudT(HEAD, { fix: { try: 1, head: HEAD, kind: 'rereview' } }))]), '[null,null]');
@@ -410,6 +412,28 @@ t('issue-1758 AC3 fixTryQuote keeps which findings a review try was for, and eac
   t('issue-1743 a clean draft with no merge-tree conflict is undrafted', acts(clean).includes('ready'), true);
   t('issue-1743 one merge-tree found in conflict is not, though GitHub says MERGEABLE', acts(held).includes('ready'), false);
   t('issue-1743 a kept conflict at another base head does not hold it', acts(run(status({ tree_merge: { ...tree, base_head: 'e'.repeat(40) } }))).includes('ready'), true);
+}
+
+// DS-1233 AC1, AC4: the round-9 verdict PR #1944 got at 70f4ed5, recorded as posted, lists its two P0s
+// at desk/bin/park-cause.mjs:94 and :95 in a fenced block under `P0 (2)`. With no fix try running or
+// queued and tries left, the pass queues one quoting both; with none left (the diagnosis try too, DS-1133),
+// it records the ticket stuck naming both, never as a review with no file:line.
+{
+  const R9 = readFileSync(new URL('./fixtures/ds-1233-round9-verdict.md', import.meta.url), 'utf8');
+  const R9_HEAD = /sha=([0-9a-f]{40})/.exec(R9)[1];
+  const r9 = { id: 'R9', author: { login: 'ben' }, body: R9, commit: { oid: R9_HEAD } };
+  const run = (tk) => drive(decideUndraft, undraftSnap([{ t: tk, s: status({ pr: 1944, head: R9_HEAD }) }]), { 'pr-view': view([r9], { headRefOid: R9_HEAD }) }).actions;
+  const queued = run(ticket('A', { result: { pr: 1944 } }));
+  const fix = queued.find((a) => a.type === 'apply-fix')?.fix;
+  t('DS-1233 AC1 a draft whose verdict lists two P0s at a path:line gets a fix try', `${fix?.call} ${fix?.fix?.kind} ${fix?.fix?.try} of ${fix?.fix?.of}`, 'requeue review 1 of 2');
+  t('DS-1233 AC4 the try quotes both P0s with their path:line', j(fix?.fix?.findings.map((f) => `${f.sev} ${f.text.split(/\s+/)[0]}`)), j(['P0 desk/bin/park-cause.mjs:94', 'P0 desk/bin/park-cause.mjs:95']));
+  const reviewTries = [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }];
+  // DS-1133: once the review fix tries are spent, the one diagnosis try goes before the person, quoting both.
+  const diag = run(ticket('A', { result: { pr: 1944 }, fix_tries: reviewTries })).find((a) => a.type === 'apply-fix')?.fix;
+  t('DS-1233 AC2 with the review fix tries spent, the diagnosis try goes first, quoting both P0s', `${diag?.call} ${diag?.fix?.kind} ${j(diag?.fix?.findings?.map((f) => `${f.sev} ${f.text.split(/\s+/)[0]}`))}`, `requeue diagnosis ${j(['P0 desk/bin/park-cause.mjs:94', 'P0 desk/bin/park-cause.mjs:95'])}`);
+  const spent = run(ticket('A', { result: { pr: 1944 }, fix_tries: [...reviewTries, { try: 1, head: 'f'.repeat(40), kind: 'diagnosis' }] }));
+  const stuck = spent.find((a) => a.type === 'apply-fix')?.fix;
+  t('DS-1233 AC2 with no tries left it is stuck, naming both findings', `${stuck?.call} ${/^review not clean after 2 fix tries .*— P0: desk\/bin\/park-cause\.mjs:94 .*; P0: desk\/bin\/park-cause\.mjs:95 /.test(stuck?.why ?? '')}`, 'stuck true');
 }
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

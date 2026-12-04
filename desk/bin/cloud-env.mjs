@@ -420,7 +420,7 @@ export function smokePrompt({ repo, base, branch, checks }) {
     '',
     ...checks.map((c, i) => `${i + 1}. \`${c.name}\`: ${c.how}`),
     '',
-    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"].`,
+    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"mode": "<permission mode>", "checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"]. "mode" is the permission mode this session runs in, as your instructions or claude.ai/code show it: \`auto\`, \`acceptEdits\`, \`plan\` or \`default\`, or \`unknown\` if you cannot tell.`,
     `Commit only that file on a new branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin. Push nothing else.`,
   ].join('\n');
 }
@@ -432,10 +432,12 @@ const setupLines = (r) => [...(Array.isArray(r?.setup) ? r.setup : []), r?.detai
 
 // What the smoke session wrote, against the checks asked. Only `pass` passes: `fail`, any other status
 // and a check the file lacks all fail it, and so does an `environment` check with no "desk setup:"
-// line (NO_SETUP_LINE). -> { ok, lines: [string] }
+// line (NO_SETUP_LINE). The permission mode the session reported is `mode`, with `modeLine` saying it;
+// it passes or fails nothing. -> { ok, lines: [string], mode, modeLine }
 export function smokeVerdict(text, asked) {
   let got;
-  try { got = JSON.parse(text); } catch (e) { return { ok: false, lines: [`${SMOKE_FILE} is not JSON (${e.message})`] }; }
+  try { got = JSON.parse(text); } catch (e) { return { ok: false, lines: [`${SMOKE_FILE} is not JSON (${e.message})`], mode: null, modeLine: smokeModeLine(null) }; }
+  const mode = typeof got?.mode === 'string' && got.mode.trim() ? got.mode.trim() : null;
   const rows = Array.isArray(got?.checks) ? got.checks : [];
   const lines = asked.map((name) => {
     const r = rows.find((c) => c?.name === name);
@@ -444,7 +446,16 @@ export function smokeVerdict(text, asked) {
     const detail = r.detail ? ` — ${String(r.detail).split('\n')[0]}` : '';
     return r.status === 'pass' ? `ok   ${name}${detail}` : `FAIL ${name} (${r.status ?? 'no status'})${detail}`;
   });
-  return { ok: lines.every((l) => l.startsWith('ok')), lines };
+  return { ok: lines.every((l) => l.startsWith('ok')), lines, mode, modeLine: smokeModeLine(mode) };
+}
+
+// The smoke's line on the permission mode its session ran in, started with `--permission-mode auto`.
+export const MODE_DROPDOWN = 'pick Auto in the mode dropdown on the session\'s claude.ai/code page instead';
+export function smokeModeLine(mode) {
+  const m = mode?.toLowerCase();
+  if (m === 'auto') return 'ok   permission-mode — auto: claude --cloud honours --permission-mode auto';
+  if (!m || m === 'unknown') return 'NOTE permission-mode: the session did not say which mode it ran in; its claude.ai/code page shows it';
+  return `NOTE permission-mode: the session ran in ${mode}, not auto, so claude --cloud ignores --permission-mode auto: ${MODE_DROPDOWN}`;
 }
 
 // ---- the commands ---------------------------------------------------------------------------------
@@ -523,18 +534,21 @@ async function main(cmd, args) {
     const prompt = `desk-setup's first cloud start for ${ghRepo}: reply "ok" and stop. Change nothing.`;
     const name = `${ghRepo.split('/').pop()}-desk-first-start`;
     console.log(`starting claude --cloud as ${who}`);
-    const refusedHint = 'this Claude Code will not start a cloud session in Auto mode: update it (claude update), then run this again';
+    // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
+    const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+    const modeArgs = mode ? ['--permission-mode', mode] : [];
+    const refusedHint = `this Claude Code will not start a cloud session with --permission-mode ${mode}: update it (claude update), then run this again`;
     if (process.stdin.isTTY) {
       // Its output goes to the terminal, unread here, so a failed start names the one refusal that has a fix.
-      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...W.CLOUD_MODE_ARGS], { stdio: 'inherit', env }).status ?? 1;
-      if (status) console.log(`the start did not finish. If it refused ${W.CLOUD_MODE_ARGS.join(' ')}, ${refusedHint}`);
+      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...modeArgs], { stdio: 'inherit', env }).status ?? 1;
+      if (status && mode) console.log(`the start did not finish. If it refused ${modeArgs.join(' ')}, ${refusedHint}`);
       return status;
     }
-    const got = W.startCloud(prompt, { env, name });
+    const got = W.startCloud(prompt, { env, name, mode });
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
       if (got.modeRefused) { console.log(refusedHint); return 1; }
-      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)} ${W.CLOUD_MODE_ARGS.join(' ')}`);
+      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${modeArgs.map((a) => ` ${a}`).join('')}`);
       return 1;
     }
     console.log(`started: ${got.url}`);
@@ -567,9 +581,11 @@ export async function runSmoke(args = []) {
   const d = detect(root);
   const checks = smokeChecks({
     services: rowValues(E, 'local-services'), migrate: rowValues(E, 'db-migrate-cmd'), seed: rowValues(E, 'seed-cmd'),
-    dev: rowValues(E, 'dev-cmd'), unit: rowValues(E, 'test-cmd'), e2e: rowValues(E, 'e2e-cmd'), signin: rowValues(E, 'test-signin'),
+    dev: rowValues(E, 'dev-cmd'), unit: rowValues(E, 'test-cmd'), e2e: rowValues(E, 'e2e-cmd'), signin: rowValues(E, 'test-signin').filter((x) => !E.isNone(E.parseCommandItem(x).cmd)),
   }, [...d.toolchain, ...d.other]);
-  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke` });
+  // Always started in Auto, whatever §3b "Cloud sessions start in Auto" says, so the smoke shows whether
+  // claude --cloud honours the flag before the row is relied on.
+  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE });
   if (got.error) { console.log(`FAIL the smoke session did not start: ${got.error}`); return 1; }
   console.log(`smoke session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
@@ -584,6 +600,7 @@ export async function runSmoke(args = []) {
   if (del.status !== 0) console.log(`could not delete ${branch} on origin: ${del.stderr.trim()}`);
   const v = smokeVerdict(text || 'null', checks.map((c) => c.name));
   for (const l of v.lines) console.log(l);
+  console.log(v.modeLine);
   console.log(v.ok ? 'cloud smoke passed' : `cloud smoke failed: see ${got.url}`);
   return v.ok ? 0 : 1;
 }
@@ -616,10 +633,14 @@ async function runReview(args) {
     run('git', ['commit', '--quiet', '-m', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} so cloud sessions self-review`]);
     // A branch left from an earlier offer whose PR was closed is replaced: it holds only this commit.
     run('git', ['push', '--quiet', '--force-with-lease', '-u', 'origin', `${REVIEW_BRANCH}:${REVIEW_BRANCH}`]);
-    const url = run('gh', ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
+    const gh = (a) => { const r = spawnSync('gh', a, { cwd: wt, encoding: 'utf8' }); return { ok: r.status === 0, out: (r.status === 0 ? r.stdout : r.stderr || r.stdout).trim() }; };
+    const { made, note } = E.createLabelled(gh, ['pr', 'create', '--repo', ghRepo, '--base', base, '--head', REVIEW_BRANCH, '--draft',
       '--title', `chore(cloud): enable ${CLOUD_REVIEW_PLUGIN} for cloud self-review`,
-      '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`]);
-    console.log(`PR ${url}`);
+      '--body', `Enables the desk plugin in this repo's committed \`.claude/settings.json\`, so a cloud session reviews its own PR with desk-review, instead of every cloud PR needing a local review try.\n\nThe marketplace is a \`directory\` source at \`${CLOUD_MARKETPLACE_DIR}\`, which the cloud environment's setup script builds (desk-setup's *Cloud environment* step), not a path on any one computer.`],
+      E.ticketlessWaiver(), () => gh(['pr', 'list', '--repo', ghRepo, '--head', REVIEW_BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url']));
+    if (!made.ok) throw new Error(`gh pr create: ${made.out}`);
+    console.log(`PR ${made.out}`);
+    if (note) console.log(`note ${note}`);
     return 0;
   } catch (e) {
     console.log(`FAIL ${e.message}`);

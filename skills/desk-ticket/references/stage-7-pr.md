@@ -9,6 +9,11 @@ through Stage 4b: read its file again then.
 |---|---|---|
 | 7 | PR | **Invoke the `desk-pr` skill and follow it. Do not write the body from memory.** It owns the hygiene block, the permitted sections, the Testing-bullet standard, the before/after image table and the preview-build lease taken before opening and before every push. Ends with `gh pr create --repo <repo> --draft --base <default> --body-file` (that flag order; see `desk-pr`), then the image upload. **Then post the Stage 4b report to the new PR**, then, where config §3 permits, **undraft it, arm auto-merge and shepherd it until it merges**. See "Merging" below. |
 
+**A ticket that is not a tracker key** (`desk-env ticket-kind <TICKET>` is not `tracker`, such as a
+red-base repair `base-red-*`) adds `--label <label>` to that `gh pr create` where `desk-env
+ticketless-label <TICKET>` prints one: §4 Ticketless PR label (`desk-env get ticketless-label`), so a
+PR-title gate passes with no key. `desk-pr`'s *opening* has the rule; never park to ask about it.
+
 ## The DIFF REVIEW block (gate 3)
 
 ```
@@ -73,8 +78,17 @@ also needs `pr-merge-green`), and §4 Repo merge settings (`desk-env get repo-me
 Stage 4b post (the method is §4 Merge method, `desk-env get merge-method`):
 
 ```bash
-gh pr ready <n> && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
+gh pr ready <n> && node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
 ```
+
+**Never arm auto-merge while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a
+check.** GitHub's auto-merge waits only for the checks branch protection requires, so it merges past
+an extra check still queued. `gate.mjs may-arm` in the command above refuses then (exit 3, naming the
+check), after the undraft: never arm by another command. Say which extra check the merge waits
+for, and leave the merge to the merge driver; with no driver running, merge it yourself only once
+`node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` prints `.gate.state` `pass`, and quote its
+`.gate.reasons` while it does not. Its `autoMergeHold` field says the same: when it is not null, never
+arm.
 
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
 another session never race one PR and who merged it is on record. Before merging or arming:
@@ -118,7 +132,9 @@ another desk path already merged or armed. `desk-env lease mode merge` says how:
 
 Where the repo does not allow auto-merge, undrafting is the same and the merge is yours to make on
 green under `pr-merge-green`, always pinned: `gh pr merge <n> --<§4 Merge method>
---match-head-commit <the head SHA whose checks you read>`. **A PR that touches a glob in §4 Merge
+--match-head-commit <the head SHA whose checks you read>`. Green is what `gate.mjs pr <n>` says, not
+the required checks alone: it holds the merge while a §4 Merge extra check is unreported, queued,
+running or skipped on that head, and names the check in `gate.reasons`. **A PR that touches a glob in §4 Merge
 holds (`desk-env list merge-holds`) is never merged or armed by you**, whatever §3 grants: report it ready with the hold's reason
 (the manual step the repo needs first) and let the user merge it. Then **shepherd it until it merges** rather than handing back at
 "armed": the same rules the autopilot's merge driver follows, for one PR. If either row is `ask`,

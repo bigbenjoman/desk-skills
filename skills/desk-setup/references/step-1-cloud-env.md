@@ -60,9 +60,9 @@ held (`local` for a new config), and you say so.
    plainly: every variable in the one shared environment reaches every desk repo's sessions in it,
    so a secret set for this repo is readable by the others' sessions too.
 3. **The first start.** Run `$CE first-start`. It starts `claude --cloud` under this repo's
-   Subscription login, in Auto mode as every desk cloud session starts, so a first-run prompt
-   (allowing environment variables) is answered now, not by a background start that nothing
-   answers. Where it prints a command to run instead, ask the person to run it in their own terminal
+   Subscription login, in Auto mode as every desk cloud session starts (unless §3b "Cloud sessions
+   start in Auto" is `off`), so a first-run prompt (allowing environment variables) is answered
+   now, not by a background start that nothing answers. Where it prints a command to run instead, ask the person to run it in their own terminal
    and answer what it asks, then go on. Where it says this Claude Code will not start a cloud session
    in Auto mode, ask the person to update Claude Code, then run it again.
 4. **The smoke.** Run `node ~/.claude/desk/bin/cloud-smoke.mjs` in the repo once the person says the environment is
@@ -73,3 +73,8 @@ held (`local` for a new config), and you say so.
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
    the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
    means the session ran without the script: go back to 1a.
+   The smoke session always starts with `--permission-mode auto`, and its `permission-mode` line
+   says which mode it ran in; it passes or fails nothing. `ok` means cloud sessions start in Auto
+   while §3b "Cloud sessions start in Auto" is `on`, its default. A `NOTE` naming another mode means
+   `claude --cloud` ignores the flag: say so, and that the only way into Auto is then the mode
+   dropdown on each session's claude.ai/code page.
