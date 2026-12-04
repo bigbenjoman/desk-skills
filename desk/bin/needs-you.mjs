@@ -3391,9 +3391,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
   // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
-  // resume of "not now" puts a park off too (answer.mjs), with no owner, so it is refused the same way;
-  // a PR's answer or resume and a session's handback go elsewhere and put nothing off.
-  const viaAnswer = item.kind !== 'pr' && (verb === 'answer' || (verb === 'resume' && item.kind !== 'session'));
+  // resume of "not now" puts a park off too, with no owner, so it is refused the same way, but only
+  // where answer.mjs would put one off: a parked, unheld ticket with a question. A PR's answer or
+  // resume, a session's handback, and a worktree, triage or held item's answer put nothing off.
+  const viaAnswer = ['answer', 'resume'].includes(verb) && item.kind !== 'session' && item.kind !== 'pr'
+    && x.t.state === 'parked' && !!x.t.park?.question && !isHeld(x.t);
   const notNowAnswer = viaAnswer && NOT_NOW.test(text);
   const owner = notNowAnswer ? null : ownerOf(text);
   const unowned = ['not-now', 'waiting'].includes(verb) || notNowAnswer

@@ -4101,6 +4101,16 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1112 AC1 a PR\'s resume starting "not now" is an instruction, not a put-off, and is not refused for an owner',
     /names who owns it/.test(prResumed.line), false);
 
+  // A worktree item's resume answers a park already taken back off the queue (triaged, prev_park), so
+  // answer.mjs puts nothing off: one starting "not now" is not refused for an owner.
+  put('ds1112w', { port: 4660, beat: 1, supervised: true, tickets: {
+    'W-1': { state: 'triaged', lane: 'A', session_id: null, worktree_busy: { why: 'its branch fix/W-1 is 1 commit(s) ahead of origin/fix/W-1, not pushed', at: minsAgo(10) }, prev_park: { question: 'git push was refused', since: minsAgo(40), round: 1 } },
+    'H-1': behind('H-1', 'W-1') } });
+  const wtItem = N.collect({ word: 'ds1112w' }).items.find((i) => i.t.key === 'W-1');
+  const wtResumed = N.record({ word: 'ds1112w', ticket: 'W-1', action: 'resume', text: 'not now, I pushed it myself' });
+  t('DS-1112 AC1 a worktree item\'s resume starting "not now", with a ticket held behind it, is not refused for an owner',
+    `${wtItem?.kind} ${/names who owns it/.test(wtResumed.line)}`, 'worktree false');
+
   put('ds600b', { port: 4651, beat: 1, supervised: true, tickets: { 'O-1': parked('A', 300, 'Older question?'), 'P-1': parked('A', 60, 'Which price?'), 'H-1': behind('H-1', 'P-1') } });
   const off3 = N.record({ word: 'ds600b', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   const b = N.collect({ word: 'ds600b' });
