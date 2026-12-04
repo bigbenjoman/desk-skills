@@ -46,6 +46,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # The static stage (tests/static_checks.mjs): import order, the core size caps, the split survival
+      # check, the prose baseline and the pass's cause routing. File reads only, done in seconds, so a
+      # pull request that breaks one fails here, before any shard starts, rather than minutes into one.
+      - name: Static checks
+        run: node tests/static_checks.mjs
       # The prose baseline only shrinks. On every pull request, whatever suites its change reaches.
       - name: The prose baseline does not grow
         if: github.event_name == 'pull_request'
