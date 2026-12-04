@@ -497,6 +497,7 @@ import {
   workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
+import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
@@ -1199,8 +1200,11 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
-import { endpointStartWhy, subscriptionAccount, subscriptionFullWhy } from './worker-endpoint.mjs';
-import { goStartGate } from './go-usage.mjs';
+import {
+  endpointStartWhy,
+  subscriptionAccount,
+  subscriptionFullWhy,
+} from './worker-endpoint.mjs';
 import {
   endProcs,
   processRows,
