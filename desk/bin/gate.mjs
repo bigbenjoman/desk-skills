@@ -11,13 +11,17 @@
 //      but one a newer completed run of its workflow for the same event superseded (supersededRun),
 //      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
-// The merge is then pinned to that commit with `--match-head-commit <sha>`. The merge driver (`gate.mjs
-// pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
+// The merge is then pinned to that commit with `--match-head-commit <sha>`. Every desk merge path (the
+// merge driver and a session through `gate.mjs pr`, desk-clearance through evaluateGate) also waits for
+// each §4 Merge extra checks check to complete with success on that commit, and none arms GitHub's
+// auto-merge while that row names a check (autoMergeHold): auto-merge waits only for required checks.
 //
 // Library:
 //   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
+//   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
+//     branch protection does not require, or null when there are none
 //     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
 //     since <time>; repairState: the state with them (and their runs) left out, which a red-base
 //     repair merges on (merge-driver.sh)
@@ -39,16 +43,18 @@
 //     read once per commit where `cache` (workflowsCache(E.cacheDir)) is given
 //   refCommit(repo, ref) -> sha or null   a branch's tip on origin, by git ls-remote
 //   normaliseRollup(nodes)   statusCheckRollup / GraphQL context nodes -> checks
-//   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk runs: <command>]`
-//                            -> [{ glob, path, key, why, routine }]
+//   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk checks: <handler id>]`
+//                            -> [{ glob, path, key, why, handler, refused }]
 //   holdNeedsPerson(why)     true where a hold's reason names a step only a person takes (an ask
 //                            class, an approval, a change to the checks, or `person only`)
-//   holdKind(hold)           'routine' (it names one), 'person', or 'agent' (a check with no routine)
+//   holdKind(hold)           'check' (it names a hold check desk ships), 'refused' (its check part is
+//                            command text or an id desk does not ship), 'person', or 'agent' (a check
+//                            with no handler)
 //   agentLast(holds)         the holds with every 'agent' one after the rest, the row's order otherwise
 //   readPrFiles({ repo, n, base, head, run, git, sleep }) -> the PR's files from gh, retried
 //                            after each FILES_RETRY_MS wait, else from git's diff since the merge base; throws
 //                            when neither reads
-//   matchHolds(files, holds, contents) -> [{ glob, why, routine, files }]
+//   matchHolds(files, holds, contents) -> [{ glob, why, handler, files }]
 //   personHolds(held, routinePerm) -> those holds that leave the merge to a person (§3 merge-hold-routine)
 //   readKeyedFiles({ repo, base, head, files, holds, run }) -> contents, for the `#<key>` holds
 //   codeOwnerHolds(held, { repo, base, merger, run }) -> { held, satisfied }: a code-owner hold whose
@@ -84,12 +90,15 @@
 //     also holds a failing state check, rerun by job instead, and stateFailing: the failing state checks,
 //     each { name, kind, listed?, runId, jobId, startedAt, why, rerunWith? } with why the first error its
 //     run annotated, or null),
-//     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
+//     holds (each { glob, why, handler, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
+//     autoMergeHold (autoMergeHold's why, or null: a session arms no auto-merge and the driver disarms one),
 //     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
 //     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
-//     autoMerge, holdsApply, unevaluated: why }
+//     autoMerge, holdsApply, autoMergeHold, unevaluated: why }
+//   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
+//     why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge --auto`
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -121,7 +130,8 @@ import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
-import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, ROUTINE_MARK, NO_REASON } from './config-schema.mjs';
+import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON } from './config-schema.mjs';
+import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -484,7 +494,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     }
   }
   // 1b. Merge extra checks: each present, completed with success (skipped does not pass).
-  const ext = new Set(extra.filter((n) => !required.includes(n)));
+  const ext = extraOnly(required, extra);
   for (const n of ext) {
     const hits = checks.filter((c) => c.name === n);
     if (!hits.length) { pending.push(n); reasons.push(`merge extra check "${n}" has not reported`); continue; }
@@ -527,6 +537,19 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
 
+// Why no desk path arms GitHub's auto-merge on a PR, or null. Auto-merge merges once the checks branch
+// protection requires have passed, so a §4 Merge extra check it does not require would be merged past
+// while still queued: with one named, the PR is undrafted and left to the merge driver, which merges it
+// once evaluateGate passes it.
+export function autoMergeHold({ required = [], extra = [] } = {}) {
+  const ext = [...extraOnly(required, extra)];
+  if (!ext.length) return null;
+  return `§4 Merge extra checks names ${ext.map((n) => `"${n}"`).join(', ')}, which GitHub's auto-merge does not wait for: the merge waits for ${ext.length === 1 ? 'that check' : 'those checks'} to pass on the head`;
+}
+// The §4 Merge extra checks branch protection does not require: the ones evaluateGate holds a merge for
+// and auto-merge would merge past.
+const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(required ?? []).includes(n)));
+
 // The checks no §4 row names (required, advisory, merge extra) whose latest run is queued, never
 // started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
 // jobOf(jobId): the Actions job as `gh api repos/<repo>/actions/jobs/<id>` gives it, or null when it
@@ -563,10 +586,9 @@ export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
   return runners.length ? { at, runners } : null;
 }
 
-
-// The §4 Merge holds grammar (parseHolds, ROUTINE_MARK, NO_REASON) is the config schema's
+// The §4 Merge holds grammar (parseHolds, CHECK_MARK, NO_REASON) is the config schema's
 // (config-schema.mjs).
-export { parseHolds, ROUTINE_MARK, NO_REASON };
+export { parseHolds, CHECK_MARK, NO_REASON };
 
 // A hold's step is a person's when its reason names one of the ask categories (decisions.mjs
 // ASK_TERMS: money, legal, production data and credentials, customer copy, a fact only the person
@@ -574,7 +596,7 @@ export { parseHolds, ROUTINE_MARK, NO_REASON };
 // or someone's review, a deploy or publish, or a change to what checks a merge (`changes …`, as
 // desk-setup words those holds). `person only` (or any `person`) in the reason forces it, and so does
 // the reason desk writes itself (NO_REASON).
-// Anything else is a check an agent can run, which a routine (`; desk runs: <command>`) clears.
+// Anything else is a check an agent can run, which a hold check (`; desk checks: <handler id>`) clears.
 const PERSON_STEP = new RegExp([
   String.raw`\bpersons?\b`, String.raw`\bpeople\b`, String.raw`\bhuman\b`, String.raw`\bmanual(ly)?\b`, String.raw`\bby hand\b`,
   String.raw`sign[- ]?off`, String.raw`\bsigns? off\b`, String.raw`approv`, String.raw`code[- ]?owner`,
@@ -591,9 +613,13 @@ export const holdNeedsPerson = (why) => {
   const s = String(why ?? '').trim();
   return s.startsWith(NO_REASON) || PERSON_STEP.test(s);
 };
-export const holdKind = (h) => (h.routine ? 'routine' : holdNeedsPerson(h.why) ? 'person' : 'agent');
-// The merge driver's note names the first hold with no routine, so a person's step goes before an
-// agent's check: the person is never told a routine alone would merge a PR their step still holds.
+export const holdKind = (h) => (h.handler ? 'check' : h.refused ? 'refused' : holdNeedsPerson(h.why) ? 'person' : 'agent');
+// A held PR's hold (desk-q parseHoldNote) that waits on a config change rather than the person's step:
+// it names no check, an agent could check its step, and desk ships a hold check the item could name.
+// While `registry` ships none, the step is the person's like any other's.
+export const holdConfigGap = (h, registry = REGISTRY) => !!h && !h.handler && !h.failed && !holdNeedsPerson(h.why) && holdCheckIds(registry).length > 0;
+// The merge driver's note names the first hold with no check, so a person's step goes before an
+// agent's check: the person is never told a check alone would merge a PR their step still holds.
 // Otherwise the row's order is kept.
 export const agentLast = (holds) => [...holds].sort((a, b) => (holdKind(a) === 'agent') - (holdKind(b) === 'agent'));
 
@@ -684,9 +710,9 @@ export function matchHolds(files, holds, contents) {
   }).filter((h) => h.files.length);
 }
 
-// matchHolds' holds that leave the merge to a person: all but one whose routine the merge driver runs
+// matchHolds' holds that leave the merge to a person: all but one whose check the merge driver runs
 // itself, which it does only where §3 merge-hold-routine is yes.
-export const personHolds = (held, routinePerm) => held.filter((h) => !(h.routine && routinePerm === 'yes'));
+export const personHolds = (held, routinePerm) => held.filter((h) => !(h.handler && routinePerm === 'yes'));
 
 // A hold whose reason is a code-owner approval stands for the approval GitHub asks of the paths' code
 // owners, which it reads from the base branch's CODEOWNERS, the first of these that exists.
@@ -883,7 +909,7 @@ function defaultOf(E) {
   const v = String(E.configValue('default-branch') ?? '').trim();
   return v && !/^(todo|none)\b/i.test(v) ? v : 'main';
 }
-// §3 merge-hold-routine, `no` with no config: the driver then runs no routine (personHolds).
+// §3 merge-hold-routine, `no` with no config: the driver then runs no hold check (personHolds).
 export function routinePerm(E) {
   try { return E.permission('merge-hold-routine'); } catch { return 'no'; }
 }
@@ -1082,7 +1108,7 @@ if (isMain) {
       // its auto-merge, logs it not evaluated and reads it again next loop.
       if (owned.files == null && holds.length) {
         console.log(JSON.stringify({ number: pr.number, sha: pr.headRefOid, base: pr.baseRefName, autoMerge: !!pr.autoMergeRequest,
-          holdsApply: pr.baseRefName === defaultBranch, unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
+          holdsApply: pr.baseRefName === defaultBranch, autoMergeHold: autoMergeHold({ required, extra }), unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
       } else {
         const filesOk = owned.files != null;
         const files = owned.files ?? [];
@@ -1097,12 +1123,18 @@ if (isMain) {
           mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision || 'NONE', autoMerge: !!pr.autoMergeRequest,
           gate: { ...gate, failedRuns: [...ids], failedJobs, stateFailing: state },
           externalReview: externalPassed(checks, stateChecks),
-          holds: held.map((h) => ({ glob: h.glob, why: h.why, routine: h.routine ?? null, files: h.files.slice(0, 5), count: h.files.length })),
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })),
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
+          autoMergeHold: autoMergeHold({ required, extra }),
           waiver, files: filesOk ? files : null,
         }));
       }
+    } else if (cmd === 'may-arm') {
+      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a check.
+      const { required, extra } = await loadConfigLists();
+      const why = autoMergeHold({ required, extra });
+      if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');

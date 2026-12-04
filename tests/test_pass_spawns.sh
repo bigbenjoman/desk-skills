@@ -1520,6 +1520,21 @@ node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileS
 : > "$T/rc-gh.log"; out=$(DESK_CONFIG="$T/config-tl.md" node "$B/pass.mjs" 2>&1)
 check "DS-1212 AC4 a red-base repair in a repo with the row set opens its draft with the ticketless label, in conventional form" \
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK2 --title fix: pin the clock in the date spec --body-file .*/state-rc/pr-bodies/$RK2.md --label no-jira$" "$T/rc-gh.log" && [ "$(field "$RK2" result.pr)" = 91 ]'
+# A repair whose push origin refuses for good (its branch there moved on) keeps the head refused, so the
+# stall check stops counting on that push and the red can go to a fixing PR or a second repair.
+RK3="base-red-main-20261126180000"
+git -C "$T/repo" worktree add -q -b "fix/$RK3" "$T/wt/$RK3" main
+echo h > "$T/wt/$RK3/guard.txt"; git -C "$T/wt/$RK3" add guard.txt; git -C "$T/wt/$RK3" commit -q -m "fix(guards): $RK3 one"
+git -C "$T/wt/$RK3" push -q origin "fix/$RK3" 2>/dev/null
+git -C "$T/wt/$RK3" commit -q --amend -m "fix(guards): $RK3 two"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T18:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK3" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q add "$RK3"; q set "$RK3" state=failed lane=A "branch=fix/$RK3" "worktree=$T/wt/$RK3"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 a repair push origin refuses is said, and the head it refused is kept on the repair" \
+  '[ "$(field "$RK3" push_refused)" = "\"$(git -C "$T/wt/$RK3" rev-parse HEAD)\"" ] && echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: git push origin fix/$RK3 was refused"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 and the next pass does not try that head again" \
+  'echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: its push was refused at $(git -C "$T/wt/$RK3" rev-parse HEAD | cut -c1-12), so it is not tried again until a new commit lands"'
 rm -f "$T/state-rc/base-red.json"
 
 # DS-1214 AC3: the driver's red record is live and the batch has escalated it, but main's required
@@ -3140,6 +3155,13 @@ wm_again; mv "$T/state-wm/workers" "$T/state-wm/workers.kept"; : > "$T/state-wm/
 node "$B/pass.mjs" >/dev/null 2>&1; trace_nosink=$(wm_trace)
 rm -f "$T/state-wm/workers"; mv "$T/state-wm/workers.kept" "$T/state-wm/workers"
 check "DS-1259 AC4 with the sink unwritable the draw, preflights and launch arguments are the same" '[ "$trace_nosink" = "$trace_on" ]'
+# DS-1260 AC2: the shadow observer (model-router-observe.mjs) on, with its store unavailable: the pass
+# neither runs nor waits on it, so the same starts make the same draw, preflights and launches.
+mkdir -p "$T/usage-obs"; : > "$T/usage-obs/model-router-observer"
+printf '{"shadow":"on","approval":{"provider":"opencode-go","origin":"https://opencode.ai","projection_version":1,"approved_at":"2026-12-01T00:00:00Z","revoked_at":null},"key_file":"router.key","deadline_ms":120000,"request_limit_per_day":5,"billing":{"limits_verified":true,"overage":false,"shares_quota_with_workers":false},"observe":{"activated_at":"2026-01-01T00:00:00Z","until":null,"retention_days":7}}' > "$T/usage-obs/model-router.json"
+wm_again; DESK_USAGE_DIR="$T/usage-obs" node "$B/pass.mjs" >/dev/null 2>&1; trace_obs=$(wm_trace)
+check "DS-1260 AC2 with observation on and its store unavailable the draw, preflights and launch arguments are the same" \
+  '[ "$trace_obs" = "$trace_on" ] && [ -f "$T/usage-obs/model-router-observer" ] && [ ! -e "$T/usage-obs/model-router-requests.jsonl" ]'
 for k in WM-1 WM-2 WM-3; do q set "$k" state=done session_id=null; done
 fm_pin='levers={"set":["finder-model"],"arms":{"finder-model":"haiku"},"trial_ids":{},"values":{"finder-model":"haiku"},"at":"2026-11-27T00:00:00Z"}'
 q add WM-4; q set WM-4 state=triaged lane=A branch=feat/WM-4 "$fm_pin"

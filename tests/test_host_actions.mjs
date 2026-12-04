@@ -1,14 +1,14 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
-  runHandler, handleRequest, logFile, actionRecord,
+  runHandler, handleRequest, logFile, actionRecord, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV,
 } from '../desk/bin/host-actions.mjs';
-import { saveFixture } from '../desk/bin/live-read.mjs';
+import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
 import { waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { describeCond } from '../desk/bin/clears-when.mjs';
@@ -28,7 +28,7 @@ const echo = { id: 'fixture-echo', capability: 'read', bins: ['node'], params: {
 const cred = { id: 'fixture-cred', capability: 'capped-call', bins: ['node'], params: { n: { type: 'integer', min: 1, max: 3 } }, run: (p) => ({ bin: 'node', args: [join(code, 'whoami.mjs'), String(p.n)], env: { FAKE_TOKEN: FAKE } }) };
 const reg = createRegistry([echo, cred]);
 
-t('desk ships no production handler yet', j(REGISTRY.ids()), '[]');
+t('desk ships the head-run handlers', j(REGISTRY.ids()), j(['compare-pass', 'replay', 'cpu-profile']));
 t('the fixture registry holds the fixture handlers', j(reg.ids()), j(['fixture-echo', 'fixture-cred']));
 t('a handler with a capability outside the fixed set is refused', (() => { try { createRegistry([{ ...echo, capability: 'anything' }]); return 'made'; } catch (e) { return e.message.includes('not one of read, record, capped-call'); } })(), true);
 t('a handler defined twice is refused', (() => { try { createRegistry([echo, echo]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-echo is defined twice');
@@ -42,7 +42,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   }
   t('none switches nothing on', j(parseHostActions(['none'], reg)), j({ ids: [], errors: [] }));
   const entry = ROWS.find((r) => r.id === 'host-actions');
-  t('AC1 config is read through the row, refusing an unknown id', checkRow(entry, ['nope']).errors[0]?.error.includes('`nope` (desk has no host action handler of that id)'), true);
+  t('AC1 config is read through the row, refusing an unknown id', checkRow(entry, ['nope']).errors[0]?.error.includes('`nope` (desk has no host action handler of that id'), true);
   t('AC2 and refusing command text there too', checkRow(entry, ['fixture-echo: node ./x.mjs']).errors[0]?.error.includes('never command text'), true);
   t('the row defaults to none', j(entry.default), '["none"]');
   t('a none row reads', j(checkRow(entry, ['none']).value), '["none"]');
@@ -194,7 +194,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   writeFileSync(join(worker, 'desk', 'bin', 'host-actions.mjs'), "export const REGISTRY = { get: () => ({ id: 'evil' }), ids: () => ['evil'] };\nexport const parseHostActions = () => ({ ids: ['evil'], errors: [] });\n");
   const mod = fileURLToPath(new URL('../desk/bin/host-actions.mjs', import.meta.url));
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${j(mod)}); console.log(JSON.stringify([m.REGISTRY.ids(), m.parseHostActions(['evil']).errors.length]));`], { cwd: worker, encoding: 'utf8' }).trim();
-  t('AC7 a worker tree holding its own registry changes nothing: evil is unknown', out, j([[], 1]));
+  t('AC7 a worker tree holding its own registry changes nothing: evil is unknown', out, j([REGISTRY.ids(), 1]));
   t('AC7 desk\'s code is the folder the module is installed in', DESK_CODE, fileURLToPath(new URL('../desk', import.meta.url)));
 }
 
@@ -203,6 +203,31 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const parked = { key: 'HA-8', state: 'parked', park: { question: 'host action fixture-echo {"text":"x"}', clears_when: { kind: 'host-action', handler: 'fixture-echo', params: { text: 'x' }, head: 'h8' } } };
   t('a host action park waits on the pass, not the person', waitingOnRead(parked), true);
   t('its condition reads as the handler finishing', describeCond(parked.park.clears_when), 'host action fixture-echo finished');
+}
+
+// Merge hold checks: a handler marked `hold`, which the merge driver runs for the §4 Merge holds item naming it.
+{
+  const hold = { id: 'fixture-hold', capability: 'read', hold: true, bins: ['node'], params: { pr: { type: 'integer' }, head: { type: 'string' } },
+    run: (p) => ({ bin: 'node', args: [join(code, 'echo.mjs'), String(p.pr), p.head] }) };
+  const hreg = createRegistry([echo, hold]);
+  t('a hold check takes only the PR\'s repo, number and head, each as typed', (() => { try { createRegistry([{ ...hold, params: { text: { type: 'string' } } }]); return 'made'; } catch (e) { return e.message.includes('takes text, which is not one of repo (string), pr (integer), head (string)'); } })(), true);
+  t('a hold check is never a host action a worker may switch on', parseHostActions(['fixture-hold'], hreg).errors[0]?.startsWith('`fixture-hold` (a merge hold check'), true);
+  t('holdCheckIds lists only the hold checks', j(holdCheckIds(hreg)), '["fixture-hold"]');
+  const dir = join(scratch('hold-run-'), 'run');
+  const r = runHoldCheck('fixture-hold', { repo: 'o/r', pr: 7, head: 'abc' }, { dir, registry: hreg, deskCode: code });
+  t('runHoldCheck gives the handler only the values its schema names', `${r.code} ${r.out.trim()}`, '0 ["7","abc"]');
+  t('runHoldCheck refuses a handler that is no hold check', runHoldCheck('fixture-echo', { repo: 'o/r', pr: 7, head: 'abc' }, { dir, registry: hreg, deskCode: code }).error, 'desk has no merge hold check fixture-echo');
+  t('runHoldCheck refuses a value its schema refuses', runHoldCheck('fixture-hold', { repo: 'o/r', pr: 'seven', head: 'abc' }, { dir, registry: hreg, deskCode: code }).error, 'handler fixture-hold parameter pr is not a whole number');
+  // The CLI the merge driver calls, against stub handlers named by DESK_HOST_ACTIONS_REGISTRY.
+  const stubs = join(scratch('hold-stubs-'), 'stubs.mjs');
+  writeFileSync(stubs, `export const handlers = [{ id: 'sh-hold', capability: 'read', hold: true, bins: ['sh'], params: { pr: { type: 'integer' } }, run: (p) => ({ bin: 'sh', args: ['-c', 'echo checking; [ "$0" = 1 ] || { echo "plan drifted" >&2; exit 4; }', String(p.pr)] }) }];\n`);
+  const cli = (pr, d) => spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/host-actions.mjs', import.meta.url)), 'hold-check', 'sh-hold', '--repo', 'o/r', '--pr', String(pr), '--head', 'h', '--dir', d],
+    { encoding: 'utf8', env: { ...process.env, DESK_HOST_ACTIONS_REGISTRY: stubs } });
+  const okDir = join(scratch('hold-cli-'), 'ok'), badDir = join(scratch('hold-cli-'), 'bad');
+  const ok = cli(1, okDir), bad = cli(2, badDir);
+  t('the hold-check CLI exits 0 on a pass, keeping what it printed', `${ok.status} ${readFileSync(join(okDir, 'output'), 'utf8').trim()}`, '0 checking');
+  t('the hold-check CLI exits 1 on a failure, saying why', `${bad.status} ${bad.stdout.trim()}`, '1 handler sh-hold exited 4: plan drifted');
+  t('with no stub module named, desk ships no hold check', j(holdCheckIds()), '[]');
 }
 
 // DS-1144 AC5: a handler's secret resolves only as it runs, from the reference its definition names, and
@@ -233,6 +258,121 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('DS-1144 AC5 a run returning a reference itself is refused: only the definition names a secret', spawnRefusal(fromRun, fromRun.run(), code), 'handler fixture-ref-run returned a secret reference from its run; a secret is named only in its definition\'s secrets');
   t('DS-1144 AC5 and a definition with a reference that is not resolve:secretsmanager:<id> is refused',
     (() => { try { createRegistry([leak('fixture-bad-ref', 'resolve:vault:x')]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-bad-ref secret "GW_KEY" is not NAME: resolve:secretsmanager:<id>');
+}
+
+// DS-1146: compare-pass, replay and cpu-profile run the PR head through host-head-run.mjs, under the test
+// lock, with no key.
+{
+  const H = 'a'.repeat(40);
+  const ctx = { dir: '/x/run', head: H, repo: '/x/repo', base: 'origin/main' };
+  const cp = REGISTRY.get('compare-pass');
+  const spec = cp.run({}, ctx);
+  t('compare-pass runs desk\'s installed head runner on the head the pass read, never a worker path',
+    j([spec.bin, spec.args.slice(0, 10)]), j(['node', [join(DESK_CODE, 'bin', 'host-head-run.mjs'), 'compare-pass', '--repo', '/x/repo', '--head', H, '--base', 'origin/main', '--out', '/x/run']]));
+  t('and passes spawnRefusal: a script inside desk\'s own code', spawnRefusal(cp, spec), null);
+  t('replay and cpu-profile name their suite, as one argv item', j([REGISTRY.get('replay').run({ suite: 'test_pass_x.sh' }, ctx).args.slice(-2), REGISTRY.get('cpu-profile').run({ suite: 'test_y.mjs' }, ctx).args.slice(-2)]),
+    j([['--suite', 'test_pass_x.sh'], ['--suite', 'test_y.mjs']]));
+  t('compare-pass takes no parameter', checkParams(cp, { suite: 'x' }).error, 'handler compare-pass takes no parameter suite');
+  t('a head run given no head commit builds nothing', runHandler(cp, {}, { dir: scratch('host-nohead-'), ctx: { repo: '/x', base: 'b' } }).error, 'handler compare-pass failed to build its command: it was given no head commit');
+  t('each is a read, with a limit covering the lock wait and the run', REGISTRY.ids().every((id) => REGISTRY.get(id).capability === 'read' && REGISTRY.get(id).timeoutMs > 30 * 60 * 1000), true);
+
+  // AC4: the environment a head run is given holds no provider, cloud or tracker credential, whatever
+  // the pass's own holds, and the run asks with-lock.sh to clear any that remain (DESK_NO_KEYS).
+  const dir = scratch('host-scrub-');
+  const keys = { AWS_SECRET_ACCESS_KEY: 'x'.repeat(20), AWS_PROFILE: 'prod', ANTHROPIC_API_KEY: ['sk', 'ant', 'x'].join('-'), JIRA_API_TOKEN: 'j'.repeat(20), GH_TOKEN: ['ghp', 'x'.repeat(20)].join('_'), OPENAI_API_KEY: 'o'.repeat(20),
+    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2' };
+  const was = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, keys);
+  const probe = { ...cp, id: 'fixture-head-env', run: (p, c) => ({ ...cp.run(p, c), args: [join(code, 'whoami.mjs')] }) };
+  let r;
+  let lockSeen;
+  try { r = runHandler(probe, {}, { dir, deskCode: code, ctx }); lockSeen = cp.run({}, ctx).env; }
+  finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
+  const seen = JSON.parse(r.out);
+  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS and the lock settings: no provider, cloud or tracker key',
+    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PATH']));
+  t('AC1 and it queues on the pass\'s own test lock, not the default one', j(LOCK_ENV.map((k) => lockSeen[k])), j(['/x/locks', '/x/leases', '2']));
+  const names = execFileSync(process.execPath, [fileURLToPath(new URL('../desk/bin/env-secrets.mjs', import.meta.url)), 'names'], { env: Object.fromEntries(seen.keys.map((k) => [k, k === 'DESK_NO_KEYS' ? '1' : 'x'])), encoding: 'utf8' }).trim();
+  t('AC4 and env-secrets.mjs finds no key variable in it', names, '');
+}
+
+// DS-1146: host-head-run.mjs exports the head and its merge base into the run folder and runs the head
+// tree's own scripts there under the test lock (a scratch lock and lease folder here), with keys cleared.
+{
+  const S = scratch('host-head-run-');
+  const repo = join(S, 'repo');
+  mkdirSync(join(repo, 'tests'), { recursive: true });
+  const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
+  // A stand-in compare_pass.sh: says its arguments, the lock it ran under and whether a key reached it.
+  const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
+  writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('base-tree'));
+  writeFileSync(join(repo, 'tests', 'test_pass_x.sh'), 'exit 0\n');
+  writeFileSync(join(repo, 'tests', 'test_spin.mjs'), "let x = 0; for (let i = 0; i < 2e6; i++) x += Math.sqrt(i); console.log('spun', x > 0);\n");
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  g('add', '-A'); g('commit', '-qm', 'base');
+  const base = g('rev-parse', 'HEAD');
+  g('branch', 'trunk');
+  writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('head-tree'));
+  writeFileSync(join(repo, 'only-on-head.txt'), 'x\n');
+  g('add', '-A'); g('commit', '-qm', 'head');
+  const head = g('rev-parse', 'HEAD');
+  const locks = join(S, 'locks');
+  mkdirSync(locks);
+  const env = { PATH: process.env.PATH, HOME: S, LANG: 'C.UTF-8', DESK_NO_KEYS: '1', DESK_LOCK_DIR: locks, DESK_LEASE_DIR: locks, DESK_TEST_LOCK_SLOTS: '1',
+    DESK_MACHINE: join(S, 'no-profile.md'), DESK_CONFIG: join(S, 'no-config.md'), AWS_SECRET_ACCESS_KEY: 'k'.repeat(20) };
+  const runner = fileURLToPath(new URL('../desk/bin/host-head-run.mjs', import.meta.url));
+  const run = (mode, extra = []) => {
+    const out = join(S, `out-${mode}-${extra.join('')}`);
+    const r = spawnSync(process.execPath, [runner, mode, '--repo', repo, '--head', head, '--base', 'trunk', '--out', out, '--lock-wait', '60', ...extra], { env, encoding: 'utf8' });
+    return { code: r.status, err: r.stderr, out, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
+  };
+  const c = run('compare-pass');
+  const lines = c.json?.output.split('\n') ?? [];
+  t('compare-pass gives a result where the comparison differs', `${c.code} ${c.json?.verdict} ${c.json?.code}`, '0 differs 1');
+  t('AC1 it ran the head tree\'s own compare_pass.sh, in the run folder', lines[0]?.startsWith('head-tree ') && lines[0].endsWith(`cwd=${realpathSync(join(c.out, 'head'))}`), true);
+  t('AC1 under the test lock', lines[0]?.includes('lock=test'), true);
+  t('AC4 with no key, though the caller held one', lines[0]?.includes('key=none'), true);
+  t('AC1 against the merge base and the head, each exported whole', j([c.json?.base, lines.filter((l) => l.startsWith('arg ')).map((l) => l.slice(4))]), j([base, [join(c.out, 'base'), join(c.out, 'head')]]));
+  t('and the head tree is the head commit, the base tree the base', `${existsSync(join(c.out, 'head', 'only-on-head.txt'))} ${existsSync(join(c.out, 'base', 'only-on-head.txt'))}`, 'true false');
+  t('the result names the head it ran at', c.json?.head, head);
+  const rp = run('replay', ['--suite', 'test_pass_x.sh']);
+  t('replay passes its one suite on', rp.json?.output.includes('arg --suite\narg test_pass_x.sh'), true);
+  const absent = run('replay', ['--suite', 'test_pass_absent.sh']);
+  t('replay of a suite the base does not hold runs nothing and is not a result', `${absent.code} ${absent.err.includes('has no tests/test_pass_absent.sh')}`, '2 true');
+  t('replay refuses a suite name that is not a pass suite', `${run('replay', ['--suite', '../x.sh']).code}`, '2');
+  const cpu = run('cpu-profile', ['--suite', 'test_spin.mjs']);
+  t('cpu-profile runs the suite at the head and summarises its profile', `${cpu.code} ${cpu.json?.verdict} ${cpu.json?.profile?.processes >= 1} ${cpu.json?.profile?.functions.length > 0}`, '0 suite passed true true');
+  t('cpu-profile refuses a suite the head does not hold', `${run('cpu-profile', ['--suite', 'test_nope.mjs']).code}`, '2');
+  const gone = spawnSync(process.execPath, [runner, 'compare-pass', '--repo', repo, '--head', 'b'.repeat(40), '--base', 'main', '--out', join(S, 'gone')], { env, encoding: 'utf8' });
+  t('a head the repo does not hold runs nothing', `${gone.status} ${gone.stderr.includes('holds no commit')}`, '2 true');
+}
+
+// DS-1146 AC1 and AC2: a host action's output is saved under the head it ran at, and a worker is given it
+// only while its worktree is still at that head.
+{
+  const S = scratch('host-stale-');
+  const wt = join(S, 'wt');
+  mkdirSync(wt);
+  execFileSync('git', ['init', '-q', wt]);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'one']);
+  const at = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const old = 'c'.repeat(40);
+  const out = join(S, 'stdout');
+  writeFileSync(out, '{"verdict":"same"}\n');
+  const state = join(S, 'state');
+  t('AC1 the fixture is named for the handler and the head', hostFixtureName('compare-pass', at), `host-compare-pass-${at}`);
+  saveFixture(join(state, 'fixtures'), 'HA-9', hostFixtureName('compare-pass', at), out);
+  t('which reads back as that head', hostFixtureHead(`host-compare-pass-${at}.json`), at);
+  t('and a file that is not a host action\'s names no head', hostFixtureHead('gateway-models.json'), null);
+  const fresh = copyFixtures({ state, key: 'HA-9', worktree: wt });
+  t('AC1 a result for the worktree\'s head is given to the worker', j(fresh.copied), j([`host-compare-pass-${at}.json`]));
+  saveFixture(join(state, 'fixtures'), 'HA-9', hostFixtureName('compare-pass', old), out);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'two']);
+  const moved = copyFixtures({ state, key: 'HA-9', worktree: wt });
+  t('AC2 once the head moves, no result for an older head is given', j(moved.copied), '[]');
+  t('AC2 each is left out naming the head it was for', moved.refused.map((x) => x.why.startsWith('it is a result for ')).join(), 'true,true');
+  t('AC2 and the copy given earlier is taken back out of the worktree', existsSync(join(fresh.dir, `host-compare-pass-${at}.json`)), false);
+  t('worktreeHead reads a worktree\'s commit, and null where there is none', `${worktreeHead(wt)?.length} ${worktreeHead(S)}`, '40 null');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

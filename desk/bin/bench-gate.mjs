@@ -4,7 +4,7 @@
 //
 // Its input is bench-results.jsonl in the desk usage dir, one line per report bench-report.mjs wrote
 // (resultsLine). A model's bench row is its arm in the newest line that ran it. The row passes when
-// that report's baseline arm (its one arm on Claude) ran the same tasks, and the model's £ per accepted task is no
+// that report's baseline arm (lineBaseline) ran the same tasks, and the model's £ per accepted task is no
 // more than the baseline arm's while its pass rate (accepted of every run accepted, rejected or failed)
 // is no lower: a run that failed, a timeout included, counts against it.
 // Any figure missing on either side is not a pass, and the row says which.
@@ -15,7 +15,7 @@
 // is never drawn.
 import { readFileSync } from 'node:fs';
 import { GO, accountFor, armVendor, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
-import { loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
+import { chooseBaseline, loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -44,15 +44,21 @@ export function passRate(a) {
   return of ? a.accepted / of : null;
 }
 
+// A results line's baseline arm and why: the one it names, else the one bench-report.mjs would choose
+// from its arms (a line written before several arms on Claude got one names none).
+//   -> { baseline: <arm> | null, why: string | null }
+export const lineBaseline = (line) => (line.baseline ? { baseline: line.baseline, why: line.baseline_why ?? null } : chooseBaseline(line.arms));
+
 // The model's bench row and whether it passes.
 //   -> { passed, why, report: <results line> | null, arm: <its arm> | null, base: <baseline arm> | null }
 export function benchStanding(model, rows) {
   const line = [...rows].reverse().find((r) => r.arms.some((a) => lower(a.model) === lower(model)));
   if (!line) return { passed: false, why: `no bench report has run ${model}`, report: null, arm: null, base: null };
   const arm = line.arms.find((a) => lower(a.model) === lower(model));
-  const base = line.baseline ? line.arms.find((a) => a.arm === line.baseline) ?? null : null;
+  const chosen = lineBaseline(line);
+  const base = chosen.baseline ? line.arms.find((a) => a.arm === chosen.baseline) ?? null : null;
   const out = (why) => ({ passed: !why, why, report: line, arm, base });
-  if (!base) return out(`its bench report ${line.report} has no baseline arm${line.baseline_why ? `: ${line.baseline_why}` : ''}`);
+  if (!base) return out(`its bench report ${line.report} has no baseline arm${chosen.why ? `: ${chosen.why}` : ''}`);
   const armRate = passRate(arm);
   const baseRate = passRate(base);
   if (armRate == null) return out(`no run of it was scored in ${line.report}`);

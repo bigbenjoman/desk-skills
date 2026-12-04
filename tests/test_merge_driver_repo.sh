@@ -52,6 +52,9 @@ cat "$SS/merge-driver/repo.lock.d/pid" > "$T/pid.seen" 2>/dev/null
 { cat "$SS/merge-driver/repo.lock.d/idle" 2>/dev/null || echo none; } >> "$T/idle.log"
 # sleep.hook runs once, at the next wait.
 if [ -f "$T/sleep.hook" ]; then bash "$T/sleep.hook"; rm -f "$T/sleep.hook"; fi
+# With clock holding an epoch, each sleep moves it on by its seconds; with exits.every, each lands a worker's exit.
+if [ -f "$T/clock" ]; then echo \$(( \$(cat "$T/clock") + \$1 )) > "$T/clock"; fi
+if [ -f "$T/exits.every" ]; then mkdir -p "$SS/exits"; touch "$SS/exits/T-9.\$(wc -l < "\$FAKE_SLEEPS" | tr -d ' ').json"; fi
 if [ -f "$T/sleep.real" ]; then exec /bin/sleep "\$@"; fi
 n=\$(cat "$T/sleep.pass" 2>/dev/null || echo 0)
 if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/sleep.pass"; exit 0; fi
@@ -149,7 +152,7 @@ check "with no batch to merge, the driver waits with its own pid in its lock's i
 # One driver going from idle to covering batches: the mark is gone by the sweep's PR list.
 echo "{ cat '$RL/idle' 2>/dev/null || echo none; } > '$T/idle.atlist'" > "$T/gh.atlist"
 echo "for q in '$SQ' '$XQ' '$YQ'; do mv \"\$q.kept\" \"\$q\"; done" > "$T/sleep.hook"
-echo 1 > "$T/sleep.pass"; rm -f "$T/idle.log" "$T/idle.atlist"; sweep; rm -f "$T/gh.atlist" "$T/sleep.pass"
+echo 1 > "$T/sleep.pass"; rm -f "$T/idle.log" "$T/idle.atlist" "$SS/merge-driver/idle-run"; sweep; rm -f "$T/gh.atlist" "$T/sleep.pass"
 check "once it covers a batch, the same driver drops its idle mark as the sweep begins" '[ "$(head -1 "$T/idle.log")" = "$(cat "$T/pid.seen")" ] && [ "$(cat "$T/idle.atlist" 2>/dev/null)" = none ]'
 check "covering batches with no PR to merge or watch, it waits marked idle again" '[ "$(tail -1 "$T/idle.log")" = "$(cat "$T/pid.seen")" ]'
 # A batch left to a merge driver of its own may be merging, so the repo's driver is not idle.
@@ -160,6 +163,30 @@ rm -f "$T/idle.log"; sweep
 check "with every batch left to a driver of its own, it waits with no idle mark" 'echo "$out" | grep -q "its own merge driver (pid $OWN) runs it" && [ "$(idles)" = none ]'
 kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
 for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
+
+# ---- DS-1254: idle sweeps back off across restarts, drafts are idle, and wakes come at most every 2 minutes ----
+# Every batch's PR in draft. 15 one-minute slices are the 60, 120, 240 and 480s pauses; the 16th stops it.
+cp "$T/prs.json" "$T/prs.kept"
+node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); for (const k in p) p[k].draft = true; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json"
+IR="$SS/merge-driver/idle-run"; rm -f "$IR"
+idles1254(){ echo "$out" | grep -o "idle sweep [0-9]* in a row: next look in [0-9]*s" | grep -o "[0-9]*" | paste -sd" " -; }
+echo 15 > "$T/sleep.pass"; sweep
+check "DS-1254 AC2: a batch whose only PRs are drafts is idle" 'echo "$out" | grep -q "draft (still reviewing): #204" &&echo "$out" | grep -q "no ready batch PRs"'
+check "DS-1254 AC1: idle sweeps reach a 600s pause within 15 minutes, saying idle sweep N in a row" \
+  '[ "$(idles1254)" = "2 120 3 240 4 480 5 600" ] && [ "$(wc -l < "$T/sleeps" | tr -d " ")" = 16 ] && [ "$(sort -u "$T/sleeps")" = 60 ]'
+sweep
+check "DS-1254 AC1: a restarted driver carries on its idle run from the batch state" '[ "$(idles1254)" = "6 600" ] && [ "$(cut -d" " -f1 "$IR")" = 6 ]'
+echo "5 $(( $(date +%s) - 1201 ))" > "$IR"; sweep
+check "DS-1254: an idle run saved more than two longest pauses ago starts again at a minute" '[ -z "$(idles1254)" ] && [ "$(cat "$T/sleeps")" = 60 ] && [ "$(cut -d" " -f1 "$IR")" = 1 ]'
+# A worker exits in every one-minute slice, on a clock the sleeps move: a pause is cut short once per
+# 120s, so 8 slices give 4 wakes, not 7, and the 600s pause ends 2 minutes after the last wake.
+printf '#!/usr/bin/env bash\nif [ "$*" = "+%%s" ] && [ -f "%s/clock" ]; then cat "%s/clock"; else exec /bin/date "$@"; fi\n' "$T" "$T" > "$T/stub/date"; chmod +x "$T/stub/date"
+rm -f "$IR"; echo 1000000 > "$T/clock"; touch "$T/exits.every"; echo 8 > "$T/sleep.pass"; sweep
+check "DS-1254 AC3: workers exiting every slice cut the idle pause short at most once every 2 minutes" \
+  '[ "$(echo "$out" | grep -c "woken: a worker exited")" = 4 ] && [ "$(wc -l < "$T/sleeps" | tr -d " ")" = 9 ] && [ "$(cat "$T/clock")" = 1000540 ]'
+check "DS-1254 AC4: a long idle pause still ends within 2 minutes of a worker's exit" \
+  'echo "$out" | grep -A3 "idle sweep 5 in a row: next look in 600s" | grep -q "woken: a worker exited" && [ "$(idles1254)" = "2 120 3 240 4 480 5 600 6 600" ]'
+rm -f "$T/clock" "$T/exits.every" "$T/stub/date" "$IR" "$T/sleep.pass"; mv "$T/prs.kept" "$T/prs.json"
 
 # ---- DS-1321 AC2: a feature batch made before the driver starts, or while it runs, is watched ----
 # fb <batch> <ticket> <base> <pr> <sha>: a handed-over feature batch (an epic's, on its own base) whose
