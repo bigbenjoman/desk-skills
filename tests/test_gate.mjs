@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +24,36 @@ t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 
 t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
 t('non-required failing blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE', 9)]).state, 'fail');
 t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE')], { advisory: ['e2e'] }).state, 'pass');
+{
+  const mac = (status, conclusion) => ({ ...cr('macOS related suites', status, conclusion, 77), workflowName: 'macOS PR' });
+  const green = [cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')];
+  const macRun = { databaseId: 77, name: 'macOS PR', workflowName: 'macOS PR', event: 'pull_request', status: 'queued' };
+  for (const advisory of [['macOS related suites', 'macOS PR'], ['macOS PR']]) {
+    const as = `advisory ${advisory.join(' + ')}`;
+    t(`DS-1310 AC1 Linux green, macOS queued: merges (${as})`, G([...green, mac('QUEUED', null)], { advisory, runs: [macRun] }).state, 'pass');
+    const red = G([...green, mac('COMPLETED', 'FAILURE')], { advisory, runs: [{ ...macRun, status: 'completed', conclusion: 'failure' }] });
+    t(`DS-1310 AC2 macOS red: merges (${as})`, red.state, 'pass');
+    t(`DS-1310 AC2 a red advisory check is not a failing one to rerun (${as})`, red.failing.length, 0);
+    t(`DS-1310 AC3 Linux red holds as before (${as})`, G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'FAILURE'), mac('QUEUED', null)], { advisory, runs: [macRun] }).state, 'fail');
+  }
+  t('DS-1310 a queued macOS check not listed advisory still holds', G([...green, mac('QUEUED', null)]).state, 'pending');
+  const stuck = { jobOf: () => ({ status: 'queued', labels: ['self-hosted', 'macOS'], created_at: '2026-12-01T00:00:00Z' }), now: Date.parse('2026-12-02T00:00:00Z') };
+  t('DS-1310 a check queued on an offline runner is offline when nothing names it', offlineQueued(normaliseRollup([mac('QUEUED', null)]), stuck).length, 1);
+  t('DS-1310 a check in an advisory-named workflow is never offline', offlineQueued(normaliseRollup([mac('QUEUED', null)]), { ...stuck, advisory: ['macOS PR'] }).length, 0);
+  // The fields pass.mjs readPrStatus keeps on pr_status, which desk-q and the fix tries gate on.
+  const saved = latestPerCheck(normaliseRollup([...green, mac('COMPLETED', 'FAILURE')])).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion }));
+  t('DS-1310 AC2 a saved pr_status check keeps its workflow, so it reads advisory there too', evaluateGate(saved, { required: req, advisory: ['macOS PR'] }).state, 'pass');
+  const adv = new Set(['macOS PR']);
+  t('DS-1310 isAdvisory: a check by its workflow', isAdvisory({ name: 'macOS related suites', workflow: 'macOS PR' }, adv), true);
+  t('DS-1310 isAdvisory: a run by its workflowName', isAdvisory({ name: 'mac', workflowName: 'macOS PR' }, adv), true);
+  t('DS-1310 isAdvisory: a check with no workflow, by name only', isAdvisory({ name: 'macOS related suites', workflow: null }, adv), false);
+  // A waived check (an offline runner's, a flake waiver's) named like its own workflow waives itself,
+  // never its still-running sibling in that workflow.
+  const wf = (c) => ({ ...c, workflowName: 'Integration' });
+  const sib = [...green, wf(cr('Integration', 'COMPLETED', 'FAILURE', 5)), wf(cr('browser suite', 'IN_PROGRESS', null, 5))];
+  t('DS-1310 a waived check named like its workflow leaves a running sibling holding', G(sib, { waived: ['Integration'] }).state, 'pending');
+  t('DS-1310 the waived check itself no longer fails the gate', G([...green, wf(cr('Integration', 'COMPLETED', 'FAILURE', 5))], { waived: ['Integration'] }).state, 'pass');
+}
 t('non-required running blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('x', 'IN_PROGRESS', null)]).state, 'pending');
 t('run in flight blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')], { runs: [{ name: 'CI', status: 'queued' }] }).state, 'pending');
 t('no checks at all', evaluateGate([]).state, 'absent');
