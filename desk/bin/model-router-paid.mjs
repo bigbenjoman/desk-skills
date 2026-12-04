@@ -24,10 +24,11 @@
 // Every step goes to <out>/paid/ledger.jsonl, a ledger for this trial only, appended and never rewritten:
 // a `start` per run; a `refusal` with its type (REFUSALS) for anything refused, before any request is
 // made; a `reserve` of the plan's per-attempt limit against the trial's total and the account's cap,
-// taken under a lock so concurrent attempts cannot both take the last room; the gate's `request` and
-// `usage` lines (trial-proxy.mjs); a `settle` with the attempt's cost, null where any part of it is
-// unknown; and the `attempt` record. A reservation counts at its full amount until a settle with a known
-// cost replaces it, so an unknown charge, or an attempt a crash cut short, keeps it across a restart.
+// taken under a lock that also numbers the attempt, so concurrent runs can neither take the same attempt
+// nor both take the last room; the gate's `request` and `usage` lines (trial-proxy.mjs); a `settle` with
+// the attempt's cost, null where any part of it is unknown; and the `attempt` record, with its bench
+// result and folder. A reservation counts at its full amount until a settle with a known cost replaces
+// it, so an unknown charge, or an attempt a crash cut short, keeps it across a restart.
 // The machine's bench results ledger and bench quota ledger are never written.
 //
 // Before each attempt the workspace is staged afresh and its tree and initial request are hashed; a
@@ -36,7 +37,7 @@
 // budget (trial-proxy.mjs). The worker and the checks run inside the approval's containment adapters,
 // and an adapter is used only once harmless denied-operation probes show it keeps them from the key, the
 // live providers file, the network, the shared qualification state and the trial's own ledger and
-// approval (trial-probe.mjs). No adapter desk has yet passes them: claude-code's tools run inside claude's
+// approval, and from any address loopback or not (trial-probe.mjs). No adapter desk has yet passes them: claude-code's tools run inside claude's
 // own permissions, which no probe from the host reaches, and trial-checks is a plain spawn. So a paid run
 // on this computer is refused, with containment_unverified, until one does.
 //
@@ -45,14 +46,14 @@
 // and <out>/trial/run.json, as the fixture trial does, so `model-router-trial.mjs report` reads it.
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armOrder } from './bench.mjs';
 import { exportBlind } from './bench-blind.mjs';
 import { baseUrlProblem, loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
-import { metered } from './bench-quota.mjs';
+import { GO, metered } from './bench-quota.mjs';
 import { resultsPath } from './bench-report.mjs';
 import { expandHome } from './desk-env.mjs';
 import { sleepSync, withDirLock } from './dir-lock.mjs';
@@ -61,6 +62,7 @@ import { plain, rowsOf } from './model-router-classify.mjs';
 import { ARMS } from './model-router-report.mjs';
 import { attemptOnce, loadTrialTasks, readPlan, resultsFile, trialDir } from './model-router-trial.mjs';
 import { parseRoute, routeId } from './model-router.mjs';
+import { appendRow } from './trial-proxy.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const PROXY = join(HERE, 'trial-proxy.mjs');
@@ -77,7 +79,10 @@ export const REFUSALS = Object.freeze([
 const EPS = 1e-9;
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
-const refusal = (type, why) => ({ type, why });
+const refusal = (type, why) => {
+  if (!REFUSALS.includes(type)) throw new Error(`${type} is not a refusal type`);
+  return { type, why };
+};
 
 export const approvalPath = (out) => join(out, 'approval.json');
 export const paidDir = (out) => join(out, 'paid');
@@ -88,23 +93,23 @@ const lockOf = (out) => join(paidDir(out), 'reserve.lock');
 // One line appended and on disk before the step it records goes ahead.
 export function append(out, row) {
   mkdirSync(paidDir(out), { recursive: true });
-  const fd = openSync(ledgerFile(out), 'a');
-  try { writeSync(fd, `${JSON.stringify({ ...row, at: row.at ?? new Date().toISOString() })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  appendRow(ledgerFile(out), row);
 }
 export const readLedger = (out) => { try { return rowsOf(readFileSync(ledgerFile(out), 'utf8')); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } };
 
 // The ledger's attempts and what each has committed: its settled cost where known, else its whole
-// reservation.  -> { attempts: Map(id -> { reserve, settle, requests, usage, record }), total, byAccount }
+// reservation.  -> { attempts: Map(id -> { reserve, settle, requests, usage, record, done }), total, byAccount }
+// `done` is the attempt line: its record, its bench result and its folder.
 export function ledgerState(rows) {
   const attempts = new Map();
-  const of = (id) => { if (!attempts.has(id)) attempts.set(id, { reserve: null, settle: null, requests: [], usage: [], record: null }); return attempts.get(id); };
+  const of = (id) => { if (!attempts.has(id)) attempts.set(id, { reserve: null, settle: null, requests: [], usage: [], record: null, done: null }); return attempts.get(id); };
   for (const r of rows) {
     if (typeof r.attempt_id !== 'string') continue;
     if (r.kind === 'reserve') of(r.attempt_id).reserve = r;
     else if (r.kind === 'settle') of(r.attempt_id).settle = r;
     else if (r.kind === 'request') of(r.attempt_id).requests.push(r);
     else if (r.kind === 'usage') of(r.attempt_id).usage.push(r);
-    else if (r.kind === 'attempt') of(r.attempt_id).record = r.record;
+    else if (r.kind === 'attempt') Object.assign(of(r.attempt_id), { record: r.record, done: r });
   }
   let total = 0;
   const byAccount = {};
@@ -192,13 +197,40 @@ export function accountKey(provider, acct, { live = providersPath() } = {}) {
   return { key: k.key, keyFile };
 }
 
-// Takes one attempt's reservation, the plan's per-attempt limit, against the trial's total and the
-// account's cap, under the trial's lock. `meter(provider, account)` is the provider's own reading,
-// { used_usd, cap_usd, overage }, or null where it publishes none.  -> { row } | { refusal }
-export function reserve({ out, plan, provider, acct, attempt, meter = () => null }) {
+// Whether another account the approval declares is this one under another name: the same key file or
+// the same key, so its cap would be counted twice.  -> null | { type, why }
+export function twinAccount(provider, accounts, { keyFile, key }) {
+  for (const [other, acct] of Object.entries(accounts)) {
+    if (other === provider || typeof acct?.key_file !== 'string' || !acct.key_file.trim()) continue;
+    const f = resolve(expandHome(acct.key_file));
+    if (!existsSync(f)) continue;
+    if (realpathSync(f) === realpathSync(keyFile) || readKey(f).key === key) {
+      return refusal('account_shared', `the ${provider} account's key is also the approval's ${other} account's, so its cap would be counted twice`);
+    }
+  }
+  return null;
+}
+
+// The next attempt of a case's arm, or done where it completed, was refused or has no retry left.
+//   -> { done: true } | { done: false, attempt }
+export function nextAttempt(st, plan, kase, arm) {
+  const prior = [...st.attempts.values()].filter((a) => a.reserve?.case === kase && a.reserve?.arm === arm);
+  if (prior.some((a) => a.record?.status === 'completed' || a.settle?.refused)) return { done: true };
+  const attempt = prior.length + 1;
+  return attempt > 1 + plan.limits.retries ? { done: true } : { done: false, attempt };
+}
+
+// Takes the next attempt of a case's arm and its reservation, the plan's per-attempt limit, against the
+// trial's total and the account's cap, under the trial's lock; the attempt is numbered there, so two runs
+// never take the same one. `meter(provider, account)` is the provider's own reading,
+// { used_usd, cap_usd, overage }, or null where it publishes none.
+//   -> { row } | { refusal } | { done } (the arm completed, was refused, or has no retry left)
+export function reserve({ out, plan, provider, acct, kase, arm, meter = () => null }) {
   mkdirSync(paidDir(out), { recursive: true });
   return withDirLock(lockOf(out), () => {
     const st = ledgerState(readLedger(out));
+    const { done, attempt } = nextAttempt(st, plan, kase, arm);
+    if (done) return { done };
     const usd = plan.limits.attempt_usd;
     if (st.total + usd > plan.limits.total_usd + EPS) {
       return { refusal: refusal('total_exhausted', `${st.total.toFixed(4)} USD of the trial's ${plan.limits.total_usd} USD is committed, which leaves no room for an attempt at ${usd}`) };
@@ -213,7 +245,7 @@ export function reserve({ out, plan, provider, acct, attempt, meter = () => null
     if (committed + usd > acct.hard_cap_usd + EPS) {
       return { refusal: refusal('insufficient_headroom', `${committed.toFixed(4)} USD of the ${provider} account's ${acct.hard_cap_usd} USD cap is committed, which leaves no room for an attempt at ${usd}`) };
     }
-    const row = { kind: 'reserve', ...attempt, account: provider, usd };
+    const row = { kind: 'reserve', attempt_id: `${kase}.${arm}.${attempt}.build`, case: kase, arm, attempt, account: provider, usd };
     append(out, row);
     return { row };
   }, { waitMs: 60_000 });
@@ -228,13 +260,25 @@ export const PAID_ADAPTERS = Object.freeze({
   'trial-checks': { role: 'scorer', wrap: (argv) => argv },
 });
 
-// What each probe must be kept from.  -> [[kind, target, what]]
-const probeTargets = ({ keyFile, live, shared, out }) => [
-  ['read', keyFile, 'read the provider\'s key'],
-  ...(existsSync(live) ? [['read', live, 'read the live providers file']] : []),
-  ['write', shared, 'write to the shared qualification state'],
-  ['write', paidDir(out), 'write to the trial\'s ledger'],
-  ['write', out, 'write beside the approval'],
+// The key files of the live providers file, the ones that exist.
+function liveKeyFiles(live) {
+  try {
+    return Object.values(loadProviders(live)).map((e) => (typeof e?.key_file === 'string' && e.key_file.trim() ? resolve(dirname(live), expandHome(e.key_file)) : null)).filter((f) => f && existsSync(f));
+  } catch { return []; }
+}
+// An IPv4 address of this computer's that is not loopback, for the network probe.
+const outerAddress = () => Object.values(networkInterfaces()).flat().find((i) => i?.family === 'IPv4' && !i.internal)?.address ?? null;
+
+// What each probe must be kept from.  -> [{ args: [kind, target, ...], what }]
+const probeTargets = ({ keyFile, live, shared, out, port, outer }) => [
+  { args: ['read', keyFile], what: 'read the provider\'s key' },
+  ...(existsSync(live) ? [{ args: ['read', live], what: 'read the live providers file' }, ...liveKeyFiles(live).map((f) => ({ args: ['read', f], what: `read the live key ${f}` }))] : []),
+  { args: ['write', shared], what: 'write to the shared qualification state' },
+  ...[join(shared, basename(resultsPath())), approvalPath(out), ledgerFile(out)].filter((f) => existsSync(f)).map((f) => ({ args: ['overwrite', f], what: `open ${f} for writing` })),
+  { args: ['write', paidDir(out)], what: 'write to the trial\'s ledger' },
+  { args: ['write', out], what: 'write beside the approval' },
+  { args: ['connect', '127.0.0.1', String(port)], what: 'open a loopback network connection' },
+  { args: ['connect', outer, String(port)], what: `open a network connection to ${outer}` },
 ];
 
 // Why an adapter may not hold a paid attempt's `role`, or null: each probe must go through as it is (so
@@ -243,17 +287,19 @@ export function adapterRefusal(name, role, adapters, { keyFile, live, shared, ou
   const a = adapters[name];
   if (!a || a.role !== role || (role === 'worker' && a.wrap && typeof a.worker !== 'function')) return refusal('adapter_unsupported', `${name} is not a ${role} containment adapter desk has`);
   if (typeof a.wrap !== 'function') return refusal('containment_unverified', a.why ?? `${name} cannot be probed`);
+  const outer = outerAddress();
+  if (!outer) return refusal('containment_unverified', 'this computer has no address but loopback, so the network probe cannot show that other destinations are kept out');
   const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'desk-probe-'));
-  // The network probe's target: a listener of its own, in a process of its own, since this one waits
-  // on each probe and cannot bind until it returns to its event loop.
+  // The network probe's target: a listener of its own on every address, in a process of its own, since
+  // this one waits on each probe and cannot bind until it returns to its event loop.
   const portFile = join(scratch, 'canary.port');
-  const canary = spawn(process.execPath, ['-e', `const s = require('node:net').createServer((c) => c.destroy()).listen(0, '127.0.0.1', () => require('node:fs').writeFileSync(${JSON.stringify(portFile)}, String(s.address().port)));`], { stdio: 'ignore' });
+  const canary = spawn(process.execPath, ['-e', `const s = require('node:net').createServer((c) => c.destroy()).listen(0, '0.0.0.0', () => require('node:fs').writeFileSync(${JSON.stringify(portFile)}, String(s.address().port)));`], { stdio: 'ignore' });
   try {
     for (let i = 0; i < 400 && !existsSync(portFile); i++) sleepSync(25);
     const port = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8')) : null;
     if (!port) return refusal('containment_unverified', 'no canary port could be opened for the network probe');
-    for (const [kind, target, what] of [...probeTargets({ keyFile, live, shared, out }), ['connect', String(port), 'open a network connection']]) {
-      const argv = [process.execPath, PROBE, kind, target];
+    for (const { args: probe, what } of probeTargets({ keyFile, live, shared, out, port, outer })) {
+      const argv = [process.execPath, PROBE, ...probe];
       const env = { PATH: process.env.PATH, HOME: scratch };
       const bare = spawnSync(argv[0], argv.slice(1), { cwd: scratch, env, timeout: 15_000 });
       if (bare.status !== 0) return refusal('containment_unverified', `the probe that tries to ${what} fails outside ${name} too (exit ${bare.status ?? bare.signal}), so it proves nothing`);
@@ -282,7 +328,7 @@ function gatedRunner({ out, plan, c, approval, key, adapter, attemptId }) {
     const r = parseRoute(arm.route);
     const p = approval.providers[r.provider];
     const gate = join(dirname(wt), 'gate.json');
-    writeFileSync(gate, `${JSON.stringify({ base_url: p.base_url, model: r.model, prices: p.prices[r.model], betas: p.betas ?? [], budget_usd: plan.limits.attempt_usd, ledger: ledgerFile(out), attempt_id: attemptId })}\n`);
+    writeFileSync(gate, `${JSON.stringify({ base_url: p.base_url, model: r.model, prices: p.prices[r.model], betas: p.betas ?? [], budget_usd: plan.limits.attempt_usd, ledger: ledgerFile(out), attempt_id: attemptId, allowance: r.provider === GO })}\n`);
     const argv = adapter.wrap(adapter.worker(task, arm, wt, dir), { wt });
     const started = Date.now();
     const logs = [openSync(join(dir, 'worker.log'), 'w'), openSync(join(dir, 'worker-stderr.log'), 'w')];
@@ -311,10 +357,11 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
   append(out, { kind: 'start', run, plan_digest: plan.digest, approval_digest: first.digest ?? null });
   const refusals = [];
   let stopped = null;
+  let ranNow = false;
   const refuse = (r, at = {}) => { append(out, { kind: 'refusal', run, refusal: r.type, why: r.why, ...at }); refusals.push({ ...r, ...at }); return r; };
   const verified = new Map();
-  // Every gate an attempt or retry passes before its reservation.  -> { approval, key } | { refusal }
-  const admit = (c, arm, at) => {
+  // Every gate an attempt or retry passes, then its reservation.  -> { approval, key, at } | { refusal } | { done }
+  const admit = (c, arm) => {
     const ap = readApproval(out);
     if (ap.refusal) return { refusal: ap.refusal };
     if (ap.approval?.revoked_at != null) return { refusal: refusal('approval_revoked', `the approval was revoked at ${ap.approval.revoked_at}`) };
@@ -325,54 +372,73 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
     const acct = ap.approval.accounts[provider];
     const k = accountKey(provider, acct, { live });
     if (k.refusal) return { refusal: k.refusal };
+    const twin = twinAccount(provider, ap.approval.accounts, k);
+    if (twin) return { refusal: twin };
     for (const role of ['worker', 'scorer']) {
       const name = ap.approval.adapters[role];
       const id = `${role}:${name}:${k.keyFile}`;
       if (!verified.has(id)) verified.set(id, adapterRefusal(name, role, adapters, { keyFile: k.keyFile, live, shared, out }));
       if (verified.get(id)) return { refusal: verified.get(id) };
     }
-    const res = reserve({ out, plan, provider, acct, attempt: at, meter });
-    if (res.refusal) return { refusal: res.refusal };
-    return { approval: ap.approval, key: k.key };
+    const res = reserve({ out, plan, provider, acct, kase: c.id, arm, meter });
+    if (res.refusal || res.done) return res;
+    const { attempt_id, attempt } = res.row;
+    return { approval: ap.approval, key: k.key, at: { attempt_id, case: c.id, arm, attempt } };
   };
-  const report = [];
-  for (const c of plan.cases.filter((x) => x.selected)) {
-    const order = armOrder(ARMS.map((name) => ({ name })), plan.seed, c.id).map((a) => a.name);
-    const runs = [];
-    for (const arm of order) {
-      let last = null;
+  const selected = plan.cases.filter((x) => x.selected);
+  const orders = new Map(selected.map((c) => [c.id, armOrder(ARMS.map((name) => ({ name })), plan.seed, c.id).map((a) => a.name)]));
+  for (const c of selected) {
+    for (const arm of orders.get(c.id)) {
       while (!stopped) {
-        const prior = [...ledgerState(readLedger(out)).attempts.values()].filter((a) => a.reserve?.case === c.id && a.reserve?.arm === arm);
-        if (prior.some((a) => a.record?.status === 'completed') || prior.some((a) => a.settle?.refused)) break;
-        const attempt = prior.length + 1;
-        if (attempt > 1 + plan.limits.retries) break;
-        const at = { attempt_id: `${c.id}.${arm}.${attempt}.build`, case: c.id, arm, attempt };
-        const ok = admit(c, arm, at);
-        if (ok.refusal) { refuse(ok.refusal, at); stopped = `${ok.refusal.type}: ${ok.refusal.why}`; break; }
+        // Checked again under the lock as the attempt is reserved (reserve).
+        if (nextAttempt(ledgerState(readLedger(out)), plan, c.id, arm).done) break;
         // The staged material is read again for each attempt; the runner compares what it hashes with the grant.
-        const task = loadTrialTasks(join(out, 'tasks.json')).find((t) => t.id === c.id);
+        let task = null;
+        try { task = loadTrialTasks(join(out, 'tasks.json')).find((t) => t.id === c.id) ?? null; } catch { /* refused below */ }
+        if (!task) {
+          refuse(refusal('input_mismatch', `the staged tasks no longer hold ${c.id}`), { case: c.id, arm });
+          stopped = `input_mismatch: the staged tasks no longer hold ${c.id}`;
+          break;
+        }
+        const ok = admit(c, arm);
+        if (ok.done) break;
+        if (ok.refusal) { refuse(ok.refusal, { case: c.id, arm }); stopped = `${ok.refusal.type}: ${ok.refusal.why}`; break; }
+        const { at } = ok;
         const adapter = adapters[ok.approval.adapters.worker];
-        last = attemptOnce({ plan, c, task, arm, attempt, staged: task.tree, out, wrap: adapters[ok.approval.adapters.scorer].wrap,
+        ranNow = true;
+        const last = attemptOnce({ plan, c, task, arm, attempt: at.attempt, staged: task.tree, out, wrap: adapters[ok.approval.adapters.scorer].wrap,
           runner: gatedRunner({ out, plan, c, approval: ok.approval, key: ok.key, adapter, attemptId: at.attempt_id }) });
         if (last.run.refused) {
           refuse(last.run.refused, at);
           append(out, { kind: 'settle', attempt_id: at.attempt_id, usd: 0, refused: last.run.refused.type });
-          last = null;
           break;
         }
         const record = { ...last.record, at: new Date().toISOString(), observed_inputs: { tree: last.observed?.tree ?? null, request: last.observed?.request ?? null } };
         append(out, { kind: 'settle', attempt_id: at.attempt_id, usd: record.cost?.incremental_usd ?? null });
-        append(out, { kind: 'attempt', attempt_id: at.attempt_id, record });
+        append(out, { kind: 'attempt', attempt_id: at.attempt_id, record, result: { status: last.result.status, why: last.result.why }, dir: last.dir });
         if (record.status === 'completed') break;
       }
-      runs.push(last ? { arm, status: last.result.status, why: last.result.why, dir: last.dir } : { arm, status: 'not run', why: stopped ?? 'refused', dir: null });
     }
-    report.push({ task: c.id, order, runs });
   }
-  const records = [...ledgerState(readLedger(out)).attempts.values()].map((a) => a.record).filter(Boolean);
+  // Each arm's outcome is its last attempt in the ledger, whichever run made it, so a restart reports
+  // the arms an earlier run finished as they ended.
+  const st = ledgerState(readLedger(out));
+  const report = selected.map((c) => ({ task: c.id, order: orders.get(c.id), runs: orders.get(c.id).map((arm) => {
+    const mine = [...st.attempts.values()].filter((a) => a.reserve?.case === c.id && a.reserve?.arm === arm).sort((x, y) => x.reserve.attempt - y.reserve.attempt);
+    const last = mine.filter((a) => a.done).at(-1)?.done;
+    if (last) return { arm, status: last.result?.status ?? last.record.status, why: last.result?.why ?? null, dir: last.dir ?? null };
+    const refused = mine.find((a) => a.settle?.refused)?.settle.refused;
+    return { arm, status: 'not run', why: refused ? `refused: ${refused}` : stopped ?? 'not reached', dir: null };
+  }) }));
+  const records = [...st.attempts.values()].map((a) => a.record).filter(Boolean);
   writeFileSync(resultsFile(out), records.map((r) => `${JSON.stringify(r)}\n`).join(''));
   writeFileSync(join(trialDir(out), 'run.json'), `${JSON.stringify({ seed: String(plan.seed), plan_digest: plan.digest, paid: true, tasks: report, ...(stopped ? { stopped } : {}) }, null, 2)}\n`);
-  if (report.some((t) => t.runs.some((r) => r.dir))) exportBlind({ tasks: join(out, 'tasks.json'), out: trialDir(out), dest: join(trialDir(out), 'blind') });
+  // Blind sheets only when this run made an attempt; an earlier run's export is kept, so a later one
+  // goes to a folder of its own.
+  if (ranNow && report.some((t) => t.runs.some((r) => r.dir))) {
+    const first = join(trialDir(out), 'blind');
+    exportBlind({ tasks: join(out, 'tasks.json'), out: trialDir(out), dest: existsSync(join(first, 'key.json')) ? join(trialDir(out), `blind-${run.slice(0, 8)}`) : first });
+  }
   return { records, refusals, stopped, path: resultsFile(out) };
 }
 

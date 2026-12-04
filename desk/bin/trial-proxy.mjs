@@ -5,28 +5,48 @@
 // gate.json, written by the host for this attempt only:
 //   {"base_url": "<the approval's fixed provider endpoint>", "model": "<the route's model>",
 //    "prices": {"input_per_mtok", "output_per_mtok"}, "betas": [<granted anthropic-beta values>],
-//    "budget_usd": <the attempt's limit>, "ledger": "<file>", "attempt_id": "<id>"}
+//    "budget_usd": <the attempt's limit>, "ledger": "<file>", "attempt_id": "<id>",
+//    "allowance": <true where the provider reports each response's charge as usage.opencode.allowance>}
 // The command and everything it starts get this proxy's address as ANTHROPIC_BASE_URL and a token made
 // for this run as ANTHROPIC_AUTH_TOKEN, never the key. A request is sent on only when it carries that
 // token, is a POST to /v1/messages with an unencoded body, names the route's model, sets an integer
-// max_tokens and asks for nothing beyond tokens (BODY_FIELDS, no server tool, no fetched content).
-// Its exposure is the most it could cost: every byte of its body counted as an input token (a token is
-// never less than a byte) at the input price, which the approval gives as the worst-case input rate
-// (cache writes and any long-context premium included), plus max_tokens at the worst-case output price.
-// It is refused when that is more than the budget less what earlier requests cost, an unsettled or
-// unknown one counted at its exposure. Only the headers below go on, with the body as checked, to the
-// fixed base URL; a redirect is never followed, and is answered 502.
+// max_tokens and asks for nothing beyond text tokens (BODY_FIELDS, no server tool, no fetched content,
+// no image or document the provider bills by pixel or page).
+// Its exposure is the most it could cost: every byte of its body counted as an input token (a text token
+// is never less than a byte) at the input price, which the approval gives as the worst-case input rate
+// (cache writes and any long-context premium included), plus TOOL_PROMPT_TOKENS where it carries tools,
+// plus max_tokens at the worst-case output price. It is refused when that is more than the budget less
+// what earlier requests cost, an unsettled or unknown one counted at its exposure. Only the headers below
+// and the key, in the one slot the token came in, go on with the body as checked to the fixed base URL;
+// a redirect is never followed, and is answered 502.
 //
 // Each step is a line appended to the trial's ledger before anything else happens: `request` with its
 // exposure before it is sent, `usage` with its cost (null where the response reports no usage, so the
 // reservation stands), `refusal` with its type. Nothing about a request's content or key is written.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
+import { closeSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, realpathSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
-import { withKey } from './endpoint-proxy.mjs';
+import { bodyAllowance, withKey } from './endpoint-proxy.mjs';
+
+// The input tokens the provider adds as its own system prompt to a request carrying tools: above the
+// largest per-model figure Anthropic publishes (platform.claude.com, tool use, "Pricing").
+export const TOOL_PROMPT_TOKENS = 1000;
+
+// One ledger line, on disk before the step it records goes ahead. A last line a crash left without its
+// newline is ended first, so this one is not glued onto it and lost with it.
+export function appendRow(file, row) {
+  const fd = openSync(file, 'a+');
+  try {
+    const { size } = fstatSync(fd);
+    const last = Buffer.alloc(1);
+    const torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+    writeSync(fd, `${torn ? '\n' : ''}${JSON.stringify({ ...row, at: row.at ?? new Date().toISOString() })}\n`);
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
 
 // The headers a Messages request needs; every other one the command sends stays here. anthropic-beta
 // goes on with only the values the approval grants (gate.betas).
@@ -39,8 +59,9 @@ const MAX_BODY = 32 * 1024 * 1024;
 const num = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const refused = (why) => ({ refusal: 'request_not_granted', why });
 
-// Why a request body asks for more than its tokens, or null: a field outside BODY_FIELDS, a server tool
-// (one with a type other than custom), or content the provider fetches (a url or file source, a file_id).
+// Why a request body asks for more than its text tokens, or null: a field outside BODY_FIELDS, a server
+// tool (one with a type other than custom), content the provider fetches (a url or file source, a
+// file_id), or an image or base64 document, billed by pixel or page rather than by byte.
 function bodyBeyond(d) {
   const extra = Object.keys(d).filter((k) => !BODY_FIELDS.includes(k));
   if (extra.length) return `it sets ${extra.join(', ')}`;
@@ -53,6 +74,7 @@ function bodyBeyond(d) {
     if (Array.isArray(v)) { stack.push(...v); continue; }
     if (!v || typeof v !== 'object') continue;
     if (Object.hasOwn(v, 'file_id') || (v.source && typeof v.source === 'object' && !['base64', 'text', 'content'].includes(v.source.type))) return 'it names content the provider would fetch';
+    if (v.type === 'image' || v.source?.type === 'base64') return 'it sends an image or a document, which the provider bills by pixel or page, not by byte';
     stack.push(...Object.values(v));
   }
   return null;
@@ -69,7 +91,8 @@ export function exposureOf(raw, gate) {
   const beyond = bodyBeyond(d);
   if (beyond) return refused(beyond);
   const body = Buffer.from(JSON.stringify(d));
-  return { body, usd: (body.length * gate.prices.input_per_mtok + d.max_tokens * gate.prices.output_per_mtok) / 1e6 };
+  const input = body.length + (Array.isArray(d.tools) && d.tools.length ? TOOL_PROMPT_TOKENS : 0);
+  return { body, usd: (input * gate.prices.input_per_mtok + d.max_tokens * gate.prices.output_per_mtok) / 1e6 };
 }
 
 // The anthropic-beta values the approval grants, of those the request asks for.  -> string | null
@@ -81,6 +104,8 @@ export function grantedBetas(header, granted = []) {
 
 // What a response's usage cost, and the model it names.  -> { usd: <n> | null, model: <string> | null }
 // A JSON body carries `usage` and `model`; a Messages stream carries them on message_start and message_delta.
+// Where the gate says the provider reports its charge as an allowance (OpenCode Go), that allowance is the
+// cost, and a response without a readable one has an unknown cost.
 export function usageOf(text, contentType, gate) {
   const seen = [];
   if (/event-stream/i.test(contentType ?? '')) {
@@ -104,6 +129,10 @@ export function usageOf(text, contentType, gate) {
       if (src.server_tool_use && typeof src.server_tool_use === 'object' && Object.values(src.server_tool_use).some((v) => typeof v === 'number' && v > 0)) beyond = true;
     }
   }
+  if (gate.allowance) {
+    const a = bodyAllowance(String(text), contentType ?? '');
+    return { usd: !beyond && num(a) ? a : null, model };
+  }
   if (beyond || !num(u.input_tokens) || !num(u.output_tokens)) return { usd: null, model };
   const input = u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
   return { usd: (input * gate.prices.input_per_mtok + u.output_tokens * gate.prices.output_per_mtok) / 1e6, model };
@@ -117,11 +146,7 @@ function main([gateFile, command, ...args]) {
   const key = readFileSync(0, 'utf8').trim();
   if (!key) { console.error('the trial gate was given no key on stdin'); process.exit(2); }
   const token = `desk-trial-${randomBytes(24).toString('hex')}`;
-  // A ledger line is on disk before the step it records goes ahead.
-  const note = (row) => {
-    const fd = openSync(gate.ledger, 'a');
-    try { writeSync(fd, `${JSON.stringify({ ...row, attempt_id: gate.attempt_id, at: new Date().toISOString() })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
-  };
+  const note = (row) => appendRow(gate.ledger, { ...row, attempt_id: gate.attempt_id });
   // Each request's exposure until its usage settles it, then its cost; unknown stays at its exposure.
   const committed = new Map();
   let n = 0;
@@ -154,11 +179,12 @@ function main([gateFile, command, ...args]) {
       try { note({ kind: 'request', request: id, exposure_usd: e.usd }); } catch (err) { refuse(res, 503, 'ledger_unwritable', `the trial ledger could not be written: ${err.code ?? err.message}`, id); return; }
       committed.set(id, e.usd);
       const body = e.body;
-      const headers = { authorization: keyed.authorization, 'x-api-key': keyed['x-api-key'], host: upstream.host, 'accept-encoding': 'identity', 'content-length': String(body.length) };
+      // The key goes on in the one slot the token came in; whatever the command put in the other stays here.
+      const slot = keyed.authorization === `Bearer ${key}` ? 'authorization' : 'x-api-key';
+      const headers = { [slot]: keyed[slot], host: upstream.host, 'accept-encoding': 'identity', 'content-length': String(body.length) };
       for (const h of FORWARDED) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
       const betas = grantedBetas(req.headers['anthropic-beta'], gate.betas);
       if (betas) headers['anthropic-beta'] = betas;
-      for (const h of ['authorization', 'x-api-key']) if (headers[h] === undefined) delete headers[h];
       const query = url.searchParams.get('beta') === 'true' ? '?beta=true' : '';
       const send = (upstream.protocol === 'https:' ? https : http).request(
         { protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port || undefined, method: 'POST', path: `${base}/v1/messages${query}`, headers },

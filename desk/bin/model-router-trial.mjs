@@ -298,25 +298,18 @@ export function readPlan(out) {
   return plan;
 }
 
-// The staged tasks of the plan's selected cases, each checked against the digests frozen with it.
-//   -> Map(case id -> task); throws, naming the case, on a missing or changed one
-export function stagedTasks(out, plan) {
+// The fixture trial.  -> { records, stopped, path }
+export function runTrial({ out, synthetic }, { runner = null } = {}) {
+  const plan = readPlan(out);
+  if (existsSync(resultsFile(out))) throw new Error(`refusing to run: ${resultsFile(out)} already holds this trial's outcomes`);
   const tasks = new Map(loadTrialTasks(join(out, 'tasks.json')).map((t) => [t.id, t]));
-  for (const c of plan.cases.filter((x) => x.selected)) {
+  const cases = plan.cases.filter((c) => c.selected);
+  for (const c of cases) {
     const task = tasks.get(c.id);
     if (!task) throw new Error(`refusing to run: the staged tasks have no ${c.id}`);
     if (treeDigest(task.tree) !== c.tree) throw new Error(`refusing to run: the staged tree of ${c.id} changed after the plan was frozen`);
     if (ARMS.some((a) => requestDigest(task.prompt, c.routes[a]) !== c.requests?.[a])) throw new Error(`refusing to run: the staged prompt of ${c.id} changed after the plan was frozen`);
   }
-  return tasks;
-}
-
-// The fixture trial.  -> { records, stopped, path }
-export function runTrial({ out, synthetic }, { runner = null } = {}) {
-  const plan = readPlan(out);
-  if (existsSync(resultsFile(out))) throw new Error(`refusing to run: ${resultsFile(out)} already holds this trial's outcomes`);
-  const tasks = stagedTasks(out, plan);
-  const cases = plan.cases.filter((c) => c.selected);
   mkdirSync(join(trialDir(out), 'runs'), { recursive: true });
   const run = runner ?? syntheticRunner(readJson(synthetic, 'the synthetic endpoint'), join(trialDir(out), 'endpoint.jsonl'));
   const { attempt_usd: perAttempt, total_usd: total, retries } = plan.limits;

@@ -23,7 +23,7 @@ const { prepare } = await import(join(BIN, 'model-router-trial.mjs'));
 const { reportTrial } = await import(join(BIN, 'model-router-trial.mjs'));
 const P = await import(join(BIN, 'model-router-paid.mjs'));
 const { pairedReport, readResults } = await import(join(BIN, 'model-router-report.mjs'));
-const { exposureOf, grantedBetas, usageOf } = await import(join(BIN, 'trial-proxy.mjs'));
+const { TOOL_PROMPT_TOKENS, exposureOf, grantedBetas, usageOf } = await import(join(BIN, 'trial-proxy.mjs'));
 const { sleepSync } = await import(join(BIN, 'dir-lock.mjs'));
 
 let fails = 0;
@@ -79,7 +79,7 @@ const seen = { env: process.env, answers: [] };
 for (const q of step.requests ?? [{}]) {
   const body = { model: q.model ?? step.model, max_tokens: q.max_tokens ?? 100, messages: [{ role: 'user', content: 'go' }], metadata: { user_id: q.how ?? 'ok' }, ...(q.extra ?? {}) };
   if (q.max_tokens === null) delete body.max_tokens;
-  const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN, 'anthropic-version': '2023-06-01', 'x-worker-secret': 'leak', 'anthropic-beta': 'granted-1,files-api-2025-04-14' };
+  const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN, 'x-api-key': 'sk-worker-own-key', 'anthropic-version': '2023-06-01', 'x-worker-secret': 'leak', 'anthropic-beta': 'granted-1,files-api-2025-04-14' };
   const r = await fetch(process.env.ANTHROPIC_BASE_URL + (q.path ?? '/v1/messages'), { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual' });
   seen.answers.push({ status: r.status, body: await r.text() });
 }
@@ -181,6 +181,7 @@ for (const [name, approval, want] of [
   ['overage enabled', (plan) => approvalFor(plan, { accounts: { [PROV]: { ...approvalFor(plan).accounts[PROV], overage: true } } }), 'overage_enabled'],
   ['insufficient headroom', (plan) => approvalFor(plan, { accounts: { [PROV]: { ...approvalFor(plan).accounts[PROV], hard_cap_usd: 0.005 } } }), 'insufficient_headroom'],
   ['undeclared account', (plan) => approvalFor(plan, { accounts: {} }), 'account_undeclared'],
+  ['account declared twice under two names', (plan) => approvalFor(plan, { accounts: { [PROV]: approvalFor(plan).accounts[PROV], other: approvalFor(plan).accounts[PROV] } }), 'account_shared'],
   ['route without request bounds (no price)', (plan) => approvalFor(plan, { providers: { [PROV]: { base_url: BASE_URL, prices: { 'model-a': PRICES['model-a'] } } } }), 'route_unbounded'],
   ['route not granted', (plan) => approvalFor(plan, { routes: [A] }), 'route_not_granted'],
   ['unsupported adapter', (plan) => approvalFor(plan, { adapters: { worker: 'no-such', scorer: 'fixture-scorer' } }), 'adapter_unsupported'],
@@ -223,20 +224,32 @@ t('AC1 a Claude or Codex login is never a trial account', ['claude', 'codex'].ma
   const { out, plan } = pilot({ spec: { ...SPEC, limits: { ...SPEC.limits, total_usd: 0.02 } } });
   const child = join(dir, 'reserve-child.mjs');
   writeFileSync(child, `const P = await import(${JSON.stringify(join(BIN, 'model-router-paid.mjs'))});
-const [out, plan, id, at] = process.argv.slice(2);
+const [out, plan, kase, at] = process.argv.slice(2);
 while (Date.now() < Number(at)) { /* start together */ }
-const r = P.reserve({ out, plan: JSON.parse(plan), provider: ${JSON.stringify(PROV)}, acct: { hard_cap_usd: 5 }, attempt: { attempt_id: id, case: 'c', arm: 'control', attempt: 1 } });
-console.log(r.refusal ? r.refusal.type : 'reserved');
+const r = P.reserve({ out, plan: JSON.parse(plan), provider: ${JSON.stringify(PROV)}, acct: { hard_cap_usd: 5 }, kase, arm: 'control' });
+console.log(r.refusal ? r.refusal.type : r.row.attempt_id);
 `);
-  const at = String(Date.now() + 600);
-  const outs = await Promise.all([1, 2, 3, 4].map((i) => new Promise((done) => {
-    const p = spawn(process.execPath, [child, out, JSON.stringify(plan), `x${i}`, at], { env: process.env });
+  const race = (cases) => {
+    const at = String(Date.now() + 600);
+    return Promise.all(cases.map((kase) => new Promise((done) => {
+      const p = spawn(process.execPath, [child, out, JSON.stringify(plan), kase, at], { env: process.env });
+      let o = '';
+      p.stdout.on('data', (d) => { o += d; });
+      p.on('close', () => done(o.trim()));
+    })));
+  };
+  const outs = await race(['c1', 'c2', 'c3', 'c4']);
+  t('AC2 concurrent attempts each reserve the frozen exposure, and the trial limit admits only what fits', outs.map((o) => (o.endsWith('.build') ? 'reserved' : o)).sort(), ['reserved', 'reserved', 'total_exhausted', 'total_exhausted']);
+  t('AC2 ... the ledger holds exactly those reservations', ledger(out).filter((r) => r.kind === 'reserve').map((r) => r.usd), [0.01, 0.01]);
+  // Two runs reach the same arm at once: each takes its own attempt and reservation, never one between them.
+  const { out: o2, plan: p2 } = pilot();
+  const same = await (async () => { const at = String(Date.now() + 600); return Promise.all([1, 2].map(() => new Promise((done) => {
+    const p = spawn(process.execPath, [child, o2, JSON.stringify(p2), 'case-a', at], { env: process.env });
     let o = '';
     p.stdout.on('data', (d) => { o += d; });
     p.on('close', () => done(o.trim()));
-  })));
-  t('AC2 concurrent attempts each reserve the frozen exposure, and the trial limit admits only what fits', outs.sort(), ['reserved', 'reserved', 'total_exhausted', 'total_exhausted']);
-  t('AC2 ... the ledger holds exactly those reservations', ledger(out).filter((r) => r.kind === 'reserve').map((r) => r.usd), [0.01, 0.01]);
+  }))); })();
+  t('AC2 two runs reserving the same arm at once take different attempts', [same.sort(), ledger(o2).filter((r) => r.kind === 'reserve').length], [['case-a.control.1.build', 'case-a.control.2.build'], 2]);
 }
 {
   clearProvider();
@@ -265,8 +278,26 @@ console.log(r.refusal ? r.refusal.type : 'reserved');
   // A crash: a reservation with no settle, as a process killed mid-attempt leaves it.
   P.append(out, { kind: 'reserve', attempt_id: 'case-z.control.1.build', case: 'case-z', arm: 'control', attempt: 1, account: PROV, usd: 0.01 });
   const committed = P.paidStatus(out).committed_usd;
-  const r2 = P.reserve({ out, plan, provider: PROV, acct: { hard_cap_usd: 5 }, attempt: { attempt_id: 'case-y.control.1.build', case: 'case-y', arm: 'control', attempt: 1 } });
+  const r2 = P.reserve({ out, plan, provider: PROV, acct: { hard_cap_usd: 5 }, kase: 'case-y', arm: 'control' });
   t('AC2 after a restart, unknown and unsettled reservations still count against the trial limit', [committed >= 0.03, r2.refusal?.type], [true, 'total_exhausted']);
+  // A crash that tore the ledger's last line: the next line is not glued onto it.
+  writeFileSync(P.ledgerFile(out), `${readFileSync(P.ledgerFile(out), 'utf8')}{"kind":"settle","attempt_id":"case-z.cont`);
+  P.append(out, { kind: 'reserve', attempt_id: 'case-x.control.1.build', case: 'case-x', arm: 'control', attempt: 1, account: PROV, usd: 0.01 });
+  t('AC2 a line after a torn one is still read, so its reservation still counts', P.readLedger(out).some((r) => r.attempt_id === 'case-x.control.1.build'), true);
+}
+{
+  // Bounds a request's bytes cannot give: an image or document, and the provider's own tool prompt.
+  const g = { model: 'm', prices: { input_per_mtok: 2, output_per_mtok: 10 } };
+  const msg = (block) => Buffer.from(JSON.stringify({ model: 'm', max_tokens: 1, messages: [{ role: 'user', content: [block] }] }));
+  t('AC2 an image or a base64 document is refused, since it is billed by pixel or page',
+    [exposureOf(msg({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBO' } }), g).refusal, exposureOf(msg({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBE' } }), g).refusal, exposureOf(msg({ type: 'document', source: { type: 'text', media_type: 'text/plain', data: 'hi' } }), g).refusal],
+    ['request_not_granted', 'request_not_granted', undefined]);
+  const tools = exposureOf(Buffer.from(JSON.stringify({ model: 'm', max_tokens: 1, messages: [], tools: [{ name: 't', input_schema: { type: 'object' } }] })), g);
+  t('AC2 a request with tools is bounded with the provider\'s tool prompt too', tools.usd, ((tools.body.length + TOOL_PROMPT_TOKENS) * 2 + 10) / 1e6);
+  const go = JSON.parse(readFileSync(join(HERE, 'fixtures', 'opencode-go-responses.json'), 'utf8'));
+  t('AC6 where the provider reports an allowance, that is the cost, and none readable is unknown',
+    [usageOf(JSON.stringify(go.good), 'application/json', { ...g, allowance: true }).usd, usageOf(JSON.stringify(go.missing), 'application/json', { ...g, allowance: true }).usd, usageOf(JSON.stringify(go.unknownShape), 'application/json', { ...g, allowance: true }).usd],
+    [0.3, null, null]);
 }
 
 // ---- AC3: only granted inputs, to the fixed origin, from a contained worker and scorer -----------
@@ -276,7 +307,7 @@ console.log(r.refusal ? r.refusal.type : 'reserved');
   const r = run(out);
   const reqs = providerRequests();
   t('AC3 every request went to the fixed endpoint\'s Messages path with the key the gate holds', [reqs.length > 0, reqs.every((q) => q.url === '/api/v1/messages' && q.auth === `Bearer ${KEY}`)], [true, true]);
-  t('AC3 only the granted headers and betas go on', [reqs.some((q) => q.headers.includes('x-worker-secret')), [...new Set(reqs.map((q) => q.beta))]], [false, ['granted-1']]);
+  t('AC3 only the granted headers and betas go on, and the key only in the slot the token came in', [reqs.some((q) => q.headers.includes('x-worker-secret') || q.headers.includes('x-api-key')), [...new Set(reqs.map((q) => q.beta))]], [false, ['granted-1']]);
   const diff = readFileSync(join(out, 'trial', 'runs', 'case-a.control.a1', 'diff.patch'), 'utf8');
   t('AC3 the worker never had the provider key, only the gate\'s own token', [diff.includes(KEY), /desk-trial-[0-9a-f]{48}/.test(diff)], [false, true]);
   t('AC3 every attempt completed inside the fixture adapters', r.records.map((x) => x.status), ['completed', 'completed', 'completed', 'completed']);
@@ -320,6 +351,14 @@ console.log(r.refusal ? r.refusal.type : 'reserved');
   t('AC4 ... its reservations are released at zero and nothing reached the provider for it',
     [ledger(out).filter((x) => x.kind === 'settle' && x.refused).map((x) => x.usd), providerRequests().length], [[0, 0], 2]);
 }
+{
+  // A case gone from the staged tasks is refused before anything is reserved for it.
+  clearProvider();
+  const { out } = pilot();
+  writeJson(join(out, 'tasks.json'), { tasks: readJson(join(out, 'tasks.json')).tasks.filter((x) => x.id !== 'case-a') });
+  run(out);
+  t('AC4 a case missing from the staged tasks is a typed refusal, with nothing reserved or sent', [refusalsOf(out), ledger(out).filter((x) => x.kind === 'reserve').length, providerRequests().length], [['input_mismatch'], 0, 0]);
+}
 
 // ---- AC5 and AC6: the evidence, and the shared ledgers untouched ---------------------------------
 {
@@ -338,14 +377,27 @@ console.log(r.refusal ? r.refusal.type : 'reserved');
   t('AC5 a known cost is the usage the provider reported, at the approved prices', rec('case-a.control.2.build').cost.incremental_usd, (100 * 1 + 50 * 5) / 1e6);
   t('AC5 a provider substitution is recorded as the route observed', [rec('case-b.jev.1.build').requested_route, rec('case-b.jev.1.build').observed_route], [B, `${PROV}/model-z@claude-code:high`]);
   const paired = pairedReport(plan, results);
-  t('AC5 substitutions stay in assigned-arm counts and are excluded from per-protocol pairs', [paired.invalid, paired.matched.substituted, paired.matched.cases], [{}, ['case-b'], 1]);
-  t('AC5 the ledger keeps every attempt, usage and settle line, never rewritten', ['attempt', 'usage', 'settle'].map((k) => ledger(out).filter((r) => r.kind === k).length >= 5), [true, true, true]);
+  const counted = (f) => Object.values(paired.counts).reduce((s, k) => s + f(k), 0);
+  t('AC5 substitutions stay in assigned-arm counts and are excluded from per-protocol pairs',
+    [paired.invalid, counted((k) => k.jev.completed), counted((k) => k.pairs), paired.matched.substituted, paired.matched.cases], [{}, 2, 2, ['case-b'], 1]);
+  t('AC5 the ledger holds an attempt, settle and usage line for each of the five attempts', ['attempt', 'settle', 'usage'].map((k) => ledger(out).filter((r) => r.kind === k).length), [5, 5, 5]);
+  const runJson = () => readJson(join(out, 'trial', 'run.json')).tasks.map((x) => x.runs.map((r) => [x.task, r.arm, r.status]));
+  const firstRun = runJson();
+  const written = readFileSync(P.ledgerFile(out), 'utf8');
+  const again = run(out);
+  t('AC5 a restart of a finished trial runs nothing, appends only its start, and reports each arm as it ended',
+    [again.refusals.length, readFileSync(P.ledgerFile(out), 'utf8').startsWith(written), ledger(out).slice(written.trim().split('\n').length).map((r) => r.kind), runJson(), firstRun.flat().every(([, , s]) => s === 'accepted')],
+    [0, true, ['start'], firstRun, true]);
   const rep = reportTrial({ out });
   t('AC6 reporting the paid trial leaves the qualification ledger byte-identical', rep.ledger.unchanged, true);
   t('AC6 the shared qualification ledger and the bench quota ledger are unchanged', [readFileSync(resultsLedger).equals(before[0]), readFileSync(quotaLedger).equals(before[1])], [true, true]);
   const s = P.paidStatus(out);
   t('AC6 the provider allowance is accounted against the trial account in the trial ledger', [Object.keys(s.accounts), s.accounts[PROV].known_usd > 0], [[PROV], true]);
 }
+
+const raised = [];
+for (let i = 1; i <= n; i++) raised.push(...P.readLedger(join(dir, `pilot-${i}`)).filter((r) => r.kind === 'refusal').map((r) => r.refusal));
+t('every refusal any ledger holds is one of the typed refusals', [...new Set(raised)].filter((x) => !P.REFUSALS.includes(x)), []);
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall ok');
 process.exit(fails ? 1 : 0);
