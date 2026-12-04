@@ -944,6 +944,15 @@ check "DS-1349 AC3 jobs are read for at most the oldest 5 runs, the rest unread"
 queued 6 '["self-hosted","linux","arm64"]'
 rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC3 runs that have waited 15 minutes take the 5 job reads before younger ones" '[ "$(reads "/jobs")" = 5 ] && ! grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(jq -r "(.read.jobsOf | length), (.read.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ]'
+# Five in-progress runs an hour old take the job reads while a queued run is 14 minutes old. Once it
+# has waited 15, a live read would read its jobs first, so a pass then reads again rather than leave it
+# unread, and later passes use that read.
+node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
+queued 14 '["self-hosted","linux","arm64"]'; runners offline
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches/b2/health.json" "$T/state/batches/b3/health.json"; : > "$T/calls.actions"
+hb b1; hb b2 2; hb b3 3
+check "DS-1349 a queued run reaching 15 minutes past the job reads is read again, as a live read would" '[ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = false ] && [ "$(hb_ok b3)" = false ] && [ "$(reads "runs?status=queued")" = 2 ] && [ "$(runner_rec)" = false ]'
+queued 40 '["self-hosted","linux","arm64"]'; runners online
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"
 # A job 12 minutes queued when the read is stored has waited 15 by a pass 3 minutes later, which
 # finds it stuck from the stored read, as a live read then would.

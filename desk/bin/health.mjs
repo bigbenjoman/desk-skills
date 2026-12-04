@@ -447,11 +447,16 @@ const heldSets = (rec) => {
 };
 
 // One read of the repo's Actions, kept for up to ttlMs, so it holds every unfinished run and
-// self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, created_at },
-// those already waited first, each part queued before in-progress and oldest first), `jobsOf` the ids of the oldest QUEUED_RUNS_READ whose jobs
+// self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, created_at,
+// queued }), `jobsOf` the ids of the oldest QUEUED_RUNS_READ whose jobs
 // were read, `jobs` those jobs, and the runners, read whenever a job was kept or a run was left unread.
 // Each pass applies the wait with its own clock (runnerCheck). -> { at, runs, jobsOf, jobs, runners }
 // or { why } where a read failed.
+// The runs whose jobs a read at `now` reads: the oldest QUEUED_RUNS_READ of those that have waited
+// RUNNER_WAIT_MS, queued before in-progress.
+const choose = (runs, now) => runs.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
+  .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ);
+
 async function readActions(repo, now, timeoutMs, ttlMs) {
   const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
@@ -460,13 +465,13 @@ async function readActions(repo, now, timeoutMs, ttlMs) {
   for (const status of ['queued', 'in_progress']) {
     const runs = await ghRead(`repos/${repo}/actions/runs?status=${status}&per_page=${PAGE}`, timeoutMs);
     if (runs.why) return { why: runs.why };
-    eligible.push(...[].concat(runs.v.workflow_runs ?? []).filter(soon).sort((a, b) => queuedAt(a) - queuedAt(b)));
+    eligible.push(...[].concat(runs.v.workflow_runs ?? []).filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
+      .sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
   // Runs that have waited already take the job reads before runs that will only within ttlMs, so the
   // runs read are those a read now would choose.
-  const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
-  eligible.splice(0, eligible.length, ...eligible.filter(waited), ...eligible.filter((r) => !waited(r)));
-  const old = eligible.slice(0, QUEUED_RUNS_READ);
+  const old = choose(eligible, now);
+  for (const r of eligible.filter((x) => !old.includes(x))) if (old.length < QUEUED_RUNS_READ) old.push(r);
   const jobs = [];
   for (let i = 0; i < old.length; i += JOB_READS_AT_ONCE) {
     const batch = old.slice(i, i + JOB_READS_AT_ONCE);
@@ -488,16 +493,18 @@ async function readActions(repo, now, timeoutMs, ttlMs) {
     if (rr.why) return { why: rr.why };
     runners = [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) }));
   }
-  const runs = eligible.map((r) => ({ id: r.id, created_at: new Date(queuedAt(r)).toISOString() }));
+  const runs = eligible.map((r) => ({ id: r.id, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
   return { at: new Date(now).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
 }
 
-// A stored read is used while under ttlMs old and whole; a missing or unreadable one is read again.
-// One stamped a little after this pass's clock was read by a pass that started later, and is fresh.
+// A stored read is used while under ttlMs old and whole, and while the runs a read now would read jobs
+// for are runs it read jobs for; otherwise it is read again. One stamped a little after this pass's
+// clock was read by a pass that started later, and is fresh.
 const freshRead = (rec, now, ttlMs) => {
   const r = rec?.read;
   const age = now - Date.parse(r?.at ?? '');
-  return Math.abs(age) < ttlMs && Array.isArray(r.runs) && Array.isArray(r.jobsOf) && Array.isArray(r.jobs) && (r.runners === null || Array.isArray(r.runners)) ? r : null;
+  const whole = Math.abs(age) < ttlMs && Array.isArray(r.runs) && Array.isArray(r.jobsOf) && Array.isArray(r.jobs) && (r.runners === null || Array.isArray(r.runners));
+  return whole && choose(r.runs, now).every((run) => r.jobsOf.includes(run.id)) ? r : null;
 };
 const pause = (ms) => new Promise((res) => setTimeout(res, ms));
 
