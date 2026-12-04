@@ -148,8 +148,9 @@ async function prodCli(rest) {
   // released, nor swept as its owner gone, while the action runs on.
   const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
   const code = await new Promise((done) => {
-    const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' });
-    for (const s of SIGNALS) process.on(s, () => { try { child.kill(s); } catch { /* already gone */ } });
+    // Its own process group, so a stop reaches every process the action started, not only a wrapper shell.
+    const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', detached: true });
+    for (const s of SIGNALS) process.on(s, () => { try { process.kill(-child.pid, s); } catch { /* already gone */ } });
     child.on('error', (e) => { console.error(`merge-lease: ${cmd[0]} could not start: ${e.message}`); done(127); });
     child.on('exit', (c, sig) => done(c ?? (sig ? 128 : 1)));
   });

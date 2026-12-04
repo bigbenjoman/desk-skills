@@ -9101,6 +9101,7 @@ function rerunBuilt(t, n, head, c, rec, ready = false) {
   for (const id of c.runs) {
     const r = shOut('gh', ['run', 'rerun', id, '--repo', GH_REPO, '--failed']);
     if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`);
+    else takenRerun(`reran run ${id} on PR #${n} after its check build`, { pr: n, ticket: t.key });
   }
   markReran(BUILD_DIR, n, head, { ok: !refused.length, out: refused.join('; ') });
   if (!refused.length) {

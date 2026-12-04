@@ -186,6 +186,16 @@ let ranHeld = false;
 const gh2 = goPromote({ inputs: sl2In, state: SL2.state, sha: TO, cmd: CMD, by: 'Ben', exec: standExec(),
   shell: () => { ranHeld = true; return 'ok'; }, prod: () => ({ ok: false, why: 'the prod lease is held by another promotion' }) });
 const kept = readPromotionState(SL2.state).approvals?.[0] ?? {};
+// The row read is the promoted repo's own, whatever the session's config says.
+process.env.DESK_CONFIG_ROOT = join(root, 'config-root');
+const prodRow = (slug, v) => { mkdirSync(join(root, 'config-root', 'repos', slug), { recursive: true });
+  writeFileSync(join(root, 'config-root', 'repos', slug, 'config.md'), `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`standing-prod-deploy\` | Deploy | \`ask\` | \`${v}\` |\n`); };
+prodRow('acme__pno', 'no'); prodRow('acme__pask', 'ask');
+const PH = await import('../desk/bin/promotion.mjs');
+const noHold = PH.prodHold({ slug: 'acme__pno', repo: 'acme/pno', by: 'Ben' });
+const askHold = PH.prodHold({ slug: 'acme__pask', repo: 'acme/pask', by: 'Ben' });
+askHold.release?.();
+t('DS-1158 AC6 the promoted repo\'s standing-prod-deploy decides: no refuses, ask takes the lease', `${noHold.ok} ${askHold.ok}`, 'false true');
 t('DS-1158 AC6 with the prod lease held elsewhere nothing runs, and the go is kept unclaimed', `${gh2.ok} ${ranHeld} ${kept.started_at ?? 'unclaimed'} ${kept.promoted_at ?? 'unpromoted'}`, 'false false unclaimed unpromoted');
 
 // AC4: main moved on after the go, before the promotion ran.

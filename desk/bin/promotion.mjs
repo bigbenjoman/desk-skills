@@ -21,10 +21,12 @@ import { release as releaseLease } from './leases.mjs';
 // `no` (a `yes` config refuses reads as `no`), and the person's go is its approval. The command runs
 // synchronously, so the lease is taken for an hour rather than renewed. -> { ok, release } or { ok: false, why }.
 const PROMOTE_LEASE_S = 3600;
-export function prodHold({ repo, by }) {
+export function prodHold({ slug, repo, by }) {
   let r;
   try {
-    r = prodTake({ cls: 'prod-deploy', answer: E.standingAnswer('prod-deploy'), approved: true, worker: false,
+    // The promoted repo's own row (`slug`), never the config of the session that answered the go.
+    const answer = slug ? E.repoStandingAnswer(slug, 'prod-deploy') : E.standingAnswer('prod-deploy');
+    r = prodTake({ cls: 'prod-deploy', answer, approved: true, worker: false,
       repo, by, pid: process.pid, ttl: PROMOTE_LEASE_S, wait: 0, env: E });
   } catch (e) { return { ok: false, why: e.message }; }
   if (r.code !== 0 || !r.lease) return { ok: false, why: r.why };
@@ -388,7 +390,7 @@ export function promoteApproved({ inputs, state, target, go: want = null, cmd: r
   if (!claimed.go) return none;
   // A production deploy runs only holding the prod lease, one at a time per repo. Not taken (held
   // elsewhere, or standing-prod-deploy no), the claim is undone and the go kept for another try.
-  const hold = prod({ repo: inputs.ghRepo, by: go.by ?? 'promotion' });
+  const hold = prod({ slug: inputs.slug, repo: inputs.ghRepo, by: go.by ?? 'promotion' });
   if (!hold.ok) {
     updatePromotionState(state, (s) => ({ approvals: (s.approvals ?? []).map((a) => { if (!sameGo(go)(a)) return a; const { started_at: _, ...rest } = a; return rest; }) }));
     return { ok: false, why: `the prod lease was not taken, so nothing ran and the go is kept: ${hold.why}` };
