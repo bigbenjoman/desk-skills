@@ -84,6 +84,11 @@ t('red, an issue, a green trigger: assign only', decide({ lanes: red, issue: 7, 
 t('red, an issue, the daily check: assign only', decide({ lanes: red, issue: 7, trigger: null }).action, 'assign');
 t('green, an issue: close', decide({ lanes: green, issue: 7, trigger: trig('success') }).action, 'close');
 t('green, no issue: nothing', decide({ lanes: green, issue: null, trigger: null }).action, 'none');
+const replacedNew = decide({ lanes: red, issue: null, trigger: trig('cancelled'), replaced: true });
+t('DS-1340 AC3 a run replaced before any shard started is named in a new issue', [replacedNew.action, replacedNew.body.startsWith('**macOS** finished **cancelled** before any shard started on main at abcdef0: u\n'), /daily check/.test(replacedNew.body)].join(), 'create,true,false');
+t('DS-1340 AC3 but adds no comment to an open one', decide({ lanes: red, issue: 7, trigger: trig('cancelled'), replaced: true }).action, 'assign');
+t('DS-1340 AC3 nor is named as passing when the issue closes', /macOS\*\* passed/.test(decide({ lanes: green, issue: 7, trigger: trig('cancelled'), replaced: true }).body), false);
+t('DS-1340 AC3 only the scheduled check is the daily check', /^The daily check of main\n/.test(decide({ lanes: red, issue: null, trigger: null }).body), true);
 
 // A red run names the commits since the last green run that ran the suite.
 const sched = (conclusion, h, sha, more = {}) => run(conclusion, h, { event: 'schedule', headSha: sha, ...more });
@@ -143,15 +148,24 @@ case "$1 $2" in
     *) if [ -f "${T}/live-$w.json" ]; then cat "${T}/live-$w.json"; else echo '[]'; fi ;;
   esac ;;
   "run view") cat "${T}/jobs-$3.json" ;;
-  "issue list") case "$*" in *ci-slow*) cat "${T}/issues-slow.json" ;; *ci-flaky*) cat "${T}/issues-flaky.json" ;; *) cat "${T}/issues.json" ;; esac ;;
-  "issue create") echo "https://github.com/acme/x/issues/42" ;;
+  "issue list") echo '[]' ;;
+  "issue create") printf '[{"number":42}]' > "${T}/created-$4.json"; echo "https://github.com/acme/x/issues/42" ;;
+esac
+case "$1 $2" in "api repos/{owner}/{repo}/issues?labels="*)
+  case "$2" in *ci-slow*) l=ci-slow; f=issues-slow.json ;; *ci-flaky*) l=ci-flaky; f=issues-flaky.json ;; *) l=ci-main-red; f=issues.json ;; esac
+  if [ -f "${T}/created-$l.json" ]; then cat "${T}/created-$l.json"; else cat "${T}/$f"; fi ;;
 esac
 exit 0
 `, { mode: 0o755 });
   const live = (h) => new Date(Date.now() - h * 3600e3).toISOString();
   const put = (f, v) => writeFileSync(join(T, f), JSON.stringify(v));
   const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'ci_main_red.mjs');
-  const cli = (args, env = {}) => {
+  // REST (`gh api …/issues`) sees an issue the moment `issue create` makes it; `issue list` answers from
+  // search, which lags, so here it never sees one. Each call starts from the issues files alone unless
+  // `keep` carries the issues the previous call created.
+  const forget = () => { for (const l of ['ci-main-red', 'ci-slow', 'ci-flaky']) rmSync(join(T, `created-${l}.json`), { force: true }); };
+  const cli = (args, env = {}, keep = false) => {
+    if (!keep) forget();
     writeFileSync(LOG, '');
     const out = execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: `${BIN}:${process.env.PATH}`, GH_REPO: 'acme/x', OWNER: 'owner1', GITHUB_OUTPUT: join(T, 'out'), ...env } });
     return { out, gh: readFileSync(LOG, 'utf8').trim().split('\n') };
@@ -205,6 +219,33 @@ exit 0
   put('live-nightly-macos.yml.json', []);
   t('alarm: with none running, the same lane is stale', cli(['alarm']).gh.some((l) => l.startsWith('issue create')), true);
 
+  // Two runs seconds apart while the lane stays red: the second finds the issue the first opened.
+  const first = cli(['alarm']);
+  const second = cli(['alarm'], { RUN_ID: '21', RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: 'u21', RUN_SHA: 'fffffff', RUN_CONCLUSION: 'failure', RUN_CREATED: live(0) }, true);
+  t('DS-1340 AC1 alarm: an issue just opened is found by the next run, which comments on it', [first.gh.filter((l) => l.startsWith('issue create')).length, second.gh.some((l) => l.startsWith('issue create')), second.gh.some((l) => l.startsWith('issue comment 42 '))].join(), '1,false,true');
+  t('DS-1340 AC1 alarm: the open issue is read through REST, never search', [second.gh.some((l) => l.startsWith('api repos/{owner}/{repo}/issues?labels=ci-main-red&state=open')), second.gh.some((l) => l.startsWith('issue list'))].join(), 'true,false');
+
+  // A replaced run triggers the alarm over a red run whose shards ran: the new issue names it.
+  put('runs-nightly-macos.yml.json', [
+    { databaseId: 11, conclusion: 'cancelled', event: 'push', url: 'u11', headSha: '1111111', createdAt: live(1) },
+    { databaseId: 12, conclusion: 'failure', event: 'push', url: 'u12', headSha: '0000000', createdAt: live(3) },
+  ]);
+  put('jobs-12.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'macOS shard 1/4', conclusion: 'failure', steps: [{ name: 'Set up job' }] }] });
+  const named = cli(['alarm'], replaced);
+  t('DS-1340 AC3 alarm: a new issue for a replaced run names it, not the daily check', /^issue create --label ci-main-red --title [^\n]* --body \*\*macOS\*\* finished \*\*cancelled\*\* before any shard started on main at 1111111: u11$/m.test(named.gh.join('\n')), true);
+  put('issues.json', [{ number: 9 }]);
+  t('DS-1340 AC3 alarm: and an open issue gets no comment for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue comment')), false);
+  put('issues.json', []);
+
+  // 60 runs replaced before any shard started fill the first page and more; the green run is 61st.
+  const replacedRuns = Array.from({ length: 60 }, (_, i) => ({ databaseId: 400 + i, conclusion: 'cancelled', event: 'push', url: `u${400 + i}`, headSha: '2222222', createdAt: live(0.1 * (i + 1)) }));
+  for (const c of replacedRuns) put(`jobs-${c.databaseId}.json`, { jobs: [] });
+  put('runs-nightly-macos.yml.json', replacedRuns.slice(0, 50));
+  put('runs-nightly-macos.yml-500.json', [...replacedRuns, { databaseId: 3, conclusion: 'success', event: 'push', url: 'u3', headSha: 'ddddddd', createdAt: live(7) }]);
+  const past = cli(['alarm']);
+  t('DS-1340 AC2 alarm: past 60 runs replaced before any shard started, the green run is found', `${/^macOS: success at ddddddd u3$/m.test(past.out)} ${past.gh.some((l) => l.startsWith('issue create'))}`, 'true false');
+  rmSync(join(T, 'runs-nightly-macos.yml-500.json'));
+
   // A quiet main: the first page is 50 skips of the commit the lane last tested, and the run that tested
   // it is on the next page.
   const skips = Array.from({ length: 50 }, (_, i) => ({ databaseId: 200 + i, conclusion: 'success', event: 'schedule', url: `u${200 + i}`, headSha: 'ddddddd', createdAt: live(1 + 6 * i) }));
@@ -248,6 +289,7 @@ exit 0
   t('DS-1312 a suite flaked in a bash 3.2 shard is named on the ci-flaky issue too', /^issue comment 12 --body [^]*?\n- test_b\.sh\n- test_c\.sh$/m.test(all), true);
   // gh's answer for the ci-slow issue cannot be read: the ci-flaky issue is still updated, and the step fails.
   writeFileSync(join(T, 'issues-slow.json'), 'not json');
+  forget();
   writeFileSync(LOG, '');
   const broken = spawnSync(process.execPath, [SCRIPT, 'suites', RES], { encoding: 'utf8', env: { PATH: `${BIN}:${process.env.PATH}`, GH_REPO: 'acme/x', OWNER: 'owner1', RUN_URL: 'https://x/runs/9', RUN_SHA: 'abcdef0123' } });
   t('DS-927 AC8 AC9 a ci-slow issue gh cannot update still lets the ci-flaky one be updated, and fails', [broken.status, /^ci-slow: could not open or update its issue/m.test(broken.stdout), /^issue comment 12 /m.test(readFileSync(LOG, 'utf8'))].join(), '1,true,true');
