@@ -167,7 +167,7 @@ t('memory change re-proposes', sizingChanges(back, propose(more)).some((c) => c.
 // ---- desk-env: get/why, and the §3b fallback (a set repo row wins; no profile behaves as before)
 // desk-env refuses its config writes inside an autopilot worker; these tests are not one.
 delete process.env.DESK_AUTOPILOT_WORKER;
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-machine-');
 const profile = join(T, 'machine.md');
 // A stray park-after row, so the repo-only check below fails if the fallback ever reaches every id.

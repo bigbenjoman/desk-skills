@@ -12,7 +12,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
 # Resolved, as node resolves the script's own path: macOS temp dirs sit behind /private.
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-supervisor.XXXXXX")" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 # The fake drivers a tick starts, detached, run until stopped.
@@ -390,6 +390,19 @@ verdict "$NOTHING"; out=$(tick)
 verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$URG]}"
 out=$(tick)
 check "a push that went away and came back notifies again" '[ "$(count "$T/notify.calls")" = 3 ]'
+# A held PR's green push, kept while it is red at that head, is not sent again once it is green there.
+HG='{"key":"hold:acme__widgets:H:abc","text":"H: PR #4 is green at abc"}'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$HG]}"; out=$(tick)
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[],\"push_keep\":[\"hold:acme__widgets:H:abc\"]}"; out=$(tick)
+check "DS-1157 AC4: a kept push sends nothing, and its key stays among those sent" '[ "$(count "$T/notify.calls")" = 4 ] && grep -q "hold:acme__widgets:H:abc" "$T/state/supervisor.json"'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$HG]}"; out=$(tick)
+check "DS-1157 AC4: green again at that head, it is not pushed a second time" '[ "$(count "$T/notify.calls")" = 4 ]'
+HG2='{"key":"hold:acme__widgets:J:def","text":"J: PR #5 is green at def"}'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[],\"push_keep\":[\"hold:acme__widgets:J:def\"]}"; out=$(tick)
+check "DS-1157 AC4: a kept push never sent is not sent, nor recorded as sent" '[ "$(count "$T/notify.calls")" = 4 ] && ! grep -q "hold:acme__widgets:J:def" "$T/state/supervisor.json"'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$HG2]}"; out=$(tick)
+check "DS-1157 AC4: so green at that head is its one push" '[ "$(count "$T/notify.calls")" = 5 ] && tail -1 "$T/notify.calls" | grep -q "J: PR #5 is green at def"'
+verdict "$NOTHING"; out=$(tick)
 
 # ---- AC8: only the approvals recorded with the batch are passed on -----------------------------
 config ask yes; verdict "$NOTHING"; : > "$T/pass.calls"

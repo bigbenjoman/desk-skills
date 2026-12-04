@@ -49,7 +49,8 @@ t('#770 an unclosed run is plain text', items('`A` (a stray ``` here)'), 'A');
 
 // End to end: `desk-env list` on a §4 row that carries a note.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
+const MODULE = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
 const T = scratch('desk-config-');
 const cfg = join(T, 'config.md');
 writeFileSync(cfg, '## 4. Tracker\n\n| Field | Value |\n|---|---|\n'
@@ -105,7 +106,7 @@ t('DS-844 AC1 the template Evidence workflow cell answered none lists none alone
 const marked = join(T, 'answered-marker.md');
 writeFileSync(marked, readFileSync(join(ROOT, 'desk-config.md'), 'utf8').replaceAll('`TODO`', '`DS844ANSWER`'));
 const readRows = (file, script) => execFileSync('node', ['--input-type=module', '-e', `
-  import { CONFIG_ROWS, configValue, configValues } from ${JSON.stringify(BIN)};
+  import { CONFIG_ROWS, configValue, configValues } from ${JSON.stringify(MODULE)};
   ${script}`], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: file, DESK_MACHINE: join(T, 'none.md'), HOME: T } }).trim();
 const todoRows = readRows(marked, `console.log(Object.keys(CONFIG_ROWS).filter((id) => !CONFIG_ROWS[id].table && configValue(id) === 'DS844ANSWER').join(' '));`).split(' ').filter(Boolean);
 const todoCells = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').filter((l) => /^\|.*`TODO`/.test(l)).length;
@@ -155,7 +156,7 @@ let o = outside([BIN, 'perm', 'jira-comment']);
 t('AC1 perm outside a repo exits 3', o.code, 3);
 t('AC1 and says no repo config was found', /no repo config found/.test(o.err), true);
 t('AC1 and prints neither yes nor no', o.out, '');
-o = outside(['--input-type=module', '-e', `import { permission } from ${JSON.stringify(BIN)}; console.log(permission('jira-comment'));`]);
+o = outside(['--input-type=module', '-e', `import { permission } from ${JSON.stringify(MODULE)}; console.log(permission('jira-comment'));`]);
 t('AC4 permission() with no config throws', o.code !== 0 && o.out === '', true);
 t('AC4 and names the missing config', /no repo config found/.test(o.err), true);
 rmSync(away, { recursive: true, force: true });
@@ -656,17 +657,17 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-568 AC4 /desk-setup asks for the row, writing none when given none', /\*\*Person-step labels\.\*\* Ask [^]*?with none named, or with Tracker `none`, write `none`/.test(setup), true);
   const w = execFileSync('node', [BIN, 'add-row', '4', 'Person-step labels', 'none'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' });
   t('DS-568 AC4 an answer of none is written as the row', `${w.startsWith('ADDED §4')} ${readFileSync(c, 'utf8').includes('| Person-step labels | `none` |')}`, 'true true');
-  const read = execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const read = execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
   t('DS-568 AC3 a row of none names no labels', read, '[]');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-step labels | \`ben-step\` \`Operator-Task\` |\n`);
-  t('DS-568 AC1 each label is read, lowercased', execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim(), '["ben-step","operator-task"]');
+  t('DS-568 AC1 each label is read, lowercased', execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim(), '["ben-step","operator-task"]');
 }
 
 // A config with no §4 Person-input labels row has it named MISSING, an answer of none is written as
 // the row, and none reads as no labels.
 {
   const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
-  const inputs = (c) => execFileSync('node', ['--input-type=module', '-e', `import { personInputLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personInputLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const inputs = (c) => execFileSync('node', ['--input-type=module', '-e', `import { personInputLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personInputLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
   const c = join(T, 'inputs.md');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-step labels | \`ben-step\` |\n`);
   let out = '';
@@ -943,6 +944,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'promotion-cmd|4|Promotion command', // DS-1164
     'promotion-standing-item|4|Promotion: standing item', // DS-1164
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
+    'stall-restart|3b|Restart a hung worker', // DS-1105
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run']; // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
   const sorted = (a) => [...a].sort().join('\n');
@@ -998,10 +1000,12 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
-    ['merge-hold', 'package.json#scripts: changes CI; desk runs: ./ci.sh', '', false],
+    ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
   ];
-  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').value),
-    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', routine: './ci.sh' }));
+  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
+    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));
+  t('DS-1157 AC2 a merge-hold item carrying command text is refused when config is read, naming it and the handler-id form',
+    /^`package\.json#scripts: changes CI; desk runs: \.\/ci\.sh` carries command text.*desk checks: <handler id>/.test(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').error ?? ''), true);
   t('DS-869 the Merge holds row declares the merge-hold type', ROWS.find((e) => e.id === 'merge-holds').type, 'merge-hold');
   t('DS-868 every type has a parse case', Object.keys(TYPES).filter((n) => !CASES.some(([c]) => c === n)).join(' '), '');
   for (const [name, good, badItem, fatal] of CASES) {

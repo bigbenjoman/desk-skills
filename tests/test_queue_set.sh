@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-queue-set.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
 PASS=0; FAIL=0
@@ -65,7 +65,7 @@ q init t2
 check "init refuses under dontAsk"                                        '[ $rc -ne 0 ] && [[ "$out" == *"defaultMode is dontAsk: the orchestrator cannot ask questions or run monitors"* ]] && [[ "$out" == *"$R/.claude/settings.json"* ]]'
 out=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).batch)' "$DESK_QUEUE")
 check "a refused init leaves the queue alone"                             '[ "$out" = t ]'
-out=$(node "$B/desk-env.mjs" default-mode 2>&1); rc=$?
+out=$(node "$B/desk-env-cli.mjs" default-mode 2>&1); rc=$?
 check "desk-env default-mode exits 1 and names the file"                  '[ $rc -eq 1 ] && [[ "$out" == *"DEFAULT_MODE=dontAsk"* ]] && [[ "$out" == *"SOURCE=$R/.claude/settings.json"* ]]'
 printf '{"permissions":{"defaultMode":"default"}}\n' > "$T/repo/.claude/settings.local.json"
 q init t4
@@ -75,7 +75,7 @@ mkdir -p "$HOME/.claude"; printf '{"permissions":{"defaultMode":"dontAsk"}}\n' >
 q init t5
 check "user-level dontAsk is caught too"                                  '[ $rc -ne 0 ] && [[ "$out" == *"$HOME/.claude/settings.json"* ]]'
 rm -f "$HOME/.claude/settings.json"
-out=$(node "$B/desk-env.mjs" default-mode 2>&1); rc=$?
+out=$(node "$B/desk-env-cli.mjs" default-mode 2>&1); rc=$?
 check "no defaultMode anywhere: unset, exit 0"                            '[ $rc -eq 0 ] && [[ "$out" == *"DEFAULT_MODE=unset"* ]]'
 
 # move, placed, front and requeue. D-1 is done: it keeps its slot and is never counted.

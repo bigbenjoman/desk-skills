@@ -11,7 +11,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-lines.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"; : > "$GIT_CONFIG_GLOBAL"
 unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_DEFAULT_BRANCH DESK_SKILLS_DIR \
   DESK_AUTOPILOT_WORKER DESK_WORKER_SETTINGS DESK_CONFIG_ROOT
@@ -54,7 +54,7 @@ config(){ cat > "$CREDS/config.md" <<EOF
 EOF
 }
 # lines <args...> -> $out (stdout), $err, $rc, run in the repo as a worker runs it
-lines(){ out=$(cd "$R" && node "$B/desk-env.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
+lines(){ out=$(cd "$R" && node "$B/desk-env-cli.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
 F="$R/notes.txt"; printf 'one\ntwo\nthree\nfour\nfive\n' > "$F"
 printf 'a\nb' > "$R/nonl.txt"
 printf 'token=secret\n' > "$CREDS/jira-token"
@@ -72,7 +72,7 @@ for spec in 2,3 1,5 4,9 5 3,'$' 6,8 4,2; do
   check "AC1 desk-env lines notes.txt $spec prints what sed -n ${spec}p does" '[ $rc -eq 0 ] && [ "$out" = "$want" ]'
 done
 lines notes.txt 2,3
-check "AC1 line endings are kept"                     '[ "$(cd "$R" && node "$B/desk-env.mjs" lines notes.txt 2,3 | od -c)" = "$(cd "$R" && sed -n 2,3p notes.txt | od -c)" ]'
+check "AC1 line endings are kept"                     '[ "$(cd "$R" && node "$B/desk-env-cli.mjs" lines notes.txt 2,3 | od -c)" = "$(cd "$R" && sed -n 2,3p notes.txt | od -c)" ]'
 lines nonl.txt 2
 check "AC1 a last line with no newline prints as it is" '[ $rc -eq 0 ] && [ "$out" = b ]'
 lines "$F" 1,1
@@ -103,7 +103,7 @@ ws(){ out=$(cd "$R" && node "$B/worker-settings.mjs" worker --ticket fix-thing -
 ws
 check "worker settings written with the lever on, sidecar beside them" '[ $rc -eq 0 ] && [ -f "$T/ws.wrappers.json" ]'
 W=(DESK_AUTOPILOT_WORKER=1 "DESK_WORKER_SETTINGS=$T/ws.json")
-wlines(){ out=$(cd "$R" && env "${W[@]}" node "$B/desk-env.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
+wlines(){ out=$(cd "$R" && env "${W[@]}" node "$B/desk-env-cli.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
 wlines notes.txt 2,3
 check "AC1 in a worker, its worktree reads"           '[ $rc -eq 0 ] && [ "$out" = "$(printf "two\nthree")" ]'
 wlines "$T/state/skill.md" 2
@@ -127,9 +127,9 @@ done
 wlines .env.example 1
 check "DS-1179 AC2 in a worker, an example env file still reads" '[ $rc -eq 0 ] && [ "$out" = K=v ]'
 rm -f "$R/.env" "$R/.env.production" "$R/config/app.secrets" "$R/.env.example"
-out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 node "$B/desk-env.mjs" lines notes.txt 1 2>&1); rc=$?
+out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 node "$B/desk-env-cli.mjs" lines notes.txt 1 2>&1); rc=$?
 check "AC2 a worker with no settings named reads nothing"  '[ $rc -eq 1 ] && [[ "$out" == *"refused: DESK_WORKER_SETTINGS is not set"* ]]'
-out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 DESK_WORKER_SETTINGS="$T/none.json" node "$B/desk-env.mjs" lines notes.txt 1 2>&1); rc=$?
+out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 DESK_WORKER_SETTINGS="$T/none.json" node "$B/desk-env-cli.mjs" lines notes.txt 1 2>&1); rc=$?
 check "AC2 a worker whose sidecar is missing reads nothing" '[ $rc -eq 1 ] && [[ "$out" == *"refused: cannot read"* ]]'
 
 # ---- AC4 and the settings diff: the lever adds the hook and no allow or deny rule ----------------
@@ -143,8 +143,8 @@ check "the lever adds exactly one hook: the hints hook on Bash, given the settin
   '[ "$(jq -c "[.hooks.PreToolUse[] | select(.matcher == \"Bash\")] | length" "$T/ws-on.json")" = 2 ] \
    && [ "$(jq -r ".hooks.PreToolUse[-1].hooks[0].command" "$T/ws-on.json")" = "python3 \"$HOME/.claude/hooks/desk-worker-hints.py\" '"'"'$T/ws.json'"'"' '"'"'$T/ws.wrappers.json'"'"'" ] \
    && [ "$(jq -S "del(.hooks.PreToolUse[-1])" "$T/ws-on.json")" = "$(jq -S . "$T/ws-off.json")" ]'
-check "desk-env lines is already allowed by name and module, so no rule is needed for it" \
-  'jq -e ".permissions.allow | index(\"Bash(desk-env:*)\") and index(\"Bash(node $B/desk-env.mjs:*)\")" "$T/ws-on.json" >/dev/null'
+check "desk-env lines is already allowed by name and command line, so no rule is needed for it" \
+  'jq -e ".permissions.allow | index(\"Bash(desk-env:*)\") and index(\"Bash(node $B/desk-env-cli.mjs:*)\")" "$T/ws-on.json" >/dev/null'
 
 # ---- AC3: the hook ---------------------------------------------------------------------------------
 config wrappers; ws

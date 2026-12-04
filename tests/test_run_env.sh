@@ -12,7 +12,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-run-env.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
@@ -28,7 +28,7 @@ cat > "$R/tests/test_probe.sh" <<'EOF'
 #!/usr/bin/env bash
 env | grep -E '^(DESK_|DATABASE_URL=|DIRECT_DATABASE_URL=)' | sort > "$PROBE_OUT"
 env | grep -E '^AUTOPILOT_' | sort > "$PROBE_AP"
-t=${TMPDIR%/}; d=$(mktemp -d)
+t=${TMPDIR%/}; d=$(mktemp -d "${TMPDIR:-/tmp}/probe.XXXXXX")
 { [ -L "$t" ] && echo link; echo "real $(cd "$t" && pwd -P)"
   [ "$d" = "$(cd "$d" && pwd -P)" ] || echo "mktemp path is not its resolved form"; } > "$PROBE_TMP"
 rmdir "$d"

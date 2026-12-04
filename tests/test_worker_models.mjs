@@ -75,7 +75,7 @@ const cli = (row, which, extra = {}) => {
   delete env.DESK_LEVER_VALUES;
   if (extra.DESK_LEVERS != null) env.DESK_LEVERS = extra.DESK_LEVERS;
   if (extra.DESK_LEVER_VALUES != null) env.DESK_LEVER_VALUES = extra.DESK_LEVER_VALUES;
-  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs'), 'model', ...which.split(' ')],
+  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'model',...which.split(' ')],
     { encoding: 'utf8', env });
   return `${r.status} ${r.stdout.trim()}`;
 };

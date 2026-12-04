@@ -935,11 +935,16 @@ q add W-2; q set W-2 state=triaged lane=A branch=fix/W-2
 out=$(node "$B/pass.mjs" 2>&1)
 check "a worker paused at the limit is not reported not progressing, however old its last progress" '! echo "$out" | grep -q "W-1: NOT PROGRESSING" && [ "$(field W-1 waits)" = null ]'
 check "DS-344 AC1 a worker that exited at the weekly limit is not failed, and is paused with the reset time" '[ "$(field W-1 state)" = "\"running\"" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && [ "$(field W-1 usage_paused.resets_at)" = "$wreset" ] && echo "$out" | grep -q "^paused on the usage limit: W-1 on the weekly usage limit until .* UTC" && ! spawned_for W-1'
-check "DS-344 AC1 the batch holds every spawn on it, after one probe" '[ "$(field W-2 state)" = "\"triaged\"" ] && ! grep -qx W-2 "$T/preflights" && echo "$out" | grep -q "the weekly usage limit until .* holds every spawn and resume" && [ "$(wc -l < "$T/probes" | tr -d " ")" = 1 ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ]'
-# AC3: a subscription switch, so a probe succeeds days before the reset.
+check "DS-344 AC1 the batch holds every spawn on it, with no probe made before its known reset (DS-1127 AC1)" '[ "$(field W-2 state)" = "\"triaged\"" ] && ! grep -qx W-2 "$T/preflights" && echo "$out" | grep -q "the weekly usage limit until .* holds every spawn and resume" && [ ! -s "$T/probes" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ]'
+# DS-1127 AC1: a probe that would succeed is still not made before the known reset, so nothing lifts.
 probe_says ok
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-344 AC3 once a probe succeeds before the reset, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
+check "DS-1127 AC1 a limit with a known reset is not probed before it, and the worker stays paused" '[ ! -s "$T/probes" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && ! spawned_for W-1 && [ "$(field W-2 state)" = "\"triaged\"" ]'
+# AC3: the same limit naming no reset time lifts once a probe succeeds. The earlier cases' probes were
+# rejected at limits with resets still ahead, so this stands for a pass after them.
+resets_passed; usage_exit W-1 0 seven_day
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-344 AC3 once a probe succeeds on a limit with no reset time, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
 check "its resumed session starts its progress clock again: no earlier progress time, and nothing reported not progressing" '[ "$(field W-1 progress_at)" = null ] && ! echo "$out" | grep -q "W-1: NOT PROGRESSING"'
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
@@ -978,12 +983,16 @@ cp "$T/claude.saved" "$T/stub/claude"
 
 # AC2: P-1's preflight is refused at the limit. It is not failed, P-2 is not preflighted, and the
 # batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
-probe_says limited "$wreset" seven_day; : > "$T/preflights"
+# The probe's limit names no reset time, so the hold lifts on a probe (DS-1127: a known reset is not
+# probed before it).
+resets_passed; probe_says limited 0 seven_day; : > "$T/preflights"
 echo P-1 > "$T/limit-preflight"
 for k in P-1 P-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 a preflight refused at the limit leaves its ticket as it was, not failed" '[ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 spawn_failed)" = null ] && ! echo "$out" | grep -q "P-1: preflight failed"'
 check "DS-344 AC2 nothing else is preflighted or spawned that pass, and the batch is held on the limit" '[ "$(cat "$T/preflights")" = P-1 ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
+check "DS-1259 AC1 an attempt refused at the limit records the route its preflight ran on" \
+  '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"default\",null]" ]'
 : > "$T/preflights"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 while the probe is refused, the next pass preflights nothing" '[ ! -s "$T/preflights" ] && [ "$(field P-1 state)" = "\"triaged\"" ]'

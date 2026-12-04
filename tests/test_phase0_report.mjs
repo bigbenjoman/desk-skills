@@ -18,7 +18,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const has = (name, lines, re) => t(name, lines.some((l) => re.test(l)), true);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-phase0-');
 
 // ---- AC5 / AC6: the levers row --------------------------------------------------------------

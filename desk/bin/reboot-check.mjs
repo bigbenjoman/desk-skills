@@ -44,7 +44,7 @@ if (process.argv[2] === '--filevault') {
 function repoRoot(slug, config) {
   const env = { ...process.env, DESK_CONFIG: config };
   delete env.DESK_REPO_DIR; delete env.DESK_REPO_OVERRIDE;
-  const r = run(process.execPath, [join(HERE, 'desk-env.mjs'), 'get', 'repo-root'], { env, cwd: dirname(config) });
+  const r = run(process.execPath, [join(HERE, 'desk-env-cli.mjs'), 'get', 'repo-root'], { env, cwd: dirname(config) });
   return r.ok ? expandHome(r.out.trim().replaceAll('<slug>', slug)) : null;
 }
 

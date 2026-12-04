@@ -67,7 +67,7 @@ for (const bad of ['../x', 'x/y', '.hidden', 'a..b', 'x y']) {
   t(`AC4 DESK_BATCH=${bad}: names the value`, r.stderr.includes(`"${bad}"`), true);
   t(`AC4 DESK_BATCH=${bad}: touches no file`, readdirSync(T).sort().join(','), before);
 }
-t('AC4 desk-env paths refuses too', spawnSync('node', [join(BIN, 'desk-env.mjs'), 'paths'], { encoding: 'utf8', env: { ...base, DESK_BATCH: '../x' } }).status, 4);
+t('AC4 desk-env paths refuses too', spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'paths'], { encoding: 'utf8', env: { ...base, DESK_BATCH: '../x' } }).status, 4);
 
 // AC5 and AC7 fixtures: a standing queue, X-1 and X-3 batches, an archived batch, and a stray
 // directory with no queue.
@@ -91,7 +91,7 @@ t('AC5 listing ignores DESK_BATCH', run({ DESK_BATCH: 'X-1' }, "console.log(B.li
 // AC6: a named batch's base is the default branch; an exported DESK_DEFAULT_BRANCH still wins.
 t('AC6 X-1 default branch is its base', run({ DESK_BATCH: 'X-1' }, 'console.log(E.defaultBranch())').out, 'feat/x');
 t('AC6 desk-env get default-branch agrees',
-  spawnSync('node', [join(BIN, 'desk-env.mjs'), 'get', 'default-branch'], { encoding: 'utf8', env: { ...base, DESK_BATCH: 'X-1' } }).stdout.trim(), 'feat/x');
+  spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'get', 'default-branch'], { encoding: 'utf8', env: { ...base, DESK_BATCH: 'X-1' } }).stdout.trim(), 'feat/x');
 t('AC6 a batch with no base keeps the config', run({ DESK_BATCH: 'X-3' }, 'console.log(E.defaultBranch())').out, 'main');
 t('AC6 exported DESK_DEFAULT_BRANCH wins', run({ DESK_BATCH: 'X-1', DESK_DEFAULT_BRANCH: 'other' }, 'console.log(E.defaultBranch())').out, 'other');
 t('AC6 the standing batch never reads the queue base', run({}, 'console.log(E.defaultBranch())').out, 'main');

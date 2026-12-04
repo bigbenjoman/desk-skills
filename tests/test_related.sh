@@ -11,7 +11,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 # The real path: scope_sections.mjs runs its CLI only when argv[1] is its resolved path (macOS's /var is a link).
-T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-related.XXXXXX")" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/bin"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -75,7 +75,7 @@ git -C "$R" checkout -q -- lib/b.sh
 
 git -C "$R" rm -q lib/b.sh
 related
-check "an uncommitted deletion runs every suite" '[ $rc -eq 0 ] && ran a && ran b && [[ "$out" == *"scope full against origin/main (lib/b.sh was deleted), so every suite runs"* ]]'
+check "an uncommitted deletion runs the suites that claimed the file, not every suite" '[ $rc -eq 0 ] && ran a && ran b && ! ran c && [[ "$out" == *"scope some against origin/main: test_a.sh test_b.sh test_lint.sh"* ]]'
 git -C "$R" reset -q --hard HEAD
 
 # DS-818 AC1: as many at once as run.sh's default (here its test-cap of 3), or DESK_TEST_JOBS.

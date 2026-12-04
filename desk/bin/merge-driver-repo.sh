@@ -7,7 +7,8 @@
 #     driver to stop for (batch.mjs archiveCheck) is left to be archived; a named batch it leaves out
 #     is logged, with why, once until that changes. The list is read afresh each sweep, so a batch
 #     made before the driver started and one made while it runs are covered alike;
-#   - reads the author's open PRs on every base in one `gh pr list`, into <state>/merge-driver/open-prs.json;
+#   - reads the open PRs on every base in one `gh pr list` and keeps the author's, into
+#     <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
@@ -19,7 +20,8 @@
 #     <state>/merge-driver/light-bases, from which the supervisor starts this driver after a reboot.
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting (or only until the
 # soonest confirmation hold a batch's loop reported ends), and otherwise backs off
-# as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft.
+# as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft, at
+# most once every 2 minutes. Its run of idle sweeps is kept in <state>/merge-driver/idle-run.
 # It holds the repo's lock, <state>/merge-driver/repo.lock.d of the standing batch (or of the one batch
 # named), and writes its pid into the lock of each batch it covers, and only while it covers it, so
 # whatever reads a batch's lock sees the driver that merges it. Every lock it holds or points goes when
@@ -160,6 +162,12 @@ done
 OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; LIGHT_BASES="$R_STATE/merge-driver/light-bases"; GH_ERR="$R_STATE/merge-driver/gh-pr-list.err"; R_MARK="$R_STATE/merge-driver/sweep-began"
 # Each batch loop that leaves a PR confirming appends the epoch its hold ends (MERGE_DRIVER_DUE).
 DUE="$R_STATE/merge-driver/confirm-due"
+# The idle run outlives this process, as the supervisor restarts the driver on each new install.
+# shellcheck disable=SC2034  # IDLE_FILE is read by idle_save and idle_restore in merge-driver-lib.sh
+IDLE_FILE="$R_STATE/merge-driver/idle-run"; idle_restore
+# Workers exit often, so a wake cuts an idle sweep's pause short at most once every 2 minutes.
+# shellcheck disable=SC2034  # WAKE_GAP_SECS is read by idle_pause in merge-driver-lib.sh
+WAKE_GAP_SECS=120
 SWEEP=0; STANDING_LOOP=""
 while true; do
   stop_if_asked
@@ -195,23 +203,33 @@ EOF_P
   if [ -z "$COVER$LIVE" ]; then say "no batch has tickets to merge"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; continue; fi
   [ -z "$COVER" ] || say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
-  raw=$(gh pr list --repo "$R_REPO" --state open --author "$R_AUTHOR" --limit "$LIST_LIMIT" \
-      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus 2>"$GH_ERR"); rc=$?
+  # Every author's open PRs, the author's kept here: gh's --author is a GitHub search, refused while
+  # searches are though ordinary reads still work.
+  raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
+      --json number,title,headRefName,baseRefName,isDraft,headRefOid,mergeStateStatus,author 2>"$GH_ERR"); rc=$?
   if [ "$rc" -ne 0 ]; then
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
     fi
     say "could not list PRs"; pause 120; continue
   fi
-  printf '%s' "$raw" > "$OPEN_PRS"; shared="$OPEN_PRS"
-  if [ "$(jq length "$OPEN_PRS" 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
-    say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep"; shared=""
+  if ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>/dev/null; then
+    say "could not list PRs"; pause 120; continue
+  fi
+  shared="$OPEN_PRS"; kept_bases=""
+  if [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
+    say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep, and the light loops' bases last recorded are kept"
+    shared=""
+    # Every author's PRs fill the list, so the author's older ones may be past its end: a base recorded
+    # last sweep stays rather than dropping with them.
+    kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
   fi
 
   # The bases of the author's open PRs that no live batch owns, each run by a light loop under the standing
   # batch's state, whose lock this driver points for it. Never a production branch.
   LIGHT=""
-  [ -z "$LIVE" ] || LIGHT=$(jq -r --arg live "$LIVE" --arg prod "$PROD" '[.[].baseRefName | select(type == "string" and . != "")] | unique | .[]
+  [ -z "$LIVE" ] || LIGHT=$(jq -r --arg live "$LIVE" --arg prod "$PROD" --arg kept "$kept_bases" '[.[].baseRefName | select(type == "string" and . != "")]
+      + ($kept | split("\n")) | map(select(. != "")) | unique | .[]
       | select(. as $b | $live | contains(" " + $b + " ") | not) | select($prod == "" or (test($prod; "i") | not))' "$OPEN_PRS" 2>/dev/null)
   # Kept for the supervisor, which starts this driver after a reboot while any base here still waits.
   printf '%s' "$LIGHT" > "$LIGHT_BASES"
@@ -242,10 +260,9 @@ EOF_C
   done <<EOF_B
 $LIGHT
 EOF_B
-  # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
-  if [ -n "$merged" ]; then IDLE_RUN=0; pause 30
+  if [ -n "$merged" ]; then idle_reset; pause 30
   elif [ -n "$busy" ]; then
-    IDLE_RUN=0; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
+    idle_reset; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
     if [ -n "$due" ]; then pause "$(hold_left "$due")"; else pause 120; fi
   else mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi
 done

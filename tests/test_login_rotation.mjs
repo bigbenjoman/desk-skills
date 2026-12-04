@@ -235,6 +235,10 @@ t('fallback the switch is recorded and the default\'s hold no longer holds the b
 rmSync(LIMITED);
 // As a pass minutes later: the last probe of b is not one started under a minute ago, so it is not shared.
 rmSync(join(process.env.DESK_USAGE_DIR, 'probe.b.at'), { force: true });
+// And after b's reset: the switch's limit, the one the pass noted for b (noteLimit) and the one b's last
+// probe was rejected at have all passed, so b is probed again (no probe is made before a known reset).
+for (const f of ['probe.b.until', 'probe.b.log']) rmSync(join(process.env.DESK_USAGE_DIR, f), { force: true });
+{ const qd = JSON.parse(readFileSync(QF, 'utf8')); qd.login_fallback.resets_at = Math.round(Date.now() / 1000) - 60; writeFileSync(QF, JSON.stringify(qd)); }
 addTicket('Y-3');
 out = pass(env);
 t('fallback AC2 once the default has room the next worker starts on it', `${row('Y-3').state} ${on('Y-3')} ${loginArg(calls('Y-3').at(-1))}`, `running b ${dirOf('b')}`);
@@ -298,6 +302,10 @@ out = pass(env);
 t('issue-1894 AC1 a cloud ticket starts its session under the fallback login', `${row('CL-1').state} ${row('CL-1').stage} ${cloudCalls().join(' ')}`, `running cloud ${dirOf('c')}`);
 t('issue-1894 AC1 the spawn line names the fallback login', out.includes('CL-1 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/'), true);
 t('issue-1894 AC1 the ticket keeps the fallback login it started on', `${row('CL-1').cloud.login.name} ${row('CL-1').cloud.login.fallback}`, 'c true');
+// With new work on the fallback no worker keeps desk-q from probing the default, so the pass notes the
+// default's known reset beside its probe stamp, where usage-probe.mjs's hold reads it.
+const until = join(process.env.DESK_USAGE_DIR, 'probe.b.until');
+t('DS-1127 AC1 a pass on the fallback notes the default\'s limit and reset for its probe', existsSync(until) ? JSON.stringify(JSON.parse(readFileSync(until, 'utf8'))) : null, JSON.stringify({ type: 'five_hour', resetsAt: RESET }));
 // AC2: c has not trusted the checkout, so no cloud session starts, on c or on b: the ticket goes to a
 // local worker on c, and one line says why.
 env = cloudWorld({ 'CL-2': CLOUD('CL-2') }, { trusted: ['b'] });
@@ -371,7 +379,7 @@ env = world([['login-2', 'default', 70, 70], ['login-3', 'off', 10, 10]], fresh,
 out = pass(env);
 t('a pin to an off subscription starts nothing, and the ticket stays queued', `${row('Y-1').state} ${calls('Y-1').length}`, 'triaged 0');
 // The repo's slug is its git remote's, which this fixture repo has none of: desk-env names the one it reads.
-const E_SLUG = () => /^SLUG='([^']*)'/m.exec(spawnSync('node', [join(BIN, 'desk-env.mjs'), 'where'], { env, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout)?.[1];
+const E_SLUG = () => /^SLUG='([^']*)'/m.exec(spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'where'], { env, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout)?.[1];
 const item = /^NOTIFY: 1 item\(s\) need you — (\S+)$/m.exec(out)?.[1] ?? null;
 t('it is one item needing you, named for the repo', item === E_SLUG(), true);
 t('its stall names the repo, the email and the command that moves it', out.includes(`${item}: this repo's config §3b "Subscription" row names login-3@example.com, which is off (claude login-3), so nothing new starts for ${item}`)

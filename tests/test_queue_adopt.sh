@@ -11,7 +11,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-queue-adopt.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
 PASS=0; FAIL=0
@@ -107,6 +107,23 @@ q adopt ABC-15 62 --filed; q set ABC-15 adopted_ticket=null
 q set ABC-15 'fix={"try":1,"of":2,"pr":62,"head":"abc","kind":"review","what":"x"}'
 q requeue ABC-15
 check "issue-1945 a tracker key adopted before adopted_ticket was recorded still gets its try" '[ $rc -eq 0 ] && [ "$(f ABC-15 adopted_ticket)" = null ] && [ "$(f ABC-15 state)" = "\"triaged\"" ]'
+# A PR is reviewed once per head; an adopted PR gets one review-only try at a head.
+pr 63 OPEN fix/i main "Reviewed once"
+q adopt ABC-16 63 --filed
+q set ABC-16 'fix={"try":1,"of":1,"pr":63,"head":"abc","kind":"rereview","what":"review its head: x"}' 'verdict_heads=[{"pr":63,"head":"abc"}]'
+q requeue ABC-16
+check "DS-1122 AC1 a review-only try at a head with a verdict posted is refused: that verdict stands" '[ $rc -eq 11 ] && [[ "$out" == *"ABC-16'"'"'s review-only try is refused: a review verdict is posted at PR #63'"'"'s head abc, and a head is reviewed once, so no review runs there again"* ]] && [ "$(f ABC-16 state)" = "\"done\"" ]'
+q set ABC-16 'verdict_heads=[{"pr":63,"head":"older"}]'
+q requeue ABC-16
+check "DS-1122 AC2 a verdict at an older head is not reused: the try is requeued" '[ $rc -eq 0 ] && [ "$(f ABC-16 state)" = "\"triaged\"" ] && [ "$(f ABC-16 fix.kind)" = "\"rereview\"" ]'
+pr 64 OPEN fix/j main "Tried once"
+q adopt ABC-17 64 --filed
+q set ABC-17 'fix={"try":1,"of":1,"pr":64,"head":"abc","kind":"rereview","what":"review its head: x","at":"T1"}' 'fix_tries=[{"try":1,"head":"abc","kind":"rereview","at":"T0"}]'
+q requeue ABC-17
+check "DS-1122 AC5 an adopted PR whose review-only try already ran at this head is refused" '[ $rc -eq 11 ] && [[ "$out" == *"adopted PR #64 already had its review-only try at its head abc"* ]] && [ "$(f ABC-17 state)" = "\"done\"" ]'
+q set ABC-17 'fix_tries=[{"try":1,"head":"abc","kind":"rereview","at":"T1"}]'
+q requeue ABC-17
+check "DS-1122 AC5 the same try requeued again, as a paused or failed worker's is, is not refused" '[ $rc -eq 0 ] && [ "$(f ABC-17 state)" = "\"triaged\"" ]'
 # Two adopts at once both land: each holds the queue lock from read to save.
 pr 57 OPEN fix/f main "One"; pr 58 OPEN fix/g main "Two"
 touch "$T/slow"

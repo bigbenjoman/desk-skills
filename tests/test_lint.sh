@@ -51,7 +51,7 @@ budget_problem(){ local l n
   elif [ "$((10#$n))" -gt "$BUDGET_CAP" ]; then echo "its budget of $n CPU seconds is over the cap of $BUDGET_CAP"
   fi; }
 # The check itself, on fixture suites, then on every tracked suite.
-BT="$(mktemp -d)"; trap 'rm -rf "$BT"' EXIT
+BT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")"; trap 'rm -rf "$BT"' EXIT
 printf '#!/usr/bin/env bash\n# budget: 200\n' > "$BT/test_nokey.sh"
 printf '// suite: x\n// budget: 700 DS-1 compare_pass\n' > "$BT/test_over.mjs"
 printf '#!/usr/bin/env bash\n# budget: 400 DS-12 the stub server\n' > "$BT/test_fine.sh"
@@ -115,6 +115,20 @@ else bad "imports: --fix does not write the checked shape: $(diff "$BT/fixed.mjs
 for f in "${IMPORT_FILES[@]}"; do
   if out=$(node "$IO" "$f" 2>&1); then ok "imports $f"; else while IFS= read -r l; do bad "imports $l"; done <<< "$out"; fi
 done
+
+# A suite makes its temp dir with a template under ${TMPDIR:-/tmp}. macOS's mktemp -d with no
+# template ignores $TMPDIR and lands under /var/folders, outside the TMPDIR run.sh's stray guard scans,
+# so a merge driver a suite leaks there is never found. bare_mktemp prints file:line for each bare use.
+bare_mktemp(){ grep -nHE -e 'mktemp -d[[:space:]]*($|[);&|])' "$@" | while IFS= read -r l; do
+  f=${l%%:*}; r=${l#*:}; echo "$f:${r%%:*}: mktemp -d with no template (use mktemp -d \"\${TMPDIR:-/tmp}/<name>.XXXXXX\")"; done; }
+printf 'T="$(mktemp %s)"\n' -d > "$BT/bare.sh"
+printf 'T="$(mktemp %s "${TMPDIR:-/tmp}/x.XXXXXX")"\n' -d > "$BT/templated.sh"
+out=$(bare_mktemp "$BT/bare.sh")
+if grep -qF "$BT/bare.sh:1: mktemp -d with no template" <<< "$out"; then ok "DS-1336 AC3 mktemp: a bare mktemp -d fails, naming the file and line"
+else bad "DS-1336 AC3 mktemp: a bare mktemp -d is not refused by file and line: $out"; fi
+[ -z "$(bare_mktemp "$BT/templated.sh")" ] && ok "DS-1336 mktemp: a mktemp -d with a template under TMPDIR passes" || bad "DS-1336 mktemp: a templated mktemp -d is refused"
+if out=$(bare_mktemp "$S"/*.sh "$S"/*.mjs "$S"/lib/*.sh) && [ -z "$out" ]; then ok "DS-1336 AC2 mktemp: no suite makes a temp dir with a bare mktemp -d"
+else while IFS= read -r l; do bad "mktemp $l"; done <<< "$out"; fi
 
 if command -v shellcheck >/dev/null 2>&1; then
   for f in "${shells[@]}"; do

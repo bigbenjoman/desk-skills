@@ -53,11 +53,11 @@ const LIGHT = wrapperOf('light');
 // admission's watcher and the judges it runs.
 const HELPER = /^(?:\S*\/)?(?:flock|sleep|cat|mkdir|find|mv|rm|git|dirname|pwd|lsof|ps|sysctl)(?:\s|$)/;
 // Matched by the script's whole file name, so a suite such as tests/test_admission.mjs is not one.
-const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env|admission)\.mjs(?:\s|$)/;
+const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?|admission)\.mjs(?:\s|$)/;
 // The node calls with-lock.sh makes on the way to its slot: the lease client, its config reads, the
 // admission watcher, and the Jest and turbo bound it reads before taking the lock (locked-run.mjs bound,
 // whose command line names the command; locked-run.mjs run is the command, measured).
-const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
+const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env(?:-cli)?\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
 // A Bash tool background task's output file.
 const TASK_OUTPUT = /\/tasks\/[^/]+\.output$/;
 
@@ -84,7 +84,7 @@ export function standing(run) {
   if (!run.length) return { state: 'done' };
   const top = (ps) => ps.find((p) => !ps.some((q) => q.pid === p.ppid)) ?? ps[0];
   // Whatever those calls run (a git shim, the load reading, a process read) is part of the wait too:
-  // the command is never their child. Not any other desk-env.mjs call's: `desk-env workspace-test` runs
+  // the command is never their child. Not any other desk-env-cli.mjs call's: `desk-env workspace-test` runs
   // the suite.
   const helped = treeOf(run.filter((p) => WAIT_CLIENT.test(p.args)).map((p) => p.pid), run);
   const cmd = run.filter((p) => !isWaiter(p.args) && !helped.has(p.pid));

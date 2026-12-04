@@ -225,7 +225,7 @@ export const both = (p) => [...new Set([p, realpathSync(p)])];
 export const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 
 export function deskEnv(repo, ...args) {
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), ...args], { cwd: repo.root ?? tmpdir(), env: repo.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env-cli.mjs'), ...args], { cwd: repo.root ?? tmpdir(), env: repo.env, encoding: 'utf8' });
   if (r.status !== 0) throw Object.assign(new Error(`desk-env ${args.join(' ')} for ${repo.name}: ${(r.stderr || '').trim()}`), { exitCode: r.status });
   return r.stdout.trim();
 }

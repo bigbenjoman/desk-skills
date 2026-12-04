@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-batch-base.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
@@ -42,7 +42,7 @@ root=$(node --input-type=module -e "import { repoRoot } from '$B/desk-env.mjs'; 
 [ "$root" = "$T/repo" ] || { echo "FAIL setup: the repo root resolves to $root, not $T/repo"; rm -rf "$T"; exit 1; }
 git ls-remote --heads origin refs/heads/feat/x | grep -q . || { echo "FAIL setup: $T/origin.git does not hold feat/x"; rm -rf "$T"; exit 1; }
 q(){ out=$(node "$B/queue.mjs" "$@" 2>&1); rc=$?; }
-e(){ out=$(node "$B/desk-env.mjs" "$@" 2>&1); rc=$?; }
+e(){ out=$(node "$B/desk-env-cli.mjs" "$@" 2>&1); rc=$?; }
 
 q init t
 e batch-base;               check "no base: batch-base exits 3"           '[ $rc -eq 3 ]'
@@ -58,7 +58,7 @@ q add T-1; q render;        check "render shows the base"                 '[[ "$
 e batch-base;               check "batch-base prints it"                  '[ $rc -eq 0 ] && [ "$out" = feat/x ]'
 e get default-branch;       check "a plain process still sees main"       '[ "$out" = main ]'
 
-out=$(DESK_ENV_DIR="$B" bash -c ". '$B/desk-env.sh'; desk_apply_batch_base && node '$B/desk-env.mjs' get default-branch" 2>&1); rc=$?
+out=$(DESK_ENV_DIR="$B" bash -c ". '$B/desk-env.sh'; desk_apply_batch_base && node '$B/desk-env-cli.mjs' get default-branch" 2>&1); rc=$?
 check "applied: default-branch is the base"                               '[ $rc -eq 0 ] && [ "$out" = feat/x ]'
 out=$(DESK_DEFAULT_BRANCH=other bash -c ". '$B/desk-env.sh'; desk_apply_batch_base" 2>&1); rc=$?
 check "contradicting DESK_DEFAULT_BRANCH refused"                         '[ $rc -ne 0 ] && [[ "$out" == *"contradicts"* ]]'

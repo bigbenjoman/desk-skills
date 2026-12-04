@@ -154,7 +154,7 @@ t('AC2 the probe runs on the default at its limit too, and fails', [r.status, r.
 rmSync(join(dir('codex-2'), 'at-limit'));
 
 // AC3: codex-3 made the default with desk-env logins default: the next call runs on codex-3.
-const made = spawnSync('node', [join(root, 'desk', 'bin', 'desk-env.mjs'), 'logins', 'default', 'codex', 'codex-3'], { env: env(), cwd: T, encoding: 'utf8' });
+const made = spawnSync('node', [join(root, 'desk', 'bin', 'desk-env-cli.mjs'), 'logins', 'default', 'codex', 'codex-3'], { env: env(), cwd: T, encoding: 'utf8' });
 t('AC3 desk-env logins default codex codex-3 succeeds', made.status, 0);
 r = codex('refuter', 'x');
 t('AC3 the next call runs on codex-3', [r.status, r.home, r.on], [0, dir('codex-3'), 'codex-3']);
