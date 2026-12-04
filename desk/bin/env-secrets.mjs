@@ -47,6 +47,17 @@ const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_
 // prefix it is named by.
 const WHOLE_VALUE = [[/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, 'pat'], [/^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/, 'dp.']];
 const WEBHOOK = prefixes(WEBHOOKS);
+// What free text must hold after a provider's prefix for keyPrefixesIn to name it: the length or shape
+// that provider generates. A prefix not listed needs a key's shape after it (keyShaped).
+const GITHUB_BODY = /^[A-Za-z0-9]{36}/;
+const STRIPE_BODY = /^[A-Za-z0-9]{24}/;
+const DISCORD_BODY = /^\d{17,}\/[\w-]{50,}/;
+const KEY_BODY = new Map([
+  ['ghp_', GITHUB_BODY], ['gho_', GITHUB_BODY], ['ghu_', GITHUB_BODY], ['ghs_', GITHUB_BODY], ['ghr_', GITHUB_BODY],
+  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY],
+  ['https://hooks.slack.com/', /^services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}/],
+  ['https://discord.com/api/webhooks/', DISCORD_BODY], ['https://discordapp.com/api/webhooks/', DISCORD_BODY],
+]);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
 // A value public by design, which a bundler ships to every browser: a publishable key, a PostHog
@@ -93,40 +104,46 @@ export const isSecret = (name, value) => {
 function tails(w) {
   const out = [w];
   // After every character that is not a letter or digit, so a label joined by any of them (`Slack:`,
-  // `Slack-`, `Slack|`) is seen. By UTF-16 index, as slice counts: an emoji must not shift the cut.
+  // `Slack-`, `Slack=`) is seen. By UTF-16 index, as slice counts: an emoji must not shift the cut.
   for (let k = 0; k < w.length - 1; k++) if (!/[A-Za-z0-9]/.test(w[k])) out.push(w.slice(k + 1));
   return out;
 }
-// A generated key's shape: 16 characters or more, with a digit or capital past its prefix's first four,
+// A generated key's shape: 16 characters or more, with a digit or capital past the first `skip`,
 // or 24 or more of any kind.
-function keyShaped(w) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(4))); }
-function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); }
+function keyShaped(w, skip = 4) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(skip))); }
+// `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
+function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
-// -> the key's prefix, or null.
-function keyWord(w) {
+// Strict (free text) measures only what follows the prefix: a provider's own body (KEY_BODY), else a
+// key's shape. -> the key's prefix, or null.
+function keyWord(w, strict = false) {
   const whole = WHOLE_VALUE.find(([r]) => r.test(w));
   if (whole) return whole[1];
   const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
   if (!p) return null;
-  const cut = w.slice(p[0].length).search(/[.:/@]/);
+  const rest = w.slice(p[0].length);
+  if (strict && KEY_BODY.has(p[0])) return KEY_BODY.get(p[0]).test(rest) ? p[0] : null;
+  const cut = rest.search(/[.:/@]/);
+  if (strict) return keyShaped(cut < 0 ? rest : rest.slice(0, cut), 0) ? p[0] : null;
   return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null;
 }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
-// shaped like a generated key (keyWord: a transcript names hosts like sk-learn-inference, which an env
-// file's stray line would not), `private key` for a PEM private key and `service account` for a service
-// account file. Never more of a key than its prefix, so the answer can be shown and logged.
+// whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
+// hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
+// env file's stray line would not), `private key` for a PEM private key and `service account` for a
+// service account file. Never more of a key than its prefix, so the answer can be shown and logged.
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
   if (PEM_PRIVATE.test(raw)) out.add('private key');
   if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
   for (const w of words(raw)) {
-    const p = keyWord(w);
+    const p = keyWord(w, true);
     if (p) out.add(p);
   }
   return [...out];
