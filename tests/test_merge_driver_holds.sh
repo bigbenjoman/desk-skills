@@ -380,13 +380,14 @@ cat > "$T/prs.json" <<EOF
            "changes": [["modified", "docs/design/T-60/board.html"], ["added", "docs/design/T-87/board.html"]] } }
 EOF
 q init merge-design-legacy; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
-q add T-86 Story A; q set T-86 branch=feat/T-86 state=done result.pr=186
+# T-86 joins the queue only after T-87's loops: the driver merges every queue ticket with the rest.
 q add T-87 Story A; q set T-87 branch=feat/T-87 state=done result.pr=187
 : > "$T/merges.log"; : > "$T/gh.log"
 dloop T-87; dloop T-87
 check "DS-1293 AC2/AC3: a PR adding a new folder beside a legacy one is held naming only the new folder's file, and its fix" \
   '[ -z "$(merged)" ] && [ "$(qf T-87 .merge_blocked)" = "design files: adds or changes 1 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-87/board.html. Fix: for docs/design/T-87/, committed on the branch, run \`desk-design migrate\`" ]'
 check "DS-1293 the tracked folders are read from the default branch" 'grep -q "contents/docs/design?ref=main" "$T/gh.log"'
+q add T-86 Story A; q set T-86 branch=feat/T-86 state=done result.pr=186
 dloop T-86; dloop T-86
 check "DS-1293 AC6: a PR changing only a legacy folder the default branch tracks is not held by it, and merges" \
   '[ "$(merged)" = 186 ] && [ "$(qf T-86 .merge_blocked)" = null ] && ! grep -q "^pr merge 186 --repo acme/widgets --disable-auto" "$T/gh.log" && ! echo "$out" | grep -q "#186 HELD"'
