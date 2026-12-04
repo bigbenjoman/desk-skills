@@ -1,0 +1,37 @@
+// suite: pass phase: lock requests (the resumable lock requests whose ticket has ended)
+// layer: L1
+import { decideLockRequests, endedWhy, LOCK_PARK_KIND } from '../desk/bin/pass/lock-requests.mjs';
+let fails = 0;
+const j = (x) => JSON.stringify(x);
+const t = (name, got, want) => { const ok = j(got) === j(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${j(got)}${ok ? '' : ` (want ${j(want)})`}`); };
+
+const req = (ticket, o = {}) => ({ want: `W-${ticket}`, pool: 'slot:heavy', repo: 'acme__web', ticket, arrived: '2026-12-01T10:00:00Z', away: '2026-12-01T10:05:00Z', offered: null, passed: null, misses: 0, ...o });
+const tickets = new Map(Object.entries({
+  'DS-1': { key: 'DS-1', state: 'done' },
+  'DS-2': { key: 'DS-2', state: 'parked', park: { clears_when: { kind: 'pr-merged' } } },
+  'DS-3': { key: 'DS-3', state: 'parked', park: { clears_when: { kind: LOCK_PARK_KIND } } },
+  'DS-4': { key: 'DS-4', state: 'running' },
+  'DS-5': { key: 'DS-5', state: 'failed' },
+  'DS-6': { key: 'DS-6', state: 'pending' },
+}));
+const snap = (o = {}) => ({ requests: ['DS-1', 'DS-2', 'DS-3', 'DS-4', 'DS-5', 'DS-6', 'DS-9'].map((k) => req(k)), tickets, repo: 'acme__web', dry: false, ...o });
+const drops = (actions) => actions.find((a) => a.type === 'drop-requests')?.drops.map((d) => d.ticket) ?? [];
+
+t('DS-1178 AC4 a request whose ticket is done, failed, dropped from every batch or parked on something else is dropped', drops(decideLockRequests(snap())), ['DS-1', 'DS-2', 'DS-5', 'DS-9']);
+t('DS-1178 AC4 one parked on the lock, running or pending is kept', ['DS-3', 'DS-4', 'DS-6'].map((k) => endedWhy(k, tickets.get(k))), [null, null, null]);
+t('DS-1178 one whose ticket now runs in a cloud session (pushed-cloud) is dropped, as no local resume comes',
+  endedWhy('DS-7', { state: 'running', location: 'cloud' }), 'DS-7 runs in a cloud session');
+t('DS-1178 a local try on a cloud-opened PR keeps location=cloud but resumes here, so it is kept',
+  endedWhy('DS-8', { state: 'running', location: 'cloud', cloud: { pr_at: '2026-12-01T10:00:00Z' }, result: { pr: 7 } }), null);
+t('DS-1178 each drop says why, and the report names it', decideLockRequests(snap()).filter((a) => a.type === 'out').map((a) => a.line).slice(0, 2),
+  ['DS-1 lock request: DS-1 is done, so its lock request is dropped', 'DS-2 lock request: DS-2 is parked on something other than the lock, so its lock request is dropped']);
+t('DS-1178 the queue is moved on after the drops while a request waits away', decideLockRequests(snap()).at(-1), { type: 'advance-requests' });
+t('DS-1178 another repo\'s request, or one whose run is live, is not this pass\'s to drop',
+  drops(decideLockRequests(snap({ requests: [req('DS-1', { repo: 'other__repo' }), req('DS-5', { away: null })] }))), []);
+t('DS-1178 a batch that does not read drops nothing, but the queue still moves on', decideLockRequests(snap({ tickets: null })), [{ type: 'advance-requests' }]);
+t('DS-1178 an unread store, or none waiting, does nothing', [decideLockRequests(snap({ requests: null })), decideLockRequests(snap({ requests: [] }))], [[], []]);
+const dry = decideLockRequests(snap({ dry: true }));
+t('DS-1178 a dry run drops nothing and moves nothing, and says what it would drop', [dry.map((a) => a.type).every((x) => x === 'out'), dry[0].line], [true, 'DS-1 lock request: DS-1 is done, so its lock request is dropped (dry run: would drop)']);
+
+if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
+console.log('all passed');
