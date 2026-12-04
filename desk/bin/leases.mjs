@@ -431,28 +431,34 @@ function lockOrder(env) {
   return { mode: lockOrderMode(read(LOCK_ORDER_KEY)), passLimit: pass != null && Number.isInteger(pass) && pass >= 1 ? pass : LOCK_PASS_LIMIT,
     capMs: (cap != null && cap > 0 ? cap : LOCK_STANDING_CAP_MIN) * 60_000 };
 }
+// Whether want `x` can take a slot now: it is not away, or it is away and a slot is offered to it.
+const servable = (x) => x.away == null || x.offered != null;
 // Pool `p`'s wants in the order they are served at `t` under `order` (lockOrder): `inOrder` is arrival
-// order; `bounded` puts first each standing want repairs have passed over `passLimit` times or that has
-// waited over `capMs`, then the repairs' wants (lock-priority.mjs), then the other standing ones, each
-// part in arrival order. `live` is `bounded` with lock-order fifo-repair-bounded, else `inOrder`.
-function poolOrder(store, p, order = { mode: 'fifo' }, t = Date.now()) {
+// order; `bounded` keeps the standing wants in arrival order and puts the repairs' wants (lock-priority.mjs)
+// before them, but after the last one that is overdue: passed over by repairs `passLimit` times, waiting
+// over `capMs`, or holding a slot offered for its resume. `live` is `bounded` with lock-order
+// fifo-repair-bounded, else `inOrder`.
+function poolOrder(store, p, order, t) {
   const inOrder = (store.wants ?? []).filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
-  const overdue = (x) => x.priority !== 'repair' && ((x.passedOver ?? 0) >= order.passLimit || t - placeOf(x) > order.capMs);
-  const bounded = order.mode === 'fifo' ? inOrder
-    : [...inOrder.filter(overdue), ...inOrder.filter((x) => x.priority === 'repair'), ...inOrder.filter((x) => x.priority !== 'repair' && !overdue(x))];
+  if (order.mode === 'fifo') return { inOrder, bounded: inOrder, live: inOrder };
+  const overdue = (x) => servable(x) && (x.offered != null || (x.passedOver ?? 0) >= order.passLimit || t - placeOf(x) > order.capMs);
+  const standing = inOrder.filter((x) => x.priority !== 'repair');
+  const k = standing.findLastIndex(overdue) + 1;
+  const bounded = [...standing.slice(0, k), ...inOrder.filter((x) => x.priority === 'repair'), ...standing.slice(k)];
   return { inOrder, bounded, live: order.mode === 'fifo-repair-bounded' ? bounded : inOrder };
 }
 // As want `w` of pool `p`, still queued, is granted under `order` at `t`: with lock-order
 // fifo-repair-bounded, a repair's grant passes over each standing want that arrived before it, counted
-// on that want and logged; in shadow, where the bounded order differs from arrival order, a would-serve
-// line records the order the bounded one would serve.
+// on that want and logged; in shadow, where the bounded order of the wants that can take a slot differs
+// from their arrival order, a would-serve line records the order the bounded one would serve them in.
 function settleOrder(store, log, p, w, order, t) {
   if (order.mode === 'fifo') return;
   const { inOrder, bounded } = poolOrder(store, p, order, t);
   if (order.mode === 'shadow') {
-    if (bounded.some((x, i) => x !== inOrder[i])) {
-      log({ event: 'would-serve', ...wantBrief(w), served: w.want, would_serve: bounded[0].want, waiting: inOrder.length,
-        order: bounded.map((x) => ({ want: x.want, owner: x.owner, caller: x.priority === 'repair' ? 'repair' : 'standing' })) });
+    const now = inOrder.filter(servable), would = bounded.filter(servable);
+    if (would.some((x, i) => x !== now[i])) {
+      log({ event: 'would-serve', ...wantBrief(w), served: w.want, would_serve: would[0].want, waiting: inOrder.length,
+        order: would.map((x) => ({ want: x.want, owner: x.owner, caller: x.priority === 'repair' ? 'repair' : 'standing' })) });
     }
     return;
   }
@@ -740,11 +746,12 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const order = lockOrder(env);
     const { held } = heldIn(store, p, off);
     const counted = advanceWants(store, log, p, held, t, handoffMs(env), order);
-    const { live } = poolOrder(store, p, order, t);
+    const { live, inOrder } = poolOrder(store, p, order, t);
     const i = live.indexOf(w);
     const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
     const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity };
-    if (held + ahead + req.units > p.capacity && lane && w.express && live.find((x) => x.express && x.away == null) === w && lane()) {
+    // The express lane serves its small waiters oldest first, whatever lock-order says.
+    if (held + ahead + req.units > p.capacity && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);
       return { lane: true };
     }

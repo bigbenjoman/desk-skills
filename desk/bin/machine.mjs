@@ -135,7 +135,7 @@ export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); retur
 // repair; `shadow` serves arrival order and logs what the bounded order would serve. Anything else,
 // and an unset row, reads as fifo.
 export const LOCK_ORDER_KEY = 'lock-order';
-export const LOCK_ORDER_MODES = Object.freeze(['fifo', 'shadow', 'fifo-repair-bounded']);
+const LOCK_ORDER_MODES =Object.freeze(['fifo', 'shadow', 'fifo-repair-bounded']);
 export const lockOrderMode = (v) => { const s = String(v ?? '').trim(); return LOCK_ORDER_MODES.includes(s) ? s : 'fifo'; };
 export const LOCK_PASS_LIMIT_KEY = 'lock-repair-pass-limit';
 export const LOCK_PASS_LIMIT = 2;

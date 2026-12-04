@@ -866,8 +866,8 @@ try {
     // fifo-repair-bounded, and shadow only logs what that would serve.
     {
       const oenv = (rows) => ({ machineValue: (k) => (k === 'lease-kinds' ? 'slot=on' : rows[k] ?? null), testLockSlots: () => 1, psRows });
-      const askR = (d, o, { wt, repair = false, rows = {}, now = Date.now }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
-        queue: { worktree: wt, cmd: 'c1', express: false, ...(repair ? { priority: 'repair' } : {}) } }, { env: oenv(rows), dir: d, caps: caps1, now });
+      const askR = (d, o, { wt, repair = false, rows = {}, now = Date.now, final = false, express = false, lane = null }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final, waited: final ? 60 : 0,
+        queue: { worktree: wt, cmd: 'c1', express, ...(repair ? { priority: 'repair' } : {}) } }, { env: oenv(rows), dir: d, caps: caps1, now, lane });
       const done = (d, o, r) => release(r.lease.id, o.pid, { env: qenv(), dir: d });
       const bounded = { 'lock-order': 'fifo-repair-bounded' };
       {
@@ -901,6 +901,28 @@ try {
         t('DS-1150 AC3 once passed over twice, the standing run is ahead of the repair that arrives next', [askR(d, s, { wt: '/w/s', rows: bounded }).at.position, r3at.at.position], [1, 2]);
         done(d, r2, g2);
         t('DS-1150 AC3 and the slot that frees goes to it, not to the repair', [askR(d, r3, { wt: '/w/r3', repair: true, rows: bounded }).lease, !!askR(d, s, { wt: '/w/s', rows: bounded }).lease], [undefined, true]);
+      }
+      {
+        // An older standing run gives up while repairs pass a younger one twice, then takes its place back.
+        const d = fresh(); const x = holdOne(d); const a = owner(); const b = owner(); const r1 = owner(); const r2 = owner();
+        askR(d, a, { wt: '/w/a', rows: bounded }); askR(d, b, { wt: '/w/b', rows: bounded });
+        askR(d, a, { wt: '/w/a', rows: bounded, final: true });
+        askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        free(d, x);
+        const g1 = askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        done(d, r1, g1);
+        const g2 = askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        const a2 = owner();
+        t('DS-1150 AC1 standing runs keep arrival order among themselves: the older one that rejoins is ahead of the one repairs passed over',
+          [!!g1.lease, !!g2.lease, askR(d, a2, { wt: '/w/a', rows: bounded }).at.position, askR(d, b, { wt: '/w/b', rows: bounded }).at.position], [true, true, 1, 2]);
+      }
+      {
+        const d = fresh(); holdOne(d); const s = owner(); const r = owner();
+        let taken = 0; const lane = () => { taken++; return true; };
+        askR(d, s, { wt: '/w/s', express: true, rows: bounded });
+        const rr = askR(d, r, { wt: '/w/r', repair: true, express: true, rows: bounded, lane });
+        t('DS-1150 the express lane still goes to its oldest small run, not to a younger small repair', [rr.lane, taken, rr.at.position], [undefined, 0, 1]);
       }
       {
         const d = fresh(); const x = holdOne(d); const s = owner(); const r = owner();
@@ -1022,9 +1044,9 @@ try {
     // a slot that frees for it waits lock-handoff-min (10 minutes here) for its resume.
     {
       const denv = (rows = {}) => ({ machineValue: (k) => ({ 'lease-kinds': 'slot=on', 'lock-durable-requests': 'on', ...rows })[k] ?? null, testLockSlots: () => 1, psRows });
-      const askD = (d, o, { wt = '/w/a', final = false, now = Date.now, resume = null, rows = {} } = {}) =>
+      const askD = (d, o, { wt = '/w/a', final = false, now = Date.now, resume = null, rows = {}, repair = false } = {}) =>
         tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final, waited: final ? 60 : 0,
-          queue: { worktree: wt, cmd: 'c1', express: false, ...(resume ? { resumable: { repo: 'acme__web', ticket: resume } } : {}) } }, { env: denv(rows), dir: d, caps: caps1, now });
+          queue: { worktree: wt, cmd: 'c1', express: false, ...(repair ? { priority: 'repair' } : {}), ...(resume ? { resumable: { repo: 'acme__web', ticket: resume } } : {}) } }, { env: denv(rows), dir: d, caps: caps1, now });
       const holdD = (d, now = Date.now) => { const h = owner(); return { h, lease: askD(d, h, { wt: '/w/h', now }).lease }; };
       const freeD = (d, x, now = Date.now) => release(x.lease.id, x.h.pid, { env: denv(), dir: d, now });
       const events = (d, e) => log(d).filter((x) => x.event === e);
@@ -1043,6 +1065,17 @@ try {
         const r2 = owner();
         const back = askD(d, r2, { wt: '/w/resume', resume: 'DS-1' });
         t('DS-1178 the resume takes its place back and is granted the held slot', [!!back.lease, events(d, 'resume').map((e) => [e.was.pid, e.owner.pid])], [true, [[r.pid, r2.pid]]]);
+      }
+      {
+        // lock-order fifo-repair-bounded: a slot held for a resume is not taken by a repair that arrives after.
+        const rows = { 'lock-order': 'fifo-repair-bounded' };
+        const d = fresh(); const x = holdD(d); const r = owner(); const b = owner(); const q = owner();
+        askD(d, r, { resume: 'DS-9', rows }); r.kill(); await exited(r);
+        askD(d, b, { wt: '/w/b', rows });
+        freeD(d, x);
+        askD(d, b, { wt: '/w/b', rows });
+        const g = askD(d, q, { wt: '/w/q', repair: true, rows });
+        t('DS-1150 a repair does not take the slot held for an away request\'s resume', [g.lease, g.at?.position, events(d, 'offer').length], [undefined, 2, 1]);
       }
       {
         const d = fresh(); holdD(d); const r = owner(); const b = owner();
