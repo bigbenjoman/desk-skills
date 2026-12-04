@@ -2601,7 +2601,7 @@ put('tap1158', { port: 3858, beat: 1, supervised: true, merge: 'ask', rows: { 's
   batch: { merge_tap: { since: minsAgo(30), target: 'main', heads: { 121: 'a'.repeat(40), 122: 'b'.repeat(40) } }, approved: { merge: { target: 'main', heads: { 122: 'b'.repeat(40) } } } },
   tickets: { 'R-1': { state: 'done', lane: 'A' } } });
 const tap = N.collect({ word: 'tap1158' }).items.filter((i) => i.kind === 'approve-batch');
-t('DS-1158 AC2 one approve-batch item for the batch, with one action', tap.map((i) => `${i.t.key} ${i.actions.map((a) => a[0]).join()}`), ['approve-batch approve']);
+t('DS-1158 AC2 one approve-batch item for the batch, with one action', tap.map((i) => `${i.t.key} ${i.actions.map((a) => a[0]).join()}`).join('|'), 'approve-batch approve');
 t('DS-1158 AC4 it shows the head and target to approve, and not a head already approved', `${/into main/.test(tap[0]?.need)} ${/#121 at aaaaaaaaa/.test(tap[0]?.need)} ${/#122/.test(tap[0]?.need)} ${tap[0]?.shown}`, `true true false main:121@${'a'.repeat(40)}`);
 const rho2Count = () => N.needsCount(loadRepos().find((r) => r.name === 'rho2')).shown;
 t('DS-403 AC1 desk-q counts it as needing you, since it never lifts by itself', rho2Count(), 1);

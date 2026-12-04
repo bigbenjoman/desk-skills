@@ -99,7 +99,7 @@ check "DS-1158 decision: approved.merge=true from before approves no head, so th
 out=$(DESK_CONFIG="$T/config-ask.md" node "$B/queue.mjs" approve-batch --shown "main:121@$SHA21,122@$SHA22" 2>&1); rc=$?
 check "DS-1158 AC3: a tap on PRs other than those waiting is refused, and approves nothing" '[ $rc -ne 0 ] && echo "$out" | grep -qF "changed since they were shown" && [ "$(jq -r ".approved.merge" "$DESK_QUEUE")" = true ]'
 q approve-batch --shown "main:121@$SHA21"
-check "DS-1158 AC3: the tap stores the batch, the PR's head and the target" '[ "$(jq -c ".approved.merge | {batch, target, heads}" "$DESK_QUEUE")" = "{\"batch\":\"merge-ask\",\"target\":\"main\",\"heads\":{\"121\":\"$SHA21\"}}" ]'
+check "DS-1158 AC3: the tap stores the batch, the PR's head and the target" '[ "$(jq -r ".approved.merge | [.batch, .target, (.heads | keys | join(\",\")), .heads[\"121\"]] | join(\" \")" "$DESK_QUEUE")" = "merge-ask main 121 $SHA21" ]'
 SHA21B=b111111111111111111111111111111111111112
 jq --arg s "$SHA21B" '."121".sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 mloop "$T/config-ask.md"; mloop "$T/config-ask.md"

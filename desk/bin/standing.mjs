@@ -156,4 +156,6 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) process.exit(await cli(process.argv.slice(2)));
+// Never a top-level await: desk-env.mjs imports this file, so awaiting its import here would leave this
+// module unsettled while desk-env waits on it, and the command would exit 13.
+if (isMain) cli(process.argv.slice(2)).then((code) => process.exit(code));
