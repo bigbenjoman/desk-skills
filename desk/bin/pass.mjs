@@ -2091,7 +2091,11 @@ function shadowAskGate(t, question, log, recommended) {
   // reserve` grants against.
   let ledger = [];
   try { ledger = readSpendLedger(); } catch (e) { report.inputs.push(`${t.key}: the spend ledger was not read (${String(e?.message ?? e).split('\n')[0]}), read as unspent`); }
-  const result = gateOf({ question, fields }, limitsOf(REPO_SLUG, ledger));
+  // The repo's slug is read here, not from REPO_SLUG: parks are advanced before that binding is
+  // initialised further down the module, and reading it then throws (temporal dead zone).
+  let slug = null;
+  try { slug = E.repoSlug(); } catch { /* outside a repo: the default spend row */ }
+  const result = gateOf({ question, fields }, limitsOf(slug, ledger));
   for (const u of unreadable) report.inputs.push(`${t.key}: unreadable ask-gate field (${u}), read as none`);
   if (DRY) return;
   try {
