@@ -1,6 +1,7 @@
 agents/*.md
 desk/bin/*.mjs
 desk/bin/pass/base-gate.mjs
+desk/bin/mirror/store.mjs
 desk/bin/pass/causes.mjs
 desk/bin/pass/deadlines.mjs
 desk/bin/pass/eligibility.mjs
