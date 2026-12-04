@@ -82,7 +82,8 @@ node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> override <id> "<cho
 ```
 
 Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move` and
-`promote`. Each prints what it records.
+`promote`, and `not-now` or `waiting` on an item tickets wait behind, whose text is who owns the
+put-off. Each prints what it records.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
   answered but not requeued. `SendMessage` that text to the session named `<name>`. If unreachable,
@@ -91,8 +92,9 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
 - **`open`** (lane C or D) and **`admit`**: record nothing; show the line naming the
   `/desk-ticket` or `/desk-admit`.
 - **`not-now`**: puts it in the not-now register; `list` and `left` hide it until its
-  question, blocker or PR head changes, it gains an action, or 3 or more held tickets wait behind
-  it (listed first, saying how many).
+  question, blocker or PR head changes or it gains an action. While any held ticket waits behind
+  it, it stays listed first, saying how many, and the put-off needs an owner: ask the user who owns
+  it and pass the name as the text (`not-now "<owner>"`); without one it is refused.
 - **`waiting`**: as `not-now`, until the PR gets an approval or its head moves.
 - **A refusal** (exit 11): show the line; offer to answer differently or skip it.
 

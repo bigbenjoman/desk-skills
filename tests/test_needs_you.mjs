@@ -4052,34 +4052,47 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
 const behind = (k, by) => ({ state: 'parked', lane: 'A', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge (${k})` } });
 const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
 
-// ---- A put-off item with 3 or more held tickets behind it, directly or through another, is listed first.
+// The not-now register's text for batch `name`.
+const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r.name === name).stateDir); return existsSync(f) ? readFileSync(f, 'utf8') : ''; };
+
+// ---- A put-off item with any held ticket behind it, directly or through another, is listed first,
+// and is put off only with an owner named.
 {
   put('ds600a', { port: 4650, beat: 1, supervised: true, tickets: { 'O-1': parked('A', 300, 'Older question?'), 'P-1': parked('A', 60, 'Which price?'),
     'H-1': behind('H-1', 'P-1'), 'H-2': behind('H-2', 'P-1'), 'H-3': behind('H-3', 'P-1') } });
-  const off1 = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now' });
-  t('DS-600 AC4 not-now on it says it stays listed while 3 or more wait behind it', `${off1.ok} ${off1.line.includes('It is still listed while 3 or more tickets wait behind it (3 do now).')}`, 'true true');
+  const unowned = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now' });
+  t('DS-1112 AC1 a not-now with no owner on an item holding 3 is refused, naming the 3',
+    `${unowned.ok} ${unowned.line.includes('it holds 3 tickets, so putting it off names who owns it: not-now "<owner>". Nothing was recorded.')} ${registerOf('ds600a').includes('P-1')}`, 'false true false');
+  const off1 = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
+  t('DS-600 AC4 not-now on it says it stays listed while any wait behind it', `${off1.ok} ${off1.line.includes('It is still listed while any ticket waits behind it (3 do now).')}`, 'true true');
+  t('DS-1112 AC1 the owner named is written as the put-off\'s owner', registerOf('ds600a').includes('"by":"Ben Lavender"'), true);
   const a = N.collect({ word: 'ds600a' });
   t('DS-600 AC1 a put-off park with 3 held behind it is listed first, saying so',
     `${a.items[0]?.t.key} ${a.items[0]?.need} ${a.putOff}`, 'P-1 Which price? (3 tickets wait behind it, so it is listed though you put it off) 0');
   t('DS-600 AC1 desk-q counts it as needing you', N.needsCount(loadRepos().find((r) => r.slug === 'acme__ds600a')).putOff, 0);
-  const off2 = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now' });
+  const off2 = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   t('DS-600 AC4 put off again, it is still listed on the next run, and the answer says so', `${off2.ok} ${/still listed/.test(off2.line)} ${keysIn('ds600a')[0]}`, 'true true P-1');
+  const free = N.record({ word: 'ds600a', ticket: 'O-1', action: 'not-now' });
+  t('DS-1112 AC2 a not-now with no owner on an item holding none is taken, as today',
+    `${free.ok} ${N.collect({ word: 'ds600a' }).items.some((i) => i.t.key === 'O-1')}`, 'true false');
 
-  put('ds600b', { port: 4651, beat: 1, supervised: true, tickets: { 'P-1': parked('A', 60, 'Which price?'), 'H-1': behind('H-1', 'P-1'), 'H-2': behind('H-2', 'P-1') } });
-  const off3 = N.record({ word: 'ds600b', ticket: 'P-1', action: 'not-now' });
+  put('ds600b', { port: 4651, beat: 1, supervised: true, tickets: { 'O-1': parked('A', 300, 'Older question?'), 'P-1': parked('A', 60, 'Which price?'), 'H-1': behind('H-1', 'P-1') } });
+  const off3 = N.record({ word: 'ds600b', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   const b = N.collect({ word: 'ds600b' });
-  t('DS-600 AC2 with 2 held behind it, it stays left out and counted put off, as today',
-    `${off3.line.includes('still listed')} ${b.items.some((i) => i.t.key === 'P-1')} ${b.putOff}`, 'false false 1');
+  t('DS-1112 AC3 put off with 1 held behind it, it is listed first as holding back work',
+    `${off3.line.includes('(1 does now)')} ${b.items[0]?.t.key} ${b.items[0]?.need} ${b.putOff}`, 'true P-1 Which price? (1 ticket waits behind it, so it is listed though you put it off) 0');
 
   put('ds600c', { port: 4652, beat: 1, supervised: true, tickets: { 'P-1': parked('A', 60, 'Which price?'), 'H-1': behind('H-1', 'P-1'), 'H-2': behind('H-2', 'H-1'), 'H-3': behind('H-3', 'H-1') } });
-  N.record({ word: 'ds600c', ticket: 'P-1', action: 'not-now' });
+  N.record({ word: 'ds600c', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   const c = N.collect({ word: 'ds600c' }).items.find((i) => i.t.key === 'P-1');
   t('DS-600 AC3 one held ticket holding 2 more counts 3 behind it, and it is listed', `${c?.behind} ${/3 tickets wait behind it/.test(c?.need ?? '')}`, '3 true');
 
   put('ds600d', { port: 4653, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)' },
     tickets: { 'V-1': gateStuck(121, protectedLine), 'H-1': behind('H-1', 'V-1'), 'H-2': behind('H-2', 'V-1'), 'H-3': behind('H-3', 'V-1') } });
-  const wait = N.record({ word: 'ds600d', ticket: 'V-1', action: 'waiting' });
-  t('DS-600 AC4 waiting on a PR with 3 held behind it says it stays listed, and it is', `${wait.ok} ${wait.line.includes('It is still listed while 3 or more tickets wait behind it (3 do now).')} ${keysIn('ds600d')[0]}`, 'true true V-1');
+  const unownedWait = N.record({ word: 'ds600d', ticket: 'V-1', action: 'waiting' });
+  t('DS-1112 AC1 a waiting with no owner on a PR holding 3 is refused', `${unownedWait.ok} ${unownedWait.line.includes('it holds 3 tickets')}`, 'false true');
+  const wait = N.record({ word: 'ds600d', ticket: 'V-1', action: 'waiting', text: 'Ben Lavender' });
+  t('DS-600 AC4 waiting on a PR with 3 held behind it says it stays listed, and it is', `${wait.ok} ${wait.line.includes('It is still listed while any ticket waits behind it (3 do now).')} ${keysIn('ds600d')[0]}`, 'true true V-1');
 }
 
 // ---- A park whose own blockers are open is not listed, put off or not; the put-off override
@@ -4093,10 +4106,13 @@ const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
   // AC6 first: with no open blockers, put off with nine behind it, it is listed with the count, as today.
   put('ds716a', { port: 4716, beat: 1, supervised: true, tickets: { 'S-1': { state: 'running', lane: 'A' }, 'C-1': laneC(null), ...nine('C-1') } });
   // A lane C park is its batch's plan-first item (issue-1384), which keeps this rule.
-  const off = N.record({ word: 'ds716a', ticket: 'plan-first', action: 'not-now' });
+  const unowned = N.record({ word: 'ds716a', ticket: 'plan-first', action: 'not-now' });
+  t('DS-1112 AC1 a repo-level item holding 9, put off with no owner, is refused naming the 9', `${unowned.ok} ${unowned.line.includes('it holds 9 tickets')}`, 'false true');
+  const off = N.record({ word: 'ds716a', ticket: 'plan-first', action: 'not-now', text: 'Ben Lavender' });
   const c1 = N.collect({ word: 'ds716a' }).items.find((i) => i.planFirst?.includes('C-1'));
   t('DS-716 AC6 a lane C park with no open blockers, put off with 9 behind it, is listed with the count',
-    `${off.ok} ${c1?.kind} ${c1?.behind} ${/9 tickets wait behind it, so it is listed though you put it off/.test(c1?.need ?? '')} ${off.line.includes('It is still listed while 3 or more tickets wait behind it (9 do now).')}`, 'true plan-first 9 true true');
+    `${off.ok} ${c1?.kind} ${c1?.behind} ${/9 tickets wait behind it, so it is listed though you put it off/.test(c1?.need ?? '')} ${off.line.includes('It is still listed while any ticket waits behind it (9 do now).')}`, 'true plan-first 9 true true');
+  t('DS-1112 AC1 a repo-level item\'s owner is written', registerOf('ds716a').includes('"by":"Ben Lavender"'), true);
   // AC1 and AC2: held behind its unmerged sibling, it is not listed, and desk-q shows it waiting behind it.
   edit('ds716a', (ts) => { ts['C-1'].held_by = 'S-1'; });
   const a = N.collect({ word: 'ds716a' });
