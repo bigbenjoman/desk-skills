@@ -12,6 +12,10 @@
 //   node verdict.mjs --carried <results.json>  prints the PR body's carried-findings section, if any
 //   node verdict.mjs --method <results.json>   prints the PR body's line on how the review ran
 //   node verdict.mjs --accepted <results.json> prints the review body's accepted-gaps section, if any
+//   node verdict.mjs --reverdict [mode] <results.json>
+//                                              any of the above on a round's saved results, for an
+//                                              accepted re-verdict: a round saved before desk-codex
+//                                              named subscriptions renders without one
 //   node verdict.mjs --post-merge <results.json> prints the review body's after-the-merge section, if any
 //   node verdict.mjs --settled <results.json>  prints the review body's settled-by-Decisions section, if any
 //   node verdict.mjs --findings <results.json> --reviewer <self|pr>
@@ -212,6 +216,11 @@ export const VENDORS = ['claude', 'codex']
 // flag, and the heading names it, so a fleet that became one model checking itself never reads as a full run.
 const NAMED_SEATS = ['correctness', 'security', 'api', 'tests', 'infra', 'frontend', 'requirements']
 
+// A round's saved results re-rendered for an accepted re-verdict (fix-tries.mjs acceptedReverdict,
+// `--reverdict`): marked in memory only, so the file's own keys stay as the round wrote them.
+const SAVED_ROUND = Symbol('saved round')
+export const savedRound = (r) => (r && typeof r === 'object' ? { ...r, [SAVED_ROUND]: true } : r)
+
 export class VerdictError extends Error {}
 const no = (m) => { throw new VerdictError(m) }
 
@@ -297,12 +306,11 @@ export function tally(r) {
     if ('subscription' in r.codex && !SUBSCRIPTION.test(String(r.codex.subscription))) no('codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
     // A codex role's settings are recorded only where desk-codex ran the calls (the codex lever on),
     // and every desk-codex call names its subscription, so a codex seat that ran there without one
-    // is a verdict that cannot say which subscription reviewed it (DS-1278 AC6). A file with accepted
-    // gaps is exempt: an accepted re-verdict re-renders a round's saved results with only its gaps
-    // moved (fix-tries.mjs acceptedReverdict), and a round saved before desk-codex named subscriptions
-    // has none a worker could truthfully add.
+    // is a verdict that cannot say which subscription reviewed it (DS-1278 AC6). Only a saved round
+    // re-rendered for an accepted re-verdict (`--reverdict`, savedRound) is exempt: a round saved
+    // before desk-codex named subscriptions has none a worker could truthfully add.
     const desk = CODEX_ROLES.some((role) => role in r.codex)
-    if (desk && !accepted.length && !('subscription' in r.codex) && [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
+    if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -724,6 +732,8 @@ if (isMain && process.argv[2] === '--check') {
 } else if (isMain) {
   try {
     const args = process.argv.slice(2)
+    const reverdict = args.includes('--reverdict')
+    if (reverdict) args.splice(args.indexOf('--reverdict'), 1)
     let reviewer = null
     if (args[0] === '--findings') {
       const at = args.indexOf('--reviewer')
@@ -733,9 +743,10 @@ if (isMain && process.argv[2] === '--check') {
     const modes = { '--carried': carriedSection, '--method': methodLine, '--accepted': acceptedSection, '--post-merge': postMergeSection, '--settled': settledSection, '--findings': (r) => findingsLine(r, reviewer) }
     const mode = Object.hasOwn(modes, args[0] ?? '') ? args[0] : null
     const [file, ...rest] = mode ? args.slice(1) : args
-    if (!file || rest.length) no('usage: verdict.mjs [--carried | --method | --accepted | --post-merge | --settled | --findings … --reviewer <self|pr>] <results.json>')
+    if (!file || rest.length) no('usage: verdict.mjs [--reverdict] [--carried | --method | --accepted | --post-merge | --settled | --findings … --reviewer <self|pr>] <results.json>')
     let r
     try { r = JSON.parse(readFileSync(file, 'utf8')) } catch (e) { no(`cannot read ${file}: ${e.message}`) }
+    if (reverdict) r = savedRound(r)
     const refused = validateResults(r)
     if (refused) no(refused)
     const out = mode ? modes[mode](r) : render(r)

@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { render, tally, isClean, carriedSection, acceptedSection, postMergeSection, settledSection, settlingEntry, methodLine, CLEAN, VerdictError, gateRejects, validateResults, checkAnchors, anchorLine } from '../skills/desk-review/bin/verdict.mjs'
+import { render, tally, isClean, carriedSection, acceptedSection, postMergeSection, settledSection, settlingEntry, methodLine, savedRound, CLEAN, VerdictError, gateRejects, validateResults, checkAnchors, anchorLine } from '../skills/desk-review/bin/verdict.mjs'
 import { reviewGaps, reviewFix, personGapsCall, personGapsIn, measureOf, personGapLines, ANSWERED_ITEM } from '../desk/bin/fix-tries.mjs'
 import { settledCriteria, answerEntry, ticketDecisions } from '../desk/bin/decisions-change.mjs'
 import { parseVerdict as undraftVerdict, verdictAt, postMergeIn, postMergeSteps } from '../desk/bin/undraft.mjs'
@@ -81,7 +81,19 @@ t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: 
 t('DS-1278 AC6 a codex seat that died needs no subscription', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'timed out' }], codex: { finder: 'gpt-6.1-sol:medium' } })), 'accepted')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
 const ACCEPT = { gap: 'AC3', by: 'bigbenjoman', at: '2026-12-01', url: 'https://github.com/o/r/pull/1#issuecomment-1' }
-t('DS-1278 AC6 an accepted re-verdict of a round saved with no subscription still renders', refused(base({ accepted: [ACCEPT], codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low' } })), 'accepted')
+const SAVED = { codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low' } }
+t('DS-1278 AC6 a fresh round carrying an accepted gap still needs its subscription', refused(base({ ...SAVED, accepted: [ACCEPT] })), NEEDS_SUB)
+t('DS-1278 AC6 a round saved with no subscription renders for its accepted re-verdict, before and after the gap moves', [refused(savedRound(base(SAVED))), refused(savedRound(base({ ...SAVED, accepted: [ACCEPT] })))].join(), 'accepted,accepted')
+t('DS-1278 AC6 the re-verdict mark is not a field of the results', refused(base({ ...SAVED, reverdict: true })), 'unknown field results.reverdict')
+{
+  const dir = scratch('verdict-reverdict-')
+  const file = join(dir, 'saved.json')
+  writeFileSync(file, JSON.stringify(base(SAVED)))
+  const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a, file], { encoding: 'utf8' })
+  const strict = run(), again = run('--reverdict'), method = run('--reverdict', '--method')
+  t('DS-1278 AC6 the CLI refuses the saved round without --reverdict and renders it with it', [strict.status, again.status, again.stdout.includes('<!-- desk-review:verdict v=1 '), method.status].join(), '2,0,true,0')
+  rmSync(dir, { recursive: true, force: true })
+}
 for (const subscription of ['', 'Codex Pro', '#4 Codex', '#4 Codex Pro\n', '#x Codex Pro', 4]) t(`DS-1278 a subscription not as desk-codex prints it is refused: ${JSON.stringify(subscription)}`, refused(base({ codex: { subscription } })), 'codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
 
 // ---- refutation outcomes and the vendor
