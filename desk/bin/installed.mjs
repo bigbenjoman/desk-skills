@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { ghCallPath } from './gh-calls.mjs';
-import { agentLoaded, supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
+import { supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
