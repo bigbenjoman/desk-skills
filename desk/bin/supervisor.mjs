@@ -1042,6 +1042,7 @@ function pushFresh(state, s, all, named, again) {
   holdKeys(s, held.map((h) => h.p.key));
   if (!shown.length) {
     fresh.forEach((p) => sentThisTick.add(p.key));
+    noteOnce(state, fresh.map((p) => p.key));
     return { sent: true, line: `notification: ${note}` };
   }
   const { err, said } = notify(title(), shown.map((p) => p.text).join(' · '), { key: shown[0].key, route, prefs });
@@ -1150,7 +1151,7 @@ function pushOnce(state, s, log, stamp, what, p) {
   const { shown, note, prefs, route } = sortPushes([p]);
   if (!shown.length) {
     log([`== ${stamp()} ${what}: notification ${note}`]);
-    s.notified.push(p.key); sentThisTick.add(p.key); holdKeys(s, [p.key]); writeState(state, s);
+    s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); holdKeys(s, [p.key]); writeState(state, s);
     return;
   }
   const { err, said } = notify(title(), p.text, { key: p.key, route, prefs });
