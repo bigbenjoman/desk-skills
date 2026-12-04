@@ -233,6 +233,51 @@ q set W-8 state=parked held_by=B-2 'park={"question":"which colour?"}'
 qs set W-8 held_by=null
 check "#1681 a park of its own is not released by clearing held_by"          '[ "$(held W-8)" = "null parked" ] && [ "$(parkq W-8)" = "\"which colour?\"" ]'
 
+# DS-208: a ticket carrying config §3b "Expedite label" is admitted expedited and goes first in the spawn
+# order, ahead of a placed ticket, behind only the tickets expedited before it.
+expcfg(){ cat > "$T/config-exp.md" <<EOF
+## 0. Repo
+| Field | Value |
+|---|---|
+| GitHub repo | \`acme/widgets\` |
+| Default branch | \`main\` |
+
+## 3b. Cost and autonomy
+| Field | Recommended | Your setting |
+|---|---|---|
+| Expedite label | \`none\` | \`$1\` |
+EOF
+}
+mkdir -p "$T/state/triage"
+tri(){ printf '{"ticket": "%s", "type": "Bug", "lane": "A", "size": "S", "summary": "s", "branch": "fix/%s", "files_in_scope": [], "unknowns": [], "blockers": [], "labels": %s}\n' "$1" "$1" "$2" > "$T/state/triage/$1.json"; }
+exp(){ node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets[process.argv[2]].expedited === true)' "$DESK_QUEUE" "$1"; }
+qe(){ out=$(DESK_CONFIG="$T/config-exp.md" DESK_AUTOPILOT_STATE="$T/state" node "$B/queue.mjs" "$@" 2>&1); rc=$?; }
+expcfg Expedite
+qe init exp
+for k in E-1 E-2; do qe add "$k"; qe set "$k" state=triaged lane=A; done
+qe move E-2 1
+tri X-1 '["autopilot", "expedite"]'; tri X-2 '["EXPEDITE"]'; tri N-1 '["autopilot"]'
+qe admit X-1; o=$out; order
+check "DS-208 AC1 a ticket carrying the label is expedited and first, ahead of a placed ticket" '[ $rc -eq 0 ] && [ "$(exp X-1)" = true ] && [ "${out%% *}" = X-1 ] && [[ "$o" == *"expedited (config §3b Expedite label): position 1 of the spawn order"* ]]'
+qe admit N-1; qe admit X-2; o=$out; order
+check "DS-208 AC3 a second expedited ticket goes behind the first, ahead of the rest" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 E-2 E-1 N-1" ] && [ "$(exp N-1)" = false ] && [[ "$o" == *"position 2 of the spawn order"* ]]'
+qe front X-2; o=$out; order
+check "DS-208 AC3 a front or requeue of a later expedited ticket keeps the admission order" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 E-2 E-1 N-1" ] && [[ "$o" == *"among the expedited tickets in the order they were admitted"* ]]'
+qe front N-1; o=$out; order
+check "DS-208 AC2 a front lands behind the expedited tickets, and says so" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 N-1 E-2 E-1" ] && [ "$o" = "N-1 moved to the front of the spawn order, behind the expedited tickets at positions 1–2" ]'
+qe move E-1 1; o=$out; order
+check "DS-208 AC2 a move lands behind them too, and says why" '[ $rc -eq 0 ] && [ "$out" = "X-1 X-2 E-1 N-1 E-2" ] && [[ "$o" == *"position 3 of 5"*"(not 1: the expedited tickets go first)"* ]]'
+qe order E-2 X-2 X-1; order
+check "DS-208 an order never moves an expedited ticket" '[ "$out" = "X-1 X-2 E-1 N-1 E-2" ]'
+qe render
+check "DS-208 AC7 the status table marks an expedited row" '[ $rc -eq 0 ] && echo "$out" | grep -Eq "^  TRIAGED +X-1 +expedited$" && echo "$out" | grep -Eq "^  TRIAGED +N-1 *$"'
+qe move X-2 last; o=$out; order
+check "DS-208 moving an expedited ticket is the user's call: it is no longer expedited" '[ $rc -eq 0 ] && [ "$(exp X-2)" = false ] && [ "$(placed X-2)" = true ] && [ "${out##* }" = X-2 ] && [[ "$o" == *"; it is no longer expedited"* ]]'
+for v in none ''; do
+  expcfg "$v"; qe init "exp-none$RANDOM"; qe admit X-1; o=$out
+  check "DS-208 AC8 the label row \"${v:-unset}\": nothing is expedited" '[ $rc -eq 0 ] && [ "$(exp X-1)" = false ] && [[ "$o" != *expedited* ]]'
+done
+
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

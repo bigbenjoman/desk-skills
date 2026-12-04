@@ -802,6 +802,7 @@ export const ROWS = Object.freeze([
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
+  v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),
   v('sentry-anomaly-rule', '3b', 'Sentry anomaly rule', 'sentry-rule', 'is:unresolved level:error; events >= 20; users >= 3', dflt('none')),
   v('investigations-per-day', '3b', 'Investigations per day', 'whole', '3', dflt('0')),
   l('investigator-labels', '3b', 'Investigator labels', 'text', ['sentry'], dflt(['none'])),
