@@ -17,9 +17,9 @@
 // A problem line is `<check>: <file>[:<line>]: <problem>`, and each failing check ends with a line on
 // how to fix it. Exit 1 on any problem, 2 on a usage error, 0 otherwise. --root reads the files of
 // another tree (tests/test_static_checks.mjs runs each check on fixtures that way).
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fileProblems } from './import_order.mjs';
 import {
   CORE_CAPS,
@@ -131,7 +131,7 @@ async function runChecks(names = Object.keys(CHECKS), root = ROOT) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const usage = (why) => { console.error(`static_checks.mjs: ${why}\nusage: node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]; checks: ${Object.keys(CHECKS).join(', ')}`); process.exit(2); };
   let names = Object.keys(CHECKS), root = ROOT;

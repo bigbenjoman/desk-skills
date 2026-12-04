@@ -5,7 +5,7 @@
 // then its command line on a broken tree (exit 1 and the CI message), then the CI step that runs it
 // before any shard. The real tree is the stage's to check, not this suite's: a shard never reports it.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAUSES } from '../desk/bin/pass/causes.mjs';
@@ -42,6 +42,14 @@ t('AC2 and prints the CI message: the check, the file, the line and the problem'
   run.stdout.split('\n')[0], "imports: desk/bin/pass.mjs:2: import from './a.mjs' comes after './b.mjs', which it goes before");
 t('AC1 and names the rule and how to fix it', /^imports: Each named import of two or more names lists one name per line .*node tests\/import_order\.mjs --fix <file>/m.test(run.stdout), true);
 t('AC1 the last line names the check that failed', run.stdout.trim().split('\n').at(-1).replace(/[\d.]+s$/, 'Ns'), 'static checks: imports (1) failed, in Ns');
+// Run through a path holding a space and a symlink, as a checkout can be: it still checks, never a silent exit 0.
+const L = join(scratch('desk-static-link-'), 'a checkout');
+symlinkSync(R, L);
+const linked = spawnSync(process.execPath, [join(L, 'tests/static_checks.mjs'), '--only', 'imports', '--root', I], { cwd: R, encoding: 'utf8' });
+t('AC2 run by a path with a space, through a symlink, it still exits 1', linked.status, 1);
+t('AC2 and prints the same message', linked.stdout.split('\n')[0], run.stdout.split('\n')[0]);
+const order = spawnSync(process.execPath, [join(L, 'tests/import_order.mjs'), join(I, 'desk/bin/pass.mjs')], { cwd: R, encoding: 'utf8' });
+t('so does import_order.mjs', order.status, 1);
 put(I, 'desk/bin/undraft.mjs', "import { a, b } from './a.mjs';\n");
 t('names on one line fail in any module it names', importsCheck(I).at(-1), "desk/bin/undraft.mjs:1: 2 names not one per line in the import from './a.mjs'");
 t('a module it names that is missing is a problem, not a pass', importsCheck(scratch('desk-static-none-')).length, IMPORT_FILES.length);
