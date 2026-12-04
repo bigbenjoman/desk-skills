@@ -957,6 +957,9 @@ export function interactive({
     if (!(coding ? CODES_ON : REVIEWS_ON).includes(s.tool)) { msg = `${s.name} can't be chosen for ${role}: desk can't ${coding ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet.`; return; }
     if (s.no) { msg = `${s.name} can't be chosen for ${role}: desk won't use it until it is signed in again.${x.fix ? ' y copies the command that signs it in.' : ''}`; return; }
     const was = screen?.defaults?.[role] ?? null;
+    // A found folder with no number goes through its tool's default, which leaves an OpenCode Go coding
+    // default in place: it would say coding moved while Go still codes.
+    if (coding && s.n == null && was?.tool === GO) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
     // A count desk does not keep (a Codex or Go row's workers) is left out rather than read as 0.
     const counts = [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
       was?.running != null ? `${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : null].filter(Boolean);

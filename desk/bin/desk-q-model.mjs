@@ -3274,11 +3274,13 @@ export function stillNumbered(sub) {
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
 // subscription as a row of its own with its reading (go-usage.mjs), and each row's `pins`, the repos
 // whose coding or reviews a Repos table row pins to it. A Claude row's coding pins are its `use.pinned`,
-// which read each repo's Subscription row as well.   -> rows, by number
+// which read each repo's Subscription row as well. Each row's `codes` and `reviews` say whether it is that
+// role's default as logins.mjs roleDefault decides (an OpenCode Go row marked default codes ahead of the
+// Claude default); a row the file does not number is one only while no numbered row is.   -> rows, by number
 function numberRows(repos, claude, codex, now) {
   const subs = listedSubs();
   const list = subs ? numbered(subs) : [];
-  let roles = { repos: [] };
+  let roles = { repos: [], rows: null };
   try { if (subs) roles = subscriptionRoles(subs, [...new Set(repos.map((r) => r.slug).filter(Boolean))]); } catch { /* unreadable pins: none */ }
   const pinnedTo = (n, role) => (n == null ? [] : roles.repos.filter((r) => r[role].pinned && r[role].sub?.n === n).map((r) => repoName(repos, r.slug)));
   let readings = [];
@@ -3286,12 +3288,17 @@ function numberRows(repos, claude, codex, now) {
   if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, now }); } catch { /* an unreadable ledger: no data */ }
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? null, model: s.model ?? null, reading: readings.find((g) => g.login.dir === s.dir)?.reading ?? null,
     out: null, workers: null, check: null, use: { def: null, isDefault: false, isFallback: false, pinned: [] } }));
+  for (const x of go) x.limit = goLimit(x, now);
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
+  const toolOf = { coding: 'claude', reviews: 'codex' };
+  const isDef = (x, role) => (roles.rows && x.n != null ? roles.rows.find((r) => r.n === x.n)?.[role] === 'default'
+    : x.tool === toolOf[role] && !!x.use?.isDefault && !roles.rows?.some((r) => r[role] === 'default'));
   const all = [...claude, ...codex, ...go].map((x) => {
     x.n = nOf(x);
     x.pins = { coding: x.tool === 'claude' ? x.use?.pinned ?? [] : pinnedTo(x.n, 'coding'), reviews: pinnedTo(x.n, 'reviews') };
     return x;
   });
+  for (const x of all) { x.codes = isDef(x, 'coding'); x.reviews = isDef(x, 'reviews'); }
   return all.sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9));
 }
 
@@ -3303,17 +3310,27 @@ function limitOf(x, now) {
   const f = fullWindow(x.reading, now);
   return f ? { type: f.type, at: f.resetsAt } : null;
 }
+// An OpenCode Go subscription's limit: a window its reading has at 100% or more, the one lifting last.
+//   -> { type, at } (`at` epoch seconds, or null with no reset time) | null
+function goLimit(x, now) {
+  const full = ['five_hour', 'seven_day', 'monthly'].map((k) => ({ type: k, u: windowRead(x, k, now) })).filter((w) => w.u && w.u.pct >= 100);
+  if (!full.length) return null;
+  const last = full.reduce((a, b) => ((b.u.at ?? Infinity) > (a.u.at ?? Infinity) ? b : a));
+  return { type: last.type, at: last.u.at == null ? null : Math.round(last.u.at / 1000) };
+}
 
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):
 //   -> [{ x, limit, repos }], `repos` the repo-table rows whose subscription is that login, the most
 //   tickets ready first.
 function waitingFor(t, repos) {
-  // A repo following the default runs on the fallback while the default is full, unless that is full too.
+  // A repo following the Claude default runs on the fallback while the default is full, unless that is
+  // full too. A repo on an OpenCode Go subscription has no fallback.
   const fb = fallbackFree(t);
-  const on = (x) => repos.filter((r) => r.sub?.login?.dir === x.login.dir && !(fb && r.sub.source === 'default')).sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
-  return t.claude.filter((x) => x.limit).map((x) => ({ x, limit: x.limit, repos: on(x) }))
+  const on = (x) => repos.filter((r) => (r.sub?.login ?? r.sub?.go)?.dir === x.login.dir && !(fb && x.tool === 'claude' && r.sub.source === 'default'))
+    .sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
+  return [...t.claude, ...t.all.filter((x) => x.tool === GO)].filter((x) => x.limit).map((x) => ({ x, limit: x.limit, repos: on(x) }))
     .filter((w) => w.repos.length)
-    .sort((a, b) => (a.limit.at ?? Infinity) - (b.limit.at ?? Infinity) || (b.x.use?.isDefault ? 1 : 0) - (a.x.use?.isDefault ? 1 : 0));
+    .sort((a, b) => (a.limit.at ?? Infinity) - (b.limit.at ?? Infinity) || (b.x.codes ? 1 : 0) - (a.x.codes ? 1 : 0));
 }
 // The notes under the repo table while repos wait for a subscription at its limit: a red ■ line for each
 // subscription, naming its repos, their ready tickets and when they start, then that nothing switches.
@@ -3375,10 +3392,9 @@ function windowCell(x, k, now) {
   const off = x.login.rule === 'off';
   return [[`${u.pct}%`, off ? GREY : u.pct >= 100 ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
-// Whether a row is a role's default: the Claude default codes and the Codex default reviews
-// (logins.mjs roleDefault). Claude's fallback is neither.
-const codesAll = (x) => x.tool === 'claude' && !!x.use?.isDefault;
-const reviewsAll = (x) => x.tool === 'codex' && !!x.use?.isDefault;
+// Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
+const codesAll = (x) => !!x.codes;
+const reviewsAll = (x) => !!x.reviews;
 // A CODING or REVIEWS cell: ◉ all on the role's default, ● n repos where repos pin the role to it, else ○.
 function roleCell(all, pins) {
   if (all) return ['◉ all', GOOD];
@@ -3512,9 +3528,10 @@ const fallbackFree = (t, now = Date.now()) => t.claude.find((x) => x.use?.isFall
 const subRuns = (x) => { const [a, b] = subParts(x); return [[a, BOLD], [` (${b})`, null]]; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function usageHeadline(t, now) {
-  const def = t.claude.find((x) => x.use?.isDefault);
+  const def = t.all.find(codesAll);
   const l = def?.limit;
-  const fb = fallbackFree(t, now);
+  // Only the Claude default falls back.
+  const fb = def?.tool === 'claude' ? fallbackFree(t, now) : null;
   if (l && fb) return segLine([...subRuns(def), [` has used its ${limitWord(l.type)} allowance. New work of the repos following it starts on `, null], ...subRuns(fb), [', the fallback, until it has room.', null]]);
   if (l) {
     const w = waitingFor(t, t.repos).find((x) => x.x === def);
@@ -3524,7 +3541,7 @@ function usageHeadline(t, now) {
       : `No repo waits for it. It resets ${at ? `at ${at}` : 'once its limit lifts'}.`;
     return segLine([['▲ ', WARN], ...subRuns(def), [` has used its ${limitWord(l.type)} allowance. ${tail}`, null]]);
   }
-  const past = def && t.claude.some((x) => x.use?.isFallback) ? pastSwitch(t, def, now) : null;
+  const past = def?.tool === 'claude' && t.claude.some((x) => x.use?.isFallback) ? pastSwitch(t, def, now) : null;
   if (past) {
     const at = [...subRuns(def), [`, the coding default, is at ${past.pct}% of its ${limitWord(past.type)} limit, past the switch to the fallback at ${switchAt(t)}%. `, null]];
     return segLine(fb && !t.fallbackUntrusted ? [...at, ['New work of the repos following it starts on ', null], ...subRuns(fb), [', the fallback, until it resets.', null]]
@@ -3532,7 +3549,7 @@ function usageHeadline(t, now) {
   }
   const wrong = t.claude.find((x) => x.check?.state === 'wrong account');
   if (wrong) return segLine([[loginLabel(wrong.login), BOLD], ["'s sign-in was switched to another account, so desk has stopped using it.", GREY]]);
-  const rev = t.codex.find((x) => x.use?.isDefault);
+  const rev = t.all.find(reviewsAll);
   if (!def && !rev) return segLine([['No subscription codes or reviews yet. Press ', null], ['a', BOLD], [' to add one.', null]]);
   return segLine([...(def ? [['Coding uses ', null], ...subRuns(def), ['. ', null]] : []), ...(rev ? [['Reviews use ', null], ...subRuns(rev), ['. ', null]] : []),
     ['Press ', null], ['c', BOLD], [' or ', null], ['r', BOLD], [' on a row to change either.', null]]);

@@ -6,7 +6,7 @@
 // codex binaries the account check calls. The c and r keys run desk-env subscription default, undo and
 // remove desk-env's logins commands. Drawn at 126 columns under NO_COLOR. One check or more per
 // acceptance criterion of DS-472, DS-623, DS-624 and DS-1280, and for DS-625's drawn states.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -632,10 +632,32 @@ t('DS-1280 AC3 a subscription a repo pins coding to reads ● 1 repo under CODIN
 await G.pick('ben@x.io');
 before = subsText();
 await G.press('c');
-await sleep(200);
-t('DS-1280 c on the Go row says why it cannot be chosen, the file unchanged',
-  `${subsText() === before} ${said(G.frame()).includes("#6 Go Plus (ben@x.io) can't be chosen for coding: desk can't code on OpenCode Go yet.")}`, 'true true');
+await sleep(300);
+t('DS-1280 c on a Go row whose key file others can read says why, the file unchanged',
+  `${subsText() === before} ${said(G.frame()).includes('has no key desk can use')}`, 'true true');
 G.done();
+// DS-1277 lets desk code on OpenCode Go: with its key file readable only by its owner, c makes the Go
+// row the coding default, and every cell, the headline and c read that, not the Claude default.
+chmodSync(GO_KEY, 0o600);
+const goDefault = () => /^\| `opencode-go` \| `gmail` \|.*\| `default` \|$/m.test(subsText());
+const G2 = await usage();
+await G2.pick('ben@x.io');
+await G2.press('c');
+await sleep(300);
+f = G2.frame();
+t('DS-1280 AC6 c on the Go row makes it the coding default', `${goDefault()} ${said(f).includes('✓ Coding now uses #6 Go Plus (ben@x.io).')}`, 'true true');
+t('DS-1280 AC3 the Go coding default reads ◉ all under CODING, the Claude default ○', `${useOf(f, 'ben@x.io')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
+t('DS-1280 the headline names the Go row as what codes', headline(f).startsWith('Coding uses #6 Go Plus (ben@x.io). '), true);
+await G2.press('c');
+await sleep(300);
+t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(G2.frame()).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
+await G2.pick('me@example.test');
+await G2.press('c');
+await sleep(300);
+f = G2.frame();
+t('DS-1280 c on the Claude row moves coding back from Go', `${goDefault()} ${said(f).includes('✓ Coding now uses #1 Claude Ultra (me@example.test).')} ${useOf(f, 'me@example.test')} | ${useOf(f, 'ben@x.io')}`,
+  'false true ◉ all | ○');
+G2.done();
 writeFileSync(env.DESK_SUBSCRIPTIONS, goBefore);
 rmSync(join(H, '.config'), { recursive: true, force: true });
 
