@@ -13,7 +13,13 @@ export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : 
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
   CLAUDE_CODE_SESSION_ID AUTOPILOT_DRY_RUN AUTOPILOT_RERUN AUTOPILOT_PORT_FLOOR DESK_UPLOAD_APPROVED AUTOPILOT_BATCH_BUDGET_USD \
-  AUTOPILOT_START_STAGE DESK_GITHUB_HANDLE CLAUDE_CONFIG_DIR CODEX_HOME DESK_AUTOPILOT_WORKER
+  AUTOPILOT_START_STAGE DESK_GITHUB_HANDLE CLAUDE_CONFIG_DIR CODEX_HOME DESK_AUTOPILOT_WORKER DESK_DIGEST_DIR
+# The check-in digest already sent, in the default digest directory, so no pass builds one when a run
+# crosses a check-in time: its output would then turn on the wall clock, and compare_pass would read
+# that as a difference between head and base. A suite that tests the digest points DESK_DIGEST_DIR
+# elsewhere.
+mkdir -p "$HOME/.desk-autopilot/digest"
+echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$HOME/.desk-autopilot/digest/last.json"
 # As tests/run.sh does, so a suite run on its own reads no real test lock queue; DS-662's checks turn it on.
 export AUTOPILOT_LOCK_QUEUE=off
 # Every real stand-in worker's session id ends in this, unique to the run: queue.mjs stop finds a worker
