@@ -314,7 +314,6 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import { reviewWaitOf, reviewWaitText } from './review-wait.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -351,6 +350,10 @@ import {
   everyTicket,
   owesReopen,
 } from './queue-store.mjs';
+import {
+  reviewWaitOf,
+  reviewWaitText,
+} from './review-wait.mjs';
 import {
   backend,
   canSupervise,
