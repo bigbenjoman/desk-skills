@@ -148,7 +148,7 @@ related
 check "DS-986 AC4 a full scope runs every suite, L3 included" '[ $rc -eq 0 ] && ran e2e && ran b && [ "$(rec left_for_ci)" = 0 ]'
 git -C "$R" clean -q -f .gitignore
 
-# DS-1364: tests.yml's plan on a push, --push <ref>. The branch stands in for a feature base: its change
+# tests.yml's plan on a push, --push <ref>. The branch stands in for a feature base: its change
 # from main is lib/a.sh and lib/b.sh, so a push to it runs test_a.sh, test_b.sh, test_e2e.sh (reaching
 # lib/a.sh) and the always-run suite, never test_c.sh, saying from where.
 push(){ : > "$T/gh_push"; out=$(cd "$R" && GITHUB_OUTPUT="$T/gh_push" node tests/scope_sections.mjs --push "$1" --github-output 2>&1); rc=$?; }

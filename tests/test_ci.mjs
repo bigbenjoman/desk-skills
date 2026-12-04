@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
-import { parseWorkflow, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -229,10 +229,18 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
   const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
-  // DS-1364: a push plans with --push <its ref> (scope_sections.mjs: every suite on main, a feature base's
-  // change from main otherwise), and a feature base's checkout fetches the history its merge base needs.
-  t('DS-1364 a push plans its suites with --push and the pushed ref', /--push "\$REF"/.test(own) && /REF: \$\{\{ github\.ref \}\}/.test(own), true);
-  t('DS-1364 a push to a feature base checks out full history, others two commits', own.includes("fetch-depth: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && '0' || '2' }}"), true);
+  // The plan's scope step, its script run with a stub node that prints the command it was given.
+  const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
+  const scope = steps.find((s) => s.id?.value === 'scope');
+  const stub = scratch('desk-ci-stub-');
+  writeFileSync(join(stub, 'node'), '#!/bin/sh\necho "node $*"\n', { mode: 0o755 });
+  const planFor = (REF) => execFileSync('bash', ['-c', scope.run.block.map((l) => l.text).join('\n')], { env: { ...process.env, PATH: `${stub}:${process.env.PATH}`, EVENT: 'push', REF }, encoding: 'utf8' }).trim();
+  t('DS-1364 a push plans its suites with --push and the pushed ref', planFor('refs/heads/feat/x'), 'node tests/scope_sections.mjs --push refs/heads/feat/x --github-output');
+  t('DS-1364 the scope step is given the pushed ref', mapping(scope.env.block).REF?.value, '${{ github.ref }}');
+  // The checkout's fetch-depth expression, evaluated for a pull request, a push to main and one to a feature base.
+  const depth = mapping(steps.find((s) => unquote(s.uses?.value ?? '').startsWith('actions/checkout')).with.block)['fetch-depth'].value;
+  const depthFor = (event, ref) => new Function(`return (${depth.replace(/^\$\{\{|\}\}$/g, '').replace(/github\.event_name/g, JSON.stringify(event)).replace(/github\.ref/g, JSON.stringify(ref))});`)();
+  t('DS-1364 a push to a feature base checks out full history, others two commits', [['pull_request', 'refs/pull/1/merge'], ['push', 'refs/heads/main'], ['push', 'refs/heads/feat/x']].map(([e, r]) => depthFor(e, r)).join(' '), '2 2 0');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
