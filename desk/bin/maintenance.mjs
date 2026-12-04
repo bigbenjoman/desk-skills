@@ -163,16 +163,11 @@ const shell = (cmd, opts) => run('sh', ['-c', cmd], opts);
 const lastLine = (s) => String(s ?? '').split('\n').filter(Boolean).pop() ?? '';
 const said = (r) => lastLine(r.out) || r.error || `exit ${r.status}`;
 
-export function sourceCheckout() {
-  if (process.env.DESK_SOURCE_CHECKOUT) return E.expandHome(process.env.DESK_SOURCE_CHECKOUT);
-  try { return readFileSync(join(E.deskHome(), 'source-checkout'), 'utf8').trim() || null; } catch { return null; }
-}
-
 // The clean clone install.sh installs from (<desk home>/src), which holds only committed work, so a
 // change left uncommitted in the source checkout never reaches an install. The release fetches,
 // fast-forwards and installs it; with no clone yet (desk installed before it), the source checkout.
 export const installClone = () => join(E.deskHome(), 'src');
-export const releaseSource = () => (existsSync(join(installClone(), '.git')) ? installClone() : sourceCheckout());
+export const releaseSource = () => (existsSync(join(installClone(), '.git')) ? installClone() : E.sourceCheckout());
 
 // Why the checkout cannot fast-forward to `to` as it stands, or null: commits `to` does not have (an
 // install would carry them unchecked), changes to tracked files, or untracked files at a path the incoming commits write (a file there, or one under a directory they
@@ -357,12 +352,13 @@ const waitedText = (w, at) =>
 // The notification for main's failed check, which release.json gives to the repo whose pass first saw
 // it fail. That repo returns it from every pass while origin/main is still at that commit, whatever
 // else the pass did (the lock held elsewhere, a fetch or check read failing, a window open), so
-// whoever sends the pass's pushes keeps its key, sends it once, and tries again when sending failed.
+// whoever sends the pass's pushes keeps its key, sends it once, and tries again when sending failed. The
+// key names the spell's first failed head (`spell`): a later head that fails with no pass between keeps it.
 export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
   const n = readRelease(dir).notified;
   if (!n?.sha || !n.text || n.by !== selfSlug() || !src || !existsSync(src)) return [];
   const head = run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']).out;
-  return head === n.sha ? [{ key: `release-failed-${n.sha}`, text: n.text }] : [];
+  return head === n.sha ? [{ key: `release-failed-${n.spell ?? n.sha}`, text: n.text }] : [];
 }
 
 // One step of the auto-release. -> {lines}
@@ -413,7 +409,15 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
           (p.sha ? `; ${short(p.sha)}, the newest commit before it whose check passed, is installed in its place when nothing blocks it` : `: the installed version stays at ${short(base)}`);
         lines.push(`release: ${text}`);
         if (s.notified?.sha !== head) {
-          s.notified = { sha: head, by: selfSlug(), text };
+          // A head that fails while main's check has not passed since the last one notified continues
+          // that spell, and keeps its push key (`spell`), so the person is not told again.
+          const n = s.notified;
+          // A check it could not read (p.error) continues the spell only at or below the notified head, where
+          // every newer one was read; above it a pass may be hidden, so a new spell starts rather than staying silent.
+          const spell = n?.sha && git('merge-base', '--is-ancestor', n.sha, head).ok && !git('merge-base', '--is-ancestor', n.sha, base).ok
+            && (p.error ? git('merge-base', '--is-ancestor', p.at, n.sha).ok : !p.sha || git('merge-base', '--is-ancestor', p.sha, n.sha).ok)
+            ? (n.spell ?? n.sha) : head;
+          s.notified = { sha: head, spell, by: selfSlug(), text };
           save();
           record(dir, at, `release: ${text}`);
         }

@@ -75,27 +75,28 @@ shape the Stage 3 file's §6 allows, with your Bash timeout at its 600000 maximu
 node ~/.claude/desk/bin/push-retry.mjs origin <branch>   # or -u, --set-upstream, or your lease flag before origin
 ```
 
-It runs that `git push`, and while GitHub answers with a 5xx it retries with growing waits. Exit 0
-is pushed. **Exit 75** is GitHub still answering 5xx after about eight minutes: run the command it
-prints, the same one with `--more` first, which waits longer. **A second exit 75** is over ten
-minutes of 5xx: end with your park, naming the tail as ever, and the line after it says what clears it.
-**Exit 76** is the preview-build slot taken by another push's build: nothing was pushed. Run the
-`desk-env preview-slot --wait 540 …` it prints in a call of its own, which waits for that build and
-holds the slot for your push, then the same push again (the wait again if it exits 75). For the 5xx
-park:
+It runs that `git push`, retrying with growing waits while GitHub answers 5xx. Exit 0 is pushed.
+**Exit 75** is still 5xx after about eight minutes: run the command it prints (`--more` first,
+which waits longer). **A second exit 75** is over ten minutes of 5xx: park, naming the tail,
+with the clears-when line below. **Exit 76** is the preview-build slot taken by another push's
+build: nothing was pushed. Run the `desk-env preview-slot --wait 540 …` it prints in a call of its
+own (it waits out that build and holds the slot), then the push again (and the wait, if it exits
+75). For the 5xx park:
 
 ```
 AUTOPILOT_PARK: GitHub answered the push of <branch> with a 5xx for over ten minutes
 AUTOPILOT_PARK_CLEARS_WHEN: git push origin <branch> succeeds
 ```
 
-Copy the condition `push-retry.mjs` printed: for a lease push it is
-`git push --force-with-lease=<branch>:<sha> origin <branch> succeeds`, naming the SHA that push may
-overwrite. Keep "answered": a park saying "refused" beside a branch named with `aws` or `curl` reads
-as a step no worker may run, and no pass tries it. Each pass tries that push and requeues you once it
-goes through, so you carry on from the steps you did not reach. **Any
-other exit is a refusal, not an outage** (a failed pre-push check, a non-fast-forward, a branch
-rule): it was not retried, so fix it or park on it as for any failed step.
+Copy the condition `push-retry.mjs` printed: for a lease push,
+`git push --force-with-lease=<branch>:<sha> origin <branch> succeeds`, the SHA it may overwrite.
+Keep "answered": "refused" beside a branch named with `aws` or `curl` reads as a step no
+worker may run, and no pass tries it. Each pass retries it and requeues you once it succeeds.
+**Exit 77** is the repo's own rules or hooks turning the push down (size, file type, path, branch
+protection): never push again. Park once on the `AUTOPILOT_PARK:` line it printed, unreworded (the
+pass reads it as a push not to retry), with the tail and no clears-when: only a person clears it.
+**Any other exit is a refusal, not an outage** (a failed pre-push check, a non-fast-forward):
+unretried, so fix it or park on it as for any failed step.
 
 **Opening your PR takes the preview-build lease first too**, where §4 Vercel (`desk-env list
 vercel`) is set: `push-retry.mjs` takes it for each push, and before `gh pr create` you take it
@@ -116,8 +117,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   `Read` back, so **look at every shot before you print the marker**: a cookie banner, a fixed navbar
   or an empty element is not evidence.
 
-  **Captured no screenshots? Print no `AUTOPILOT_IMAGES:` line at all**, even though your briefing
-  names the directory: a ticket that renders nothing has no images for the orchestrator to upload.
+  **Captured no screenshots? Print no `AUTOPILOT_IMAGES:` line at all**, though your briefing names
+  the directory.
 
   Leave the image cells as `_drag <file>_` placeholders, but **leave nothing else**: no "delete this
   row once the images are in", no TODO. The body ships to a reviewer as written.
@@ -134,22 +135,22 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   first row you meet and leave the next for a requeue: each round costs the person an answer.
 
   **Read a row of several items whole.** `desk-env cmds dev-cmd`, `desk-env list env-files` and
-  `desk-env cmds test-signin` print every app's item; `desk-env get` prints only a row's first, so it
-  never tells you an app is missing from a row. An app `drift --app` does not name for a row has that
+  `desk-env cmds test-signin` print every app's item; `desk-env get` prints only a row's first item.
+  An app `drift --app` does not name for a row has that
   row: a park never says it is missing.
 
   **A Dev server item and a Test sign-in item for the app?** Capture from your own dev server on your
   port, signed in as that user, by `desk-pr`'s `screenshot-surfaces.md` "Signed in with a sign-in
-  token", whether or not the PR has a preview: never park for a preview you cannot sign in to. Its
-  script refuses an env file whose key is not a development instance's: that is a park naming the
+  token", whether or not the PR has a preview: never park for a preview you cannot sign in to. An
+  item `<dir>: none` means no sign-in: capture signed out. Its script refuses an env file whose key is not a development instance's: that is a park naming the
   env file and the reason (`AUTOPILOT_PARK: screenshots for <dir>: <env file> holds a CLERK_SECRET_KEY
   that is not a development instance's (sk_test_), so I will not sign in with it`), never a reason to
   find another key.
 
   **No §4 Dev server item for the app you changed, or a page behind sign-in and no §4 Test sign-in
   item for it?** (`desk-env cmds dev-cmd`, or `desk-env cmds test-signin`, has no line whose
-  directory holds the screen.) Its dev command is refused, or it has no user to sign in as, so
-  capture from the PR's preview instead:
+  directory holds the screen.) Its dev command is refused, or there is no user, so capture from the
+  PR's preview:
   open the draft PR first, then read the preview's URL from the host's bot comment
   (`gh pr view <n> --json comments`) or the branch's deployment (`desk-gh read
   repos/<repo>/deployments -X GET -f ref=<branch>`, then its statuses' `environment_url`). Use it

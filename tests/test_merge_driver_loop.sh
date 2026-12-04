@@ -129,6 +129,11 @@ q park T-17 "$(node --input-type=module -e "import { STOPPED_PREFIX } from '$B/b
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" --deps "T-17:T-11" 2>&1)
 check "DS-742 a ticket queue.mjs stop held is not released by merged --deps blockers" '[ "$(qf T-17 .state)" = parked ] && ! echo "$out" | grep -q "RELEASED T-17"'
 q set T-17 state=done
+# issue-1959: a capacity hold ends only on queue.mjs release, even where --deps names merged blockers.
+q add T-18 Task A; q set T-18 state=triaged branch=fix/T-18; q hold T-18 --for "other work first"
+out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" --deps "T-18:T-11" 2>&1)
+check "issue-1959 a ticket held for capacity is not released by merged --deps blockers" '[ "$(qf T-18 .state)" = parked ] && [ "$(qf T-18 .park.kind)" = capacity ] && ! echo "$out" | grep -q "RELEASED T-18"'
+q set T-18 state=done
 # A lane C park held behind a blocker that has merged keeps its own park: no release sends it to a worker.
 q add T-16 Task C; q set T-16 state=triaged branch=fix/T-16; q park T-16 "lane C — needs a plan"; q hold T-16 T-11
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" --deps "T-16:T-11" 2>&1)
@@ -238,17 +243,7 @@ out=$(bash "$B/merge-driver.sh" --tickets "T-1" --log "$T/elsewhere.log" 2>&1); 
 check "--log takes no path: one is a usage error on the terminal, and nothing is written there" '[ $rc -eq 2 ] && echo "$out" | grep -q "\[--log\]" && [ ! -e "$T/elsewhere.log" ]'
 
 # ---- DS-759: a driver running several loops logs a PR's state only when it changes, and rotates --
-# This sleep lets the driver loop on: after loop <n> it runs $T/between.<n> where there is one, and it
-# stops the driver after loop $FAKE_LOOPS.
-mkdir -p "$T/loopstub"
-cat > "$T/loopstub/sleep" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$FAKE_SLEEPS"
-n=$(wc -l < "$FAKE_SLEEPS" | tr -d ' ')
-if [ -x "$FAKE_BETWEEN.$n" ]; then "$FAKE_BETWEEN.$n"; fi
-if [ "$n" -ge "$FAKE_LOOPS" ]; then kill -TERM "$PPID"; fi
-EOF
-chmod +x "$T/loopstub/sleep"
+# $T/loopstub's sleep (merge_driver_setup.sh) lets the driver loop on, running $T/between.<n> after loop <n>.
 loops(){ rm -f "$T/sleeps"; out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS="$1" FAKE_BETWEEN="$T/between" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-2 T-4" "${@:2}" 2>&1); rc=$?; }
 prs759(){ cat > "$T/prs.json" <<EOF
 {
@@ -261,7 +256,9 @@ prs759 SUCCESS; mv "$T/prs.json" "$T/prs-green.json"
 prs759 FAILURE
 printf '#!/bin/sh\ncp "%s/prs-green.json" "%s/prs.json"\n' "$T" "$T" > "$T/between.2"
 chmod +x "$T/between.2"
-loops 3
+# One sleep per loop: the second loop's busy pause backs off to 240s (DS-1330), which in 60s slices
+# would be stopped by $T/loopstub's third sleep before the third loop reads the green state.
+MERGE_DRIVER_WAKE_SECS=600 loops 3
 check "DS-759 AC5: a PR whose state is unchanged is logged once over two loops" '[ $rc -eq 143 ] && [ "$(grep -c "#104 red at 444444444: \"lint\" failure" <<< "$out")" = 1 ] && [ "$(grep -c "draft (still reviewing): #102" <<< "$out")" = 1 ]'
 check "DS-759 AC6: once its state changes, the PR gets one line for the new state" '[ "$(grep -c "#104 green at 444444444" <<< "$out")" = 1 ] && [ "$(grep -n "#104 green" <<< "$out" | cut -d: -f1)" -gt "$(grep -n "#104 red" <<< "$out" | tail -1 | cut -d: -f1)" ]'
 check "DS-759: the run'\''s record of what it logged goes with it" '[ -z "$(find "$T/state/merge-driver" -name "said.*" 2>/dev/null)" ]'

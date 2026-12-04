@@ -84,6 +84,28 @@ export const reach = (key, from, succ) => {
   return seen;
 };
 
+// Every strongly connected group of two or more keys (Tarjan) reached from `starts` through `next(key)`,
+// each in the order its members leave the stack. A plain depth-first search misses a key that reaches a
+// cycle only through a key it has already finished.
+export function strongGroups(starts, next) {
+  let n = 0; const idx = new Map(); const low = new Map(); const on = new Set(); const stack = []; const groups = [];
+  const strong = (v) => {
+    idx.set(v, n); low.set(v, n++); stack.push(v); on.add(v);
+    for (const w of next(v)) {
+      if (!idx.has(w)) { strong(w); low.set(v, Math.min(low.get(v), low.get(w))); }
+      else if (on.has(w)) low.set(v, Math.min(low.get(v), idx.get(w)));
+    }
+    if (low.get(v) === idx.get(v)) {
+      const g = [];
+      let x;
+      do { x = stack.pop(); on.delete(x); g.push(x); } while (x !== v);
+      if (g.length > 1) groups.push(g);
+    }
+  };
+  for (const s of starts) if (!idx.has(s)) strong(s);
+  return groups;
+}
+
 // `list` with blockers before what they block, otherwise in the order given: `blockers(item)` the keys
 // holding an item, `keyOf(item)` its own. A cycle falls back to its first item.
 export const blockersFirst = (list, blockers, keyOf = (x) => x) => {
@@ -162,6 +184,17 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
   }
   return { order, gates, moved, changed: moved.length > 0 };
 }
+
+// ---- a shadow review holding a merge: DS-1240 ---------------------------------------------------------
+// A shadow review whose PR's merge it holds (shadow-review.mjs shadowAhead) starts before a new ticket
+// takes a free local slot, so a held cloud PR does not wait behind fresh work. The pass starts it after
+// the spawn loop, within `room` (the slots a shadow review may take: pass.mjs reviewLimit), so new tickets
+// take one fewer than that. `slots` are the local slots new tickets may take; without such a review, or
+// without room for one, they are left as they are. -> the local slots new tickets may take
+export const shadowFirstSlots = (slots, room, ahead) => (ahead && room > 0 ? Math.max(0, Math.min(slots, room - 1)) : slots);
+// The pass's line once that review starts, `ticket` the first new ticket refused the local slot it took.
+export const shadowFirstLine = (item, ticket) =>
+  `${item.key}: shadow review of PR #${item.pr}, holding its merge, took the free local slot ahead of ${ticket}`;
 
 // Config §3b "Queue order: placed tickets": `move-and-say` lets the re-sort move a placed ticket;
 // anything else is `keep`. "Queue order: move threshold" is in minutes; unset or not a whole number is 30.

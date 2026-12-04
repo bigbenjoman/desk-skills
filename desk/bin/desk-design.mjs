@@ -7,6 +7,7 @@
 //                               [--epic <E>] [--fetched-at <iso>]
 //       writes source.json and README.md into <dir> (a snapshot, or a saved canvas)
 //   node desk-design.mjs save   <src> --key <K> [--epic <E>] [--url <u> --version <v>] [--boards <a,b>]
+//                               [--shared yes|no|unknown]
 //       copies canvas.json, every board's HTML and the local files they reference (support.js,
 //       fonts, CSS, images, and each /_blob/<id> asset as assets/<id><ext>, which the boards are
 //       pointed at) from <src> into <design dir>/<EPIC or KEY>/ of the current checkout, or into the
@@ -14,16 +15,17 @@
 //       support.js the snapshot lacks is copied from its dc-runtime.js, which the artifact serves
 //       in its place. A Slides deck (deck.json and slides/<id>.html) is saved the same way, with an
 //       index.html beside it that shows every slide in order offline. source.json records the
-//       kind: canvas, deck or page
+//       kind: canvas, deck or page. --shared is whether the artifact is shared with the user's
+//       organisation: `no` prints an unshared: line naming how to share it, `unknown` a check: line
 //   node desk-design.mjs import <file> --url <u> --key <K> [--boards <a,b>] [--key ...] [--epic <E>]
 //       takes a design's self-contained HTML export as a single-page snapshot under
 //       <state>/designs/<EPIC or KEY>/ (or the folder already holding the artifact): source.json
 //       records from: export, the file's name and sha256, and its modified time as the version. Exit 4,
 //       recording nothing, when the page loads a file from anything but a data: or blob: URL
-//   node desk-design.mjs propose <snapshot dir>
+//   node desk-design.mjs propose <snapshot dir> [--shared yes|no|unknown]
 //       commits the snapshot into <design dir>/ on docs/design-<EPIC or KEY>, a branch off the batch's
 //       base in its own worktree, for the PR that puts it in the repo; nothing when the base already
-//       holds that version
+//       holds that version. --shared prints the same unshared: or check: line save does
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -42,6 +44,11 @@
 //       width into <dir>/screens/<board>@<width>.png, and lists them in the README; exit 4 (nothing
 //       written) when a board fails to load a file, asks claude.ai for one, or renders blank, 6 when
 //       Playwright is missing
+//   node desk-design.mjs attach <saved dir> --key <K>
+//       attaches one screen per board of <K>'s, at the width it was drawn for, to the Jira ticket <K>
+//       as design-<folder>@<board>@<width>.png, then deletes the ones an earlier attach of the same
+//       folder left there; attaches nothing, saying why, when config §3 jira-edit is not yes (or there is no
+//       config) or no screens are rendered
 //   node desk-design.mjs compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>]
 //       shoots each board beside the story whose id or title matches its name, at config §5
 //       Breakpoints (as render) and the board's own width, into <out> as canvas-<board>-<w>.png and
@@ -56,7 +63,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -1224,6 +1232,80 @@ export function estimateLines(e, { key = null } = {}) {
   return out;
 }
 
+// ---- attach (a ticket's board screens on its Jira ticket) ------------------------------------
+
+// A screen's name on the ticket: the saved folder, then its board and width. A later attach of the
+// same folder replaces only names under its own prefix, so another folder's screens on the ticket
+// stay. `@` cannot occur in a folder name (SAFE_ID), so one folder's prefix never matches another's.
+const attachPrefix = (folder) => `design-${folder}@`;
+export const attachName = (folder, s) => `${attachPrefix(folder)}${s.screen}@${s.width}.png`;
+const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@\d+\.png$/.test(name);
+
+// A screen render recorded, checked before it is sent: a regular PNG file inside the folder's own
+// screens/ (no symlink out of it), with a plain board name and a whole width, so a hand-edited
+// source.json cannot send another file.
+function screenFile(dir, s) {
+  const p = normalize(join(dir, s.file ?? ''));
+  const bad = () => fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
+  if (!p.startsWith(join(dir, 'screens') + sep) || extname(p) !== '.png' || !/^[a-z0-9][a-z0-9-]*$/.test(String(s.screen)) || !Number.isInteger(s.width)) bad();
+  if (!existsSync(p)) fail(`missing: ${s.file}: render the canvas again (desk-design render)`);
+  if (lstatSync(p).isSymbolicLink() || !realpathSync(p).startsWith(join(realpathSync(dir), 'screens') + sep)) bad();
+  return p;
+}
+
+// One image per board of the ticket (every board when it names none): the one at the width the
+// board was drawn for, or its widest where render recorded no drawn width. Keyed on the screen
+// slug, unique per board, not the board's name: two boards may share a name ("Home" at 390 and at
+// 1280 are `home` and `home-2`), and the ticket names both by that name.
+export function ticketScreens(source, key) {
+  const t = (source.tickets ?? []).find((x) => x.key === key);
+  if (!t) fail(`${key} is not a ticket of this saved design (it holds ${(source.tickets ?? []).map((x) => x.key).join(', ') || 'none'})`);
+  const images = (source.screens?.images ?? []).filter((s) => !t.boards?.length || t.boards.includes(s.board));
+  const byScreen = new Map();
+  for (const s of images) {
+    const had = byScreen.get(s.screen);
+    if (!had || (s.drawn && !had.drawn) || (s.drawn === had.drawn && s.width > had.width)) byScreen.set(s.screen, s);
+  }
+  return [...byScreen.values()];
+}
+
+// Attaches the ticket's screens to its Jira ticket, then removes those an earlier attach put there.
+// `perm` is config §3 jira-edit: anything but yes attaches nothing. `jira(args)` runs desk-jira and
+// returns its stdout.
+export function attachScreens(dir, { key, perm, jira }) {
+  const source = readJson(join(dir, 'source.json'));
+  if (!source) fail(`no source.json in ${dir}: save the canvas first (desk-design save)`);
+  if (perm !== 'yes') return { state: 'refused', perm };
+  const folder = basename(resolve(dir));
+  if (!safeId(folder)) fail(`not a folder name for a design: ${folder}`);
+  const shots = ticketScreens(source, key);
+  if (!shots.length) return { state: 'none' };
+  const sources = shots.map((s) => screenFile(dir, s));
+  const earlier = (JSON.parse(jira(['get', key, '--json'])).fields?.attachment ?? []).filter((a) => attachedBy(folder, a.filename));
+  // Staged under the names the ticket shows, in a temp dir desk-jira will send from.
+  const stage = mkdtempSync(join(tmpdir(), 'desk-design-attach-'));
+  try {
+    const files = shots.map((s, i) => { const p = join(stage, attachName(folder, s)); copyFileSync(sources[i], p); return p; });
+    jira(['attach', key, ...files]);
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+  for (const a of earlier) jira(['rest', 'DELETE', `api/3/attachment/${a.id}`]);
+  return { state: 'attached', attached: shots.map((s) => attachName(folder, s)), replaced: earlier.map((a) => a.filename) };
+}
+
+// The --shared a command was given: yes, no or unknown, or undefined when left out.
+function sharedOpt(rest) {
+  const shared = opt(rest, '--shared');
+  if (shared !== undefined && !['yes', 'no', 'unknown'].includes(shared)) fail(`--shared is yes, no or unknown, not ${shared}`);
+  return shared;
+}
+
+// What save says about who can open the artifact, from the sharing setting the skill read.
+export function sharingLine(shared, url) {
+  if (shared === 'no') return `unshared: ${url} is not shared with your organisation, so another developer cannot open it: open it on claude.ai, choose Share, and give your organisation access`;
+  if (shared === 'unknown') return `check: could not tell whether ${url} is shared with your organisation: open it on claude.ai, choose Share, and confirm your organisation has access`;
+  return null;
+}
+
 // ---- the command line ------------------------------------------------------------------------
 
 const isMain = (() => {
@@ -1262,6 +1344,7 @@ if (isMain) {
       if (!target) fail('usage: desk-design save <src> --key <K> [--epic <E>] [--url <u> --version <v>]');
       const tickets = ticketsFromArgs(rest);
       if (!tickets.length) fail('save needs --key');
+      const shared = sharedOpt(rest);
       const root = toplevel(); const dir = designDir();
       const r = save(resolve(target), {
         root, dir, tickets, epic: opt(rest, '--epic'), url: opt(rest, '--url'), version: opt(rest, '--version'),
@@ -1271,13 +1354,32 @@ if (isMain) {
       console.log(`saved: ${r.path} (${r.files.length} files, version ${r.source.version}${was}${r.reused ? ', the folder already holding this artifact' : ''})`);
       for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       console.log(`design: ${r.source.url} · ${r.path}`);
+      const share = sharingLine(shared, r.source.url);
+      if (share) console.log(share);
+    } else if (cmd === 'attach') {
+      const key = opt(rest, '--key');
+      if (!target || !key) fail('usage: desk-design attach <saved dir> --key <K>');
+      let perm = null;
+      try { perm = E.permission('jira-edit'); } catch (e) { if (!(e instanceof E.NoRepoConfigError)) throw e; }
+      const jira = (args) => execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      let r;
+      try { r = attachScreens(resolve(target), { key, perm, jira }); }
+      catch (e) { if (e.stderr !== undefined) fail(`desk-jira ${e.spawnargs?.slice(1, 3).join(' ') ?? ''} failed: ${String(e.stderr || e.message).trim()}`); throw e; }
+      const why = r.perm === null ? 'there is no desk config for this repo to grant it (/desk-setup)' : `config §3 ${E.permissionKey('jira-edit')} is "${r.perm}"`;
+      if (r.state === 'refused') console.log(`not attached: ${why}, so no screens go on ${key}; attach them by hand from ${join(target, 'screens')}/`);
+      else if (r.state === 'none') console.log(`not attached: no screens of ${key}'s boards in ${target}: render it first (desk-design render)`);
+      else {
+        for (const n of r.attached) console.log(`attached: ${n} to ${key}`);
+        for (const n of r.replaced) console.log(`replaced: ${n}`);
+      }
     } else if (cmd === 'import') {
       if (!target) fail('usage: desk-design import <file> --url <u> --key <K> [--key ...] [--epic <E>]');
       const r = importExport(resolve(target), { state: E.stateDir(), url: opt(rest, '--url'), tickets: withBoards(ticketsFromArgs(rest), [], ''), epic: opt(rest, '--epic') });
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`imported: ${r.path} (version ${r.source.version}${was}; sha256 ${r.source.sha256}; tickets ${r.source.tickets.map((t) => t.key).join(' ')})`);
     } else if (cmd === 'propose') {
-      if (!target) fail('usage: desk-design propose <snapshot dir>');
+      if (!target) fail('usage: desk-design propose <snapshot dir> [--shared yes|no|unknown]');
+      const shared = sharedOpt(rest);
       const root = toplevel(); const ref = baseRef(root);
       const r = propose(resolve(target), { root, dir: designDir(), ref, worktrees: E.worktreesDir() });
       const base = ref.replace(/^origin\//, '');
@@ -1287,6 +1389,8 @@ if (isMain) {
         console.log(`committed: ${r.path} on ${r.branch} in ${r.worktree} (${r.sha.slice(0, 7)}, base ${base}${r.pushed ? ', updating the branch already on origin' : ''})`);
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
+      const share = sharingLine(shared, readJson(join(resolve(target), 'source.json'))?.url);
+      if (share) console.log(share);
     } else if (cmd === 'status') {
       const version = opt(rest, '--version');
       if (!target || !version) fail('usage: desk-design status <saved dir | artifact URL> --version <v>');
@@ -1340,7 +1444,7 @@ if (isMain) {
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|status|check|snapshots|copies|render|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);

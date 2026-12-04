@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The gh of every process desk starts (gh-calls.mjs): the real gh, by absolute path, its call logged.
+exec node "$(dirname "${BASH_SOURCE[0]}")/../gh-calls.mjs" wrap "$@"

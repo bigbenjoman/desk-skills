@@ -139,6 +139,14 @@ export function keepPrs(t, keyOf = (x) => `${x.url ?? ''}#${x.pr}`) {
 const HOLD_FIELDS = ['held_outside', 'merge_after', 'merge_order'];
 export const keys = (v) => String(v ?? '').split('|').filter(Boolean);
 
+// Whether ticket t's PR #n, merged as status st has it, is a later merge not yet recorded: a reworked ticket
+// keeps its first merged_at, so a later PR of its own merged is recorded too where its merge names another
+// PR and #n merged after that merge (an older PR never replaces a later merge's record). That record is
+// the one that owes the ticket its tracker Done step, so a write of it that failed is tried again
+// (pass/pr-status.mjs), and the ticket is kept until it is (archivable).
+export const laterMerge = (t, n, st) => st?.state === 'MERGED' && !!t.merged_at && t.merge?.pr != null && Number(t.merge.pr) !== Number(n)
+  && Date.parse(st.merged_at ?? '') > Date.parse(t.merge.at ?? t.merged_at);
+
 // Whether ticket `key` of queue `q` moves to the archive: done, with its PR merged (recorded by
 // `queue.mjs merged`) or closed, no follow-on steps waiting on the person or owed by the pass, and nothing live still
 // pointing at it (another ticket's hold or merge gate, or the batch's own key, spine or epic). A batch
@@ -160,9 +168,17 @@ export function archivable(q, key) {
   // A PR the pass still owes a reopen (its retry was refused) is kept whatever its stored state, which a
   // failed reopen leaves as last read (OPEN): the next pass retries it.
   if (owesReopen(t)) return false;
+  // A tracker Done step the pass still owes (pass/tracker-done.mjs: a read that failed, or another PR on
+  // the key still open) keeps it, so the next pass makes it.
+  if (t.tracker_done === 'due') return false;
+  // A later PR of its own read merged whose merge is not recorded yet (its write failed): kept, so the next
+  // pass records it, and that record owes the Done step.
+  if (own && laterMerge(t, t.result.pr, own)) return false;
   // A merged PR's criteria its review left for after the merge that the pass has not made follow-on
   // steps yet: an append it skipped is owed to the next pass, so the ticket stays.
   if (!closed && postMergeUnmade(t)) return false;
+  // A Done move the merge driver held is the pass's to make (pass/done-when.mjs), on a live ticket.
+  if (!closed && t.done_when === 'due') return false;
   if ([q.batch, q.spine, q.epic].includes(key)) return false;
   return !Object.values(q.tickets).some((o) => o?.key !== key && (blockersOf(o).includes(key) || HOLD_FIELDS.some((f) => keys(o?.[f]).includes(key))));
 }

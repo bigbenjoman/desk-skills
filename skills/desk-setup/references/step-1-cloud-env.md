@@ -73,3 +73,8 @@ held (`local` for a new config), and you say so.
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
    the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
    means the session ran without the script: go back to 1a.
+   The smoke session always starts with `--permission-mode auto`, and its `permission-mode` line
+   says which mode it ran in; it passes or fails nothing. `ok` means cloud sessions start in Auto
+   while §3b "Cloud sessions start in Auto" is `on`, its default. A `NOTE` naming another mode means
+   `claude --cloud` ignores the flag: say so, and that the only way into Auto is then the mode
+   dropdown on each session's claude.ai/code page.

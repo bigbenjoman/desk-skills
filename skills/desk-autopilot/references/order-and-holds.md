@@ -108,6 +108,8 @@ sentinel's release does not cut that wait short. A ticket it blocks still lends 
 | outside the batch, not done, and `blocker_needs` calls it `none` (not needed), under §3 `autopilot-judgement` `yes` | nothing held: a plan note, and an engineering decision "start without it" logged when the queue is seeded |
 | outside the batch and not done otherwise; in the batch but someone else's; or links that could not be read | a question on the successor, asked at Stage 3 like any unknown |
 | on a cycle | parks every ticket on it: the links need fixing |
+| outside the batch, not done, queued in another epic's live batch (a sibling epic), on the successor's own link, with §3b "Epic sibling sync" `yes` (`desk-env get epic-sibling-sync`), and not a `none` call starting without it | the successor joins that batch when the queue is seeded (`queue.mjs transfer <KEY> <epic> --sibling`), held there behind the blocker on that epic's base, and every ticket in the plan held behind it goes with it. One that cannot go (parked for its own reason, asked a question by the plan, a child of a batch in feature mode, blocked from two such batches, on a cycle, or held behind or merging only after a ticket that stays here, in the plan or queued outside it: either way each epic's promotion would wait on the other's; a merge after the person's step is not one, since it lifts once the step is Done in Jira, and goes with the ticket, unless the step is known only by its label and triage also called it `merge`: once Done its labels are no longer read, and that call gates it on landing) is held as the rows above say, the plan naming why it stayed; one whose move is refused as the queue is seeded is held so too, parked asking whether to move it by hand, and what was to go with it stays behind it. The moved ticket's row records `moved_from.sibling`, so its new batch plans it while its own epic's batch still runs |
+| the same with "Epic sibling sync" `no` (the default) | held as the outside rows above say, the hold or question naming the row: the blocker reaches this base only through the default branch |
 
 Triage gives every open blocker one of the three calls, and refuses a record missing one. A record
 written before the calls reads a boolean `needs` as `build` (true) or `none` (false). A blocker that is
@@ -178,6 +180,24 @@ A label whose date cannot be read holds it too, and comes to the user under `wai
 desk-needs-you) naming the label: they fix it or let it start. A date-held ticket that `queue.mjs
 hold` puts behind blockers waits on them first; once they release it, the pass reads its label again.
 The merge driver never releases a date hold: only its day, or the person, does.
+
+**To hold a ticket back on purpose, hold it on a condition, never park it.** `queue.mjs hold <TICKET>
+--until "<condition>" --reason "<why>"` holds a triaged ticket until `<owner/name> has <N> running`
+(that repo's running tickets across its live batches) or `after <ISO time with its zone>`. The pass
+shows it under `HELD: <TICKET> (held: <why> · starts once <condition>)` and releases it, in its usual
+order, on the first pass that finds the condition met. desk-q shows it waiting, `held: <why>`, and
+never counts it as needing the person. A park, `queue.mjs park`, would put every such ticket on their
+list. Holding it again replaces the condition and reason. To let it start, `queue.mjs set <TICKET>
+state=triaged park=null held_until=null held_reason=null`: a ticket left triaged with its condition is
+held on it again, as one is once a blocker hold that took it over (a blocker link) is released.
+
+**With no condition desk can read, hold it for capacity.** `queue.mjs hold <TICKET> --for "<why, and
+until when>" [--by <who>]` holds a queued or triaged ticket back to free capacity for other work. No
+pass, blocker or merge releases it: only `queue.mjs release <TICKET>`, which returns it to the state it
+was held from (a handed-off ticket resumes at its handoff stage). The pass shows it under
+`HELD FOR CAPACITY`, desk-q lists it under Held by the orchestrator, and needs-you lists it apart,
+never as the person's. Holding it again updates the reason. Never park a ticket only to free capacity
+(`queue.mjs park … "held for …"`): a park is counted as needing the person.
 
 **A link to the ticket's own epic never holds it.** An epic is Done only once its children are, so a
 ticket linked "is blocked by" its Jira parent epic, or by the epic its batch runs, would wait for ever.

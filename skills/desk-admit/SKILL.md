@@ -107,16 +107,17 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--ses
   (`queue.mjs move`): the line after `is already in batch` says which.
 - `--session`: only when this session runs the batch (it started it with `/desk-autopilot`, and
   runs its passes); step 2's `is run by a session` row says when.
+- `--base <branch>`: read `references/base.md`.
 
 It triages each ticket afresh (a minute or two each), as many at once as config §3b
 "Triage concurrency" allows, and admits each one as soon as it and its blockers in the call are
 triaged (at one at a time, a ticket behind another in the call waits for the last triage).
-**With more than 3 tickets, start the call in the background** (`run_in_background`, at the longest
-timeout the tool takes) and wait for its notification; with 3 or fewer, give it your longest
-foreground timeout, and if it moves to the background, wait the same way. Never run it again while
+**With more than 3 tickets, start the call in the background** (`run_in_background`, at the tool's
+longest timeout) and wait for its notification; with 3 or fewer, give it your longest
+timeout, and if it moves to the background, wait the same way. Never run it again while
 it runs. Its `triage: started`, `triage: done` and `waiting:` lines are progress, and its last is a
 `summary:` of the call. In the background they land in its output file: read it when the user asks
-how it is going.
+how it goes.
 An epic's children, and a ticket joining another batch, are triaged in turn, each with its own
 `triage:` lines, and no other triage starts and nothing else is placed until that ends.
 Exit 0: every ticket was admitted
@@ -205,15 +206,15 @@ no design link is not the user's where the ticket's comments answer it: read the
   (`No UI. Triage found nothing renders: it changes …`) as the Design section.
 
 **Admit has already written what it could.** For a GitHub issue where config §3 `gh-issue-edit` is
-`yes`, and for a ticket in a ticket file, it numbers Given/When/Then criteria written with no AC
-labels (moving them under the criteria heading), writes the criteria triage drafted and `No UI.` itself,
-with `None.` under a missing Out of scope and §4 Unit tests (`desk-env cmds test-cmd`) under a missing
-Verification, prints the `ISSUE EDIT` (or `TICKET FILE EDIT`) block marked `posted`, lints the
-ticket again and places it on that: nothing is left to do for it. Where `gh-issue-edit` is not
-`yes`, a `desk drafted … but wrote nothing` line follows the block marked `awaiting approval`: at
-`ask`, show that block, ask, and on yes run the `gh issue edit … --body-file …` it names, then run
-step 1 again; at `no`, hand the person the sections to paste. On Jira, write `None.` under a missing
-Out of scope and the test command under a missing Verification with the rest below.
+`yes`, and a ticket file, it numbers Given/When/Then criteria written with no AC labels (moving them
+under the criteria heading), writes the criteria triage drafted and `No UI.` itself, with `None.`
+under a missing Out of scope and §4 Unit tests (`desk-env cmds test-cmd`) under a missing
+Verification, prints the `ISSUE EDIT` (or `TICKET FILE EDIT`) block marked `posted`, lints the ticket
+again and places it on that. On Jira under §3 `jira-edit` `yes` it does so for `No UI.` and an unset
+Size (triage's, in §4 Size field), never criteria, printing the `JIRA EDIT` block and its read-back.
+At any other grant a `desk drafted … but wrote nothing` line follows the block marked `awaiting
+approval`: at `ask`, show it, ask, and on yes run the edit it names, then step 1 again; at `no`, hand
+the person the sections. Any other Jira finding goes in as below.
 
 Write each settled finding into the description through `desk-jira` (§3 `jira-edit`; with no
 tracker, a GitHub issue through `gh issue edit` under §3 `gh-issue-edit`, since triage reads the

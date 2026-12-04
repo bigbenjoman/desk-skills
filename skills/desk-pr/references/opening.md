@@ -73,15 +73,20 @@ by.
 images somewhere to land. Then follow §5 PR lifecycle; the usual order is: upload the images, post
 the Stage 4b self-review (`desk-ticket` Stage 7), and — if §3 `pr-ready`, `pr-auto-merge` and
 `pr-merge-green` all allow, and §4 Repo merge settings allow auto-merge — `gh pr ready <n> &&
-gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>`. **Arm auto-merge only
+node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge method>
+--match-head-commit <headRefOid>`. **Arm auto-merge only
 when GitHub's gate and ours coincide**: every check that runs on this repo's PRs is either in §4
 Required checks (which GitHub enforces) or in §4 Advisory checks. GitHub's auto-merge waits only for
 the checks branch protection requires, so where another check runs (a path-filtered API suite, say)
-it would merge past that check failing. Otherwise do not arm it: undraft, and merge when the head is
-green by the definition below. Merging needs the head
+it would merge past that check failing. **Never arm it while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a check**
+(`gate.mjs may-arm` refuses then, exit 3, and `gate.mjs pr <n>` prints the reason as
+`autoMergeHold`): auto-merge would merge past it still queued. Otherwise do not arm it: undraft, and merge when the head is green by the definition below,
+which `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` reads as `.gate.state` `pass`, naming
+any check still pending in `.gate.reasons`. Merging needs the head
 **green** as the config defines it (desk-config "Green": every §4 Required checks entry completed
 with success, a skipped one passing as branch protection counts it; nothing else failed, errored, timed out or still running unless
-§4 Advisory checks names it; at least one success), and is always pinned to that head with
+§4 Advisory checks names it; every §4 Merge extra check completed with success, a skipped one not
+passing; at least one success), and is always pinned to that head with
 `--match-head-commit`. A PR touching a glob in §4 Merge holds is never armed or merged by a skill:
 report it with the hold's reason and the user merges. Never `--admin`, never past a failing check
 (`merge-bypass` is `never`). A draft cannot merge, so a PR left drafted is a merge silently deferred; if a row says
@@ -116,6 +121,15 @@ default branch, and it is often the only thing a Jira integration parses for a k
   invent it for a change spanning several.
 - Genuinely ticketless work, in a repo with a tracker, takes whatever §5 PR title says waives the
   key (a label, a marker). That is the user's call — ask. With §4 Tracker `none`, titles carry no key.
+- **A PR desk opens with no ticket key** (a red-base repair `base-red-*`, a slug: `desk-env
+  ticket-kind <TICKET>` is not `tracker`) is titled in §5 PR title's form with the key left out
+  (`fix(scope): pin the clock in the date spec`), and carries §4 Ticketless PR label (`desk-env get
+  ticketless-label`) from
+  `gh pr create`: add `--label <label>` with what `desk-env ticketless-label <TICKET>` prints. It
+  prints nothing for a ticketed key or a row `none`; short of §3 `pr-edit` `yes` it says why and
+  exits 3, so open without it and say so. This one is never asked, unlike the bullet above, which is
+  for work with no desk ticket id: an unattended repair cannot wait on a person. The
+  label rides on GitHub's `labeled` event, not `opened`, so the gate must run on `labeled` too.
 - §5 Repo instructions win on anything the repo's own files say about titles.
 
 **A CI title check that runs on `pull_request` with the default event types does not re-run on

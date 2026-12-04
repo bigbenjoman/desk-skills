@@ -16,6 +16,8 @@ unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG JIRA_SITE JIRA_TOKEN JIRA_EMAIL D
 export PATH="$SRC/bin:$PATH" DESK_HOME="$SRC/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json" DESK_JIRA_NAME=Me
 # shellcheck source=../desk/bin/desk-env.sh
 . "$B/desk-env.sh"
+# shellcheck source=lib/stray_drivers.sh
+. "$S/lib/stray_drivers.sh"
 PASS=0; FAIL=0
 # bash 3.2 misparses JSON written inline with \" escapes inside a check's "$(...)": build it in a
 # variable first and pass "$q".
@@ -127,11 +129,12 @@ sed 's/"page_size": 3/"page_size": 3, "link_readback": "drop", "edit_drop": ["pa
 # shellcheck source=stub_jira.sh
 . "$S/stub_jira.sh"
 PORT=$((20000 + RANDOM % 20000)); LOG="$T/requests.log"; : > "$LOG"
-trap 'rm -rf "$T"' EXIT
+trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 stub_jira "$PORT" "$LOG" "" "$T/fixture.json"; STUB=$STUB_PID; PORT=$STUB_PORT
-trap 'kill $STUB 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill $STUB 2>/dev/null; stop_drivers "$T"; rm -rf "$T"' EXIT
 stub_jira $((PORT + 1)) "$T/drop.log" "" "$T/fixture-drop.json"; DROP=$STUB_PID; DPORT=$STUB_PORT
-trap 'kill $STUB $DROP 2>/dev/null; rm -rf "$T"' EXIT
+# Each merge-driver.sh this runs is stopped with the suite, pass or fail.
+trap 'kill $STUB $DROP 2>/dev/null; stop_drivers "$T"; rm -rf "$T"' EXIT
 
 # A repo whose desk config points at the stub.
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
@@ -867,7 +870,7 @@ cat > "$T/fakebin/gh" <<'GH'
 if [ "$1 $2" = "pr list" ]; then
   st=""; prev=""; for a in "$@"; do [ "$prev" = --state ] && st="$a"; prev="$a"; done
   if [ "$st" = merged ]; then n=100; sep=""; printf '['
-    for b in $(cat "$FAKE_MERGED"); do n=$((n+1)); printf '%s{"number":%d,"title":"t","headRefName":"%s","baseRefName":"main","isDraft":false}' "$sep" "$n" "$b"; sep=,; done
+    for b in $(cat "$FAKE_MERGED"); do n=$((n+1)); printf '%s{"number":%d,"title":"t","headRefName":"%s","baseRefName":"main","isDraft":false,"author":{"login":"me"}}' "$sep" "$n" "$b"; sep=,; done
     printf ']\n'; else echo '[]'; fi
   exit 0
 fi
@@ -904,7 +907,7 @@ if [ "$1 $2" = "pr list" ]; then
     : > "$FAKE_DIR/admitted"
     node "$FAKE_Q" add KAN-802 Task A >/dev/null; node "$FAKE_Q" set KAN-802 branch=feat/KAN-802 >/dev/null
   fi
-  echo '[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true}]'
+  echo '[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me"}}]'
   exit 0
 fi
 echo '{}'

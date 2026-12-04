@@ -4,7 +4,7 @@ import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
-import { shipTargets, shipTimes, ghDeploys } from '../desk/bin/ship-times.mjs';
+import { shipTargets, shipTimes, ghDeploys, shipRecords } from '../desk/bin/ship-times.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -128,7 +128,7 @@ const repo2 = join(tmp, 'repo2');
 const g2 = (args, when) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-C', repo2, ...args],
   { encoding: 'utf8', env: { ...process.env, ...(when ? { GIT_AUTHOR_DATE: `@${when / 1000} +0000`, GIT_COMMITTER_DATE: `@${when / 1000} +0000` } : {}) } });
 execFileSync('git', ['init', '-q', '-b', 'main', repo2]);
-const c2 = (subject, when) => { writeFileSync(join(repo2, 'f'), String(n++)); g2(['add', 'f']); g2(['commit', '-q', '-m', subject], when); return g2(['rev-parse', 'HEAD']).trim(); };
+const c2 = (subject, when, file = 'f') => { writeFileSync(join(repo2, file), String(n++)); g2(['add', file]); g2(['commit', '-q', '-m', subject], when); return g2(['rev-parse', 'HEAD']).trim(); };
 c2('base', NOW - 40 * H);
 g2(['checkout', '-q', '-b', 'epic']);
 const kOwn = c2('feat: K (#7)', NOW - 30 * H);
@@ -141,6 +141,43 @@ t('the log reaches the child\'s own commit, not marked as main\'s own', log2(iso
 const asked17 = [];
 postMergeScan({ state: join(tmp, 'state17'), queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: kPromo }, tickets: { 'T-K': { merged_at: iso(NOW - 30 * H), pr_status: { pr: 7, base: 'epic', merge_commit: kOwn } } } }, log: log2, runs: (sha) => { asked17.push(sha); return []; }, branch: 'main', now: NOW });
 t('so the runs are read on the promotion\'s merge commit', asked17.join(), kPromo);
+// A batch with its own base, scanned on the repo's default branch as the pass scans it. A sync that merged
+// the base into a HEAD cut from main, pushed as the base, has put the base's PR merges off its first-parent
+// line. Before the promotion they are not on main yet, so nothing is read and the scan is complete; after
+// it, each is read on the promotion's merge commit. A ticket merged straight to main is read as before.
+g2(['checkout', '-q', '-b', 'feat']);
+g2(['checkout', '-q', '-b', 'pr60']);
+c2('feat: L', NOW - 12 * H, 'feat-file');
+g2(['checkout', '-q', 'feat']);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #60 from o/pr60', 'pr60'], NOW - 11 * H);
+const lOwn = g2(['rev-parse', 'HEAD']).trim();
+g2(['checkout', '-q', '-b', 'pr61']);
+c2('feat: N', NOW - 10 * H, 'feat-file');
+g2(['checkout', '-q', 'feat']);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #61 from o/pr61', 'pr61'], NOW - 9 * H);
+g2(['checkout', '-q', 'main']);
+const oOwn = c2('fix: on main (#70)', NOW - 8 * H);
+g2(['checkout', '-q', '-b', 'sync']);
+g2(['merge', '-q', '--no-ff', '-m', "Merge remote-tracking branch 'origin/feat' into HEAD", 'feat'], NOW - 7 * H);
+g2(['branch', '-q', '-f', 'feat', 'sync']);
+g2(['checkout', '-q', 'main']);
+t('the base\'s own PR merge is off its first-parent line after the sync', gitLog(repo2, 'feat', iso(NOW - 13 * H)).find((c) => c.sha === lOwn)?.first, false);
+const baseTickets = {
+  'T-L': { merged_at: iso(NOW - 11 * H), pr_status: { pr: 60, base: 'feat', merge_commit: lOwn } },
+  'T-N': { merged_at: iso(NOW - 9 * H), pr_status: { pr: 61, base: 'feat' } },
+  'T-O': { merged_at: iso(NOW - 8 * H), pr_status: { pr: 70, base: 'main' } },
+};
+const asked25 = [];
+const state25 = join(tmp, 'state25');
+postMergeScan({ state: state25, queue: { tickets: baseTickets }, log: log2, runs: (sha) => { asked25.push(sha); return []; }, branch: 'main', now: NOW });
+t('DS-1326 AC1 a batch base\'s unpromoted merges are not read on main, and the scan is recorded complete', `${asked25.join()} ${readPostMerge(state25).find((r) => r.kind === 'scan')?.complete}`, `${oOwn} true`);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #80 from o/feat', 'feat'], NOW - 6 * H);
+const fPromo = g2(['rev-parse', 'HEAD']).trim();
+const asked26 = [];
+const state26 = join(tmp, 'state26');
+postMergeScan({ state: state26, queue: { promotion: { pr: 80, merged_at: iso(NOW - 6 * H) }, tickets: baseTickets }, log: log2, runs: (sha) => { asked26.push(sha); return []; }, branch: 'main', now: NOW });
+t('DS-1326 AC1 once promoted, each is read on the promotion\'s merge commit, and the scan is complete', `${asked26.join()} ${readPostMerge(state26).find((r) => r.kind === 'scan')?.complete}`, `${fPromo},${fPromo},${oOwn} true`);
+t('DS-1326 AC2 a ticket merged to the default branch is read on its own commit there', asked26.at(-1), oOwn);
 const r18 = postMergeScan({ state: join(tmp, 'state18'), queue: { tickets: { 'T-Z': { merged_at: iso(NOW - 35 * H), result: { pr: 3 } } } }, log: log2, runs: () => [], now: NOW });
 t('a revert inside a merged branch is still read', r18.written.filter((r) => r.kind === 'revert').map((r) => r.ticket).join(), 'T-Z');
 
@@ -214,6 +251,17 @@ t('a scan is due with no scan yet and a merge watched', postMergeDue({ state: jo
 t('a scan is not due within a day of the last', postMergeDue({ state, queue, now: NOW + 26 * H }), false);
 t('a scan is due a day after the last', postMergeDue({ state, queue, now: NOW + 50 * H }), true);
 t('a scan is not due once every merge is past the watch', postMergeDue({ state, queue, now: mergedA + 17 * 24 * H }), false);
+const childQ = (promotion) => ({ base: 'epic/x', ...(promotion ? { promotion } : {}), tickets: { 'T-C': { key: 'T-C', state: 'done', merged_at: iso(mergedA), result: { pr: 3 } } } });
+t('DS-1166: a batch child promoted late is watched from its promotion', postMergeDue({ state: join(tmp, 'state8c'), queue: childQ({ pr: 50, merged_at: iso(mergedA + 16 * 24 * H) }), now: mergedA + 20 * 24 * H }), true);
+t('DS-1166: and an unpromoted one past its merge\'s watch is not', postMergeDue({ state: join(tmp, 'state8d'), queue: childQ(null), now: mergedA + 20 * 24 * H }), false);
+const reworked = childQ({ pr: 51, merged_at: iso(mergedA + 30 * 24 * H), merged: [{ pr: 50, merged_at: iso(mergedA + 24 * H) }] });
+reworked.tickets['T-C'].pr_status = { pr: 3, merged_at: iso(mergedA + 25 * 24 * H) };
+t('DS-1166: a child reworked after an old promotion is watched from the promotion that carried its rework', postMergeDue({ state: join(tmp, 'state8e'), queue: reworked, now: mergedA + 35 * 24 * H }), true);
+// A ticket on the default branch whose later PR merged long after its first: watched from that PR's merge.
+const later = { tickets: { 'T-L': { key: 'T-L', state: 'done', merged_at: iso(mergedA), result: { pr: 4 }, merge: { pr: 4, at: iso(mergedA + 30 * 24 * H) } } } };
+t('DS-1166: a later PR merged straight to the default branch is watched from its own merge', postMergeDue({ state: join(tmp, 'state8f'), queue: later, now: mergedA + 35 * 24 * H }), true);
+const earlier = { tickets: { 'T-L': { ...later.tickets['T-L'], merge: { pr: 3, at: iso(mergedA + 30 * 24 * H) } } } };
+t('DS-1166: but not from a merge recorded for another PR', postMergeDue({ state: join(tmp, 'state8g'), queue: earlier, now: mergedA + 35 * 24 * H }), false);
 
 // A merged ticket is archived within a pass of its merge (queue-store.mjs archiveDone): it is still watched.
 const { attachArchive, archiveDone } = await import('../desk/bin/queue-store.mjs');
@@ -347,6 +395,37 @@ const promotedShip = (name, ownMerged) => postMergeScan({ state: join(tmp, name)
 t('DS-1165 a promotion older than the PR\'s own merge does not ship it', promotedShip('ship-rework', iso(NOW - 10 * H)), 0);
 t('DS-1165 nor does one where the PR\'s own merge time was not read', promotedShip('ship-unread-merge', null), 0);
 t('DS-1165 the promotion after the PR\'s own merge ships it', promotedShip('ship-promoted', iso(NOW - 30 * H)), 1);
+// The PR's merge as queue.mjs merged recorded it dates its promotion too, as the held Done move's does.
+const recordedShip = postMergeScan({ state: join(tmp, 'ship-recorded-merge'), log, runs: () => [], now: NOW, targets: ['prod'],
+  queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: shaP }, tickets: { 'T-K': { merged_at: iso(NOW - 30 * H), merge: { pr: 7, at: iso(NOW - 30 * H) },
+    pr_status: { pr: 7, base: 'epic', merge_commit: 'e'.repeat(40) } } } },
+  deploys: ghDeploys('o/r', repo, ghOf({ production: [dep(1, shaP, 19, ['success'])] })) }).written.filter((x) => x.kind === 'shipped').length;
+t('DS-1166 a recorded merge of the PR, with no merge time on its status, finds the promotion that ships it', recordedShip, 1);
+// DS-1166 round 7 P0: a reworked ticket whose first merge is long gone lists and walks deployments only
+// from its current PR's merge, so its old first merge neither sends the listing past the page cap nor
+// dates its ship time from a deployment made before that PR merged.
+{
+  const sinces = [];
+  const prodList = [dep(2, SHA_B, 5, ['success']), dep(1, SHA_B, 50, ['success'])];
+  const reader = { environments: () => ['production'], list: (_, since) => { sinces.push(since); return prodList; },
+    statuses: (id) => [...prodList.find((d) => d.id === id).statuses].reverse(), contains: () => true };
+  const r = shipRecords({ merges: [{ ticket: 'T-R', pr: 9, merged_at: iso(NOW - 60 * 24 * H), from: iso(NOW - 10 * H), shas: [SHA_B] }],
+    have: [], targets: ['prod'], deploys: reader, at: iso(NOW) });
+  t('DS-1166 a reworked ticket\'s deployments are listed from its watch\'s start, not its first merge', sinces.join(), iso(NOW - 11 * H));
+  t('DS-1166 and a deployment before that is not its ship time', r.written.map((x) => x.deployment.id).join(), '2');
+  const plain = [];
+  shipRecords({ merges: [{ ticket: 'T-P', pr: 9, merged_at: iso(NOW - 10 * H), shas: [SHA_B] }], have: [], targets: ['prod'],
+    deploys: { ...reader, list: (_, since) => { plain.push(since); return []; } }, at: iso(NOW) });
+  t('DS-1166 with no watch start given, the listing starts from merged_at', plain.join(), iso(NOW - 11 * H));
+  // Through the scan: a child whose own PR merged months ago, promoted lately, is watched from its
+  // promotion, and its deployments are listed from there too.
+  const late = [];
+  postMergeScan({ state: join(tmp, 'ship-late-child'), log, runs: () => [], now: NOW, targets: ['prod'],
+    queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: shaP }, tickets: { 'T-L': { merged_at: iso(NOW - 90 * 24 * H),
+      pr_status: { pr: 7, base: 'epic', merge_commit: 'e'.repeat(40), merged_at: iso(NOW - 90 * 24 * H) } } } },
+    deploys: { ...reader, list: (_, since) => { late.push(since); return []; } } });
+  t('DS-1166 a late-promoted child\'s deployments are listed from its promotion, not its own merge', late.join(), iso(NOW - 21 * H));
+}
 const s8 = shipScan('ship-off',gha, { targets: [], gh: () => { throw new Error('asked'); } });
 t('DS-1165 with no target configured, GitHub\'s deployments are not asked', `${s8.ships.length} ${s8.scan.deploys_unread}`, '0 undefined');
 const rows = (production, staging) => shipTargets((id) => ({ production, staging })[id]).join();

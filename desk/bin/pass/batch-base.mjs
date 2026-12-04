@@ -44,14 +44,19 @@
 //   fix-log                     -> the running fix try's log: { raw, text, recent, bytes }
 //   kill {pid}                  stop the fix try's worker
 //   landed {sha}                -> whether origin's base holds commit sha (a try's push landed)
-//   end-try {outcome, path, extra}  -> base_fix once its last try ends with `outcome`
+//   end-try {outcome, path, extra, reaped}  -> base_fix once its last try ends with `outcome`; `reaped`
+//                               (set only when true) its worker was killed first. The handler writes the
+//                               session's stop row (stop-row.mjs recordBaseStop)
+//   stop-row {resume}           write the try's session's stop row: it exited at a usage limit it waits
+//                               to resume after (resume-<resume>), its try not ended
 //   fix-login {login}           -> the login the fix try's session lives in
 //   lifted {limit, login}       -> whether the limit on that login has lifted
 //   usage-hold {hold}           -> the batch's usage hold: { type, resetsAt, preflight, login }; true
 //                               when new work moved to the fallback login instead, and nothing holds
 //   usage-stop                  no more workers start this pass
 //   origin-sha {branch}         -> origin's head of branch, or null
-//   sync {path}                 -> base-sync.mjs syncBase's result for the base worktree
+//   sync {path, front}          -> base-sync.mjs syncBase's result for the base worktree; `front`: it has
+//                               waited for the preview-build slot past SLOT_FRONT_MS, so it claims the next unit
 //   drop-ref {ref}              delete a kept ref
 //   note-conflict {what, entry} -> a line where the conflict's files could not be recorded, else null
 //   fetch                       fetch the base and the default branch
@@ -66,7 +71,7 @@ import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notSta
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -172,14 +177,15 @@ export function* decideBaseSync(s) {
     // as no marker. Once per limit: a resume that ends before the model answers, with no new rejection,
     // leaves the same count of limits in the log, and then ends the try as any other exit.
     const awaitsLift = exited && !!atLimit && bf.resume_limits !== usage.limits.length;
-    // A merge try's session gone at a limit that has not lifted, on a login new work no longer starts on (the
+    // A try's session gone at a limit that has not lifted, on a login new work no longer starts on (the
     // fallback took over): waiting there holds the base worktree, and with it the sync and every spawn
     // it holds, until that login's reset, days off for a weekly limit. The try ends instead, spending
-    // none, and the next conflict this pass meets starts a new try on the login new work starts on.
+    // none (base-fix.mjs countedTry), and a new one starts on the login new work starts on: for a merge
+    // try at the next conflict this pass meets, and for an epic PR review or promotion check try at the
+    // same head, which the ended try does not count as tried.
     const from = awaitsLift || paused ? yield { type: 'fix-login', login: bf.login } : null;
     const up = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
-    // Only a merge try: a review or check try counts one per head, so ending it would leave its PR stuck.
-    const movedOff = awaitsLift && !up && mergeTry(bf.tries?.[bf.tries.length - 1]) && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
+    const movedOff = awaitsLift && !up && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
     const outcome = movedOff ? `exited at ${limitName(atLimit.type)}${untilText(atLimit)} on ${loginText(from)}, which new work has moved off, so it ends`
       : awaitsLift ? null
       : idle >= WEDGE_PASSES && !said ? `was stopped as wedged, with no output for ${idle} passes`
@@ -194,11 +200,16 @@ export function* decideBaseSync(s) {
       const trying = bf.tries?.[bf.tries.length - 1];
       const landed = mergeTry(trying) && trying?.source ? (yield { type: 'landed', sha: trying.source }) === true : false;
       const extra = { ...(lockWait ? { lock_wait: true } : movedOff ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
-      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra };
+      // A try moved off its login carries the limit it was paused at, which the pass notes for that login
+      // (usage-probe.mjs noteLimit), as for a ticket's worker moved off it.
+      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff ? { left: { login: from, limit: atLimit } } : {}), ...(pid && !s.dry ? { reaped: true } : {}) };
       const ended = bf.tries[bf.tries.length - 1];
       yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : movedOff ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
       baseFixLive = true;
+      // Its session ended at the limit: the stop row says so (once per wait, recordBaseStop), as a
+      // ticket's worker's does when it is queued to resume.
+      if (awaitsLift && !s.dry) yield { type: 'stop-row', resume: 'usage' };
       if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0)) {
         bf = { ...bf, log_bytes: bytes, idle_passes: idle };
         if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);
@@ -210,10 +221,10 @@ export function* decideBaseSync(s) {
       if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length } };
       else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
       else if (paused || awaitsLift) {
-        // Alone on the repo's login only while no fallback takes new work: a merge try on another login
-        // has ended above, and a review or check try waits on its own login whatever new work does.
-        if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: mergeTry(bf.tries?.[bf.tries.length - 1]) && sameLogin(s.repoLogin, from) };
-        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, then it resumes, or sooner once a probe call succeeds`);
+        // Alone on the repo's login only while no fallback takes new work: a try on another login has
+        // ended above.
+        if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: sameLogin(s.repoLogin, from) };
+        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
         // On the repo's login its limit holds the batch, as a paused ticket's worker does, unless new
         // work moves to the fallback login, where this worker alone waits for its own login.
         if (sameLogin(s.repoLogin, from) && !(yield { type: 'lifted', limit: atLimit, login: from })) {
@@ -288,7 +299,13 @@ export function* decideBaseSync(s) {
     if (mergeTry(last)) fail(line, { what: tryWhat(last), try: tryNo(bf), of: tryOf(tryNo(bf)), state: 'running' });
     gateConflict = { worker: true, line };
   } else if (wantSync) {
-    const sync = yield { type: 'sync', path: wt.path };
+    // A sync that has waited for the preview-build slot past SLOT_FRONT_MS claims the next free unit
+    // (base_slot_wait.since, from the pass that first waited), so pushes that keep taking the slot between
+    // passes cannot starve it.
+    const waitedSince = Date.parse(q.base_slot_wait?.since ?? '');
+    const front = Number.isFinite(waitedSince) && s.now - waitedSince >= SLOT_FRONT_MS;
+    const sync = yield { type: 'sync', path: wt.path, front };
+    if (sync.reason === 'slot' && !q.base_slot_wait && !s.dry) yield setBatch(`base_slot_wait=${JSON.stringify({ since: s.passAt })}`);
     const ciNote = staleCI.length ? `, and syncing it starts CI on ${staleCI.join(', ')}, whose required checks only ${SOURCE}'s workflow runs on ${BASE}` : '';
     // A base that syncs is no longer in conflict, so a later conflict starts its tries afresh. The epic
     // PR's review tries and the promotion PR's check tries are kept: they count per head.
@@ -336,13 +353,16 @@ export function* decideBaseSync(s) {
       }
       gateConflict = { worker: !!c.line, line: c.line ?? c.person, said: !c.line };
     } else if (sync.reason === 'slot') {
-      // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear.
+      // Another push's preview build holds the slot: a later pass syncs, and it is nobody's to clear. The
+      // merge came in clean (no conflict, and the §4 Merged-tree check passed) and holds only the default
+      // branch's commits, so it holds no spawn in any mode: workers start on the base as it stands, and the
+      // sync follows once the slot frees. Only a base missing on origin holds them, as nothing is there.
       const gone = !!sync.recreate;
       baseSlotWait = sync.why;
       baseNotSynced = `waits for the preview-build slot (${sync.why})`;
-      yield baseLine(`base sync: ${baseNotSynced}; nothing pushed, and a later pass syncs it — ${gone ? goneNote : holdNote}`);
+      const claim = front ? `; it has waited since ${q.base_slot_wait.since}, so it claims the next free unit` : '';
+      yield baseLine(`base sync: ${baseNotSynced}; nothing pushed, and a later pass syncs it${claim} — ${gone ? goneNote : `spawning carries on from ${BASE} as it stands (${lag})`}`);
       if (gone) baseHold = true;
-      else holdSpawns();
     } else if (sync.reason === 'permission') {
       const gone = !!sync.recreate;
       const why = gone
@@ -376,6 +396,8 @@ export function* decideBaseSync(s) {
     // The ask is settled once the base is current, its push is granted, or the row no longer asks.
     if (q.base_push_ask && (sync.ok || s.push.ok || s.push.perm !== 'ask') && !s.dry) yield setBatch('base_push_ask=null');
   }
+  // The wait for the slot is timed only while every pass waits: one that did not starts the clock again.
+  if (!s.dry && !baseSlotWait && q.base_slot_wait) yield setBatch('base_slot_wait=null');
   // Kept from the pass that first met it, so its age is the freeze's; cleared on any pass that does not.
   const was = q.base_sync_stuck ?? null;
   const same = (a, b) => ['base', 'source', 'behind', 'frozen', 'why', 'cmd', 'holds'].every((k) => a[k] === b[k]);
