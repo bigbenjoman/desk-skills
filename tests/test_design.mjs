@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -350,7 +350,8 @@ const rP = repo('rP');
 const sp = save(page, { root: rP, dir: DIR, tickets: [{ key: 'DS-91', boards: [] }] });
 t('save: a single page is saved with no canvas.json asked for', `${sp.path} ${existsSync(join(rP, DIR, 'DS-90/project/index.html'))} ${existsSync(join(rP, DIR, 'DS-90/project/page.css'))}`, 'docs/design/DS-90/ true true');
 t('save: a single page has no boards', sp.source.boards.length, 0);
-t('render plan: a page with no width renders at the breakpoints only', renderPlan([{ name: 'index', width: null }], [390, 1280]).shots.map((s) => s.width).join(' '), '390 1280');
+t('render plan: a page with no width renders at the widths asked for only', renderPlan([{ name: 'index', width: null }], [390, 1280]).shots.map((s) => s.width).join(' '), '390 1280');
+t('render plan: a page with no width and none asked for renders once, not drawn', renderPlan([{ name: 'index', width: null }]).shots.map((s) => `${s.width}:${s.drawn}`).join(' '), '1280:false');
 const nested = join(T, 'nested');
 put(join(nested, 'source.json'), JSON.stringify({ url: 'https://claude.ai/artifact/PAGE2', version: '1' }));
 put(join(nested, 'project/index.html'), '<h1>home</h1>');
@@ -512,32 +513,22 @@ const cliMin = runState('import', join(T, 'downloads', 'cli-min.html'), '--url',
 t('cli import: a minified module import is a load, so the page is refused', `${cliMin.status} ${cliMin.stderr.includes('it loads https://x/m.js')}`, '4 true');
 t('cli import: no --key is a usage error', runState('import', join(T, 'downloads', 'cli.html'), '--url', 'https://claude.ai/artifact/CLI1').status, 2);
 
-// ---- render: the plan, the README and config §5 Breakpoints ----
-const BPS = [390, 768, 1024, 1280, 1440];
+// ---- render: the plan, and the widths a ticket asks for ----
 const drawn = [{ name: 'Test 390', width: 390 }, { name: 'Test 960', width: 960 }];
-const plan = renderPlan(drawn, BPS);
-t('plan: each board at every breakpoint', plan.shots.filter((s) => s.board === 'Test 390').map((s) => s.width).join(' '), '390 768 1024 1280 1440');
-t('plan: a board off the breakpoints also at its own width', plan.shots.filter((s) => s.board === 'Test 960').map((s) => s.width).join(' '), '390 768 960 1024 1280 1440');
+const plan = renderPlan(drawn);
+t('AC2 plan: each board once, at the width it was drawn for', plan.shots.map((s) => `${s.board}@${s.width}:${s.drawn}`).join(' '), 'Test 390@390:true Test 960@960:true');
 t('plan: screens/<board>@<width>.png', plan.shots[0].file, 'screens/test-390@390.png');
-t('plan: drawn and interpolated widths', plan.widths.map((w) => `${w.width}:${w.label}${w.breakpoint ? '' : '*'}`).join(' '), '390:drawn 768:interpolated 960:drawn* 1024:interpolated 1280:interpolated 1440:interpolated');
+const asked = renderPlan(drawn, [390, 1280]);
+t('AC3 plan: each board also at each width asked for', asked.shots.map((s) => `${s.screen}@${s.width}:${s.drawn}`).join(' '), 'test-390@390:true test-390@1280:false test-960@390:false test-960@960:true test-960@1280:false');
+t('AC3 plan: each width names the boards drawn at it and those not drawn by the designer', asked.widths.map((w) => `${w.width}${w.asked ? '*' : ''}:${w.drawn.join('+') || '-'}/${w.not_drawn.join('+') || '-'}`).join(' '), '390*:Test 390/Test 960 960:Test 960/- 1280*:-/Test 390+Test 960');
+t('parseWidths: commas, spaces and px, ascending and once each', parseWidths('1280px, 390 390').join(' '), '390 1280');
+t('parseWidths: none given is none', parseWidths(undefined).length, 0);
+t('parseWidths: a width that is not whole pixels exits 2', throws(() => parseWidths('390,wide')), '2:--widths takes widths in pixels, not wide');
 t('screenNames: a clash is numbered', screenNames([{ name: 'Home' }, { name: 'home' }, { name: '!!' }]).join(' '), 'home home-2 board');
 t('screenNames: a number never reuses another board\'s name', screenNames([{ name: 'Home' }, { name: 'home' }, { name: 'Home 2' }]).join(' '), 'home home-2 home-2-2');
-const scr = { version: '7', rendered_at: '2026-10-18T10:00:00Z', breakpoints: BPS, widths: plan.widths, images: plan.shots.map(({ png, ...s }) => s) };
-const rs = readme({ url: URL1, version: '7', fetched_at: 'x', tickets: [], boards: drawn, screens: scr });
-t('README: a breakpoint with no board is interpolated', rs.includes('| 1024px | interpolated | - |'), true);
-t('README: a board at its own width is drawn, not a breakpoint', rs.includes('| 960px | drawn (not a breakpoint) | Test 960 |'), true);
-t('README: links every image', rs.includes('| Test 960 | [image](screens/test-960@390.png) | [image](screens/test-960@768.png) | [drawn](screens/test-960@960.png) |'), true);
-t('merge: screens kept at the same version', mergeSource({ url: URL1, screens: scr }, { url: URL1, version: '7', tickets: [] }).screens?.version, '7');
-t('merge: screens dropped at a new version', mergeSource({ url: URL1, screens: scr }, { url: URL1, version: '8', tickets: [] }).screens, undefined);
-const bp = (row) => {
-  const f = join(T, `bp-${row.length}.md`);
-  put(f, `## 5. Conventions\n| Field | Value |\n|---|---|\n${row ? `| Breakpoints | ${row} |\n` : ''}`);
-  const r = spawnSync('node', ['--input-type=module', '-e', `import { breakpoints } from ${JSON.stringify(BIN)}; console.log(breakpoints().join(' '))`], { env: { ...process.env, DESK_CONFIG: f }, encoding: 'utf8' });
-  return (r.stdout || r.stderr).trim();
-};
-t('breakpoints: unset is the default', bp(''), '390 768 1024 1280 1440');
-t('breakpoints: the row, ascending', bp('`1280` `390` `768`'), '390 768 1280');
-t('breakpoints: none is no breakpoints', bp('`none`'), '');
+const scr = { version: '7', images: [] };
+t('merge: a screens record a saved folder still holds is dropped', mergeSource({ url: URL1, screens: scr }, { url: URL1, version: '7', tickets: [] }).screens, undefined);
+t('README: lists no screens', readme({ url: URL1, version: '7', fetched_at: 'x', tickets: [], boards: drawn, screens: scr }).includes('## Screens'), false);
 
 // ---- estimate: the uploads a saved canvas's PR needs, and the time at the pace ----
 const boardsN = (n) => Array.from({ length: n }, (_, i) => ({ name: `Board ${i + 1}`, width: 1280 }));
@@ -581,17 +572,24 @@ const estCli = spawnSync('node', [BIN, 'estimate', est, '--key', 'DS-90'], { env
 t('AC1 cli estimate: reads config §5 Themes', `${estCli.status} ${estCli.stdout.trim()}`, '0 uploads: 22 (11 boards × 2 themes), about 5 minutes at 6 a minute and 300 an hour');
 t('cli estimate: no saved canvas exits 2', spawnSync('node', [BIN, 'estimate', join(T, 'nowhere')], { env: { ...process.env, DESK_CONFIG: thCfg }, encoding: 'utf8' }).status, 2);
 
-// A re-save at a new version removes the old version's screens.
+// AC1: a save holds the boards' HTML, its assets and source.json, and no screens/; a re-save of a
+// folder an earlier desk-design rendered into removes the screens and their record.
 const r7 = repo('r7');
-save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
+const s7 = save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
 const d7 = join(r7, DIR, 'DS-52');
+t('AC1 save: no screens/ folder and no screens record', `${existsSync(join(d7, 'screens'))} ${s7.files.some((f) => f.startsWith('screens'))} ${'screens' in json(join(d7, 'source.json'))}`, 'false false false');
+t('AC1 save: the boards\' HTML and source.json', `${s7.files.some((f) => /\.html$/.test(f))} ${existsSync(join(d7, 'source.json'))}`, 'true true');
 put(join(d7, 'screens/admin-390@390.png'), 'PNG');
-writeRecord(d7, { ...json(join(d7, 'source.json')), screens: { ...scr, images: [{ board: 'Admin 390', screen: 'admin-390', width: 390, file: 'screens/admin-390@390.png', drawn: true }] } });
+writeRecord(d7, { ...json(join(d7, 'source.json')), screens: { version: '7', images: [{ board: 'Admin 390', screen: 'admin-390', width: 390, file: 'screens/admin-390@390.png', drawn: true }] } });
 save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
-t('re-save, same version: screens kept', existsSync(join(d7, 'screens/admin-390@390.png')) && read(join(d7, 'README.md')).includes('## Screens'), true);
-save(s4, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '8' });
-t('re-save, new version: old screens removed', existsSync(join(d7, 'screens/admin-390@390.png')), false);
-t('re-save, new version: README drops them', read(join(d7, 'README.md')).includes('## Screens'), false);
+t('AC1 re-save, same version: old screens removed', `${existsSync(join(d7, 'screens'))} ${'screens' in json(join(d7, 'source.json'))}`, 'false false');
+
+// AC4: no browser to render with exits 6 naming it and the Claude Design link, writing nothing.
+const noBrowser = { launch: async () => { throw new Error("browserType.launch: Executable doesn't exist at /pw/chromium/chrome\n╔══ Looks like Playwright was just installed ══╗"); } };
+const nb = await render(d7, { chromium: noBrowser }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+t('AC4 render: no browser exits 6', nb.split(':')[0], '6');
+t('AC4 render: names the missing browser and the Claude Design link, and says not to guess', [nb.includes("Executable doesn't exist at /pw/chromium/chrome"), nb.includes(`park naming the missing browser and the Claude Design link ${URL1}`), nb.includes('do not build from a guess')].join(' '), 'true true true');
+t('AC4 render: nothing written', existsSync(join(d7, 'screens')), false);
 
 // ---- a Slides deck: deck.json and slides/<id>.html (fixtures/design-pm2, from the Prana Motion deck) ----
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'design-pm2');
@@ -642,7 +640,7 @@ t('AC3 deck viewer: an image with only a data-crop gets it as object-position', 
 t('AC3 applyCrops: a style with no object-position gets the crop\'s', applyCrops('<img src="a.png" data-crop="1.4 30% 70%" style="width:10px">'), '<img src="a.png" data-crop="1.4 30% 70%" style="object-position:30% 70%;width:10px">');
 t('AC3 applyCrops: an image with no style gets one', applyCrops("<img data-crop='1 0% 100%' src=a.png>"), "<img data-crop='1 0% 100%' src=a.png style=\"object-position:0% 100%;\">");
 t('AC3 applyCrops: an object-position already set is kept', applyCrops('<img data-crop="1 10% 10%" style="object-position: 50% 0%">'), '<img data-crop="1 10% 10%" style="object-position: 50% 0%">');
-t('deck render: refused, naming the viewer', (await render(dd, { chromium: null, bps: [] }).then(() => 'no error', (e) => `${e.code}:${e.message.includes('open its index.html')}`)), '2:true');
+t('deck render: refused, naming the viewer', (await render(dd, { chromium: null }).then(() => 'no error', (e) => `${e.code}:${e.message.includes('open its index.html')}`)), '2:true');
 const dd2 = save(deckSnap, { root: rD, dir: DIR, tickets: [{ key: 'PM-4', boards: [] }], url: DECK_URL, version: '1792850658-97df' });
 t('deck save: a second ticket reuses the folder', `${dd2.path} ${dd2.reused} ${json(join(dd, 'source.json')).tickets.map((x) => x.key).join(' ')}`, 'docs/design/PM-2/ true PM-3 PM-4');
 const missingSlide = join(T, 'deck-missing');
@@ -693,30 +691,43 @@ if (!pw.entry) {
     return join(r, save(s, { root: r, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '3' }).path);
   };
   const good = canvasAt('rg');
-  const out = await render(good, { chromium, bps: BPS, now: '2026-10-18T10:00:00Z' });
-  t('render: every board at every breakpoint and its own width', out.screens.images.length, 11);
+  const savedFiles = { source: read(join(good, 'source.json')), readme: read(join(good, 'README.md')) };
+  const out = await render(good, { chromium, now: '2026-10-18T10:00:00Z' });
+  t('AC2 render: each board once, at the width it was drawn for', out.images.map((s) => `${s.screen}@${s.width}:${s.drawn}`).join(' '), 'test-390@390:true test-960@960:true');
   const png = readFileSync(join(good, 'screens/test-960@960.png'));
   t('render: a PNG on disk', png.subarray(1, 4).toString(), 'PNG');
   t('render: at the width', png.readUInt32BE(16), 960);
-  t('render: README labels 1440 interpolated', read(join(good, 'README.md')).includes('| 1440px | interpolated | - |'), true);
+  t('AC2 render: screens.json lists the images', renderedScreens(good)?.images.map((s) => s.file).join(' '), 'screens/test-390@390.png screens/test-960@960.png');
+  t('AC2 render: the screens are git-ignored', ['screens/test-390@390.png', 'screens/screens.json', 'screens/.gitignore'].map((f) => spawnSync('git', ['check-ignore', '-q', f], { cwd: good }).status).join(' '), '0 0 0');
+  t('AC2 render: source.json and the README are left as saved', read(join(good, 'source.json')) === savedFiles.source && read(join(good, 'README.md')) === savedFiles.readme, true);
+  const first = out.images.map((s) => readFileSync(join(good, s.file)));
+  await render(good, { chromium });
+  t('AC5 render: the same design rendered twice gives identical screenshots', out.images.every((s, i) => readFileSync(join(good, s.file)).equals(first[i])), true);
+  const wide = await render(good, { chromium, widths: [390, 1280] });
+  t('AC3 render: the widths asked for as well, labelled not drawn', wide.images.map((s) => `${s.screen}@${s.width}:${s.drawn}`).join(' '), 'test-390@390:true test-390@1280:false test-960@390:false test-960@960:true test-960@1280:false');
+  t('AC3 render: a width asked for is at that width', readFileSync(join(good, 'screens/test-960@1280.png')).readUInt32BE(16), 1280);
+  await render(good, { chromium });
+  t('render: a render replaces the screens an earlier one wrote', existsSync(join(good, 'screens/test-960@1280.png')), false);
 
-  // AC3: a missing asset fails the render naming board and file, and writes nothing: the earlier
-  // board's shots succeed first, and the previous render's screens and README stay as they were.
+  // A missing asset fails the render naming board and file, and writes nothing: the earlier
+  // board's shots succeed first, and the previous render's screens stay as they were.
   const broken = canvasAt('rb');
-  await render(broken, { chromium, bps: BPS, now: '2026-10-18T09:00:00Z' });
+  await render(broken, { chromium, now: '2026-10-18T09:00:00Z' });
   // A re-render writes the same bytes, so the file's mtime is what shows whether it was written.
-  const before = { readme: read(join(broken, 'README.md')), png: statSync(join(broken, 'screens/test-390@390.png')).mtimeMs };
+  const before = { record: read(join(broken, 'screens/screens.json')), png: statSync(join(broken, 'screens/test-390@390.png')).mtimeMs };
   rmSync(join(broken, 'project/img/b960.svg'));
-  const err = await render(broken, { chromium, bps: BPS }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+  const err = await render(broken, { chromium }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('render: a missing asset fails with exit 4', err.startsWith('4:not rendered: board "Test 960"'), true);
   t('render: the asset is named', err.includes('project/img/b960.svg (HTTP 404)'), true);
-  t('render: no image written', statSync(join(broken, 'screens/test-390@390.png')).mtimeMs === before.png && read(join(broken, 'README.md')) === before.readme, true);
+  t('render: no image written', statSync(join(broken, 'screens/test-390@390.png')).mtimeMs === before.png && read(join(broken, 'screens/screens.json')) === before.record, true);
   const fresh = canvasAt('rf');
   rmSync(join(fresh, 'project/img/b960.svg'));
-  await render(fresh, { chromium, bps: BPS }).catch(() => null);
+  await render(fresh, { chromium }).catch(() => null);
   t('render: a first render that fails leaves no screens', existsSync(join(fresh, 'screens')), false);
-  const cliR = run('render', good);
-  t('cli render: exit 0, labels each width', cliR.status === 0 && cliR.stdout.includes('1024px interpolated'), true);
+  const cliR = run('render', good, '--widths', '1280');
+  t('AC3 cli render: exit 0, labelling drawn widths and the ones asked for', `${cliR.status} ${cliR.stdout.trim().split('\n').slice(1).join(' | ')}`,
+    `0   390px drawn: Test 390 |   960px drawn: Test 960 |   1280px ${NOT_DRAWN}: Test 390, Test 960`);
+  t('cli render: a width that is not whole pixels exits 2', run('render', good, '--widths', 'wide').status, 2);
   t('cli render: a missing asset exits 4', run('render', broken).status, 4);
   const blank = canvasAt('rx');
   put(join(blank, 'project/test-390.dc.html'), '<!doctype html><body></body>');
@@ -724,8 +735,8 @@ if (!pw.entry) {
   // 404 is not a missing file, so the board still renders.
   const bound = canvasAt('rt');
   put(join(bound, 'project/test-390.dc.html'), '<!doctype html><main style="height:600px;background:#234">Board <img src="{{logo}}" alt=""></main>');
-  t('render: an unfilled binding does not fail the board', await render(bound, { chromium, bps: [390] }).then(() => 'rendered', (e) => e.message), 'rendered');
-  t('render: a blank board fails', await render(blank, { chromium, bps: [390] }).then(() => 'no error', (e) => e.message.includes('painted nothing')), true);
+  t('render: an unfilled binding does not fail the board', await render(bound, { chromium }).then(() => 'rendered', (e) => e.message), 'rendered');
+  t('render: a blank board fails', await render(blank, { chromium }).then(() => 'no error', (e) => e.message.includes('painted nothing')), true);
 
   // A v3 canvas: keyed boards sized w/h, the runtime saved as support.js, an image the board's script
   // sets from a /_blob/ id, and a binding the runtime fills in (in a <template>, as nothing fetches it).
@@ -742,9 +753,8 @@ for (const it of items) { const i = document.createElement('img'); i.src = it.sr
   put(join(sr, `assets/${B1}`), SVG);
   const rr = repo('v3r-repo');
   const v3dir = join(rr, save(sr, { root: rr, dir: DIR, tickets: [{ key: 'PM-3', boards: [] }], epic: 'PM-2', url: URL1, version: '1' }).path);
-  const v3out = await render(v3dir, { chromium, bps: BPS, now: '2026-10-24T10:00:00Z' }).then((s) => s, (e) => e);
-  t('v3 render: a PNG for every board at every breakpoint', v3out.screens?.images.length ?? v3out.message, 10);
-  t('v3 render: README lists them', read(join(v3dir, 'README.md')).includes('| Phone | [drawn](screens/phone@390.png) |'), true);
+  const v3out = await render(v3dir, { chromium, now: '2026-10-24T10:00:00Z' }).then((s) => s, (e) => e);
+  t('v3 render: a PNG for every board at its own width', v3out.images?.map((s) => s.file).join(' ') ?? v3out.message, 'screens/home@1440.png screens/phone@390.png');
   // From file://, with nothing but the saved folder: every request stays on disk and succeeds.
   const browser = await chromium.launch();
   const page = await browser.newPage();
@@ -761,7 +771,7 @@ for (const it of items) { const i = document.createElement('img'); i.src = it.sr
   // refused before it leaves the machine.
   const home = canvasAt('rh');
   put(join(home, 'project/test-390.dc.html'), '<!doctype html><main style="height:600px">Board<img src="https://claude.ai/_blob/0123456789abcdef0123456789abcdef"></main>');
-  const homeErr = await render(home, { chromium, bps: [390] }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+  const homeErr = await render(home, { chromium }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('DS-382 AC2 render: a request to claude.ai fails it', homeErr.startsWith('4:not rendered: board "Test 390"') && homeErr.includes('https://claude.ai/_blob/') && homeErr.includes("design tool's host"), true);
 
   // DS-382 AC4/AC5: a built Storybook (index.json and an iframe that renders the story named in its
@@ -783,10 +793,12 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
     .every((f) => readFileSync(join(shots, f)).subarray(1, 4).toString() === 'PNG'), true);
   t('DS-382 AC4 compare: the canvas image is at the width', readFileSync(join(shots, 'canvas-test-390-768.png')).readUInt32BE(16), 768);
   t('DS-382 AC5 compare: the board with no story is listed, not shot', `${cmp.unmatched?.join(' ')} ${existsSync(join(shots, 'canvas-test-960-390.png'))}`, 'Test 960 false');
-  put(join(T, 'bp-390.md'), '## 5. Conventions\n| Field | Value |\n|---|---|\n| Breakpoints | `390` |\n');
-  const cliC = spawnSync('node', [BIN, 'compare', good, '--storybook', sb, '--out', join(T, 'shots-cli')], { env: { ...process.env, DESK_CONFIG: join(T, 'bp-390.md') }, encoding: 'utf8' });
+  // Config §5 Breakpoints no longer adds widths: only the board's own and --widths.
+  put(join(T, 'bp-768.md'), '## 5. Conventions\n| Field | Value |\n|---|---|\n| Breakpoints | `768` |\n');
+  const cliC = spawnSync('node', [BIN, 'compare', good, '--storybook', sb, '--out', join(T, 'shots-cli'), '--widths', '1024'], { env: { ...process.env, DESK_CONFIG: join(T, 'bp-768.md') }, encoding: 'utf8' });
   t('DS-382 AC5 cli compare: exit 0 with a board not compared', cliC.status === 0 && cliC.stdout.includes('not compared: Test 960') && cliC.stdout.includes('compared: 1 of 2 boards'), true);
-  t('DS-382 cli compare: shoots at config §5 Breakpoints', `${existsSync(join(T, 'shots-cli/built-test-390-390.png'))} ${existsSync(join(T, 'shots-cli/built-test-390-768.png'))}`, 'true false');
+  t('AC3 cli compare: shoots at the board\'s own width and --widths, not config §5 Breakpoints', ['390', '768', '1024'].map((w) => existsSync(join(T, `shots-cli/built-test-390-${w}.png`))).join(' '), 'true false true');
+  t('AC3 cli compare: a width asked for is labelled not drawn', cliC.stdout.includes(`  1024px (${NOT_DRAWN}): canvas-test-390-1024.png`), true);
   put(join(sb, 'index.json'), JSON.stringify({ v: 5, entries: { 'pages-test-390--default': { id: 'pages-broken--test-390', title: 'Pages/Test 390', name: 'Default', type: 'story' } } }));
   const errC = await compare(good, { chromium, storybook: sb, out: join(T, 'shots-err'), widths: [390] }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('DS-382 compare: a story on the error screen fails with exit 4, writing nothing', `${errC.startsWith('4:not compared: story pages-broken--test-390')} ${existsSync(join(T, 'shots-err'))}`, 'true false');
@@ -825,7 +837,12 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   const images = [['Admin 390', 'admin-390', 390], ['Admin 390', 'admin-390', 1280], ['Admin 1280', 'admin-1280', 390], ['Admin 1280', 'admin-1280', 1280]]
     .map(([board, screen, width]) => ({ board, screen, width, file: `screens/${screen}@${width}.png`, drawn: screen === `admin-${width}` }));
   for (const s of images) put(join(ad, s.file), `PNG ${s.screen} ${s.width}`);
-  put(join(ad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1', boards: ['Admin 390'] }, { key: 'ABC-2' }], boards: [], screens: { version: '7', images } }));
+  // A saved design and what render wrote beside it in screens/screens.json.
+  const rendered = (dir, tickets, imgs, version = '7') => {
+    put(join(dir, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets, boards: [] }));
+    put(join(dir, 'screens/screens.json'), JSON.stringify({ version, images: imgs }));
+  };
+  rendered(ad, [{ key: 'ABC-1', boards: ['Admin 390'] }, { key: 'ABC-2' }], images);
   const fake = () => {
     const calls = [];
     return { calls, jira: (args) => {
@@ -843,12 +860,12 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   {
     const bad = join(T, 'attach-escape');
     put(join(bad, 'secret.png'), 'not a screen');
-    put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/../secret.png' }] } }));
+    rendered(bad, [{ key: 'ABC-1' }], [{ board: 'B', screen: 'b', width: 390, file: 'screens/../secret.png' }]);
     const f = fake();
     t('attach: a recorded screen outside screens/ is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
     mkdirSync(join(bad, 'screens'), { recursive: true });
     symlinkSync(join(bad, 'secret.png'), join(bad, 'screens', 'b@390.png'));
-    put(join(bad, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: [{ board: 'B', screen: 'b', width: 390, file: 'screens/b@390.png' }] } }));
+    rendered(bad, [{ key: 'ABC-1' }], [{ board: 'B', screen: 'b', width: 390, file: 'screens/b@390.png' }]);
     t('attach: a screen that is a symlink is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
   }
   t('AC1 attach: a ticket naming no boards attaches one screen of every board', (() => { const f = fake(); attachScreens(ad, { key: 'ABC-2', perm: 'yes', jira: f.jira }); return f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '); })(),
@@ -857,7 +874,7 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
     const wide = join(T, 'attach-undrawn');
     const imgs = [390, 1280].map((width) => ({ board: 'Home', screen: 'home', width, file: `screens/home@${width}.png`, drawn: false }));
     for (const s of imgs) put(join(wide, s.file), `PNG ${s.width}`);
-    put(join(wide, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [], screens: { version: '7', images: imgs } }));
+    rendered(wide, [{ key: 'ABC-1' }], imgs);
     const f = fake();
     attachScreens(wide, { key: 'ABC-1', perm: 'yes', jira: f.jira });
     t('AC1 attach: a board with no drawn width recorded goes on as its widest screen', f.calls.find((c) => c[0] === 'attach').slice(2).join(' '), 'design-attach-undrawn@home@1280.png=PNG 1280');
@@ -869,7 +886,7 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
     const imgs = [['home', 390], ['home', 390, 1280], ['home-2', 1280], ['home-2', 1280, 390]]
       .map(([screen, drawnAt, width = drawnAt]) => ({ board: 'Home', screen, width, file: `screens/${screen}@${width}.png`, drawn: width === drawnAt }));
     for (const s of imgs) put(join(twin, s.file), `PNG ${s.screen} ${s.width}`);
-    put(join(twin, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1', boards: ['Home'] }], boards: [], screens: { version: '7', images: imgs } }));
+    rendered(twin, [{ key: 'ABC-1', boards: ['Home'] }], imgs);
     const f = fake();
     attachScreens(twin, { key: 'ABC-1', perm: 'yes', jira: f.jira });
     t('AC1 attach: two boards sharing a name each go on, at the width each was drawn for', f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '),
@@ -878,6 +895,12 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   for (const perm of ['ask', 'no']) {
     const f = fake();
     t(`AC4 attach: config §3 jira-edit ${perm} attaches nothing and reads nothing from Jira`, `${attachScreens(ad, { key: 'ABC-1', perm, jira: f.jira }).state} ${f.calls.length}`, 'refused 0');
+  }
+  {
+    const old = join(T, 'attach-old-render');
+    put(join(old, 'screens/a@390.png'), 'PNG');
+    rendered(old, [{ key: 'ABC-1' }], [{ board: 'A', screen: 'a', width: 390, file: 'screens/a@390.png', drawn: true }], '6');
+    t('attach: screens rendered from another version attach nothing', attachScreens(old, { key: 'ABC-1', perm: 'yes', jira: fake().jira }).state, 'none');
   }
   t('attach: a ticket not on the saved design is refused', throws(() => attachScreens(ad, { key: 'ABC-9', perm: 'yes', jira: fake().jira })).startsWith('2:ABC-9 is not a ticket of this saved design'), true);
   const unrendered = join(T, 'attach-unrendered'); put(join(unrendered, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [] }));
