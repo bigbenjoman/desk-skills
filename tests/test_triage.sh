@@ -368,7 +368,9 @@ printf '# lint-thing\n\nSource: the user\n\n## Outcome\n\nWhich store it reads i
 { cat "$T/config.md"; rules_row shadow; } > "$T/config-shadow.md"
 LX="$T/state/triage/lint-thing.json"; LXR="$T/state/triage/lint-thing.rules.json"
 rm -f "$STUB_LOG".* "$LX" "$LXR"
-out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+# A by-hand admission (DESK_TRIAGE_FILLS), which fills the missing criteria and design, so only the open
+# decision refuses it.
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
 check "DS-1136 AC4: at on, an admission with a blocking lint finding is refused with its line and no model call" \
   '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$LX" ] && [ "$(jq -r .verdict "$LXR")" = refuse ] && [[ "$(jq -r .why "$LXR")" == "lint (blocking): line "*"TBD"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]]'
 rm -f "$STUB_LOG".* "$LX" "$LXR"
@@ -387,7 +389,7 @@ out=$(DESK_CONFIG="$T/config-shadow.md" bash "$B/triage.sh" lint-thing 2>&1); rc
 check "DS-1136 AC7: a kept record's run records no model call, and the rules' verdict beside it" \
   '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged since its triage"* ]] && [ "$(jq -r .model_calls "$LX")" = 0 ] && [ "$(jq -r .rules.verdict "$LX")" = refuse ]'
 rm -f "$STUB_LOG".*
-out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
 check "DS-1136 AC4: at on, an admission a rule settles is settled before a kept record is reused" \
   '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" != *"inputs unchanged"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]] && [ -f "$LX" ]'
 rm -f "$STUB_LOG".* "$LX" "$LXR" "$T/state/tickets/lint-thing.md"
