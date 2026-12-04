@@ -546,7 +546,6 @@ import {
   spendLedger,
   ticketCallFacts,
 } from './host-actions.mjs';
-import { criteria as ticketCriteria } from './ticket-refresh.mjs';
 import { readInstalled } from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
@@ -1130,6 +1129,7 @@ import {
   fold as ledgerFold,
   verdictHeld,
 } from './ticket-ledger.mjs';
+import { criteria as ticketCriteria } from './ticket-refresh.mjs';
 import {
   settledLines as tmpfsSettled,
   tmpfsStep,
