@@ -242,7 +242,10 @@ import {
   since,
   skippedOnly,
 } from './gate.mjs';
-import { goFullWindow, goUsageBySubscription } from './go-usage.mjs';
+import {
+  goFullWindow,
+  goUsageBySubscription,
+} from './go-usage.mjs';
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
