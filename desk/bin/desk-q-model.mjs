@@ -236,7 +236,7 @@ import {
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
-  holdNeedsPerson,
+  holdConfigGap,
   parseStateChecks,
   since,
   skippedOnly,
@@ -344,7 +344,10 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
-import { blockersOf } from './queue-states.mjs';
+import {
+  FINISHED,
+  blockersOf,
+} from './queue-states.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -807,22 +810,22 @@ const tryOf = (t, ctx) => (budgetOn(t, ctx.levers) ? `try ${budgetTries(t.fix_tr
 // unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
 // names, which needs-you words for the person (prWhy).
 // A merge_blocked note the merge driver wrote for a §4 Merge hold, or null: { text (after the prefix),
-// why, where, routine (the command it names, or null), off (why it was not run, or null), failed
-// ({ sha, exit, step }, or null), more (how many other holds with no routine the PR touches, which the
-// note counts after the first: ` (and <n> more merge hold(s))`) }.
+// why, where, handler (the hold check it names, or null), off (why it was not run, or null), failed
+// ({ sha, step }, or null), more (how many other holds with no check the PR touches, which the note
+// counts after the first: ` (and <n> more merge hold(s))`) }.
 export function parseHoldNote(note) {
   const m = /^merge hold:\s*(.*)$/s.exec(String(note ?? ''));
   if (!m) return null;
   const text = m[1];
-  const r = /; routine `([^`]+)` (?:not run: (.*)|failed at (\S+) \(exit (-?\d+)\): (.*))$/s.exec(text);
+  const r = /; check `([^`]+)` (?:not run: (.*)|failed at (\S+): (.*))$/s.exec(text);
   let head = r ? text.slice(0, r.index) : text;
   const extra = r ? null : / \(and (\d+) more merge hold\(s\)\)$/.exec(head);
   if (extra) head = head.slice(0, extra.index);
   const i = head.indexOf(' — ');
   return {
     text, why: (i < 0 ? head : head.slice(0, i)).trim(), where: i < 0 ? '' : head.slice(i + 3).trim(),
-    routine: r?.[1] ?? null, off: r?.[2] ?? null,
-    failed: r && r[3] ? { sha: r[3], exit: Number(r[4]), step: r[5] } : null,
+    handler: r?.[1] ?? null, off: r?.[2] ?? null,
+    failed: r && r[3] ? { sha: r[3], step: r[4] } : null,
     more: extra ? Number(extra[1]) : 0,
   };
 }
@@ -848,12 +851,12 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
   if (ps.isDraft === true) return draftNeed(q, t, needs, merging, now, ctx);
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
-  // <glob>, …`, then `; routine `<command>` not run: …` or `… failed at <sha> (exit <n>): <step>` where
-  // the hold names one) and leaves it for a person, so the item says the hold's step.
+  // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names
+  // one) and leaves it for a person, so the item says the hold's step.
   const hold = parseHoldNote(t.merge_blocked);
-  if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold routine failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
-  if (hold && !hold.routine && !holdNeedsPerson(hold.why)) return needs({ code: 'hold', ...hold }, [`merge hold with no routine for its check: ${hold.why}`, WARN], [' · give the hold a routine (/desk-update)', null]);
-  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [hold.routine ? ` · run ${hold.routine}, then merge it` : ' · take that step, then merge it', null]);
+  if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold check failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
+  if (holdConfigGap(hold)) return needs({ code: 'hold', ...hold }, [`merge hold with no check desk runs: ${hold.why}`, WARN], [' · give the hold a check (/desk-update)', null]);
+  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
   const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
@@ -4717,6 +4720,9 @@ const placedMoved = (x) => {
 // A sweep with no PR yet (pass.mjs sweep, spawn-order.mjs isSweep): it holds no other ticket, and waits
 // for its files to be quiet before it starts.
 const sweepRow = (x) => !x.pr && !!x.t.sweep;
+// An unfinished expedited ticket (config §3b Expedite label, queue-writer.mjs toExpedited): first in the
+// spawn order, and it may take one slot above the batch's own number.
+const expeditedRow = (x) => !!x.t.expedited && !FINISHED.includes(x.t.state);
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
@@ -5036,8 +5042,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
-    // A sweep says so first, where a long reason cannot cut it.
-    fitSegs((sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    // A sweep says so first, where a long reason cannot cut it, and so does an expedited ticket.
+    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -5053,6 +5059,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
+  if (list.some(expeditedRow)) foot.push('', 'expedited: carries the expedite label, so it starts first and may take one slot above the batch\'s own number (§3b Expedite label)');
   if (list.some(sweepRow)) foot.push('', 'sweep: a change across many files; it holds no other ticket and starts once its files are quiet (§3b Sweep: files in scope)');
   if (list.some(resortedWhy)) foot.push('', '^ moved up by the pass\'s re-sort, so the whole queue finishes soonest');
   if (list.some(placedMoved)) foot.push('', '~ placed by you, then moved by the pass from the place you gave it to this one, so the whole queue finishes that much sooner (§3b Queue order: placed tickets is move-and-say)');

@@ -148,6 +148,16 @@ export function lockFileHolders(dir, pool, { rows = () => psRows('pid=,stat=,eti
   });
 }
 
+// With the slot kind on, the runs holding pool `p`'s lock files in `dir` that hold none of its leases
+// (`leases`, the store's), each as a holder of one slot: a wrapper from a release before the broker, or
+// one that fell back to the lock files. `pid`, where given, is the asking run's, never its own holder.
+// The shape of leases.mjs tryAcquire's and advanceRequests' `outside`.
+export const lockFileRuns = (dir, pid = null) => (p, leases) => {
+  const owners = new Set(leases.flatMap((l) => (l.pool === p.pool && l.owner ? [l.owner.pid] : [])));
+  return lockFileHolders(dir, p.pool).filter((h) => !h.pids.some((x) => x === pid || owners.has(x)))
+    .map((h) => ({ label: `the lock file ${tilde(h.file)}`, owner: h.pid == null ? null : { pid: h.pid } }));
+};
+
 // The process itself, by its first words: a worker's own command line quotes these commands in its
 // prompt, and must not read as one.
 // `names` is the lock names an alternation matches, e.g. 'test|tsc'.
@@ -159,6 +169,9 @@ const LIGHT_WRAPPER = wrapperOf('light');
 const LIGHT_FLOCK = /^(?:\S*\/)?flock\s+(?:-\S+\s+)*\S*desk-light\.lock(?:\.\d+)?(?:\s|$)/;
 // A run.sh suite, or a with-lock.sh light command, waiting for a job token: the take exits once granted.
 const JOB_TAKE = /^(?:\S*\/)?node\s+(?:\S*\/)?job-token\.mjs\s+take(?:\s|$)/;
+// A with-lock.sh test, tsc or light run's locked-run.mjs, which runs the command as its child and keeps
+// its run record: the holder file names it, not the command.
+const LOCKED_RUN = /^(?:\S*\/)?node\s+(?:\S*\/)?locked-run\.mjs\s+run(?:\s|$)/;
 
 // Whether a process is a flock(1) on one of the locks (`locks`, as holderFiles takes it).
 const isFlock = (p, locks = 'both') => (locks !== 'light' && FLOCK.test(p.args)) || (locks !== 'test' && LIGHT_FLOCK.test(p.args));
@@ -194,16 +207,19 @@ function currentHolder(p, { ages, stamps, now }) {
 }
 
 // Whether a process already runs inside a slot of the test or light lock: a holder file or slot lease
-// names it and is current (above), or its parent is a flock(1) on either lock, which runs its command as
-// a child and names it nowhere. How tests/related.sh, called through a with-lock.sh that does not
-// export DESK_LOCK_HELD, knows not to wait for a second slot behind its own. `holders` and `stamps` from
-// lockHolders and lockHolderStamps with `both`.
+// names it and is current (above), its parent is a flock(1) on either lock, which runs its command as
+// a child and names it nowhere, or its parent is a with-lock.sh run's locked-run.mjs that a current
+// holder file or lease names, which runs the command as its child. How tests/related.sh, called through
+// a with-lock.sh that does not export DESK_LOCK_HELD, knows not to wait for a second slot behind its
+// own. `holders` and `stamps` from lockHolders and lockHolderStamps with `both`.
 export function inSlot(pid, { procs, holders, ages, stamps, now = Date.now() }) {
   const me = procs?.find((p) => p.pid === pid);
   if (!me) return false;
   if (holders.has(pid) && currentHolder(me, { ages, stamps, now })) return true;
   const parent = procs.find((p) => p.pid === me.ppid);
-  return !!parent && isFlock(parent);
+  if (!parent) return false;
+  if (isFlock(parent)) return true;
+  return LOCKED_RUN.test(parent.args) && holders.has(parent.pid) && currentHolder(parent, { ages, stamps, now });
 }
 
 // 'suite' when a process working in the worktree holds the test lock or the light lock (`holders` from

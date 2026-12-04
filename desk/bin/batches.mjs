@@ -1,11 +1,12 @@
 // A repo's batches: its standing batch, then one named batch per epic in `batches/<name>/` beside its
 // queue. An archived batch sits under `batches/.done/` and is not listed. A ticket's key finds the one
 // batch that holds it.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
+import { personStep, personStepPark, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -227,7 +228,7 @@ const finishedBy = (q, open) => {
 export const finished = (q) => finishedBy(q, (t) => prOpen(t.result.pr));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
-export const finishedOnRecord = (q) => finishedBy(q, (t) => !t.merged_at && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state));
+export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
 
 // The repo's batches other than the one whose queue is `own` that are running: listed, readable and not
 // finished, as `isFinished` judges. `defaultBase()` names the base of a batch that sets none.
@@ -298,6 +299,80 @@ export function liveBatch(name) {
   try { b = listBatches().find((x) => x.name === name); } catch { return false; }
   const { q } = b ? peek(b) : {};
   return !!q && !finished(q) && !promoted(q);
+}
+
+// The live named batch on branch `branch`, where a ticket is admitted alone onto a feature base (intake.mjs
+// admit --base, queue.mjs transfer --base): the one already running there, or one started there for it
+// (batch.mjs start --no-epic) unless `mayStart` is false (`cannot` then says why not), named after the
+// branch as slotFor names one and not yet handed to the supervisor. The branch must be on origin, and is fetched so its blockers are read against it. ->
+// {name, queue, state, base, started, adopted} or {why}. One started here carries a start mark
+// until the caller hands it over (clearStartMark) or settles it with settleStarted, which leaves the
+// branch alone; one a cut-off run left unsupervised is taken over (adopted) on the same terms, and one a
+// live run is still starting is refused.
+export function batchOnBase(branch, { mayStart = true, cannot = '' } = {}) {
+  const def = E.configValue('default-branch') || 'main';
+  if (!branch || branch === def) return { why: `${branch || 'no branch'} is not a feature branch: --base names a branch other than the default branch ${def}` };
+  const root = E.repoRoot();
+  const ls = spawnSync('git', ['-C', root, 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`], { encoding: 'utf8' });
+  if (ls.status !== 0) return { why: `whether ${branch} is on origin could not be read (${String(ls.stderr || ls.error?.message || '').trim().split('\n').pop()})` };
+  if (!ls.stdout.trim()) return { why: `${branch} is not on origin: push it, or name a branch that is` };
+  spawnSync('git', ['-C', root, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { stdio: 'ignore' });
+  const on = listBatches().filter((b) => existsSync(b.queue)).map((b) => ({ b, ...peek(b) })).filter((x) => x.q?.base === branch);
+  const live = on.find((x) => x.b.name && liveBatch(x.b.name));
+  if (live) {
+    if (live.q.supervised === true || (live.q.epic != null && live.q.epic !== '')) return { ...live.b, base: branch, started: false };
+    // One a --base start left unsupervised: taken over while the start that made it is still running
+    // would race its hand-over or its removal, so it is refused then; once that start has gone (cut off
+    // before it handed over), this run takes it as its own, to hand over or take back.
+    const m = startMark(live.b);
+    if (m?.pid && m.pid !== process.pid && alive(m.pid)) return { why: `batch ${live.b.name} on ${branch} is being started by another run (pid ${m.pid}) and is not handed to the supervisor yet: try again once that run has finished` };
+    markStart(live.b);
+    return { ...live.b, base: branch, started: true, adopted: true };
+  }
+  if (on[0]) return { why: `${on[0].b.name ? `batch ${on[0].b.name}` : 'the standing batch'} is on ${branch}, ${on[0].b.name ? 'past its last promotion and waiting to be archived' : 'in the standing slot: move it to its own slot (move-batch.mjs)'}, so no batch is started there` };
+  if (!mayStart) return { why: `no batch runs on ${branch}${cannot ? `, and ${cannot}` : ''}` };
+  const slot = slotFor({ base: branch });
+  if (slot.why) return { why: slot.why };
+  const st = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'batch.mjs'), 'start', slot.name, branch, '--no-epic'], { encoding: 'utf8' });
+  if (st.status !== 0) return { why: `${st.stderr}${st.stdout}`.trim().split('\n').pop().replace(/^batch: /, '') || `batch.mjs start exited ${st.status}` };
+  const b = listBatches().find((x) => x.name === slot.name);
+  if (!b) return { why: `batch ${slot.name} was started on ${branch} but is not listed` };
+  markStart(b);
+  return { ...b, base: branch, started: true };
+}
+// The start mark: in a batch's state ({pid, at}) from its start until it is handed to the supervisor, so
+// a start cut off in between (the supervisor's intake timeout, a killed run) leaves it behind by a pid
+// that has exited. What becomes of a cut-off one (epic-plan.mjs clearAbandoned) follows from whose start
+// it was, which its queue says: an epic's feature batch (epic-plan.mjs startEpic) names its epic, and is
+// discarded with the branch and children its start brought; one batchOnBase started or took over names
+// none, and is never discarded, since its ticket and its branch were there before it (settleStarted).
+const START_MARK = 'epic-start.json';
+export function markStart(b) {
+  mkdirSync(b.state, { recursive: true });
+  writeFileSync(join(b.state, START_MARK), `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
+}
+// That mark, or null where the batch carries none that can be read.
+export function startMark(b) { try { return JSON.parse(readFileSync(join(b.state, START_MARK), 'utf8')); } catch { return null; } }
+// Clears it once the batch is handed to the supervisor.
+export function clearStartMark(b) { if (b?.state) rmSync(join(b.state, START_MARK), { force: true }); }
+// Settles a batch batchOnBase started or took over that is not handed over with a ticket of this run's:
+// one the run admitted nothing into, and one a cut-off --base start left behind. One that holds a ticket
+// (admitted or moved in before the cut-off) is handed to the supervisor rather than left to none; one
+// that holds none is taken back, its queue and state folders removed. Its branch was there before it and
+// stays. -> {handed: [keys]}, {removed: true}, or {why} with nothing changed.
+export function settleStarted(b) {
+  let q;
+  try { q = readQueue(b.queue); } catch (e) { return { why: `its queue cannot be read (${e.message})` }; }
+  const keys = Object.keys(q.tickets ?? {});
+  if (keys.length) {
+    const h = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs'), 'set-batch', 'supervised=true'], { encoding: 'utf8', env: batchEnv(b) });
+    if (h.status !== 0) return { why: `${h.stderr}${h.stdout}`.trim().split('\n').pop().replace(/^queue: /, '') || `queue.mjs set-batch exited ${h.status}` };
+    clearStartMark(b);
+    return { handed: keys };
+  }
+  rmSync(dirname(b.queue), { recursive: true, force: true });
+  rmSync(b.state, { recursive: true, force: true });
+  return { removed: true };
 }
 
 // The feature batch of the epic that triage record `rec` names, when it is listed but its last

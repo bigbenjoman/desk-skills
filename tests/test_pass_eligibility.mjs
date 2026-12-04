@@ -1,7 +1,7 @@
 // suite: pass phase: eligibility, the batch budget and slots (the candidates, what holds every spawn, the slot count)
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { PACE_HELD, decideEligibility, decideSlots, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
+import { PACE_HELD, decideEligibility, decideSlots, expediteLine, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
 import {
   frontHeldWhy,
   frontSlotLedger,
@@ -258,7 +258,7 @@ function slots(s) {
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   const s = slotsSnap(e, { concurrency: 1, borrowOn: true, machineCap: 4 });
-  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0 }));
+  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0, plain: 0 }));
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
 }
@@ -477,6 +477,63 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   t('issue-1975 AC2 a fix try sent to its cloud session takes no local slot, so it is named as no taker',
     j(spawnPass(byKey(F(), triaged('S', { cloudFix: 'send' })), { reads: { F: { busy: { why: 'x', cause: 'step' } } } })), j({ started: ['S'], lines: [] }));
   t('issue-1975 AC2 a park is named as one', frontHeldWhy({ type: 'park', key: 'F', line: 'x' }), 'it was parked');
+}
+
+// ---- DS-208: an expedited ticket goes first, and may take one extra slot ----
+{
+  // AC2: ahead of a ticket the user placed, and of a resume, a handoff and a long-held fronted start.
+  const tickets = byKey(triaged('P', { placed: true }), triaged('R', { resume: 'pending' }), triaged('F', { fronted: true, front_waits: 3 }), triaged('X', { expedited: true }));
+  t('DS-208 AC2 an expedited ticket goes first, ahead of a placed one', keys(eligibility(snap(tickets)).spawnable).join(), 'X,F,R,P');
+  // AC3: two expedited tickets keep their queue order, the order they were admitted in.
+  const two = byKey(triaged('A'), triaged('X1', { expedited: true }), triaged('B', { placed: true }), triaged('X2', { expedited: true }));
+  t('DS-208 AC3 two expedited tickets keep the order they were admitted in', keys(eligibility(snap(two)).spawnable).join(), 'X1,X2,A,B');
+  // AC8: with nothing expedited, the order is as before.
+  t('DS-208 AC8 nothing expedited leaves the order as it was', keys(eligibility(snap(byKey(triaged('A'), triaged('R', { resume: 'pending' })))).spawnable).join(), 'R,A');
+}
+{
+  const e = eligibility(snap(byKey(triaged('X', { expedited: true }), triaged('B'))));
+  const full = (more = {}) => slots(slotsSnap(e, { running: 2, expedite: { key: 'X', paced: false }, ...more }));
+  // AC4: every slot of the batch's own number in use, the cap and memory leaving room: one extra slot.
+  const one = full();
+  t('DS-208 AC4 every own slot in use, an expedited ticket gets one extra slot', j([one.slots, one.expedite]), j([1, { key: 'X', extra: true, why: null }]));
+  t('DS-208 AC4 and the report says so once it started', expediteLine(one.expedite, { started: true, share: 2, cap: 3 }).line,
+    'X: expedited, started in one extra slot above the batch\'s own number of 2 (3 of the §3b cap of 3); nothing running was stopped');
+  t('DS-208 AC4 never a second extra slot: one already above the own number leaves none', full({ running: 3, cap: 5 }).slots, 0);
+  t('DS-208 AC4 with no expedited ticket, the own number is full', slots(slotsSnap(e, { running: 2 })).slots, 0);
+  t('DS-208 AC4 with own slots free it takes one of them, and nothing is said', j([full({ running: 1 }).slots, full({ running: 1 }).expedite]), j([1, null]));
+  t('DS-208 AC4 a worker count of 0 is a pause expediting does not undo', full({ concurrency: 0, running: 0 }).slots, 0);
+  // AC5: the cap reached, the memory gate holding, or the usage pace holding: nothing extra, and the gate named.
+  const capped = full({ cap: 2 });
+  t('DS-208 AC5 at the §3b cap nothing extra starts', j([capped.slots, capped.expedite.why]), j([0, 'the batch is at its §3b cap of 2']));
+  t('DS-208 AC5 and the report names the cap', expediteLine(capped.expedite, { started: false, share: 2, cap: 2 }).line,
+    'X: expedited, but no extra slot above the batch\'s own number of 2: the batch is at its §3b cap of 2');
+  const mem = full({ memory: { avail: 5, start: 8 } });
+  t('DS-208 AC5 under the memory gate nothing extra starts, and the gate is named', j([mem.slots, mem.expedite.why]), j([0, 'the memory gate: available memory 5.0G is under the 8G spawn gate']));
+  const paced = full({ expedite: { key: 'X', paced: true } });
+  t('DS-208 AC5 under the usage pace nothing extra starts, and the pace is named', j([paced.slots, paced.expedite.why]), j([0, PACE_HELD]));
+  const harm = full({ spawnHeld: 'memory harm: swap growth' });
+  t('DS-208 AC5 any other hold on every spawn is named', j([harm.slots, harm.expedite.why]), j([0, 'memory harm: swap growth']));
+  const machine = full({ machineCap: 2, machineProfiled: true, otherRepos: [] });
+  t('DS-208 AC5 a full machine budget gives nothing extra, and says why', j([machine.slots, machine.expedite.extra, machine.expedite.why === machine.machine.line]), j([0, false, true]));
+  // AC6: a hold is a wait: nothing running is stopped, and the line is not the person's.
+  t('DS-208 AC6 a held extra slot waits for a free slot', expediteLine(capped.expedite, { started: false, share: 2, cap: 2 }).cause, 'slot');
+  t('DS-208 AC8 with nothing expedited there is nothing to say', expediteLine(null, { started: false, share: 2, cap: 3 }), null);
+  // The extra slot is the expedited ticket's alone: every other ticket is held to the slots without it.
+  t('DS-208 AC4 the slots without the extra one are what any other ticket may take', j([one.slots, one.plainSlots]), j([1, 0]));
+  const tk = ticketSlotsOf(slotsSnap(e, { running: 2, expedite: { key: 'X', paced: false } }), one.slots, { baseFixLive: false, baseFixOn: false, plainSlots: one.plainSlots });
+  t('DS-208 AC4 ticketSlotsOf gives the extra slot, and keeps it out of the plain count', j([tk.slots, tk.plain]), j([1, 0]));
+  t('DS-208 AC4 an extra slot kept but not taken says why and that no other ticket took it',
+    expediteLine(one.expedite, { started: false, share: 2, cap: 3, why: 'its worktree is in use (x)' }).line,
+    'X: expedited, its extra slot was kept for it but it did not start this pass (its worktree is in use (x)); no other ticket took the slot, and the next pass tries again');
+  // A live base conflict fix holds one of the batch's own number, so it counts toward a full batch.
+  // decideSlots counts ticket workers only; ticketSlotsOf then takes the live fix's slot.
+  const baseFix = full({ running: 1, ownBaseFix: 1 });
+  const live = ticketSlotsOf(slotsSnap(e, { running: 1, ownBaseFix: 1, expedite: { key: 'X', paced: false } }), baseFix.slots, { baseFixLive: true, baseFixOn: true, plainSlots: baseFix.plainSlots });
+  t('DS-208 AC4 a live base conflict fix fills the batch\'s own number with the running ticket', j([baseFix.expedite, live.slots, live.plain]), j([{ key: 'X', extra: true, why: null }, 1, 0]));
+  // A base fix the sync ended this pass frees an own slot: no extra one, so every ticket may take it.
+  const before = full({ running: 1, ownBaseFix: 1, cap: 5 });
+  const ended = ticketSlotsOf(slotsSnap(e, { running: 1, ownBaseFix: 1, cap: 5, expedite: { key: 'X', paced: false } }), before.slots, { baseFixLive: false, baseFixOn: false, plainSlots: before.plainSlots });
+  t('DS-208 AC4 a base fix ended mid-pass earns no extra slot', j([before.slots, before.plainSlots, ended.slots, ended.plain]), j([2, 1, 1, 1]));
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

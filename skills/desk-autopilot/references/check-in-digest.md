@@ -200,6 +200,19 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   one, but never one this page listed first, and on neither between 22:00 and 08:00 (one handed on
   then is pushed once they end, unless this page lists it first). A production-broken park is pushed
   at any hour on every arm. Whichever way an ask is raised first, the ledger records its arm.
+- **Remembered keys (Stage 6b).** A pass's `push` entry is sent only when its `key` is not among the
+  keys you remember, and you then remember every key of that pass's `push`, sent or not. A key that
+  stays listed, such as `release-failed-<sha>` on every pass while main sits at that commit, is not
+  sent again when a digest or health push goes out between passes. A key that drops out and comes
+  back is sent again. If the notification fails, keep the keys from before so the next pass retries.
+  A pass that refused or failed checked nothing, so it adds its own key to the remembered keys rather
+  than replacing them. The supervisor follows the same rule.
+- **A held PR green for you.** A PR a §4 Merge hold keeps for the person that goes green at the head
+  the merge driver recorded is in `push` as `hold:<slug>:<id>:<head>`, or `urgent-hold:…` for a
+  base-red repair. Red or rerunning at that head, its key is in `push_keep` instead: never send one,
+  and keep it among the remembered keys only if it is there already, adding none that is not. So a
+  held PR pushed as green is not pushed again when it turns green at that head once more, and one
+  never pushed is pushed once it is.
 - **Applied by default, on `batched`.** Where a ticket's pin sets `question-handling` to `batched`, a
   park recommending a call desk may not take for its worker (`AUTOPILOT_PARK_RECOMMENDS`, a design
   or wording call without §3 `autopilot-judgement` `yes`) takes its recommendation once this page has
@@ -217,8 +230,8 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   §4 Staging URLs. Nothing merged: no question and no page. A Promotion ref that is unset, `none`, or
   an `origin/` branch that is not a production branch asks nothing, and the digest says why. A "go"
   is recorded in that repo's batch notes with the
-  approved commit range; the repo's own promotion steps are then the person's, since skills never
-  deploy production:
+  approved commit range; the repo's own promotion steps are then the person's (only the standing
+  item below runs a promotion itself):
 
 ```
 node ~/.claude/desk/bin/digest.mjs promote <slug> <from>..<to> go
@@ -228,3 +241,18 @@ node ~/.claude/desk/bin/digest.mjs promote <slug> <from>..<to> go
   that repo's promotion question at once (`promotion:<slug>:<sha>:urgent`), not held for the
   last slot, and carries it on every pass until the evening question or a "go". A PR whose body or
   range could not be read is read again on the next pass.
+- **Promotion as a standing item.** With config §4 "Promotion: standing item" `on`, the window above
+  and the urgent production-broken question ask nothing for that repo. Instead each pass of its
+  standing batch (an idle one still runs a pass each idle recheck interval for it) checks whether §0
+  Default branch is ahead of the Promotion ref and green at its tip:
+  every latest check run on that SHA passed (a skipped one passing, as branch protection counts it),
+  and its combined commit status (where it has one) is success, read with `gh`. While both hold,
+  needs-you lists one `promote:<slug>:<sha>@<target>` item, "Promote: N PRs, oldest X h, main <sha>". A
+  red default branch raises no item. The key names the SHA and the target, so a go given after a pass
+  moved the item on to another of either finds nothing and promotes nothing. `go` on it records the repo, the SHA it showed, the target it
+  showed (the Promotion ref, refused if that row has changed since), who and when (`promotion.json`
+  `approvals`), and then runs §4 Promotion command in that session for exactly that SHA and target,
+  even if the default branch has moved on since. The newer commits get the next item. A go is used
+  once, and never for another target. If its SHA is no
+  longer on the default branch, no longer green, or the command fails, nothing is promoted and one
+  `promote:<slug>:refused` item says why until done.

@@ -37,10 +37,14 @@ export const BEHAVIOURS = Object.freeze([
     what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
+  { name: 'promotion-standing-item', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'one standing production promotion item per repo while main is ahead and green, whose go runs §4 Promotion command for exactly the SHA it showed' },
   { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: false,
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
+  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: false,
     what: 'while the person uses this computer the local worker cap drops to its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
@@ -51,6 +55,10 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
   { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: false,
     what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
+  { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'off', isNew: false,
+    what: 'every gh a desk-started process runs goes through a wrapper that logs its caller, role and token identity to the machine\'s GitHub call log (desk-gh calls); off runs the real gh directly' },
+  { name: 'github-mirror', where: 'machine', shipped: '2026-12-03', default: 'off', isNew: false,
+    what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;

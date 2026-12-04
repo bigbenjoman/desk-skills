@@ -26,6 +26,7 @@ import {
 } from './ask-ledger.mjs';
 import {
   ageingText,
+  browserRead,
   heldBehindOf,
   isHeld,
   leftToPass,
@@ -102,6 +103,7 @@ import {
   NOT_NOW,
   clearPutOff,
   lookup,
+  questionKey as notNowQuestionKey,
   readRegister,
 } from './not-now.mjs';
 import {
@@ -110,12 +112,14 @@ import {
 } from './pass-metrics.mjs';
 import {
   PRODUCTION_BROKEN,
+  STANDING_ROW,
   approve,
   promotionFor,
   promotionInputs,
   promotionQuestion,
   promotionSlot,
   recordOffered,
+  standingOn,
 } from './promotion.mjs';
 import {
   pushedAsks,
@@ -222,7 +226,7 @@ export { readDecisions };
 // Is this ticket's park a question the person put off, with the same inputs? An unreadable register
 // puts nothing off.
 const parkPutOff = (register, t) => (t.park?.question
-  ? lookup(register, { question: t.park.question, inputs: t.park.inputs ?? {} })
+  ? lookup(register, { ticket: t.key, question: t.park.question, inputs: t.park.inputs ?? {} })
   : { status: 'ask' });
 
 // One repo's put-off questions, each once however many parked tickets ask it: {question, at, by, tickets}.
@@ -233,13 +237,19 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
     if (t.state !== 'parked' || isHeld(t) || planFirst(t) || sessionClaim(t)) continue;
     const l = parkPutOff(register, t);
     if (l.status !== 'put_off') continue;
-    const o = out.get(l.entry.key) ?? { question: l.entry.question, at: l.entry.at, by: l.entry.by ?? null, tickets: [] };
+    // Each ticket has an entry of its own; tickets put off on the same words are listed as one question.
+    const k = notNowQuestionKey(l.entry.question);
+    // Each one is asked again on its own, so each has its own date and ask-again.
+    const o = out.get(k) ?? { question: l.entry.question, at: l.entry.at, by: l.entry.by ?? null, tickets: [], each: [] };
     o.tickets.push(t.key);
-    out.set(l.entry.key, o);
+    o.each.push({ ticket: t.key, at: l.entry.at, by: l.entry.by ?? null });
+    out.set(k, o);
   }
   const pf = planFirstAsk(r, q, register);
   if (pf?.l.status === 'put_off') out.set(pf.l.entry.key, { question: pf.lead, at: pf.l.entry.at, by: pf.l.entry.by ?? null, tickets: [...pf.keys] });
-  return [...out.values()].map((o) => ({ ...o, tickets: o.tickets.sort() })).sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
+  const byTicket = (a, b) => a.ticket.localeCompare(b.ticket);
+  return [...out.values()].map((o) => ({ ...o, tickets: o.tickets.sort(), ...(o.each ? { each: o.each.sort(byTicket) } : {}) }))
+    .sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
 }
 
 // A key `key in (...)` can take: anything else a queue holds (a work id, an issue slug) is not asked about.
@@ -348,6 +358,8 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       if (leftToPass(t, maxMs)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
+      // A browser read or design snapshot waits for the next interactive session (needs-you queued), unpushed.
+      if (browserRead(t.park?.question)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
       if (parkClaim({ slug: r.slug, stateDir: r.state }, t, register)) continue;
       const l = parkPutOff(register, t);
@@ -586,8 +598,10 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     if (g.putOff?.length) {
       lines.push('### Put off', '');
       for (const p of g.putOff) {
-        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}: ${p.question} Put off on ${p.at.slice(0, 10)}${p.by ? ` by ${p.by}` : ''}; asked again when its inputs change.`);
-        lines.push(`  ask it now: \`node ${cmd} ask-again ${g.slug} ${p.tickets[0]}\``);
+        const each = p.each?.length > 1 ? p.each : null;
+        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}: ${p.question}${each ? '' : ` Put off on ${p.at.slice(0, 10)}${p.by ? ` by ${p.by}` : ''};`} asked again when its inputs change.`);
+        if (!each) lines.push(`  ask it now: \`node ${cmd} ask-again ${g.slug} ${p.tickets[0]}\``);
+        else for (const e of each) lines.push(`  \`${e.ticket}\`, put off on ${String(e.at).slice(0, 10)}${e.by ? ` by ${e.by}` : ''}; ask it now: \`node ${cmd} ask-again ${g.slug} ${e.ticket}\``);
       }
       lines.push('');
     }
@@ -606,6 +620,8 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
 // A repo's promotion for the day's last slot: {why} (no Promotion ref, or unreadable), {empty: true}
 // (nothing merged since it) or {range, prs, page}. Tests pass their own.
 const readPromotion = (r) => promotionFor(promotionInputs(r.slug));
+// Whether a repo has config §4 "Promotion: standing item" on.
+const readStanding = (r) => { try { return standingOn(E.repoConfigValue(r.slug, STANDING_ROW)); } catch { return false; } };
 // Each ticket whose worker's follow_on= field no step could be read from, as a warning dated when the pass read it.
 // Archived tickets too: one whose PR merged before the check-in has left the live queue.
 const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson(r.queue, null) ?? { tickets: {} }, r.queue)))
@@ -620,7 +636,7 @@ export function followsOf(r, register = readRegister(r.state), checks = followCh
   return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? null }));
 }
 
-export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, checkJira = doneParks } = {}) {
+export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks } = {}) {
   const slot = latestSlot(times, now);
   if (!slot) return { status: 'not_due', push: null };
   mkdirSync(dir, { recursive: true });
@@ -645,9 +661,10 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
     const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
-    // Promotion is the repo's, so only its standing batch asks it.
+    // Promotion is the repo's, so only its standing batch asks it. A repo with the standing item on has
+    // that item in needs-you instead, so the window asks nothing.
     const promotionOf = (r) => {
-      if (r.batch || !promotionSlot(times, slot.id)) return null;
+      if (r.batch || !promotionSlot(times, slot.id) || standingFor(r)) return null;
       let p;
       try { p = promote(r); } catch (e) { p = { why: `the promotion range could not be read: ${e.message}` }; }
       if (!p || p.empty) return null;
@@ -672,7 +689,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         // A lever's adopt or revert is listed with its evidence under Levers instead.
         decisions: taken.filter((d) => inWindow(d) && !overridden.has(d.id) && !d.lever),
         checks: checks.filter(inWindow),
-        putOff: putOffQuestions(r, register).map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)) })).filter((p) => p.tickets.length),
+        putOff: putOffQuestions(r, register).map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) })).filter((p) => p.tickets.length),
         promotion: promotionOf(r),
         jira,
         stalled: stalledPrs(r, now),
@@ -886,10 +903,10 @@ export function askAgain({ slug, ticket, list = repos() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const t = readJson(r.queue, null)?.tickets?.[ticket];
-  if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]).question, r.state);
+  if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]), r.state);
   const question = t?.park?.question;
   if (!question) return { ok: false, why: `${ticket} has no parked question in ${slug}` };
-  return clearPutOff(question, r.state);
+  return clearPutOff({ ticket, question }, r.state);
 }
 
 const isMain = (() => {
