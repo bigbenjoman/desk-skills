@@ -82,6 +82,8 @@ chmod +x "$T/stub/claude" "$T/stub/gh" "$T/stub/desk-jira" "$T/stub/lsof"
 
 export PATH="$T/stub:$PATH" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" \
   DESK_QUEUE="$T/queue.json" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off AUTOPILOT_ORCHESTRATOR=test
+# shellcheck source=digest_sent.sh
+. "$S/digest_sent.sh"; digest_sent "$HOME/.desk-autopilot/digest"
 cd "$T/zendesk" || exit 1
 q(){ node "$B/queue.mjs" "$@" >/dev/null 2>&1; }
 qg(){ jq -r ".tickets[\"$1\"]$2" "$DESK_QUEUE"; }
