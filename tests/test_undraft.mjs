@@ -628,9 +628,12 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   const askPast = shotDraft(spentCrash, two, { ...noUi, perm: 'ask', permKey: 'pr-ready' });
   t('DS-1124 under §3 pr-ready ask the person undrafts it, told the cells are for after the merge', `${askPast?.call} ${askPast?.why.includes("the cells desk's upload could not put in (its output is saved in l) are a follow-on step for after it merges")}`, 'person true');
   t('DS-1124 worded so needs-you reads it as an undraft, not as cells to fill', `${UPLOAD_CRASHED.test(askPast?.why)} ${/screenshot/.test(askPast?.why)}`, 'false false');
-  const skipPast = undraftCall({ key: 'T-1', ...spentCrash }, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: two, reviews: [review(marker(ALL_ZERO))], checks: [{ name: 'tests', status: 'completed', conclusion: 'skipped' }] },
-    { perm: 'yes', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], ...noUi });
-  t('DS-1124 CI skipped on the draft: the person undrafts it, and the cells still go with it for after the merge', `${skipPast?.call} ${skipPast?.past?.log} ${skipPast?.why.startsWith("CI does not run on a draft, so its checks were skipped; the cells desk's upload could not put in")}`, 'person l true');
+  const skipDraft = (perm) => undraftCall({ key: 'T-1', ...spentCrash }, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: two, reviews: [review(marker(ALL_ZERO))], checks: [{ name: 'tests', status: 'completed', conclusion: 'skipped' }] },
+    { perm, permKey: 'pr-ready', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], ...noUi });
+  const skipPast = skipDraft('ask');
+  t('DS-1124 CI skipped on the draft under pr-ready ask: the person undrafts it, and the cells still go with it for after the merge', `${skipPast?.call} ${skipPast?.past?.log} ${skipPast?.why.startsWith("CI does not run on a draft, so its checks were skipped; the cells desk's upload could not put in")}`, 'person l true');
+  const skipReady = skipDraft('yes');
+  t('DS-1368 AC1 under pr-ready yes the pass undrafts it, the cells still going with it', `${skipReady?.call} ${skipReady?.past?.log}`, 'ready l');
   t('DS-1124 done says the cell waits for after the merge', plan(spentCrash, '_drag a.png_', { evidence: null, ...have(['a.png']), nonUi: true }), "a.png: desk's upload of it crashed on every try (its output is in l), so the PR leaves draft without it and putting it in is a step for after the merge");
   // #1982 AC2: cells whose job waits in an upload queue this release found GitHub's page broken for go
   // out of draft with the PR, UI or not, the body naming the files queued.
