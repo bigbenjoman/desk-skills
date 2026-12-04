@@ -2531,6 +2531,10 @@ export function parseBudgetList(body) {
 // The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
 // token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
 // and no error names it. -> budgets; throws with the reason.
+/**
+ * @param {{ teamId?: string, tokenSecret?: string }} source
+ * @param {{ fetch?: typeof globalThis.fetch, resolveSecret?: (id: string) => { value?: string, error?: string } }} [opts]
+ */
 export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
   if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
   const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
@@ -3712,7 +3716,7 @@ if (isMain) {
         }
         const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
           { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
-        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message}`); process.exit(1); }
         process.exit(r.status ?? 1);
         break;
       }
