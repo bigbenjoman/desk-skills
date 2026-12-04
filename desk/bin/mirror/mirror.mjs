@@ -121,7 +121,7 @@ export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.co
 
 // The bucket a resource's reads spend for the repo being read: the gh login's is the resource's own
 // name, an App installation's `<resource>@<owner>`, as each installation has its own.
-const bucketKey = (ctx, resource) => (ctx.as?.app ? `${resource}@${String(ctx.as.owner).toLowerCase()}` : resource);
+const bucketKey = (ctx, resource) => S.bucketName(resource, ctx.as?.app ? ctx.as.owner : null);
 // Records an answer's rate-limit headers as its bucket's figures.
 function noteRate(ctx, rate, resource) {
   if (!rate) return;
@@ -434,8 +434,10 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
       }
     } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS });
     if (once) return 0;
-    // A bucket that reopens after this pass began (during it, too) serves the waiting requests then.
-    const reopens = S.readRequests(root).length ? S.bucketResume(S.readBuckets(root).graphql) : NaN;
+    // A bucket that reopens after this pass began (during it, too) serves the waiting requests then: the
+    // first to reopen of the buckets the waiting requests' repos read on (an installation's or the login's).
+    const buckets = S.readBuckets(root);
+    const reopens = Math.min(...S.readRequests(root).map((q) => S.bucketResume(buckets[S.repoBucket(q.slug, 'graphql', root)])).filter((t) => t > now));
     await sleep(Math.max(1000, (reopens > now && reopens < next ? reopens : next) - clock()), now);
   }
 }

@@ -763,5 +763,32 @@ const SLUG = 'acme__widgets';
   t('DS-1255 and spends the installation\'s bucket, not the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
 }
 
+{
+  // A process asking, and the daemon's wake, read the bucket the repo is read on: its installation's.
+  const root = join(T, 'app-bucket');
+  const w = github([node(1)]);
+  const g = appApi();
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  daemonAt(root, T0, true, at(1));
+  appCycle(root, w, auth, 0);
+  const reset = Math.floor(at(5) / 1000);
+  const empty = { limit: 5000, remaining: 0, reset, at: iso(at(1)) }, full = { limit: 5000, remaining: 4000, reset, at: iso(at(1)) };
+  t('DS-1255 the store names the repo\'s bucket from app.json', [S.repoBucket(SLUG, 'graphql', root), S.repoBucket('initech__tps', 'graphql', root)], ['graphql@acme', 'graphql']);
+  S.writeBuckets({ graphql: empty, 'graphql@acme': full }, root);
+  const open = await C.refresh(SLUG, 1, { root, clock: ticking(at(2)), timeoutMs: 600, poll: 50 });
+  t('DS-1255 an empty gh login bucket does not refuse a request for a repo read on the App', [open.refreshed, open.why], [false, 'the mirror did not fetch it within 1s']);
+  S.writeBuckets({ graphql: full, 'graphql@acme': empty }, root);
+  const shut = await C.refresh(SLUG, 1, { root, clock: ticking(at(2)), timeoutMs: 3000 });
+  t('DS-1255 an empty installation bucket refuses at once, naming its reset', [shut.refreshed, /graphql rate-limit bucket is empty until .*past this request's timeout/.test(shut.why)], [false, true]);
+
+  S.writeBuckets({ 'graphql@acme': { limit: 5000, remaining: 0, reset: Math.floor(at(1) / 1000), at: iso(at(0)), resume_at: iso(at(1) + 20000) } }, root);
+  C.touch(SLUG, 1, { root, now: at(0.9) });
+  const naps = [];
+  let calls = 0;
+  await M.daemon({ root, run: w.run, auth, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
+    sleep: async (ms) => { naps.push(ms); } });
+  t('DS-1255 with a request waiting on an empty installation bucket, the daemon wakes when it reopens', naps, [20000]);
+}
+
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

@@ -139,6 +139,16 @@ export function daemonDown(m, { now = Date.now(), live = alive } = {}) {
 }
 // When a buckets.json entry `b` that is empty lets requests through again (ms), or NaN while it is not empty.
 export const bucketResume = (b) => (b?.remaining === 0 ? (b.resume_at ? Date.parse(b.resume_at) : b.reset * 1000) : NaN);
+// The buckets.json name of `resource`'s bucket for reads as `owner`'s App installation, or as the gh
+// login with no owner.
+export const bucketName = (resource, owner = null) => (owner ? `${resource}@${String(owner).toLowerCase()}` : resource);
+// The bucket a repo's `resource` reads spend: its owner's installation's while app.json says the last
+// cycle read the repo as the App, else the gh login's.
+export function repoBucket(slug, resource, root = mirrorRoot()) {
+  const ghRepo = readRepo(slug, root)?.repo;
+  const app = ghRepo && readApp(root)?.repos?.[ghRepo]?.via === 'app';
+  return bucketName(resource, app ? ghRepo.split('/')[0] : null);
+}
 
 // Why the mirror's copy of a repo is not fresh, or null when it is: no daemon running, one idle
 // because the machine profile has it off, or one that has not snapshotted the repo since it started
