@@ -26,6 +26,10 @@ t('AC5 a PR that could not be opened is one', pushPark('gh pr create failed (HTT
 t('AC5 a force-push is not: a plain push cannot finish it', pushPark('the force-push to fix/A-1 was refused: approve it once'), false);
 t('AC5 a never-allowed step is not', pushPark('gh api was denied, so the PR could not be opened'), false);
 t('AC5 a park about something else is not', pushPark('which helper should the spec use?'), false);
+for (const [name, q] of [
+  ['a file-type rule', 'the repository\'s rules turned down the push of feat/A-1, so it was not retried: - Cannot push files with restricted file extensions (.exe, .dll); files: tools/setup.exe'],
+  ['a path rule, typographic apostrophe', 'The repository’s rules turned down the push of feat/A-1, so it was not retried: - Cannot push changes to restricted file paths; file: .github/workflows/deploy.yml'],
+]) t(`DS-1297 AC2 a push the repository's rules turned down is not one the pass pushes again: ${name}`, pushPark(q), false);
 t('AC5 the title is the last --title the worker wrote', prTitleIn('gh pr create --title "first" …\nthen gh pr create --title "fix(a): A-1 \\"quoted\\"" --body-file b.md'), 'fix(a): A-1 "quoted"');
 t('AC5 no --title is null', prTitleIn('gh pr create --draft'), null);
 

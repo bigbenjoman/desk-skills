@@ -39,9 +39,9 @@ the person. A capped entry (`<name> [£…/call, £…/day]`) is paid: put your 
 name, as `gateway-chat (est £0.03)`; with none, or over a cap, it goes to the person. With no
 entry, park naming the call.
 
-**A host step desk has a handler for** (§4 Host actions, `desk-env list host-actions`) parks the
-same way: `AUTOPILOT_PARK: host action <id> {"<param>": "<value>"}`. Desk's handler runs, not your
-branch, if each parameter passes its schema; its output comes back as `host-<id>.json`.
+**A host step desk has a handler for** (§4 Host actions, `desk-env list host-actions`) parks
+alike: `AUTOPILOT_PARK: host action <id> {"<param>": "<value>"}`. Desk's handler runs, not your
+branch, if each parameter passes its schema; its output returns as `host-<id>-<head>.json`.
 
 **Before you park for a person to build an image from your branch** (a Flows or Grader image),
 `git merge` origin's §0 Default branch (not your batch's base) into your branch and push it: a build

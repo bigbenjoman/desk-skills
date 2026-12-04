@@ -42,6 +42,9 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+// The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or
+// null: how both Done steps pick the move.
+export const transitionTo = (list, state) => (list ?? []).find((x) => sameState(x.to, state)) ?? null;
 
 // How long a base sync waits for the preview-build slot before it claims the next free unit
 // (pass/batch-base.mjs), as desk-q's note on the wait says.
@@ -62,7 +65,9 @@ export const SLOT_FRONT_MS = 30 * 60 * 1000;
 export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
   // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
-  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
+  // A requeue's findings carry the check each was frozen with (withChecks), which is no part of the finding
+  // a judge rules on.
+  const listed = rf.call === 'requeue' ? (rf.fix?.findings ?? []).map(({ check: _c, semantic: _s, ...f }) => f) : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
   const standing = standingRulings(t, listed);
   const open = pendingDisputes(t, listed);
   if (!open.length) return withRulings(rf, standing);
@@ -98,11 +103,14 @@ export const sameLogin = (repoLogin, login) => !!repoLogin && !!login && login.d
 // How a limit lifted, once it has: its reset passed, else the probe call succeeded.
 export const liftedHow = (l, now = Date.now()) => (l.resetsAt != null && now >= l.resetsAt * 1000 ? `its reset at ${resetText(l.resetsAt)} passed` : 'a probe call succeeded');
 export const untilText = (l) => (l.resetsAt != null ? ` until ${resetText(l.resetsAt)}` : '');
+// When a paused worker resumes: at its limit's reset, which no probe is made before (pass.mjs lifted),
+// or, with no reset time known, once a probe call succeeds.
+export const resumeText = (l) => (l.resetsAt != null ? 'then it resumes' : 'then it resumes, or sooner once a probe call succeeds');
 // A worker waiting at a usage limit until it lifts (or the grace after its reset) is paused, not quiet.
 // The limit passed in is one the worker has not answered since (usageLimit's `resumed` is false).
 export const pausedOn = (limit, now = Date.now()) => !!limit && !limit.resumed && (limit.resetsAt == null || now < limit.resetsAt * 1000 + LIMIT_GRACE_MS);
 // The batch's usage hold `h` ({ type, resetsAt }), in a line.
-export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts or a probe call succeeds`;
+export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts${h.resetsAt != null ? '' : ' or a probe call succeeds'}`;
 
 // ---- base fix tries -----------------------------------------------------------
 // What a base_fix try is for: a conflict, a merge §4 Merged-tree check failed, the epic PR's review
