@@ -660,6 +660,16 @@ out=$(node "$B/pass.mjs" --json 2>&1)
 pushes(){ echo "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).push.map(p=>p.key).join(" ")))'; }
 check "DS-140 AC9 a production-broken park is pushed at once, alone" 'pushes | grep -qxE "urgent:[^ ]+:C-1"'
 check "DS-140 AC10 an ordinary park is not pushed between check-ins" '! pushes | grep -q C-2'
+# DS-1110: with a production-broken park pushed, the pass checks whether a session holds it (pushClaim).
+# A dry run must make that check on a read-only register: real legacy lines (scrubbed) left byte for byte,
+# no legacy copy written, the state folder's listing unchanged.
+regc="$T/state-c/not-now.jsonl"
+cp "$SRC/tests/fixtures/not-now-legacy-real.jsonl" "$regc"
+lsc_was=$(ls -a "$T/state-c")
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" --json 2>&1)
+check "DS-1110 a dry run still pushes the production-broken park" 'pushes | grep -qxE "urgent:[^ ]+:C-1"'
+check "DS-1110 a dry run checking a pushed park's claim writes no migration into the register" 'cmp -s "$regc" "$SRC/tests/fixtures/not-now-legacy-real.jsonl" && [ ! -e "$T/state-c/not-now.legacy.json" ] && [ "$(ls -a "$T/state-c")" = "$lsc_was" ]'
+rm -f "$regc"
 printf '%s\n' '{"id":"o1","override_of":"d1","at":"2026-10-22T09:00:00.000Z","repo":"acme/widgets","ticket":"C-3","question":"Badge colour?","was":"brand","chose":"neutral","by":"Ben"}' > "$T/state-c/decisions.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-140 AC8 the next pass lists an overridden decision under WAITING ON YOU" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -qF "C-3: decision overridden — \"Badge colour?\" is now \"neutral\" (was \"brand\"), by Ben at 2026-10-22T09:00:00.000Z"'

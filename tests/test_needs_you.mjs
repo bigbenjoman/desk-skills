@@ -2947,6 +2947,19 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const pushHeld = () => N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, repo().q)('K-1');
   t('DS-1131 AC4 a push for a ticket a live session claimed is left out of the push list',
     `${pushHeld()} ${pushList([{ key: 'urgent:acme__kappa1745:K-1', text: 'K-1: PRODUCTION BROKEN' }], N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, repo().q)).left.map((l) => l.session).join()}`, 'sess-1745 sess-1745');
+  // DS-1110: handed a read-only register (a dry-run pass's), pushClaim reads the claim from it and writes
+  // nothing: a register still holding real legacy lines (scrubbed) is left byte for byte, no legacy copy made.
+  {
+    const kReg = join(kappaDigest.state, 'not-now.jsonl');
+    const kQ = repo().q;
+    const kWas = readFileSync(kReg, 'utf8');
+    const kText = kWas + readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'not-now-legacy-real.jsonl'), 'utf8');
+    writeFileSync(kReg, kText);
+    const roHeld = N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, kQ, NN.readRegister(kappaDigest.state, { write: false }))('K-1');
+    t('DS-1110 pushClaim handed a read-only register finds the claim and writes no migration',
+      `${roHeld} ${readFileSync(kReg, 'utf8') === kText} ${existsSync(join(kappaDigest.state, 'not-now.legacy.json'))}`, 'sess-1745 true false');
+    writeFileSync(kReg, kWas);
+  }
   // Parked again after the claim (a fresh park.since), it is the person's again.
   put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', -60, 'Which price?') } });
   t('issue-1745 AC2 a park after the claim needs the person again', `${N.needsCount(repo()).shown} ${groupOfK1()}`, '1 Needs you');

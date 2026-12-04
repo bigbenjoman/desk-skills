@@ -1691,10 +1691,12 @@ export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.
 // The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
 // `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
 // since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
-// pushList), the session being already on it.
-export const pushClaim = (r, q) => (key) => {
+// pushList), the session being already on it. `register` is the not-now register to read claims from: a
+// caller that must not write (a dry-run pass) hands its own read-only read, since parkClaim's default reads
+// with writes on and so would append a pending migration.
+export const pushClaim = (r, q, register = undefined) => (key) => {
   const t = q?.tickets?.[key];
-  return sessionClaim(t)?.session ?? parkClaim(r, t)?.session ?? null;
+  return sessionClaim(t)?.session ?? parkClaim(r, t, register)?.session ?? null;
 };
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.

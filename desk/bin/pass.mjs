@@ -10561,7 +10561,9 @@ try {
 // only raised.
 {
   const lead = `urgent:${SLUG}:`;
-  const held = pushClaim({ slug: SLUG, stateDir: STATE }, qEnd);
+  // The register read here as everywhere else in the pass, with writes off in a dry run: pushClaim's own
+  // default read writes, which would migrate the live register from a dry run.
+  const held = pushClaim({ slug: SLUG, stateDir: STATE }, qEnd, readRegister(STATE, { write: !DRY }));
   const steps = push.filter((p) => String(p.key ?? '').startsWith(lead)).flatMap((p) => {
     const t = qEnd.tickets[p.key.slice(lead.length)];
     if (!t?.park?.since) return [];
