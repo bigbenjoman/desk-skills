@@ -340,7 +340,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 600 "*) echo '{"state":"OPEN","url":"https://github.com/acme/widgets/pull/600","isDraft":true,"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
-  *"--search X-7 "*) cat "$T/prs-x7.json" ;;
+  # DS-1332: a blocker's PRs are read by state, with no search, and matched to its key in intake.mjs.
+  "pr list "*"--json number,title,headRefName,state,author,baseRefName"*) cat "$T/prs-x7.json" 2>/dev/null || echo '[]' ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac

@@ -108,7 +108,7 @@ const a1all = evalsOf(A1);
 t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
 t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
-t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more tickets in the smaller arm']);
+t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
 run([repo(A1, a1rows)]);
 t('a second evaluation the same day writes nothing more', evalsOf(A1).length, a1all.length);
@@ -247,6 +247,52 @@ const A4 = 'acme__twentynine';
 run([repo(A4, arms(A4, initial(A4), 29, better.on, better.off))]);
 t('AC4 29 tickets per arm stay on trial', [wrappersRow(A4).decision, wrappersRow(A4).state, wrappersRow(A4).reason_code, transitionOf(A4).length], ['hold', 'trial', 'below_min_sample', 0]);
 
+// Cost and the sample read merged tickets only: one parked before it ever started costs $0 so far, and
+// one still running has no outcome.
+const unstarted = { merged_at: null, state: 'parked', starts: 0, cost: 0, start_records: [] };
+const A4m = 'acme__unstarted';
+run([repo(A4m, [
+  ...arms(A4m, initial(A4m), 30, better.on, better.off),
+  ...Array.from({ length: 30 }, () => row(A4m, 'on', initial(A4m), unstarted)),
+  row(A4m, 'on', initial(A4m), { merged_at: null, state: 'running' }),
+])]);
+const a4m = wrappersRow(A4m);
+t('the sample counts merged tickets per arm, with every outcome beside it', [a4m.n.on, a4m.n.off, a4m.n.outcomes], [30, 30, { on: 60, off: 30 }]);
+t('tickets parked before starting do not read as a saving', [Math.abs(a4m.cost.ratio - 1) < 0.05, Math.abs(a4m.cost.usd_per_admitted.on - 10) < 0.5], [true, true]);
+const A4h = 'acme__fewmerged';
+run([repo(A4h, [...arms(A4h, initial(A4h), 29, better.on, better.off), ...Array.from({ length: 20 }, (_, i) => row(A4h, i % 2 ? 'on' : 'off', initial(A4h), unstarted))])]);
+t('an arm with fewer merged tickets than the minimum holds, however many parked', [wrappersRow(A4h).decision, wrappersRow(A4h).reason_code, wrappersRow(A4h).reason, reasonWording(wrappersRow(A4h).reason_code)],
+  ['hold', 'below_min_sample', '29 of 30 merged tickets in the smaller arm', 'too few tickets on an arm to decide']);
+// The 83 counted rows of this repo's wrappers evidence file for 2026-12-02, as [on, cost, merged, size]:
+// 38 never started. Weighed on all of them the on arm read 28% cheaper.
+{
+  const { costEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  const REC = [[0,12.41,1,'S'],[0,7.83,1,'S'],[1,14.17,1,'M'],[1,12.39,1,'S'],[1,25.95,1,'M'],[1,32.93,1,'M'],[1,18.68,1,'S'],[0,15.44,1,'S'],[0,27.09,1,'S'],[1,21.19,0,'S'],[0,1.4,0,'M'],[1,3.44,0,'S'],[0,29.08,1,'M'],[0,44.5,0,'S'],[1,25.88,0,'M'],[1,0.29,0,'S'],[0,44.47,0,'M'],[0,57,0,'M'],[0,12.47,0,'M'],[0,22.26,0,'S'],[0,23.88,1,'S'],[1,19.49,1,'M'],[1,17.14,1,'S'],[0,22.3,1,'M'],[1,27.46,1,'M'],[1,17.65,1,'S'],[1,31.93,0,'M'],[1,0,0,'S'],[1,0,0,'M'],[1,25.48,1,'M'],[0,0,0,'S'],[1,0,1,'S'],[1,1.12,0,'S'],[0,5.17,0,'S'],[1,0.69,1,'S'],[1,0,0,'M'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'S'],[0,0,0,'S'],[0,21.33,0,'M'],[1,0,0,'M'],[1,19.47,0,'M'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'M'],[1,17.91,0,'M'],[0,0,0,'S'],[1,19.06,0,'S'],[1,0,0,'M'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,0,0,'S'],[0,0,0,'S'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'S'],[0,0,0,'S'],[1,0,0,'M'],[1,0,0,'M'],[0,11.86,0,'S'],[1,10.2,0,'S'],[0,9.1,0,'S'],[1,0,0,'S'],[1,0,0,'M'],[1,0,0,'M'],[0,0,0,'M'],[1,0,0,'S'],[0,10.1,0,'S'],[1,10.63,0,'S'],[1,0,0,'M'],[1,11.93,0,'S'],[0,18.45,0,'XS'],[0,9.83,0,'S'],[1,5.3,1,'S'],[0,4.84,0,'S']];
+  const AR = 'acme__recorded';
+  const recRows = REC.map(([on, cost, m, size]) => row(AR, on ? 'on' : 'off', initial(AR), { cost, size, merged_at: m ? at(-10) : null, state: m ? 'done' : 'parked' }));
+  const allRead = costEstimate(recRows.map((r) => ({ ...r, on: r.pin.arms.wrappers === 'on' })), { seed: 's', scope: 'repo' });
+  run([repo(AR, recRows)]);
+  const ar = wrappersRow(AR);
+  t('AC3 the recorded rows read 28% cheaper when every one is weighed', Math.round((1 - allRead.ratio) * 100), 28);
+  t('AC3 re-run, wrappers counts 13 vs 7 merged tickets and holds on the minimum sample', [ar.n.on, ar.n.off, ar.n.outcomes, ar.decision, ar.reason],
+    [13, 7, { on: 45, off: 38 }, 'hold', '7 of 30 merged tickets in the smaller arm']);
+  t('AC3 and its cost is the merged-only figure, no longer 28% cheaper', [ar.cost.usd_per_admitted, Math.round((1 - ar.cost.ratio) * 100) !== 28], [{ on: 16.7177, off: 19.7186 }, true]);
+}
+{
+  const { mechanismEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  const ticket = (on, cost, merged_at) => ({ slug: 'acme__ht', on, cost, merged_at });
+  const flat = [true, false].flatMap((on) => Array.from({ length: 30 }, (_, i) => ticket(on, 10 + (i % 2), at(-1))));
+  const parked = Array.from({ length: 10 }, () => ticket(true, 0, null));
+  const ht = mechanismEstimate([...flat, ...parked], 'handoff-threshold', { seed: 's', scope: 'repo' });
+  t('a dollars-per-ticket mechanism reads merged tickets only, so parked ones are no saving', [ht.est, ht.p_benefit], [0, 0]);
+}
+{
+  const breachedAt = (n) => decide({ state: 'trial', n, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4, mechanism: null, cost: null,
+    guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: -0.1 }] });
+  const r = breachedAt({ on: 5, off: 20, outcomes: { on: 20, off: 20 } });
+  t('a guardrail revert counts and cites every ticket with an outcome, not the merged sample', [r.decision, / at 20 vs 20 tickets with an outcome$/.test(r.reason)], ['revert', true]);
+}
+
 // ---- AC5: the maximum sample -------------------------------------------------------------------------------------------
 const A5 = 'acme__maximum';
 run([repo(A5, arms(A5, initial(A5), 150, () => ({ denials: 1 }), () => ({ denials: 1 })))]);
@@ -259,7 +305,7 @@ run([
   repo(A6a, arms(A6a, initial(A6a), 30, better.on, better.off)),
   repo(A6b, arms(A6b, initial(A6b), 30, (i) => ({ ...better.on(i), ...(i % 2 ? { merged_at: null } : {}) }), better.off)),
 ]);
-t('AC6 the pooled mechanism counts both repos', wrappersRow(A6a).n.pooled_on, 60);
+t('AC6 the pooled sample counts both repos\' merged tickets', wrappersRow(A6a).n.pooled_on, 45);
 t('AC6 the other repo adopts', wrappersRow(A6a).decision, 'adopt');
 t('AC6 the repo whose acceptance drops in the lever arm reverts', [wrappersRow(A6b).decision, wrappersRow(A6b).reason_code], ['revert', 'guardrail_acceptance']);
 
@@ -349,7 +395,7 @@ const first = evaluateDue({ now: NOW, configRoot, tz: 'UTC', rowsFor });
 const passes = [first.status, ...[1, 2, 3].map(() => evaluateDue({ now: NOW + 60_000, configRoot, tz: 'UTC', rowsFor }).status)];
 t('AC15 the first of four passes evaluates; the rest find today done', passes, ['ran', 'not_due', 'not_due', 'not_due']);
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
-t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32 }, 4]);
+t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
 t('AC15 its line names what it did', /^levers evaluate: 44 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
@@ -935,11 +981,13 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const hrow = (slug, v, cost, handoffs) => row(slug, v, null, { cost, handoffs, pin: { set: v === 'config' ? [] : [HT], arms: { [HT]: v }, trial_ids: { [HT]: `${slug}/${HT}/initial` }, fp: null } });
   const HS = 'acme__ht-report';
   const rows = ['config', '20', '30', '45'].flatMap((v, k) => Array.from({ length: 4 }, (_, i) => hrow(HS, v, 10 - k + (i % 2) * 0.5, k + (i % 2))));
-  run([repo(HS, rows)]);
+  const parkedAt20 = Array.from({ length: 4 }, () => ({ ...hrow(HS, '20', 0, 0), merged_at: null, state: 'parked' }));
+  run([repo(HS, [...rows, ...parkedAt20])]);
   const line = evalsOf(HS).filter((e) => e.lever === HT).at(-1);
   const rep = line?.handoff_report ?? {};
   t('AC5 the handoff threshold\'s evaluation line carries a report keyed by value', Object.keys(rep), ['20', '30', '45', 'config']);
   t('AC5 each value: its tickets, dollars per ticket and handoffs per ticket', [rep.config?.tickets, rep.config?.usd_per_ticket, rep.config?.handoffs_per_ticket, rep['45']?.usd_per_ticket, rep['45']?.handoffs_per_ticket], [4, 10.25, 0.5, 7.25, 3.5]);
+  t('the report weighs merged tickets only: tickets parked at $0 make no value read cheaper', [rep['20']?.tickets, rep['20']?.usd_per_ticket], [4, 9.25]);
   t('no other lever\'s line carries one', evalsOf(HS).filter((e) => e.lever !== HT && e.handoff_report).length, 0);
   // In a holdback the arms are adopted and holdback: read as the adopted value and the baseline.
   const held = handoffReport([{ lever: HT, cost: 6, handoffs: 2, pin: { arms: { [HT]: 'adopted' } } }, { lever: HT, cost: 8, handoffs: 1, pin: { arms: { [HT]: 'holdback' } } }], '30', 'config');

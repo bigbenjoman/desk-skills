@@ -418,9 +418,10 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pas
 check "#1281: the same job timing out on main again within a day admits the repair, with no second rerun" \
   '! grep -q "^run rerun 80" "$T/gh-calls" && [ "$(field base-red-main-to2 state)" = "\"running\"" ]'
 q set base-red-main-to2 state=done session_id=null; q drop base-red-main-to2
-# While an earlier spell's repair is still open (parked), a new red admits no second repair: it is noted on
-# the open one, on its row and in its ticket file.
-q add base-red-main-20261123000000 Bug A; q set base-red-main-20261123000000 state=parked branch=fix/base-red-main-20261123000000
+# While an earlier spell's repair is still open and not stalled (done, its PR open), a new red admits no
+# second repair: it is noted on the open one, on its row and in its ticket file. (A parked one has stalled,
+# DS-1125, and is replaced instead: test_pass_base_repair_stalled.mjs.)
+q add base-red-main-20261123000000 Bug A; q set base-red-main-20261123000000 state=done result.pr=950 branch=fix/base-red-main-20261123000000
 redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-20261123050000" | .since = "2026-11-23T05:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1)
 check "a second red while a repair ticket is open admits no second ticket, and is noted on the open one" \

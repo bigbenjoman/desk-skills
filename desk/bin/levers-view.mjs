@@ -36,7 +36,7 @@ import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
-import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
+import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
@@ -822,15 +822,16 @@ const BENCH_REPORTS = 5;
 export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
   const rows = readResults(file);
   const gate = endpointGate({ rows, now });
-  const reports = rows.slice(-BENCH_REPORTS).reverse().map((r) => ({
-    at: r.at ?? null, report: r.report ?? null, baseline: r.baseline ?? null, baseline_why: r.baseline_why ?? null,
-    arms: r.arms.map((a) => {
-      const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
-      return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
-        score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null, failed: a.failed ?? 0,
-        gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
-    }),
-  }));
+  const reports = rows.slice(-BENCH_REPORTS).reverse().map((r) => {
+    const { baseline, why } = lineBaseline(r);
+    return { at: r.at ?? null, report: r.report ?? null, baseline, baseline_why: why,
+      arms: r.arms.map((a) => {
+        const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
+        return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
+          score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null, failed: a.failed ?? 0,
+          gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
+      }) };
+  });
   const waiting = Object.entries(registry).filter(([, l]) => l.model && isValued(l)).flatMap(([lever, l]) => l.values
     .filter(isEndpointModel).map((value) => ({ lever, value, ...gate(value) })).filter((w) => w.why));
   return { reports, waiting };
