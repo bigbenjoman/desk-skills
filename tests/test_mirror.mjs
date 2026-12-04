@@ -86,8 +86,10 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false }
     const size = Number(/pullRequests\(states: OPEN, first: (\d+)/.exec(query)?.[1]);
     w.calls.push({ kind: 'snapshot', after });
     w.pages.push(size);
-    // `snapshotFails(size)` gives the status GitHub answers a snapshot page of that size, or null for 200.
+    // `snapshotFails(size)` gives the status GitHub answers a snapshot page of that size, null for 200,
+    // or 'unanswered' for a call that got no HTTP answer at all.
     const fails = w.snapshotFails?.(size);
+    if (fails === 'unanswered') return { status: 1, stdout: '', stderr: 'error connecting to api.github.com' };
     if (fails) return answer(fails, 'graphql', { message: 'Bad Gateway' });
     const page = w.prs.slice(from, from + size);
     const more = from + size < w.prs.length;
@@ -813,16 +815,19 @@ const SLUG = 'acme__widgets';
   t('DS-1348 AC1 repo.json holds the failure count, last error and next try',
     [r1.snapshot_failures, r1.snapshot_failed_since, /^HTTP 502/.test(r1.snapshot_error), r1.snapshot_retry_at], [2, iso(at(0)), true, iso(at(6))]);
   t('DS-1348 AC1 the failure is logged with when it is tried again', logs.some((l) => l.includes(`not tried again until ${iso(at(2))}`)), true);
+  t('DS-1348 AC2 the next try starts at the size the last one failed at', [w.pages.slice(5), S.readRepo(SLUG, root).snapshot_retry_page], [[10], 10]);
+  let firstHour = null;
   for (let m = 5; m < 120; m++) {
-    const before = w.calls.length;
+    if (m === 60) firstHour = w.calls.slice();
     const r = cycleAt(root, w, m);
     if (r.snapshots.length) tried.push(m);
-    if (m === 60) w.calls.splice(0, before);
   }
   t('DS-1348 AC1 the back-off doubles from 2 minutes up to 30', tried, [0, 2, 6, 14, 30, 60, 90]);
-  const hour = w.calls;
-  t('DS-1348 AC6 an hour of failing spends about 10 counted calls: every list read a 304, two snapshot tries',
-    [hour.filter((c) => c.kind === 'list').every((c) => c.status === 304), hour.filter((c) => c.kind !== 'list').length <= 10], [true, true]);
+  // Counted calls: a list read that answers 200 and every snapshot page; a 304 is not counted.
+  const counted = (calls) => calls.filter((c) => c.kind !== 'list' || c.status !== 304).length;
+  t('DS-1348 AC6 the first hour of failing spends about 10 counted calls: one list read of 200, then 304s, and 9 snapshot pages',
+    [counted(firstHour), firstHour.filter((c) => c.kind === 'snapshot').length], [10, 9]);
+  t('DS-1348 AC6 and each hour after it 2', counted(w.calls.slice(firstHour.length)), 2);
 
   daemonAt(root, T0, true, at(20));
   t('DS-1348 AC5 under 30 minutes of failing, neither status nor health names it',
@@ -842,7 +847,10 @@ const SLUG = 'acme__widgets';
   const ok = S.readRepo(SLUG, root);
   daemonAt(root, T0, true, at(120));
   t('DS-1348 AC1 the first snapshot that answers resets the back-off',
-    [ok.snapshot_failures, ok.snapshot_retry_at, ok.snapshot_error, ok.snapshot_failed_since, Object.keys(S.readPrs(SLUG, root).prs).length], [undefined, undefined, undefined, undefined, 3]);
+    [ok.snapshot_failures, ok.snapshot_retry_at, ok.snapshot_error, ok.snapshot_failed_since, ok.snapshot_retry_page, Object.keys(S.readPrs(SLUG, root).prs).length], [undefined, undefined, undefined, undefined, undefined, 3]);
+  w.pages.length = 0;
+  cycleAt(root, w, 125);
+  t('DS-1348 AC2 after a run of failures, the next snapshot finds its size from 100 again', w.pages, [100]);
   t('DS-1348 AC5 and clears the status entry and the health item',
     [S.status({ root, now: at(120) }).repos[0].snapshot_failing, H.mirrorSnapshotItem(SLUG, { root, now: at(120) })], [null, null]);
 }
@@ -883,6 +891,17 @@ const SLUG = 'acme__widgets';
   w.calls.length = 0;
   cycleAt(root, w, 3);
   t('DS-1348 AC3 once the back-off ends the snapshot runs, though the list read was a 304', [w.calls.map((c) => c.kind + (c.status ? `:${c.status}` : '')), !!S.readPrs(SLUG, root).prs['3'], S.readRepo(SLUG, root).list_pending], [['list:304', 'snapshot'], true, undefined]);
+}
+
+{
+  // A snapshot that got no HTTP answer (the network, not GitHub) is tried again the next cycle and
+  // starts no back-off.
+  const root = join(T, 'unanswered');
+  const w = github([node(1)]);
+  w.snapshotFails = () => 'unanswered';
+  const tried = [0, 1, 2].filter((m) => cycleAt(root, w, m).snapshots.length);
+  const r = S.readRepo(SLUG, root);
+  t('DS-1348 AC1 a snapshot with no HTTP answer is tried again next cycle, with no back-off', [tried, r.snapshot_failures, r.snapshot_retry_at], [[0, 1, 2], undefined, undefined]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

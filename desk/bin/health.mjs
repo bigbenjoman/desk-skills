@@ -609,7 +609,7 @@ export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
   return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
 }
 
-// The GitHub mirror's item for this repo while its snapshot has failed for SNAPSHOT_FAILING_TELL_MS or
+// The GitHub mirror's item for this repo while its snapshot has failed for 30 minutes or
 // more in a row (mirror/store.mjs snapshotFailing): { stall, push }, or null. None while no mirror
 // daemon runs, or it is off; it clears on the first snapshot that answers. It holds nothing.
 export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now() } = {}) {

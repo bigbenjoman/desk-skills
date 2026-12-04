@@ -26,7 +26,8 @@
 // snapshot GitHub fails is not tried again for 2, 4, 8, 16, then every 30 minutes (store.mjs
 // snapshotBackoffMs), whatever makes it due, and a page failed with a 5xx or a timeout is asked again
 // smaller, down to PAGE_FLOOR; the size that answered is kept for the next snapshot until the daemon
-// restarts. A 304 with nothing running and no change waiting for a snapshot counts every
+// restarts, and each try of a failing snapshot starts at the size the last one failed at. A snapshot that
+// got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with nothing running and no change waiting for a snapshot counts every
 // stored PR as fetched then. A snapshot that changes any stored PR, or the open set, bumps the repo's
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
 // its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
@@ -192,21 +193,21 @@ function moreThreads(owner, name, number, cursor, ctx) {
 }
 
 // The smallest page a snapshot asks for after GitHub fails a larger one with a server error or timeout.
-export const PAGE_FLOOR = 10;
+const PAGE_FLOOR = 10;
 const tooHeavy = (a) => a.status >= 500 || (a.json?.errors ?? []).some((e) => /time(d)? ?out/i.test(e.message ?? ''));
 
 // One snapshot of a repo's open PRs, `page` to a request, every request held to the graphql bucket. A
 // page GitHub fails with a 5xx or a timeout is asked again at half the size, down to PAGE_FLOOR, and the
 // rest of the snapshot keeps the size that answered. `calls` counts every request sent, failed ones too.
-//   -> { prs, calls, cost, page } | { error, calls, cost, page, bucket }: `bucket` when the graphql
-//      bucket stopped it, not GitHub
+//   -> { prs, calls, cost, page } | { error, calls, cost, page, unanswered }: `unanswered` when GitHub
+//      did not fail it: the graphql bucket stopped it, or no HTTP answer came back
 export function snapshot(owner, name, ctx, { page = PAGE } = {}) {
   const nodes = [];
   let calls = 0, cost = 0, size = page;
   for (let after = null, first = true; first || after; first = false) {
     for (;;) {
       // A page that empties the bucket stops the snapshot: a part of the open PRs is never stored.
-      if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page: size, bucket: true };
+      if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page: size, unanswered: true };
       const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name, size)}`, ...(after ? ['-f', `after=${after}`] : [])]);
       calls++;
       noteRate(ctx, a.rate, 'graphql');
@@ -217,7 +218,7 @@ export function snapshot(owner, name, ctx, { page = PAGE } = {}) {
         after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
         break;
       }
-      if (!tooHeavy(a) || size <= PAGE_FLOOR) return { error: failure(a), calls, cost, page: size, bucket: false };
+      if (!tooHeavy(a) || size <= PAGE_FLOOR) return { error: failure(a), calls, cost, page: size, unanswered: a.status == null };
       const was = size;
       size = Math.max(PAGE_FLOOR, Math.floor(size / 2));
       ctx.log(`${owner}/${name}: a snapshot page of ${was} failed (${failure(a)}), so it is asked again ${size} to a page`);
@@ -337,15 +338,20 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   const backingOff = !!repo.snapshot_retry_at && now < Date.parse(repo.snapshot_retry_at);
   let snapped = false;
   if (due && !backingOff && bucketOpen(ctx, 'graphql')) {
-    const snap = snapshot(owner, name, ctx, { page: reconcile ? PAGE : repo.snapshot_page ?? PAGE });
+    // While it is failing, a try starts at the size the last one failed at, so a long run of failures
+    // does not ask for every size again each time.
+    const failing = !!repo.snapshot_failures;
+    const page = failing ? repo.snapshot_retry_page ?? PAGE : reconcile ? PAGE : repo.snapshot_page ?? PAGE;
+    const snap = snapshot(owner, name, ctx, { page });
     ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null });
-    if (snap.error && snap.bucket) {
+    if (snap.error && snap.unanswered) {
       ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
     } else if (snap.error) {
       const n = (repo.snapshot_failures ?? 0) + 1;
       repo.snapshot_failures = n;
       repo.snapshot_failed_since ??= at;
       repo.snapshot_error = snap.error;
+      repo.snapshot_retry_page = snap.page;
       repo.snapshot_retry_at = new Date(now + S.snapshotBackoffMs(n)).toISOString();
       ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}; ${n} in a row, so it is not tried again until ${repo.snapshot_retry_at}`);
     } else {
@@ -367,9 +373,11 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       repo.synced_at = at;
       repo.snapshot_cost = snap.cost;
       repo.snapshot_calls = snap.calls;
-      repo.snapshot_page = snap.page;
+      // The size a run of failures ended on is not kept: the next snapshot finds its size from PAGE again.
+      if (failing) delete repo.snapshot_page;
+      else repo.snapshot_page = snap.page;
       repo.running = snap.prs.some(running);
-      for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'snapshot_retry_at']) delete repo[k];
+      for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'snapshot_retry_at', 'snapshot_retry_page']) delete repo[k];
     }
   }
   // An unchanged list with no check running, and none changed since the last snapshot: every stored PR

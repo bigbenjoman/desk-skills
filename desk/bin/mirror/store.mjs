@@ -13,9 +13,10 @@
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
 //                                    snapshot_cost, snapshot_calls, snapshot_page, running, synced_at,
 //                                    snapshot_failures, snapshot_failed_since, snapshot_error,
-//                                    snapshot_retry_at }: list_pending while a changed list has not
-//                                  been snapshotted; the snapshot_failures fields while its snapshot
-//                                  is failing (SNAPSHOT_BACKOFF), gone on the first success
+//                                    snapshot_retry_at, snapshot_retry_page }: list_pending while a
+//                                  changed list has not been snapshotted; the snapshot_failures fields
+//                                  while its snapshot is failing (snapshotBackoffMs), gone on the first
+//                                  success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
@@ -40,10 +41,10 @@ export const SNAPSHOT_IDLE_MS = 5 * 60 * 1000;
 // A stored PR older than this, or one the daemon has not reconciled since it started, reads as stale.
 export const STALE_MS = 3 * CYCLE_MS;
 // After a repo's snapshot fails n times in a row, the next is not tried for 2^n minutes, up to 30.
-export const SNAPSHOT_BACKOFF_MAX_MS = 30 * 60 * 1000;
+const SNAPSHOT_BACKOFF_MAX_MS = 30 * 60 * 1000;
 export const snapshotBackoffMs = (n) => Math.min(2 ** Math.max(1, n) * 60 * 1000, SNAPSHOT_BACKOFF_MAX_MS);
 // A snapshot failing this long in a row is named in status and raised as a health item.
-export const SNAPSHOT_FAILING_TELL_MS = 30 * 60 * 1000;
+const SNAPSHOT_FAILING_TELL_MS = 30 * 60 * 1000;
 
 export const mirrorRoot = (env = process.env) => env.DESK_MIRROR_DIR || join(E.deskHome(), 'state', 'github');
 export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
