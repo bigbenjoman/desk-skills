@@ -4,8 +4,8 @@ name: macOS PR
 # under the system /bin/bash (3.2.57) and the runner's own TMPDIR, so a change that breaks only on
 # macOS is caught before it reaches main (nightly-macos.yml runs the full suite there after). A draft
 # PR skips it, and a PR changing only docs passes without running a suite. Its check is not named
-# `tests`, so branch protection does not require it: the merge driver waits for it through config §4
-# Merge extra checks.
+# `tests`, so branch protection does not require it, and config §4 Advisory checks names this workflow:
+# a queued or red macOS run shows on the PR but never holds the merge driver.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]

@@ -1607,6 +1607,12 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('outage: a job red on 2 PRs with one platform line (its request id aside) is one', JSON.stringify(outageChecks([job(701, blocked(1)), job(702, blocked(2))], lists).get('Deploy preview')?.prs), '[701,702]');
   t('outage: a job red with lines that differ is not one', outageChecks([job(701, 'src/a.ts: Type error: x is not a string'), job(702, 'Lint failed in b')], lists).size, 0);
   t('outage: a line naming a file is build output, even the same on each PR', outageChecks([job(701, 'src/app.ts:12 Cannot find module x'), job(702, 'src/app.ts:12 Cannot find module x')], lists).size, 0);
+  // DS-1310: a same-named job in an advisory workflow, listed first, never lends the blocking one its line.
+  const twin = (n) => ({ s: { pr: n, checks: [ok('tests'), { ...red('Deploy preview', String(800 + n)), workflow: 'macOS PR', errors: [blocked(n)] }, { ...red('Deploy preview', String(900 + n)), workflow: 'CI', errors: ['src/app.ts:12 Cannot find module x'] }] } });
+  t('DS-1310 the failing check is the one the gate counted, not its advisory-workflow twin', outageChecks([twin(701), twin(702)], { ...lists, advisory: ['macOS PR'] }).size, 0);
+  // A required check still blocks when its workflow is advisory, so its platform red still groups.
+  const reqInAdv = (n) => ({ s: { pr: n, checks: [ok('tests'), { ...red('Deploy preview', String(800 + n)), workflow: 'macOS PR', errors: [blocked(n)] }] } });
+  t('DS-1310 a required check in an advisory workflow still groups as an outage', JSON.stringify(outageChecks([reqInAdv(701), reqInAdv(702)], { required: ['tests', 'Deploy preview'], advisory: ['macOS PR'] }).get('Deploy preview')?.prs), '[701,702]');
   t('outage: so is one whose annotation points at a file', outageChecks([job(701, 'Cannot find module x', { error_paths: ['src/app.ts'] }), job(702, 'Cannot find module x', { error_paths: ['src/app.ts'] })], lists).size, 0);
   t('outage: a job with no error line to compare is not one', outageChecks([701, 702, 703].map((n) => ({ s: { pr: n, checks: [ok('tests'), red('Lint', String(n))] } })), lists).size, 0);
   t('outage: a PR red with another line is left out of it', JSON.stringify(outageChecks([job(701, blocked(1)), job(702, blocked(2)), job(703, 'tests failed: 3 of 40')], lists).get('Deploy preview')?.prs), '[701,702]');
