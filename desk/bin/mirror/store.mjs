@@ -11,12 +11,13 @@
 //                                    | { via: 'login', why } } }: who the last cycle read each repo as
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
-//                                    snapshot_cost, snapshot_calls, snapshot_page, running, synced_at,
+//                                    snapshot_cost, snapshot_calls, running, synced_at, page,
 //                                    snapshot_failures, snapshot_failed_since, snapshot_error,
-//                                    snapshot_retry_at, snapshot_retry_page }: list_pending while a
-//                                  changed list has not been snapshotted; the snapshot_failures fields
-//                                  while its snapshot is failing (snapshotBackoffMs), gone on the first
-//                                  success
+//                                    backoff_ms, backoff_until }: list_pending while a changed list has
+//                                  not been snapshotted; `page` the snapshot's page size where a 5xx or a
+//                                  timeout cut it (mirror.mjs MIN_PAGE); the snapshot_failures and
+//                                  backoff_* fields while its snapshot is failing (snapshotBackoffMs),
+//                                  gone on the first success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
@@ -163,7 +164,7 @@ export function repoBucket(slug, resource, root = mirrorRoot()) {
 // The repo's snapshot as failing, from its repo.json `r`: { error, failures, since, next_try_at }, or
 // null while it is not.
 export const snapshotFailure = (r) => (r?.snapshot_failures
-  ? { error: r.snapshot_error ?? null, failures: r.snapshot_failures, since: r.snapshot_failed_since ?? null, next_try_at: r.snapshot_retry_at ?? null }
+  ? { error: r.snapshot_error ?? null, failures: r.snapshot_failures, since: r.snapshot_failed_since ?? null, next_try_at: r.backoff_until ?? null }
   : null);
 // snapshotFailure, only once it has failed for SNAPSHOT_FAILING_TELL_MS or more in a row.
 export function snapshotFailing(r, now = Date.now()) {
