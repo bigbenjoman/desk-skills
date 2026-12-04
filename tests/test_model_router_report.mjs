@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pairedInterval, pairedReport, planDigest, readResults, renderPaired, renderShadow, shadowSummary } from '../desk/bin/model-router-report.mjs';
+import { pairedInterval, pairedReport, planDigest, readResults, renderPaired, renderShadow, shadowSummary, ticketOutcomes } from '../desk/bin/model-router-report.mjs';
 import { scratch } from './scratch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -46,9 +46,11 @@ const row = ({ attempt, ticket = 'RS-1', tier = 'M', configured = 'default', dra
   t('AC1 Jev/control agreement counts', s.agreement, { agree: 1, disagree: 2, jev_skipped: 1, no_route: 0 });
   t('AC1 A/B/A: control matches the effective route but not the drawn one, Jev the drawn but not the effective',
     [s.versus.control, s.versus.jev],
-    [{ drawn: { match: 2, differ: 1, unknown: 1 }, effective: { match: 3, differ: 0, unobserved: 1 } },
-      { drawn: { match: 2, differ: 0, unknown: 1 }, effective: { match: 1, differ: 1, unobserved: 1 } }]);
+    [{ drawn: { match: 2, differ: 1, unknown: 1 }, effective: { match: 3, differ: 0, unknown: 0, unobserved: 1 } },
+      { drawn: { match: 2, differ: 0, unknown: 1 }, effective: { match: 1, differ: 1, unknown: 0, unobserved: 1 } }]);
   t('AC1 a drawn default is compared as the start\'s fallback route', shadowSummary([rows[2]]).versus.jev.drawn, { match: 1, differ: 0, unknown: 0 });
+  t('AC1 a confirmed init whose model could not be read is unknown, not a differing route',
+    shadowSummary([row({ attempt: 'unk', effective: 'unknown' })]).versus.control.effective, { match: 0, differ: 0, unknown: 1, unobserved: 0 });
   t('AC8 counts by workload tier: incomplete projections, reused, low confidence, policy and launch fallbacks',
     s.tiers.M, { starts: 3, observed: 2, projection_incomplete: 0, assessment: { assessed: 2 }, reused: 1, low_confidence: 1, policy_fallback: 1, launch_fallback: 1 });
   t('AC8 ... a skipped assessment and a missing projection in their own tiers', [s.tiers.unknown.assessment, s.tiers.unknown.projection_incomplete, s.tiers.S.projection_incomplete], [{ skipped: 1 }, 1, 1]);
@@ -59,6 +61,10 @@ const row = ({ attempt, ticket = 'RS-1', tier = 'M', configured = 'default', dra
   const text = renderShadow(s).join('\n');
   t('AC1/AC5 the rendering says unrun recommendations are unobserved and merges are not sandbox acceptance',
     [/did not run has no observed outcome/.test(text), /not sandbox acceptance/.test(text)], [true, true]);
+  // A ticket still in flight has no historical outcome yet; one whose PR closed unmerged has.
+  const q = { tickets: { 'RS-1': { key: 'RS-1', merged_at: '2026-12-01T00:00:00Z' }, 'RS-3': { key: 'RS-3', state: 'running' },
+    'RS-4': { key: 'RS-4', state: 'done', result: { pr: 5 }, pr_status: { pr: 5, state: 'CLOSED' } } } };
+  t('AC5 historical outcomes: merged, closed unmerged, and in flight unknown', [...ticketOutcomes(q)], [['RS-1', 'merged'], ['RS-4', 'not_merged']]);
 }
 
 // ---- paired evidence ----------------------------------------------------------------------------
@@ -74,7 +80,7 @@ let seq = 0;
 const rec = (plan, kc, arm, phase, over = {}) => ({
   v: 1, plan_digest: plan.digest, id: `r${seq++}`, case: kc, arm, attempt: 1, phase,
   requested_route: arm === 'control' ? OPUS : SONNET, observed_route: arm === 'control' ? OPUS : SONNET,
-  input_digest: arm === 'shared' ? null : IN[arm], status: 'completed', accepted: null, rework: null, elapsed_ms: 100,
+  input_digest: arm === 'shared' ? null : IN[arm], status: 'completed', accepted: null, rubric: 'bench-rubric', rework: null, elapsed_ms: 100,
   cost: { incremental_usd: 1, subscription_usd: 0.5 }, ...over,
 });
 // Six cases: control accepted on three, Jev on all six. Jev's c1 build failed once and was retried, and
@@ -125,6 +131,13 @@ const close = (a, b) => Math.abs(a - b) < 1e-9;
   const fr = pairedReport(few, R(goodRecords(few, ['c0', 'c1', 'c2'])));
   t('AC4 below the minimum pair count the interval cannot be estimated, with the reason', [fr.assigned.acceptance.interval, fr.assigned.acceptance.why, fr.verdict], [null, 'fewer than 5 pairs', 'inconclusive']);
   t('AC4 ... and the unrun cases are missing', fr.counts.M.jev.missing, 3);
+  t('AC7 an unrun case is not a matched-route case', fr.matched.cases, 3);
+
+  // A shared preflight assigned to control, on a case that stopped before either arm started.
+  const sc = mkPlan({ shared_cost: 'control' });
+  const scr = pairedReport(sc, R([...goodRecords(sc, ['c0', 'c1', 'c2', 'c3', 'c4']), rec(sc, 'c5', 'shared', 'preflight', { cost: { incremental_usd: 0.2, subscription_usd: 0 } })]));
+  t('AC2 a shared cost is counted once against its assigned arm, even where that arm never started',
+    [close(scr.cost.control.incremental.total, 6.2), close(scr.cost.jev.incremental.total, 5.55), scr.counts.M.control.attempted], [true, true, 5]);
 }
 
 {
@@ -143,6 +156,11 @@ const close = (a, b) => Math.abs(a - b) < 1e-9;
   t('AC6 invalid evidence (a classifier call on the control arm) is inconclusive', pairedReport(plan, R(bad)).why, ['1 invalid record(s)']);
   t('AC6 an unreadable results line is inconclusive', pairedReport(plan, R(goodRecords(plan), 1)).verdict, 'inconclusive');
   t('AC6 a plan that selects an ineligible case is invalid', pairedReport(mkPlan({ cases: [kase('c0', { eligible: false })] }), R([])).why, ['plan invalid: cases']);
+  t('AC6 a plan naming no rubric is invalid', pairedReport(mkPlan({ rubric: '' }), R([])).why, ['plan invalid: rubric']);
+  const scored = goodRecords(plan);
+  const s0 = scored.findIndex((x) => typeof x.accepted === 'boolean');
+  scored[s0] = { ...scored[s0], rubric: 'other-rubric' };
+  t('AC6 a score from another rubric is inconclusive', pairedReport(plan, R(scored)).why, ['1 scored record(s) name no rubric or another than the plan\'s']);
 }
 
 {
@@ -215,6 +233,11 @@ const close = (a, b) => Math.abs(a - b) < 1e-9;
   const json = spawnSync(process.execPath, [CLI, ...args, '--json'], { env, encoding: 'utf8' });
   t('the CLI\'s --json carries the same verdict', json.status === 0 && JSON.parse(json.stdout).paired.verdict, 'inconclusive');
   t('the CLI refuses a plan without results', spawnSync(process.execPath, [CLI, '--plan', join(S, 'plan.json')], { env, encoding: 'utf8' }).status, 2);
+  for (const [name, body] of [['cases-object', { ...plan, cases: {} }], ['null', null]]) {
+    writeFileSync(join(S, `${name}.json`), JSON.stringify(body));
+    const bad = spawnSync(process.execPath, [CLI, '--plan', join(S, `${name}.json`), '--results', join(S, 'results.jsonl'), '--json'], { env, encoding: 'utf8' });
+    t(`the CLI reports an invalid plan (${name}) as inconclusive`, bad.status === 0 && JSON.parse(bad.stdout).paired.verdict, 'inconclusive');
+  }
 }
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall ok');

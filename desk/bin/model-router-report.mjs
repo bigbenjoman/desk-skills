@@ -18,10 +18,11 @@
 //   results.jsonl, one line per attempt record:
 //     {"v": 1, "plan_digest", "id", "case", "arm": "control" | "jev" | "shared", "attempt": <int>,
 //      "phase": "classifier" | "preflight" | "build" | "review", "requested_route", "observed_route": <route id> | null,
-//      "input_digest", "status": "completed" | "failed", "accepted": <bool> | null, "rework": <n> | null,
-//      "elapsed_ms": <n> | null, "cost": {"incremental_usd": <n> | null, "subscription_usd": <n> | null}}
+//      "input_digest", "status": "completed" | "failed", "accepted": <bool> | null, "rubric": "<the plan's rubric>",
+//      "rework": <n> | null, "elapsed_ms": <n> | null, "cost": {"incremental_usd": <n> | null, "subscription_usd": <n> | null}}
 // A record's id is unique: a repeat of one is counted once. Classifier records belong to the Jev arm;
 // `shared` records are costs both arms incurred, counted once and assigned as the plan's shared_cost says.
+// A scored record (accepted true or false) names the rubric that scored it, which must be the plan's.
 // An absent cost, or an absent component of one, is unknown.
 //
 // Only held-out selected cases form the confirmation sample: tuning cases are counted and excluded. The
@@ -33,25 +34,27 @@
 // sample or cost coverage is below its threshold, or a gated difference has no interval; `no_go` where
 // valid evidence misses a threshold; otherwise `eligible_for_confirmation`, never a go.
 //
-//   node model-router-report.mjs [--ticket <KEY>] [--plan <plan.json> --results <results.jsonl>] [--json]
+//   node model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { readQueue } from './batch-state.mjs';
 import { stable } from './desk-ci.mjs';
-import { SAFE_ID, queueFile, repoSlug, stateDir } from './desk-env.mjs';
+import { queueFile, stateDir } from './desk-env.mjs';
+import { bootstrap, seedOf } from './lever-stats.mjs';
+import { plain } from './model-router-classify.mjs';
 import { auditJoin } from './model-router-observe.mjs';
 import { leverOf, parseRoute } from './model-router.mjs';
-import { ticketRows } from './phase0-report.mjs';
+import { everyTicket, isArchived, prClosed } from './queue-store.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
-export const PLAN_VERSION = 1;
-export const MIN_INTERVAL_PAIRS = 5;
-export const DRAWS = 2000;
+const PLAN_VERSION = 1;
+const MIN_INTERVAL_PAIRS = 5;
+const DRAWS = 2000;
 const ARMS = ['control', 'jev'];
 const PHASES = ['classifier', 'preflight', 'build', 'review'];
 const SHARED = ['control', 'jev', 'split'];
 const DIGEST = /^[0-9a-f]{16,64}$/;
-const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const count = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
 const nonneg = (v) => num(v) && v >= 0;
@@ -74,7 +77,7 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
   const out = {
     starts: rows.length, observation: {}, skips: {},
     agreement: { agree: 0, disagree: 0, jev_skipped: 0, no_route: 0 },
-    versus: Object.fromEntries(ARMS.map((a) => [a, { drawn: { match: 0, differ: 0, unknown: 0 }, effective: { match: 0, differ: 0, unobserved: 0 } }])),
+    versus: Object.fromEntries(ARMS.map((a) => [a, { drawn: { match: 0, differ: 0, unknown: 0 }, effective: { match: 0, differ: 0, unknown: 0, unobserved: 0 } }])),
     tiers: {}, by_assessment: {}, by_projection: {},
     historical: {},
   };
@@ -100,7 +103,8 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
       const v = out.versus[arm];
       if (!route) continue;
       if (r.routes.drawn === 'unknown') v.drawn.unknown += 1; else v.drawn[sameRoute(r.routes.drawn, route, rec.fallback) ? 'match' : 'differ'] += 1;
-      if (r.routes.effective === 'unobserved') v.effective.unobserved += 1; else v.effective[sameRoute(r.routes.effective, route, rec.fallback) ? 'match' : 'differ'] += 1;
+      // A confirmed init whose model could not be read is `unknown`, not a route that differs.
+      if (r.routes.effective === 'unobserved' || r.routes.effective === 'unknown') v.effective[r.routes.effective] += 1; else v.effective[sameRoute(r.routes.effective, route, rec.fallback) ? 'match' : 'differ'] += 1;
     }
     for (const [group, key] of [[out.by_assessment, status], [out.by_projection, completenessOf(r.projection)]]) {
       const g = group[key] ??= { observed: 0, disagree: 0, selected: 0 };
@@ -114,6 +118,18 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
   return out;
 }
 
+// Each ticket's historical outcome from the queue: `merged` once it records a merge, `not_merged` once
+// it is archived without one or its PR was closed unmerged. A ticket still in flight has none yet, and
+// is left out, so it reads as unknown.  -> Map(key -> outcome)
+export function ticketOutcomes(q) {
+  const out = new Map();
+  for (const [key, t] of Object.entries(everyTicket(q))) {
+    if (t?.merged_at) out.set(key, 'merged');
+    else if (isArchived(q, key) || prClosed(t)) out.set(key, 'not_merged');
+  }
+  return out;
+}
+
 // ---- the frozen plan and paired results ---------------------------------------------------------
 // A plan's digest: of every field but `digest`, keys sorted.
 export function planDigest(plan) {
@@ -123,9 +139,10 @@ export function planDigest(plan) {
 
 const threshold = (v) => v === null || num(v);
 // A plan checked.  -> null | why it is invalid
-export function planInvalid(p) {
+function planInvalid(p) {
   if (!plain(p) || p.v !== PLAN_VERSION) return 'plan_version';
   if (!Number.isInteger(p.seed)) return 'seed';
+  if (typeof p.rubric !== 'string' || !p.rubric) return 'rubric';
   if (!SHARED.includes(p.shared_cost)) return 'shared_cost';
   const t = p.thresholds;
   if (!plain(t) || !Number.isInteger(t.min_pairs) || t.min_pairs < 1 || !(num(t.cost_coverage_min) && t.cost_coverage_min >= 0 && t.cost_coverage_min <= 1)
@@ -165,21 +182,13 @@ export function readResults(text) {
 
 // A seeded paired bootstrap percentile interval for the mean of `diffs`.
 //   -> { n, mean, interval: { low, high, level } | null, why }
-export function pairedInterval(diffs, seed, { min = MIN_INTERVAL_PAIRS, draws = DRAWS } = {}) {
+export function pairedInterval(diffs, seed) {
   const n = diffs.length;
   const mean = n ? sum(diffs) / n : null;
-  if (n < min) return { n, mean, interval: null, why: `fewer than ${min} pairs` };
-  const random = seededRandom(seed);
-  const means = [];
-  for (let b = 0; b < draws; b++) {
-    let s = 0;
-    for (let i = 0; i < n; i++) s += diffs[Math.floor(random() * n)];
-    means.push(s / n);
-  }
-  means.sort((a, b) => a - b);
-  return { n, mean, interval: { low: means[Math.floor(0.025 * draws)], high: means[Math.ceil(0.975 * draws) - 1], level: 0.95 }, why: null };
+  if (n < MIN_INTERVAL_PAIRS) return { n, mean, interval: null, why: `fewer than ${MIN_INTERVAL_PAIRS} pairs` };
+  const means = bootstrap([diffs], (s) => sum(s) / s.length, { random: seededRandom(seed), replicates: DRAWS }).sort((a, b) => a - b);
+  return { n, mean, interval: { low: means[Math.floor(0.025 * DRAWS)], high: means[Math.ceil(0.975 * DRAWS) - 1], level: 0.95 }, why: null };
 }
-const metricSeed = (seed, metric) => createHash('sha256').update(`${seed}:${metric}`).digest().readUInt32LE(0);
 
 const ROUTED = (r) => r.arm !== 'shared' && r.phase !== 'classifier';
 // One arm of one case, from its own records and its share of the case's shared ones.
@@ -187,11 +196,13 @@ function armCase(recs, shared, share, planRoute) {
   const reviews = recs.filter((r) => r.phase === 'review');
   const costOf = (k) => {
     const parts = [...recs.map((r) => r.cost?.[k]), ...shared.map((r) => (num(r.cost?.[k]) ? r.cost[k] * share : r.cost?.[k]))];
-    return { total: recs.length && parts.every(num) ? sum(parts) : null, known: parts.filter(num).length, of: parts.length };
+    // An arm with no records and no shared share spent nothing: a known zero.
+    return { total: parts.every(num) ? sum(parts) : null, known: parts.filter(num).length, of: parts.length };
   };
   const routed = recs.filter(ROUTED);
   return {
     attempted: recs.length > 0,
+    routed: routed.length > 0,
     completed: recs.some((r) => r.phase === 'build' && r.status === 'completed'),
     scored: recs.some((r) => typeof r.accepted === 'boolean'),
     accepted: recs.some((r) => r.accepted === true),
@@ -213,7 +224,7 @@ const METRICS = [
 function differences(pairs, seed) {
   return Object.fromEntries(METRICS.map(([name, get]) => {
     const diffs = pairs.flatMap(([c, j]) => (num(get(c)) && num(get(j)) ? [get(j) - get(c)] : []));
-    return [name, pairedInterval(diffs, metricSeed(seed, name))];
+    return [name, pairedInterval(diffs, seedOf(`${seed}:${name}`))];
   }));
 }
 
@@ -233,6 +244,7 @@ export function pairedReport(plan, results) {
   const outside = new Set();
   const digestMissing = { plan: 0, input: 0 };
   const digestMismatch = { plan: 0, input: 0 };
+  let otherRubric = 0;
   const byCase = new Map();
   for (const r of results.records) {
     const bad = recordInvalid(r);
@@ -247,6 +259,7 @@ export function pairedReport(plan, results) {
       if (typeof r.input_digest !== 'string' || !r.input_digest) digestMissing.input += 1;
       else if (r.input_digest !== c.inputs[r.arm]) digestMismatch.input += 1;
     }
+    if (typeof r.accepted === 'boolean' && r.rubric !== plan.rubric) otherRubric += 1;
     if (!byCase.has(r.case)) byCase.set(r.case, []);
     byCase.get(r.case).push(r);
   }
@@ -254,6 +267,7 @@ export function pairedReport(plan, results) {
   if (digestMismatch.plan) why.push(`${digestMismatch.plan} record(s) name another plan's digest`);
   if (digestMissing.input) why.push(`${digestMissing.input} record(s) name no executed input digest`);
   if (digestMismatch.input) why.push(`${digestMismatch.input} record(s) ran inputs other than the plan's`);
+  if (otherRubric) why.push(`${otherRubric} scored record(s) name no rubric or another than the plan's`);
   const invalidN = sum(Object.values(invalid));
   if (invalidN) why.push(`${invalidN} invalid record(s)`);
   if (outside.size) why.push(`records for ${outside.size} case(s) the plan did not select: ${[...outside].sort().join(', ')}`);
@@ -287,12 +301,11 @@ export function pairedReport(plan, results) {
   // Cost per acceptance over the confirmation sample, each component on its own.
   const cost = Object.fromEntries(ARMS.map((a) => {
     const accepted = sample.filter((s) => s[a].accepted).length;
-    // A case the arm never attempted spent nothing on it.
-    const ran = sample.filter((s) => s[a].attempted);
+    // Every case, so a shared cost assigned to an arm that never started still counts against it.
     const part = (k) => {
-      const known = sum(ran.map((s) => s[a][k].known));
-      const of = sum(ran.map((s) => s[a][k].of));
-      const totals = ran.map((s) => s[a][k].total);
+      const known = sum(sample.map((s) => s[a][k].known));
+      const of = sum(sample.map((s) => s[a][k].of));
+      const totals = sample.map((s) => s[a][k].total);
       const total = totals.every(num) ? sum(totals) : null;
       return { total, coverage: of ? known / of : null, per_acceptance: total != null && accepted > 0 ? total / accepted : null };
     };
@@ -301,7 +314,8 @@ export function pairedReport(plan, results) {
 
   const pairs = sample.map((s) => [s.control, s.jev]);
   const assigned = differences(pairs, plan.seed);
-  const matchedCases = sample.filter((s) => ARMS.every((a) => !s[a].substituted && !s[a].route_unobserved));
+  // A matched case ran the plan's route on both arms: an arm with no routed attempt has no route to match.
+  const matchedCases = sample.filter((s) => ARMS.every((a) => s[a].routed && !s[a].substituted && !s[a].route_unobserved));
   const matched = { cases: matchedCases.length, substituted: sample.filter((s) => ARMS.some((a) => s[a].substituted)).map((s) => s.id),
     route_unobserved: sample.filter((s) => ARMS.some((a) => s[a].route_unobserved)).map((s) => s.id),
     differences: differences(matchedCases.map((s) => [s.control, s.jev]), plan.seed) };
@@ -316,7 +330,7 @@ export function pairedReport(plan, results) {
   }
   const gates = [['acceptance', 'acceptance_min_diff', 'low'], ['rework', 'rework_max_diff', 'high'], ['elapsed_ms', 'elapsed_max_diff_ms', 'high'], ['incremental_usd', 'cost_max_diff_usd', 'high']];
   for (const [m, k] of gates) if (t[k] !== null && !assigned[m].interval) why.push(`${m} difference cannot be estimated: ${assigned[m].why}`);
-  const base = { plan: { digest: plan.digest ?? null, seed: plan.seed, rubric: plan.rubric ?? null, shared_cost: plan.shared_cost, thresholds: t },
+  const base = { plan: { digest: plan.digest ?? null, seed: plan.seed, rubric: plan.rubric, shared_cost: plan.shared_cost, thresholds: t },
     counts, duplicates, invalid, cost, assigned, matched };
   if (why.length) return { ...base, verdict: 'inconclusive', why };
 
@@ -357,7 +371,7 @@ const diffLines = (ds) => METRICS.map(([m]) => `    ${m}: n ${ds[m].n}, mean ${f
 export function renderPaired(r) {
   const out = ['Paired sandbox evidence (blind rubric acceptance, conditional on the selected disagreements; not a fleet-wide effect)'];
   if (!r.counts) return [...out, `  verdict: ${r.verdict}`, ...r.why.map((w) => `    ${w}`)];
-  out.push(`  plan ${r.plan.digest ?? 'with no digest'}, seed ${r.plan.seed}, rubric ${r.plan.rubric ?? 'unnamed'}, shared costs to ${r.plan.shared_cost}`);
+  out.push(`  plan ${r.plan.digest ?? 'with no digest'}, seed ${r.plan.seed}, rubric ${r.plan.rubric}, shared costs to ${r.plan.shared_cost}`);
   out.push('  Cases by tier (confirmation sample: held-out selected cases):');
   for (const [tier, k] of Object.entries(r.counts)) {
     out.push(`    ${tier}: eligible ${k.eligible}, selected ${k.selected}, tuning excluded ${k.tuning_excluded}, confirmation ${k.confirmation}, scored pairs ${k.pairs}`);
@@ -381,26 +395,27 @@ const isMain = () => {
 };
 if (isMain()) {
   const args = process.argv.slice(2);
-  const usage = () => { console.error('usage: model-router-report.mjs [--ticket <KEY>] [--plan <plan.json> --results <results.jsonl>] [--json]'); process.exit(2); };
+  const usage = () => { console.error('usage: model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]'); process.exit(2); };
   const opt = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') opt.json = true;
-    else if (['--ticket', '--plan', '--results'].includes(a) && args[i + 1]) opt[a.slice(2)] = args[++i];
+    else if (['--plan', '--results'].includes(a) && args[i + 1]) opt[a.slice(2)] = args[++i];
     else usage();
   }
-  if ((opt.ticket && !SAFE_ID.test(opt.ticket)) || !opt.plan !== !opt.results) usage();
+  if (!opt.plan !== !opt.results) usage();
   let plan = null;
   let results = null;
   if (opt.plan) {
     try { plan = JSON.parse(readFileSync(opt.plan, 'utf8')); results = readResults(readFileSync(opt.results, 'utf8')); } catch (e) { console.error(`model-router-report: ${e.message}`); process.exit(1); }
   }
   const state = stateDir();
-  const tr = ticketRows({ queue: queueFile(), state, slug: repoSlug(), since: 0 });
-  const outcomes = new Map((tr.rows ?? []).map((row) => [row.key, row.merged_at ? 'merged' : 'not_merged']));
-  const selected = new Set((plan?.cases ?? []).filter((c) => c?.selected && c.source?.attempt).map((c) => c.source.attempt));
-  const shadow = shadowSummary(auditJoin(state, { key: opt.ticket ?? null }), { selected, outcomes });
-  const paired = plan ? pairedReport(plan, results) : null;
+  let outcomes = new Map();
+  try { outcomes = ticketOutcomes(readQueue(queueFile())); } catch { /* an unreadable queue leaves every outcome unknown */ }
+  // Only a valid plan's selections are marked; an invalid plan gets its inconclusive verdict below.
+  const selected = new Set(opt.plan && !planInvalid(plan) ? plan.cases.filter((c) => c.selected && c.source?.attempt).map((c) => c.source.attempt) : []);
+  const shadow = shadowSummary(auditJoin(state, { key: null }), { selected, outcomes });
+  const paired = opt.plan ? pairedReport(plan, results) : null;
   if (opt.json) console.log(JSON.stringify({ shadow, paired }, null, 2));
   else console.log([...renderShadow(shadow), ...(paired ? ['', ...renderPaired(paired)] : [])].join('\n'));
 }
