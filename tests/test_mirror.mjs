@@ -446,6 +446,19 @@ const SLUG = 'acme__widgets';
   S.writeRequest(SLUG, 1, { at: iso(at(3)), why: 'a write' }, root);
   t('drop: a request newer than the copy fetched stays', [S.dropRequest(SLUG, 1, at(2), root), S.readRequest(SLUG, 1, root)?.at], [false, iso(at(3))]);
   t('drop: one the copy answers goes', [S.dropRequest(SLUG, 1, at(3), root), S.readRequest(SLUG, 1, root)], [true, null]);
+  S.writeRequest(SLUG, 1, { at: iso(at(3)), why: 'a write' }, root);
+  const kept = S.writeRequest(SLUG, 1, { at: iso(at(2)), why: 'asked again' }, root);
+  t('drop: an older request written late never replaces a newer one', [kept.at, S.readRequest(SLUG, 1, root)], [iso(at(3)), { slug: SLUG, number: 1, at: iso(at(3)), why: 'a write' }]);
+  t('drop: and no lock is left behind', existsSync(join(root, 'requests', `${SLUG}@1.json.lock`)), false);
+
+  // A request read by a serve that began before it was written is answered by that serve's fetch.
+  const root2 = join(T, 'drop-late');
+  const w = github([node(1)]);
+  daemonAt(root2, T0, true, at(1));
+  cycleAt(root2, w, 0);
+  C.touch(SLUG, 1, { root: root2, now: at(1.2) });
+  M.serve({ repos: [REPO], root: root2, now: at(1.1), run: w.run, log, rand: () => 0.5 });
+  t('drop: a fetch is stamped no earlier than the requests it served', [S.readPr(SLUG, 1, { root: root2, now: at(1.2) }).fetched_at, S.readRequest(SLUG, 1, root2)], [iso(at(1.2)), null]);
 }
 
 // ---- a reopened PR leaves closed.json -----------------------------------------------------------------------
@@ -480,6 +493,16 @@ const SLUG = 'acme__widgets';
   await M.daemon({ root: root2, run: w.run, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
     sleep: async (ms) => { naps.push(ms); } });
   t('nap: with a request waiting on an empty bucket, the daemon wakes when it reopens', naps, [20000]);
+
+  // The bucket reopens while the cycle is still running: the daemon serves soon after, not a cycle later.
+  const root3 = join(T, 'nap-bucket-during');
+  S.writeBuckets({ graphql: { limit: 5000, remaining: 0, reset: Math.floor(at(1) / 1000), at: iso(at(0)), resume_at: iso(at(1) + 20000) } }, root3);
+  C.touch(SLUG, 1, { root: root3, now: at(0.9) });
+  const naps2 = [];
+  let now3 = at(1), calls3 = 0;
+  await M.daemon({ root: root3, run: (args) => { now3 = at(1) + 30000; return w.run(args); }, log, rand: () => 0.5, clock: () => now3, on: () => true, repos: () => [REPO],
+    commit: () => (calls3++ < 2 ? 'c1' : 'c2'), sleep: async (ms) => { naps2.push(ms); } });
+  t('nap: a bucket that reopened during the cycle wakes the daemon at once', naps2, [1000]);
 }
 
 // ---- a PR outside the open set is fetched on demand -------------------------------------------------------

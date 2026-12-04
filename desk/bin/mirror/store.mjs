@@ -20,10 +20,10 @@
 // through a temporary file and a rename, so a reader never sees half of one, and a write that fails
 // leaves the file it would have replaced as it was.
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, watch } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import * as E from '../desk-env.mjs';
-import { alive, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
+import { alive, withDirLock, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
 
 // The daemon's cadence: a cycle a minute; a repo's snapshot every cycle while any of its PRs has a
 // check running, else every SNAPSHOT_IDLE_MS or when its open-PR list changes.
@@ -53,12 +53,21 @@ export const writeClosed = (slug, v, root = mirrorRoot()) => writeJsonAtomic(joi
 
 export const requestsDir = (root = mirrorRoot()) => join(root, 'requests');
 const requestFile = (slug, number, root) => join(requestsDir(root), `${slug}@${Number(number)}.json`);
+// A PR's request file is written and dropped only under its own lock, so neither can undo the other.
+const withRequest = (slug, number, root, fn) => {
+  mkdirSync(requestsDir(root), { recursive: true });
+  return withDirLock(`${requestFile(slug, number, root)}.lock`, fn);
+};
 // Asks the daemon to fetch PR `number` again, for a copy fetched at or after `at` (an ISO time). A
-// request already waiting is replaced, so it is still one fetch, for the later time.
+// request already waiting stays one request, for the later of the two times. -> the request now waiting
 export function writeRequest(slug, number, { at, why }, root = mirrorRoot()) {
-  const r = { slug, number: Number(number), at, why };
-  writeJsonAtomic(requestFile(slug, number, root), r);
-  return r;
+  return withRequest(slug, number, root, () => {
+    const was = readRequest(slug, number, root);
+    if (was && Date.parse(was.at) >= Date.parse(at)) return was;
+    const r = { slug, number: Number(number), at, why };
+    writeJsonAtomic(requestFile(slug, number, root), r);
+    return r;
+  });
 }
 export const readRequest = (slug, number, root = mirrorRoot()) => readJson(requestFile(slug, number, root));
 // Every waiting request: [{ slug, number, at, why }].
@@ -68,20 +77,14 @@ export function readRequests(root = mirrorRoot()) {
   return names.filter((f) => f.endsWith('.json')).map((f) => readJson(join(requestsDir(root), f)))
     .filter((r) => r && r.slug && Number.isInteger(r.number) && Number.isFinite(Date.parse(r.at)));
 }
-// Removes a request a copy fetched at `servedAt` (ms) answers; one asked again since then stays. The
-// file is moved aside before it is judged, so a request written meanwhile is never the one deleted: a
-// newer one moved aside goes back, unless a newer still has taken its place.
+// Removes a request a copy fetched at `servedAt` (ms) answers; one asked again since then stays.
+// -> whether it removed one
 export function dropRequest(slug, number, servedAt, root = mirrorRoot()) {
-  const r = readRequest(slug, number, root);
-  if (!r || Date.parse(r.at) > servedAt) return false;
-  const file = requestFile(slug, number, root), aside = `${file}.drop-${process.pid}`;
-  try { renameSync(file, aside); } catch { return false; }
-  const took = readJson(aside);
-  if (took && Date.parse(took.at) > servedAt) {
-    try { linkSync(aside, file); } catch { /* a newer request is already there */ }
-  }
-  try { unlinkSync(aside); } catch { /* already gone */ }
-  return !(took && Date.parse(took.at) > servedAt);
+  return withRequest(slug, number, root, () => {
+    const r = readRequest(slug, number, root);
+    if (!r || Date.parse(r.at) > servedAt) return false;
+    try { unlinkSync(requestFile(slug, number, root)); return true; } catch { return false; }
+  });
 }
 // Whether a request asks for a newer copy than `p` (a stored entry).
 export const asksPast = (r, p) => !!r && (!p || Date.parse(r.at) > Date.parse(p.fetched_at));
@@ -149,7 +152,10 @@ export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = 
 // A value of null is GitHub saying it has no such PR.
 export function readPr(slug, number, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const { p } = storedPr(slug, number, root) ?? {};
-  if (!p) return null;
+  return p ? prAnswer(slug, number, p, { root, now, live }) : null;
+}
+// readPr's answer for `p`, a stored entry already read (storedPr), so the store is not read for it again.
+export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
   const asked = readRequest(slug, number, root);
   const why = repoStale(slug, { root, now, live })

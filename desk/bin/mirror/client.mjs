@@ -33,7 +33,7 @@ async function served(slug, number, at, { root, timeoutMs, clock, live, poll }) 
   const deadline = clock() + timeoutMs;
   for (;;) {
     const now = clock(), got = S.storedPr(slug, number, root);
-    if (got && Date.parse(got.p.fetched_at) >= Date.parse(at)) return { ...S.readPr(slug, number, { root, now, live }), refreshed: true };
+    if (got && Date.parse(got.p.fetched_at) >= Date.parse(at)) return { ...S.prAnswer(slug, number, got.p, { root, now, live }), refreshed: true };
     const cannot = now >= deadline ? `the mirror did not fetch it within ${Math.round(timeoutMs / 1000)}s` : unservable(slug, { root, now, deadline, live });
     if (cannot) {
       const r = S.readPr(slug, number, { root, now, live });
@@ -61,7 +61,7 @@ export async function read(slug, number, { root = S.mirrorRoot(), timeoutMs = 60
   const now = clock(), got = S.storedPr(slug, number, root), asked = S.readRequest(slug, number, root);
   if (got && S.asksPast(asked, got.p)) return served(slug, number, asked.at, { root, timeoutMs, clock, live, poll });
   const settled = got && (got.open || got.p.value?.state === 'MERGED' || now - Date.parse(got.p.fetched_at) <= S.STALE_MS);
-  if (settled) return S.readPr(slug, number, { root, now, live });
+  if (settled) return S.prAnswer(slug, number, got.p, { root, now, live });
   return refresh(slug, number, { root, timeoutMs, clock, live, poll, why: 'a read outside the open set' });
 }
 

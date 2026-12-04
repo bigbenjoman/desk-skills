@@ -231,16 +231,20 @@ function serveRequests({ slug, ghRepo }, asked, ctx) {
   const [owner, name] = ghRepo.split('/');
   const got = fetchPrs(owner, name, due, ctx);
   ctx.fetches.push({ repo: ghRepo, numbers: due, calls: got.calls });
+  // The fetch went out after every request it serves was read, so its copy is stamped no earlier than
+  // the latest of them, though `now` was taken before they were read.
+  const servedAt = Math.max(now, ...asked.filter((q) => due.includes(q.number)).map((q) => Date.parse(q.at)));
+  const fetched = new Date(servedAt).toISOString();
   const was = contents(open) + contents(closed);
   for (const pr of got.prs) {
-    const entry = { value: pr, fetched_at: at, source: 'request', fingerprint: S.fingerprint(pr) };
+    const entry = { value: pr, fetched_at: fetched, source: 'request', fingerprint: S.fingerprint(pr) };
     if (SHUT.has(pr.state)) { closed.prs[pr.number] = entry; delete open.prs[pr.number]; } else { open.prs[pr.number] = entry; delete closed.prs[pr.number]; }
   }
-  for (const n of got.gone) { closed.prs[n] = { value: null, fetched_at: at, source: 'request', fingerprint: null }; delete open.prs[n]; }
+  for (const n of got.gone) { closed.prs[n] = { value: null, fetched_at: fetched, source: 'request', fingerprint: null }; delete open.prs[n]; }
   for (const [n, p] of Object.entries(closed.prs)) if (now - Date.parse(p.fetched_at) > CLOSED_KEEP_MS) delete closed.prs[n];
   if (was !== contents(open) + contents(closed) && !store(ctx, () => S.bumpSeq(slug, root))) return;
   if (!store(ctx, () => S.writePrs(slug, open, root)) || !store(ctx, () => S.writeClosed(slug, closed, root))) return;
-  for (const n of [...got.prs.map((p) => p.number), ...got.gone]) S.dropRequest(slug, n, now, root);
+  for (const n of [...got.prs.map((p) => p.number), ...got.gone]) S.dropRequest(slug, n, servedAt, root);
 }
 
 // Runs `write`, collecting a failure for the cycle's one line rather than throwing. -> whether it wrote.
@@ -380,8 +384,9 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, ra
       }
     } else if (live) serve({ repos: kept(), root, now, run, log, rand, cycleAt: next - S.CYCLE_MS });
     if (once) return 0;
+    // A bucket that reopens after this pass began (during it, too) serves the waiting requests then.
     const reopens = S.readRequests(root).length ? S.bucketResume(S.readBuckets(root).graphql) : NaN;
-    await sleep(Math.max(1000, (reopens > clock() && reopens < next ? reopens : next) - clock()), now);
+    await sleep(Math.max(1000, (reopens > now && reopens < next ? reopens : next) - clock()), now);
   }
 }
 
