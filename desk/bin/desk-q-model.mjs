@@ -163,6 +163,7 @@ import {
   personStepLabels,
   portClashes,
   psRows,
+  readSubs,
   releaseCommand,
   repoCheckouts,
   repoConfigValue,
@@ -178,7 +179,6 @@ import {
   slugOf,
   spawnGate,
   subscriptionsPath,
-  readSubs,
 } from './desk-env.mjs';
 import {
   auditViews,
@@ -242,6 +242,7 @@ import {
   since,
   skippedOnly,
 } from './gate.mjs';
+import { goUsageBySubscription } from './go-usage.mjs';
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
@@ -295,7 +296,6 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
-import { goUsageBySubscription } from './go-usage.mjs';
 import {
   HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
