@@ -79,9 +79,12 @@ export function CostTab({ ticket, get, base }) {
   );
 }
 
+// What a card says when the costs answer came back without its part (and with no error to show).
+const UNREADABLE = "Costs can't be read.";
+
 // The costs read Usage & costs draws from: [read, refresh] for `days` and one repo's slug or all.
 export const useCosts = (get, days, repo) => useRead(get, `/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`,
-  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || "Costs can't be read." }), []);
+  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), []);
 
 // Stacked bars by day in the four token kinds, with cache hit % as a line on the right axis.
 function Chart({ days }) {
@@ -155,7 +158,7 @@ export function TokensCard({ read, days, setDays, repo, setRepo, repos }) {
       </div>
       <div className="flex flex-col gap-2 px-4 py-3 text-[13px]">
         {!read ? <div aria-busy="true" aria-label="Loading" className="h-[230px] animate-pulse rounded-md bg-muted" />
-          : read.error && !tk ? <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2">{read.error}</p>
+          : !tk ? <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2">{read.error ?? UNREADABLE}</p>
             : tk.empty ? <p data-tokens-state="empty" className="m-0 py-6 text-center text-muted-fg">{NO_HISTORY}</p>
               : (
                 <>
@@ -209,7 +212,7 @@ export function TopTickets({ read, repos, open }) {
 export function BillsTab({ read }) {
   if (!read) return <div aria-busy="true" aria-label="Loading" className="m-5 h-40 animate-pulse rounded-md bg-muted" />;
   const b = read.infra;
-  if (!b) return <p role="alert" className="m-5 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{read.error}</p>;
+  if (!b) return <p role="alert" className="m-5 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{read.error ?? UNREADABLE}</p>;
   if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
   const cut = b.header.indexOf(' in ');
   return (

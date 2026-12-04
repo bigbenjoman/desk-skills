@@ -35,10 +35,12 @@ function subscriptions({ work3 = {}, work2 = {}, deskSkills = {} } = {}) {
 }
 const snapshotOf = (subs) => ({ at: new Date(NOW).toISOString(), rev: 1, repos: [], tickets: {}, subscriptions: subs });
 
-// The server: `answer(url, body)` picks each reply; every request is kept as [url, body].
+// The server: `answer(url, body)` picks each reply; every write is kept as [url, body]. Usage's own
+// costs read (DS-750) is answered as a server with no costs to show, and not kept: it writes nothing.
 function server(answer) {
   const calls = [];
   const get = vi.fn(async (url, opts) => {
+    if (url.startsWith('/api/costs')) return json({ error: 'no costs in these tests' }, 503);
     const body = opts?.body ? JSON.parse(opts.body) : null;
     calls.push([url, body]);
     return answer(url, body) ?? json({ exit: 0, stdout: 'ok\n', stderr: '' });
