@@ -351,6 +351,10 @@ import {
   owesReopen,
 } from './queue-store.mjs';
 import {
+  reviewWaitOf,
+  reviewWaitText,
+} from './review-wait.mjs';
+import {
   backend,
   canSupervise,
   runBySetting,
@@ -4673,6 +4677,14 @@ export function prToOpen(r, key, sel = null) {
   return k ? { pr: r.q.tickets[k].result.pr, url: prUrl(r, r.q.tickets[k]) } : null;
 }
 
+// A ticket whose review waits on its repo's reviews subscription (review-wait.mjs), led by its PR as a
+// fix try's row is: the subscription, its reset (or that it is signed out), and that desk reviews it on
+// no other.
+export function reviewWaitSegs(w, pr) {
+  const text = reviewWaitText(w, { clock: (iso) => clock(Date.parse(iso)) });
+  return pr ? [[`#${pr}`, PR_SGR], [' · ', null], [text, WARN]] : [[text, WARN]];
+}
+
 // WHAT IT NEEDS in coloured runs. A held ticket says what it waits on (holdOf).
 function needSegs(r, x, now = Date.now()) {
   const { t, k } = x;
@@ -4690,6 +4702,8 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'running') return [[runningStage(r, x), null]];
   if (k === 'finishing') return [[FINISHING_TEXT, null]];
   if (answeredPark(t, r.ctx)) return [[answeredText(r.q), null]];
+  const rw = t.state === 'parked' ? reviewWaitOf(t.park) : null;
+  if (rw) return reviewWaitSegs(rw, t.fix?.pr ?? t.result?.pr ?? null);
   if (clearsPark(t, r.ctx)) return [[clearsText(t), null]];
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'waiting' && r.ctx?.priorityFor?.(t)) return [[priorityWaitWords(r.ctx.priorityFor(t)), null]];

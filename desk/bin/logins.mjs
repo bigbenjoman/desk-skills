@@ -506,7 +506,7 @@ export function checkLogin(l, { claude = 'claude', codex = 'codex', env = proces
 // with no file, an API key only, or an id_token that is not three parts with a JSON middle.
 //   -> { email, plan }
 export const codexAuthPath = (l) => join(l.dir, 'auth.json');
-const titleCase = (s) => s.split(/[_\s-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+export const titleCase = (s) => s.split(/[_\s-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 export function codexAccount(l) {
   const none = { email: null, plan: null };
   const jwt = readJson(codexAuthPath(l))?.tokens?.id_token;
