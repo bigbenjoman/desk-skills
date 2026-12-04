@@ -20,6 +20,7 @@ import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
+import { mergedPrs } from '../queue-store.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
 import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
@@ -309,11 +310,17 @@ function notifyLine(q, needsYou) {
 // open. A PR already merged or closed is never pushed. A base-red repair's (`isRepair`) is urgent, since
 // nothing else merges into the red base before it. A record the driver marked `green: false` (red or
 // rerunning at that head) is `keep`: its key stays among those sent, and nothing is sent for it.
+// A ticket's merge is judged for the recorded PR alone: `merged_at` keeps a ticket's first merge through
+// a rework, so a reworked ticket's next PR, held and green, is still pushed. A merge naming no PR, with
+// none kept as merged_pr, is result.pr's (queue.mjs ownPr reads it so), or any PR's where there is none.
 const FINAL = new Set(['MERGED', 'CLOSED']);
+const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x) => x.pr === n)
+  || (!!t.merged_at && t.merge?.pr == null && !mergedPrs(t).length && (t.result?.pr == null || Number(t.result.pr) === n))
+  || (FINAL.has(t.pr_status?.state) && (t.pr_status?.pr == null || Number(t.pr_status.pr) === n));
 export function heldGreenPushes(queue, slug, isRepair = () => false) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
   const recs = Object.values(queue?.tickets ?? {})
-    .filter((t) => held(t?.hold_green, t?.merge_blocked) && !t.merged_at && !FINAL.has(t.pr_status?.state))
+    .filter((t) => held(t?.hold_green, t?.merge_blocked) && !ticketPrDone(t, Number(t.hold_green.pr)))
     .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked }));
   // The epic PR's hold is its own note, or the one its children carried, which only hold_green names. An
   // epic PR's merge is `merged_at`; a feature batch's promotion PR's, an entry in `merged`.

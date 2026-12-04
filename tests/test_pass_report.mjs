@@ -522,7 +522,13 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1157 AC4 a held PR the person already merged or closed is not pushed', j(heldGreenPushes({ tickets: {
     a: { ...tickets['H-1'], key: 'a', merged_at: '2026-12-01T11:00:00Z' },
     b: { ...tickets['H-1'], key: 'b', pr_status: { pr: 41, state: 'MERGED' } },
-    c: { ...tickets['H-1'], key: 'c', pr_status: { pr: 41, state: 'CLOSED' } } } }, 'acme__w')), '[]');
+    c: { ...tickets['H-1'], key: 'c', pr_status: { pr: 41, state: 'CLOSED' } },
+    d: { ...tickets['H-1'], key: 'd', merged_at: '2026-12-01T11:00:00Z', merge: { pr: 41 } },
+    e: { ...tickets['H-1'], key: 'e', merged_at: '2026-12-01T11:00:00Z', merged_pr: [{ pr: 41, url: null }], result: { pr: 41 } } } }, 'acme__w')), '[]');
+  // merged_at keeps a ticket's first merge through a rework: the reworked ticket's next PR, held and
+  // green, is its own and is pushed.
+  t('DS-1157 AC4 a reworked ticket whose first PR merged is pushed for its next held green PR', j(heldGreenPushes({ tickets: {
+    r: { ...tickets['H-1'], key: 'r', merged_at: '2026-12-01T11:00:00Z', merge: { pr: 39 }, merged_pr: [{ pr: 39, url: null }], result: { pr: 41 }, pr_status: { pr: 39, state: 'MERGED' } } } }, 'acme__w').map((p) => p.key)), j(['hold:acme__w:r:a1b2c3d4e5f60718']));
   const epic = { pr: 70, merge_blocked: hold, hold_green: { pr: 70, head: 'e1e1e1e1e1e1' } };
   t('DS-1157 AC4 the epic PR held for a person and green is one push for its head', j(heldGreenPushes({ tickets: {}, promotion: epic }, 'acme__w')),
     j([{ key: 'hold:acme__w:epic:e1e1e1e1e1e1', text: `The epic PR: PR #70 is green at e1e1e1e1e and waits on you to merge it, under its ${hold}` }]));
