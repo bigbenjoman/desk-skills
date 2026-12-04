@@ -4,7 +4,7 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status] }
+//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status][, cacheRemoved] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
@@ -13,11 +13,16 @@
 // mirror), else interactive; `identity` names whose token gh used, never the token (identityOf). A log
 // that cannot be written is skipped in silence: the gh call's own result never depends on it.
 //
-// The machine profile's `gh-call-log` behaviour (off unless set on) decides whether desk puts the
-// wrapper on PATH at all (shimmedPath), and the wrapper reads it again after each call, so a process
-// started while it was on stops logging once it is set off. The report is `desk-gh calls` (desk-gh.mjs).
+// Before a call that reaches the API, the wrapper also deletes each entry of gh's own response cache
+// that holds a rate-limit refusal (dropRateLimitAnswers), so gh asks GitHub again rather than serving
+// the refusal after the bucket resets; `cacheRemoved` lists the paths it deleted for that call.
+//
+// Desk puts the wrapper on PATH whatever the machine profile says (ghCallPath). Its `gh-call-log`
+// behaviour (off unless set on) decides only whether a call is logged, read after each call, so a
+// process started while it was on stops logging once it is set off. The report is `desk-gh calls`
+// (desk-gh.mjs).
 import { spawn } from 'node:child_process';
-import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,17 +41,79 @@ const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 export const logDir = (env = process.env) => env.DESK_GH_LOG_DIR || join(env.HOME || homedir(), '.desk-autopilot', 'machine', 'gh-calls');
 
-// PATH with the wrapper's folder first when `on`, and with no wrapper folder (of any desk release)
-// when off, so a process started under an earlier setting follows this one.
+// PATH with this release's wrapper folder first when `on`, and with no wrapper folder (of any desk
+// release) when off, as the real gh the wrapper runs gets it.
 export function shimmedPath(path, on, dir = SHIM_DIR) {
   const rest = String(path ?? '').split(':').filter((p) => p && basename(p) !== SHIM_NAME);
   return (on ? [dir, ...rest] : rest).join(':');
 }
 
-// PATH for a process desk starts, from the machine's `gh-call-log` behaviour as `behaviour(name)` reads
-// it (desk-env.mjs machineBehaviour). A profile that cannot be read leaves PATH as it is.
-export function ghCallPath(path, behaviour) {
-  try { return shimmedPath(path, behaviour(BEHAVIOUR).value === 'on'); } catch { return path; }
+// PATH for a process desk starts: the wrapper's folder first, with `gh-call-log` on or off, since the
+// wrapper is also what drops gh's cached rate-limit answers.
+export const ghCallPath = (path) => shimmedPath(path, true);
+
+// gh's response cache, as go-gh's config.CacheDir finds it: $XDG_CACHE_HOME/gh, else ~/.cache/gh (gh
+// reads no variable naming the folder itself). Each answer is one
+// file named by its request's SHA-256, `<2 hex>/<2 hex>/<the rest>`, holding the HTTP response as gh
+// read it; gh serves it while it is younger than the call's TTL, and stores any answer below 500, a refusal included.
+export const ghCacheDir = (env = process.env) => join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), '.cache'), 'gh');
+const CACHE_ENTRY = /^[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]+$/;
+// When the last sweep began, in ms, kept in the cache folder so it goes with the entries it covers.
+export const SWEPT_FILE = '.desk-rate-limit-sweep';
+// An entry written this soon before the last sweep began is read again, for filesystems whose times are coarse.
+const SWEEP_SLACK_MS = 5000;
+const HEAD_BYTES = 8192;
+
+// An HTTP response as gh prints it (`gh api -i`) or caches it: the status line, the headers, a blank
+// line, the body. -> { status, head, body }, status null where there is no status line.
+export function splitHttp(out) {
+  const s = String(out ?? ''), cut = /\r?\n\r?\n/.exec(s);
+  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
+  return { status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null, head, body };
+}
+// The value of header `name` in splitHttp's head, any case, trimmed. -> the value, or null.
+export const httpHeader = (head, name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(head)?.[1] ?? null;
+// What `gh api -i` printed. gh exits non-zero on a 304, so the status is read from here rather than
+// from its exit code. -> { status, etag, body }.
+export function parseHttp(out) {
+  const { status, head, body } = splitHttp(out);
+  return { status, etag: httpHeader(head, 'etag'), body };
+}
+
+// -> true when an HTTP response, as gh caches it, is GitHub refusing for a rate limit: a 429; a 403
+// with no requests left, a Retry-After or a body naming a rate limit (the secondary limits); or a
+// GraphQL 200 whose error is RATE_LIMITED.
+export function rateLimitAnswer(text) {
+  const { status, head, body } = splitHttp(text);
+  if (status === 429) return true;
+  if (status === 403) return /^x-ratelimit-remaining:[ \t]*0[ \t\r]*$/im.test(head) || /^retry-after:/im.test(head) || /rate limit/i.test(body);
+  if (status === 200) return /"type"\s*:\s*"RATE_LIMITED"/.test(body);
+  return false;
+}
+
+// Deletes each gh cache entry in `dir` that holds a rate-limit answer (rateLimitAnswer), reading only
+// the entries written since the last sweep began (SWEPT_FILE): an earlier sweep deleted each older one
+// or found it no refusal, and gh rewriting an entry moves its time on. -> the paths deleted. Never throws.
+export function dropRateLimitAnswers(dir = ghCacheDir(), now = Date.now()) {
+  const removed = [];
+  let names;
+  try { names = readdirSync(dir, { recursive: true }); } catch { return removed; }
+  let since = 0;
+  try { since = Number(readFileSync(join(dir, SWEPT_FILE), 'utf8')) - SWEEP_SLACK_MS || 0; } catch { /* sweep them all */ }
+  const buf = Buffer.alloc(HEAD_BYTES);
+  for (const name of names) {
+    if (!CACHE_ENTRY.test(String(name))) continue;
+    const file = join(dir, String(name));
+    try {
+      if (statSync(file).mtimeMs < since) continue;
+      const fd = openSync(file, 'r');
+      let n;
+      try { n = readSync(fd, buf, 0, HEAD_BYTES, 0); } finally { closeSync(fd); }
+      if (rateLimitAnswer(buf.toString('latin1', 0, n))) { unlinkSync(file); removed.push(file); }
+    } catch { /* gone, or not ours to read or delete */ }
+  }
+  try { writeFileSync(join(dir, SWEPT_FILE), String(now)); } catch { /* the next sweep reads them all */ }
+  return removed;
 }
 
 const executable = (f) => { try { accessSync(f, fsConstants.X_OK); return statSync(f).isFile(); } catch { return false; } };
@@ -193,12 +260,13 @@ export function identityOf(env = process.env) {
 }
 
 // A log record for one call.
-export function record({ args, exit, status = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
+export function record({ args, exit, status = null, cacheRemoved = [], at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
   const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
     role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), cmd: commandOf(args), api, exit };
   if (status != null) rec.status = status;
   rec.counted = api !== 'none' && status !== 304;
+  if (cacheRemoved.length) rec.cacheRemoved = cacheRemoved;
   return rec;
 }
 // Adds `rec` to its day's file; the first line of a day removes files older than KEEP_DAYS. Never throws.
@@ -220,20 +288,20 @@ function prune(dir, now) {
   }
 }
 
-// Adds one call's line, unless the machine profile has turned the log off since this process started
-// (one it cannot read leaves it on, as ghCallPath does). desk-env.mjs, for that and for the repo a call
-// names nowhere, and base-red.mjs, for the status `gh api -i` printed, load only now, after gh has run.
-async function logCall(args, { exit, head, env }) {
+// Adds one call's line, unless the machine profile turns the log off (one it cannot read leaves it
+// on). desk-env.mjs, for that and for the repo a call names nowhere, loads only now, after gh has run.
+async function logCall(args, { exit, head, cacheRemoved, env }) {
   const E = await import('./desk-env.mjs');
   let on = true;
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
   if (!on) return;
-  const status = head == null ? null : (await import('./base-red.mjs')).parseHttp(head).status;
+  const status = head == null ? null : parseHttp(head).status;
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
-  appendRecord(record({ args, exit, status, env, gitRemote }));
+  appendRecord(record({ args, exit, status, cacheRemoved, env, gitRemote }));
 }
 
-// Runs the real gh with `args` as gh-shim/gh's process, then logs it (logCall). -> resolves when gh is
+// Runs the real gh with `args` as gh-shim/gh's process, once gh's cached rate-limit answers are gone
+// for a call that reaches the API (dropRateLimitAnswers), then logs it (logCall). -> resolves when gh is
 // done, with process.exitCode gh's exit code, or for a gh ended by a signal the shell's 128 + its
 // number, the signal raised on this process too where Node would not ignore it.
 export function wrap(args, env = process.env) {
@@ -245,6 +313,7 @@ export function wrap(args, env = process.env) {
     return Promise.resolve();
   }
   const include = args[0] === 'api' && apiParts(args.slice(1)).include;
+  const cacheRemoved = apiOf(args) === 'none' ? [] : dropRateLimitAnswers(ghCacheDir(env));
   return new Promise((done) => {
     const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', 'inherit'], env: { ...env, PATH: shimmedPath(env.PATH, false) } });
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
@@ -271,7 +340,7 @@ export function wrap(args, env = process.env) {
     child.on('close', async (code, signal) => {
       if (over) return;
       finish();
-      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, env }); } catch { /* the call stands */ }
+      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, env }); } catch { /* the call stands */ }
       if (signal) {
         process.exitCode = 128 + (osConstants.signals[signal] ?? 0);
         if (signal !== 'SIGPIPE') try { process.kill(process.pid, signal); } catch { /* the exit code says it */ }
