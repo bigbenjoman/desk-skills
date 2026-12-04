@@ -1,7 +1,7 @@
 // The mirror in shadow: the gate (gate.mjs pr) and the pass (pass.mjs readPrStatus) keep reading each PR
 // from GitHub and deciding on that live read; after each read of an open PR they compare its gate fields
 // with the mirror's copy (store.mjs readPr) and log the comparison, so a report can say whether the
-// mirror is safe to read instead (DS-1248). Nothing here is ever read for a decision.
+// mirror is safe to read instead. Nothing here is ever read for a decision.
 //
 //   ~/.desk-autopilot/machine/mirror-shadow/<YYYY-MM-DD>.jsonl   (DESK_MIRROR_SHADOW_DIR overrides it)
 //   { at, repo, pr, reader, result: 'compared', fetched_at, age_s, fields, mismatches: [{ field, live,
@@ -19,18 +19,17 @@
 // age `explained` the mismatch when that time is after the mirror fetched its copy. A field with no
 // such time (draft, base, head branch) is never explained.
 //
+// The day files are the GitHub call log's (gh-calls.mjs appendRecord and readCalls), in their own folder.
+//
 // CLI: node mirror.mjs shadow [--hours <n>] prints the report over the last n hours (24).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 // gate.mjs normaliseRollup comes in as `normalise` from each caller rather than imported here: gate.mjs
 // loads this module from inside its own top-level await, and an import of gate.mjs back would wait on it.
-import { localDay } from '../machine.mjs';
+import { appendRecord } from '../gh-calls.mjs';
 import * as S from './store.mjs';
 
 export const FRESH_S = 120;
-export const KEEP_DAYS = 14;
-const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 export const logDir = (env = process.env) => env.DESK_MIRROR_SHADOW_DIR || join(env.HOME || homedir(), '.desk-autopilot', 'machine', 'mirror-shadow');
 
 // gh's unset time is 0001-01-01.
@@ -47,13 +46,13 @@ const rollupOf = (contexts) => (contexts ?? []).map((c) => (c.kind === 'status'
 // mirror's names. Only the fields that read asked for: the gate's view has no mergeable, the pass's
 // no auto-merge.
 export function liveFields(v, normalise) {
-  const checks = normalise(v.statusCheckRollup);
+  const has = (k) => Object.prototype.hasOwnProperty.call(v, k);
+  const checks = has('statusCheckRollup') ? normalise(v.statusCheckRollup) : [];
   const checkTimes = checks.map((c) => time(c.completedAt) ?? time(c.startedAt));
   const headAt = time((v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid)?.committedDate);
   const reviewAt = latest((v.reviews ?? v.latestReviews ?? []).map((r) => time(r?.submittedAt)));
   const anyAt = latest(checkTimes, headAt, reviewAt);
   const f = {};
-  const has = (k) => Object.prototype.hasOwnProperty.call(v, k);
   if (has('headRefOid')) f.head_sha = { value: v.headRefOid ?? null, changed_at: headAt };
   if (has('headRefName')) f.head_ref = { value: v.headRefName ?? null, changed_at: null };
   if (has('baseRefName')) f.base_ref = { value: v.baseRefName ?? null, changed_at: null };
@@ -116,39 +115,30 @@ export function compareFields(live, p, fetchedAt, normalise) {
   return { fields, mismatches };
 }
 
+// Whether reads are compared now: a mirror daemon running, and not off in the machine profile. The
+// gate asks GitHub for the head's commits and the reviews only then, for their change times.
+export function shadowActive({ root = S.mirrorRoot(), now = Date.now(), live } = {}) {
+  try {
+    const m = S.readMirror(root);
+    return S.daemonRunning(m, { now, ...(live ? { live } : {}) }) && m.on !== false;
+  } catch { return false; }
+}
+
 // The comparison for one live read `view` of PR `n` in repo `slug` by `reader` ('gate' or 'pass'):
 // the log record, or null where none is logged (the PR not open, no mirror daemon running, or the
 // mirror off). Reads files only.
 export function shadowRecord({ slug, n, reader, view, normalise, root = S.mirrorRoot(), now = Date.now(), live } = {}) {
   if (!view || typeof view !== 'object') return null;
   if (view.state != null && String(view.state).toUpperCase() !== 'OPEN') return null;
-  const m = S.readMirror(root);
-  if (!S.daemonRunning(m, { now, ...(live ? { live } : {}) }) || m.on === false) return null;
+  if (!shadowActive({ root, now, live })) return null;
   const base = { at: new Date(now).toISOString(), repo: slug, pr: Number(n), reader };
   const r = S.readPr(slug, n, { root, now, ...(live ? { live } : {}) });
   if (!r) return { ...base, result: 'skipped', skip: 'missing', why: 'the mirror holds no copy of this PR', age_s: null };
   if (r.stale && S.repoStale(slug, { root, now, ...(live ? { live } : {}) })) return { ...base, result: 'skipped', skip: 'stale', why: r.why, age_s: r.age_s };
-  if (r.age_s > FRESH_S) return { ...base, result: 'skipped', skip: 'old', why: `fetched ${r.age_s}s ago, over ${FRESH_S}s`, age_s: r.age_s };
+  // On the exact time since the fetch: age_s is rounded, so 120.4s would read as 120.
+  if (!(now - Date.parse(r.fetched_at) <= FRESH_S * 1000)) return { ...base, result: 'skipped', skip: 'old', why: `fetched ${r.age_s}s ago, over ${FRESH_S}s`, age_s: r.age_s };
   const { fields, mismatches } = compareFields(liveFields(view, normalise), r.value ?? {}, r.fetched_at, normalise);
   return { ...base, result: 'compared', fetched_at: r.fetched_at, age_s: r.age_s, fields, mismatches };
-}
-
-// Adds `rec` to its day's file; a day's first line removes files older than KEEP_DAYS. Never throws.
-export function appendRecord(rec, dir = logDir(), now = new Date()) {
-  try {
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, `${localDay(now)}.jsonl`);
-    const fresh = !existsSync(file);
-    appendFileSync(file, `${JSON.stringify(rec)}\n`);
-    if (fresh) {
-      const cut = localDay(new Date(now.getTime() - KEEP_DAYS * 86400000));
-      for (const f of readdirSync(dir)) {
-        const d = DAY_FILE.exec(f);
-        if (d && d[1] < cut) try { unlinkSync(join(dir, f)); } catch { /* the next day tries again */ }
-      }
-    }
-    return true;
-  } catch { return false; }
 }
 
 // The gate's and the pass's call, `repo` a slug or owner/name: compares and logs, and returns the
@@ -162,25 +152,6 @@ export function shadowRead({ repo, n, reader, view, normalise, root, now, dir, l
 }
 
 // ---- the report --------------------------------------------------------------------------------------
-
-// Every record in `dir` with `from` <= at < `to`.
-export function readRecords(dir, from, to) {
-  const days = new Set();
-  for (let t = from.getTime() - 86400000; t <= to.getTime() + 86400000; t += 86400000) days.add(localDay(new Date(t)));
-  const out = [];
-  for (const day of [...days].sort()) {
-    let text;
-    try { text = readFileSync(join(dir, `${day}.jsonl`), 'utf8'); } catch { continue; }
-    for (const l of text.split('\n')) {
-      if (!l.trim()) continue;
-      let r;
-      try { r = JSON.parse(l); } catch { continue; }
-      const at = Date.parse(r?.at);
-      if (at >= from.getTime() && at < to.getTime()) out.push(r);
-    }
-  }
-  return out;
-}
 
 // -> { fields: { <field>: { compared, mismatched, explained } }, compared, skipped: { <kind>: n } }
 export function summarise(records) {

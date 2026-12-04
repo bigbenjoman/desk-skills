@@ -3,10 +3,11 @@
 // covers: desk/bin/mirror/shadow.mjs desk/bin/mirror/store.mjs desk/bin/gate.mjs desk/bin/pass.mjs
 // A stub mirror store (a daemon record naming this process, so it reads as running) holding matching,
 // differing, old, stale and missing copies; the gate's and the pass's `gh pr view` answers as fixtures;
-// the real `gate.mjs pr` against a fake gh, with and without a running mirror. Scratch directory only:
+// the real `gate.mjs pr` and `held` and the real pass.mjs against a fake gh, with and without a running
+// mirror. Scratch directory only:
 // nothing touches GitHub or your real mirror.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -23,6 +24,7 @@ process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const S = await import('../desk/bin/mirror/store.mjs');
 const SH = await import('../desk/bin/mirror/shadow.mjs');
+const { appendRecord, readCalls } = await import('../desk/bin/gh-calls.mjs');
 const { prOf } = await import('../desk/bin/mirror/mirror.mjs');
 const { normaliseRollup: normalise } = await import('../desk/bin/gate.mjs');
 
@@ -119,6 +121,7 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   const stale = mirror('ac2-stale', { 1: { node: node(1, { draft: true }), fetchedAgo: 30000 } }, { reconciled: false });
   t('AC2 a repo the daemon has not reconciled since it started: skipped as stale', pick(rec(stale, 1, gateView(1))).skip, 'stale');
   t('AC2 a copy exactly 120s old is still compared', pick(rec(mirror('ac2-edge', { 1: { node: node(1), fetchedAgo: 120000 } }), 1, gateView(1))).result, 'compared');
+  t('AC2 one 120.4s old, which rounds to 120s, is skipped as old', pick(rec(mirror('ac2-edge2', { 1: { node: node(1), fetchedAgo: 120400 } }), 1, gateView(1))).skip, 'old');
 }
 
 // ---- AC3: the report ---------------------------------------------------------------------------------
@@ -134,9 +137,9 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC3 per field: comparisons, mismatches and how many the age explains', s.fields, { draft: { compared: 4, mismatched: 1, explained: 0 }, checks: { compared: 4, mismatched: 2, explained: 1 } });
   t('AC3 skipped reads counted by why', [s.compared, s.skipped], [4, { old: 1, missing: 1 }]);
   const dir = join(T, 'log-ac3');
-  for (const l of lines) SH.appendRecord(l, dir, new Date(Date.parse(l.at)));
+  for (const l of lines) appendRecord(l, dir, new Date(Date.parse(l.at)));
   const from = new Date(NOW - 86400000), to = new Date(NOW);
-  const got = SH.readRecords(dir, from, to);
+  const got = readCalls(dir, from, to);
   t('AC3 a day of lines is read, an older day left out', got.length, 6);
   const out = SH.reportLines(got, { from, to }).join('\n');
   t('AC3 the report prints each field with its rate and the age-explained count',
@@ -145,9 +148,19 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC3 a window with no comparisons says so', SH.reportLines([], { from, to }).slice(-1), ['No comparisons in this window.']);
   // The CLI, over the last 24 hours of the folder DESK_MIRROR_SHADOW_DIR names.
   const cliDir = join(T, 'log-cli');
-  SH.appendRecord({ ...L(1, [{ field: 'draft', explained: false }]), at: iso(Date.now() - 60000) }, cliDir, new Date());
+  appendRecord({ ...L(1, [{ field: 'draft', explained: false }]), at: iso(Date.now() - 60000) }, cliDir, new Date());
   const cli = spawnSync(process.execPath, [join(BIN, 'mirror', 'mirror.mjs'), 'shadow'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_SHADOW_DIR: cliDir } });
   t('AC3 mirror.mjs shadow prints the report', [cli.status, /^draft\s+1\s+1\s+100\.00%\s+0$/m.test(cli.stdout)], [0, true]);
+  // A day of 23 hours: in London the clocks go forward on Sunday 2027-03-28, so stepping 24 hours from
+  // 23:30 the Saturday before lands on Monday. Every day file the window touches is still read.
+  const tz = process.env.TZ;
+  process.env.TZ = 'Europe/London';
+  const dst = join(T, 'log-dst');
+  const sunday = new Date(2027, 2, 28, 12, 0);
+  appendRecord({ ...L(8, []), at: sunday.toISOString() }, dst, sunday);
+  const sat = new Date(2027, 2, 27, 23, 30);
+  t('AC3 the day the clocks go forward is read', readCalls(dst, sat, new Date(sat.getTime() + 86400000)).map((r) => r.pr), [8]);
+  if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
 }
 
 // ---- AC4: with the mirror not running, nothing is compared or logged ----------------------------------
@@ -161,48 +174,95 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC4 a mirror folder that cannot be read never throws', SH.shadowRead({ repo: SLUG, n: 1, reader: 'gate', view: gateView(1), root: '/nonexistent/\0bad', dir }), null);
 }
 
+// A running daemon reads as running by its pid and its last cycle, so this mirror is stamped now: it
+// holds PR `n` as `value`, fetched 20s ago.
+function liveMirror(name, n, value) {
+  const root = join(T, name), now = Date.now();
+  mkdirSync(join(root, SLUG), { recursive: true });
+  S.writeMirror({ pid: process.pid, started_at: iso(now - 3600000), cycle_at: iso(now - 5000), on: true, commit: 'x' }, root);
+  S.writeRepo(SLUG, { repo: 'acme/widgets', snapshot_at: iso(now - 10000) }, root);
+  S.writePrs(SLUG, { at: iso(now), prs: { [n]: { value, fetched_at: iso(now - 20000), source: 'snapshot', fingerprint: S.fingerprint(value) } } }, root);
+  return root;
+}
+// Every record in a shadow log folder.
+const loggedIn = (dir) => readCalls(dir, new Date(Date.now() - 86400000), new Date(Date.now() + 60000));
+const stub = join(T, 'stub');
+
 // ---- the real gate.mjs pr, against a fake gh: the same verdict and gh calls with or without the mirror ----
 {
-  const stub = join(T, 'stub');
   mkdirSync(stub, { recursive: true });
-  writeFileSync(join(T, 'view.json'), JSON.stringify(gateView(1)));
+  // The live head was committed 5s ago, after the mirror fetched its copy of the old head.
+  const nowMs = Date.now();
+  writeFileSync(join(T, 'view.json'), JSON.stringify({ ...gateView(1), commits: [{ oid: 'h1', committedDate: iso(nowMs - 5000) }], latestReviews: [] }));
+  // Answers a PR view with the fields it asks for, as gh does.
   writeFileSync(join(stub, 'gh'), `#!${process.execPath}
 const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_LOG, a.join(' ') + '\\n');
-if (a[0] === 'pr' && a[1] === 'view') console.log(fs.readFileSync(${JSON.stringify(join(T, 'view.json'))}, 'utf8'));
-else console.log('[]');
+if (a[0] === 'pr' && a[1] === 'view') {
+  const v = JSON.parse(fs.readFileSync(process.env.GH_VIEW || ${JSON.stringify(join(T, 'view.json'))}, 'utf8'));
+  const want = a[a.indexOf('--json') + 1].split(',');
+  console.log(JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
+} else console.log('[]');
 `, { mode: 0o755 });
   const config = join(T, 'config.md');
   writeFileSync(config, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
     '## 4. Tracker, tools and team', '| Field | Value |', '|---|---|', '| Tracker | `none` |', '| Required checks | `tests` |', '| Merge holds | `none` |', ''].join('\n'));
-  const gate = (root, log, dir) => spawnSync(process.execPath, [join(BIN, 'gate.mjs'), 'pr', '1', '--repo', 'acme/widgets'], { encoding: 'utf8',
+  const gate = (root, log, dir, cmd = 'pr') => spawnSync(process.execPath, [join(BIN, 'gate.mjs'), cmd, '1', '--repo', 'acme/widgets'], { encoding: 'utf8',
     env: { ...process.env, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_MIRROR_DIR: root, DESK_MIRROR_SHADOW_DIR: dir, GH_LOG: log } });
-  // A running daemon reads as running by its pid and its last cycle, so this one is stamped now.
-  const live = join(T, 'gate-live');
-  mkdirSync(join(live, SLUG), { recursive: true });
-  const now = Date.now();
-  S.writeMirror({ pid: process.pid, started_at: iso(now - 3600000), cycle_at: iso(now - 5000), on: true, commit: 'x' }, live);
-  S.writeRepo(SLUG, { repo: 'acme/widgets', snapshot_at: iso(now - 10000) }, live);
-  const value = prOf(node(1, { draft: true }));
-  S.writePrs(SLUG, { at: iso(now), prs: { 1: { value, fetched_at: iso(now - 20000), source: 'snapshot', fingerprint: S.fingerprint(value) } } }, live);
+  const live = liveMirror('gate-live', 1, prOf(node(1, { draft: true, head: 'h0' })));
   const off = gate(join(T, 'gate-none'), join(T, 'gh-off.log'), join(T, 'gate-log-off'));
   const on = gate(live, join(T, 'gh-on.log'), join(T, 'gate-log-on'));
   t('the gate reads a verdict with the mirror off', [off.status, JSON.parse(off.stdout || '{}').gate?.state, off.stderr.trim()], [0, 'pass', '']);
   t('AC4 the gate\'s verdict is the same whether the mirror runs or not', on.stdout, off.stdout);
-  t('AC4 and so are its gh calls', readFileSync(join(T, 'gh-on.log'), 'utf8'), readFileSync(join(T, 'gh-off.log'), 'utf8'));
+  const offCalls = readFileSync(join(T, 'gh-off.log'), 'utf8');
+  t('AC4 with the mirror off its PR read asks for today\'s fields',
+    offCalls.split('\n')[0], 'pr view 1 --repo acme/widgets --json number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup');
+  t('with it running, the read also asks for the commits and reviews, and its other gh calls are the same',
+    readFileSync(join(T, 'gh-on.log'), 'utf8').replace(',commits,latestReviews', ''), offCalls);
   t('AC4 with the mirror off the gate logs nothing', existsSync(join(T, 'gate-log-off')), false);
-  const logged = (() => { try { return readFileSync(join(T, 'gate-log-on', `${localDay(new Date())}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } })();
-  t('AC1 the gate logs the draft its live read and the mirror disagree on, and decides on the live one',
-    logged.map((r) => [r.reader, r.pr, r.mismatches.map((m) => [m.field, m.live, m.mirror])]), [['gate', 1, [['draft', false, true]]]]);
+  t('AC1 the gate logs the head and draft its live read and the mirror disagree on, the head explained by its commit time',
+    loggedIn(join(T, 'gate-log-on')).map((r) => [r.reader, r.pr, r.mismatches.map((m) => [m.field, m.live, m.mirror, m.explained])]),
+    [['gate', 1, [['head_sha', 'h1', 'h0', true], ['draft', false, true, false]]]]);
+  // gate.mjs held reads the head and base live too.
+  const held = gate(live, join(T, 'gh-held.log'), join(T, 'gate-log-held'), 'held');
+  t('AC1 gate.mjs held logs its head and base read', [held.status, loggedIn(join(T, 'gate-log-held')).map((r) => [r.reader, r.fields, r.mismatches.map((m) => [m.field, m.explained])])],
+    [0, [['gate', ['head_sha', 'base_ref'], [['head_sha', false]]]]]);
 }
 
-// ---- the pass calls it on each live read of a PR ------------------------------------------------------
+// ---- the real pass.mjs, its done ticket's PR read against a fake gh, with the mirror running or not --------
 {
-  const src = readFileSync(join(BIN, 'pass.mjs'), 'utf8');
-  const body = src.slice(src.indexOf('function readPrStatus('), src.indexOf('\n}\n', src.indexOf('function readPrStatus(')));
-  t('the pass compares its readPrStatus read, after parsing it and before building the status',
-    /if \(!v\?\.state\) return null;[\s\S]*shadowRead\(\{ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup \}\);[\s\S]*return \{/.test(body), true);
+  const W = join(T, 'pass');
+  const bin = join(process.env.DESK_HOME, 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const f of ['queue.mjs', 'harvest.mjs', 'desk-env.mjs', 'batch-state.mjs', 'briefing.mjs']) { try { symlinkSync(join(BIN, f), join(bin, f)); } catch { /* there already */ } }
+  const repo = join(W, 'repo');
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  writeFileSync(gitEnv.GIT_CONFIG_GLOBAL, '[user]\n  email = t@example.com\n  name = t\n');
+  spawnSync('git', ['init', '-q', '-b', 'main', repo], { env: gitEnv });
+  spawnSync('git', ['-C', repo, 'commit', '-q', '--allow-empty', '-m', 'init'], { env: gitEnv });
+  const config = join(W, 'config.md');
+  writeFileSync(config, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
+    '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, ''].join('\n'));
+  writeFileSync(join(W, 'view.json'), JSON.stringify({ ...passView(7, { headAt: Date.now() - 3600000 }), url: 'https://github.com/acme/widgets/pull/7', mergedAt: null,
+    baseRefOid: 'b1', author: { login: 'me' }, mergeCommit: null }));
+  const pass = (name, root) => {
+    const state = join(W, name);
+    mkdirSync(join(state, 'logs'), { recursive: true });
+    const q = join(state, 'queue.json');
+    writeFileSync(q, JSON.stringify({ version: 1, batch: name, tickets: { 'D-1': { key: 'D-1', state: 'done', branch: 'b7', result: { pr: 7 } } } }));
+    spawnSync(process.execPath, [join(BIN, 'pass.mjs')], { encoding: 'utf8', cwd: repo, timeout: 120000,
+      env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
+        WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
+        DESK_MIRROR_DIR: root, DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: join(state, 'gh.log'), GH_VIEW: join(W, 'view.json') } });
+    return { calls: readFileSync(join(state, 'gh.log'), 'utf8').split('\n').filter((l) => l.startsWith('pr view 7 ')), logged: loggedIn(join(state, 'shadow')) };
+  };
+  const off = pass('pass-off', join(T, 'pass-none'));
+  const on = pass('pass-on', liveMirror('pass-live', 7, prOf(node(7, { draft: true }))));
+  t('the pass reads its done ticket\'s PR', off.calls.some((l) => l.includes('--json state,url,')), true);
+  t('AC1 the pass logs the draft its live read and the mirror disagree on, once for its one live read',
+    on.logged.map((r) => [r.reader, r.pr, r.mismatches.map((m) => [m.field, m.live, m.mirror])]), [['pass', 7, [['draft', false, true]]]]);
+  t('AC4 with the mirror off the pass logs nothing, and its PR reads are the same', [off.logged, off.calls], [[], on.calls]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

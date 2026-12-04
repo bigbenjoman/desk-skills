@@ -26,7 +26,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { ghCallPath } from '../gh-calls.mjs';
+import { ghCallPath, readCalls } from '../gh-calls.mjs';
 import { parseHttp } from '../base-red.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
@@ -287,7 +287,7 @@ if (isMain) {
       const SH = await import('./shadow.mjs');
       const to = new Date(), from = new Date(to.getTime() - Number(flag('--hours') ?? 24) * 3600000);
       const dir = SH.logDir();
-      for (const l of SH.reportLines(SH.readRecords(dir, from, to), { from, to, dir })) console.log(l);
+      for (const l of SH.reportLines(readCalls(dir, from, to), { from, to, dir })) console.log(l);
     } else {
       console.error('usage: mirror.mjs run | read <repo> <pr> | wait <repo> --since <n> [--timeout <s>] | install | shadow [--hours <n>]');
       process.exitCode = 2;
