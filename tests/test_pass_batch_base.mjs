@@ -27,7 +27,7 @@ const READS = {
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
   landed: false,
 };
-const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline'];
+const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
   const handlers = Object.fromEntries([...Object.keys(reads), ...writes].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : reads[type];
@@ -296,7 +296,10 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   const ended = { ...running, tries: [{ ...running.tries[0], outcome: 'finished: pushed' }], running: null, port: null };
   const fin = sync(snap({ base_fix: running }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }),
     { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length }, 'end-try': ended });
-  t('one that printed DONE is stopped and its try ended', j(fin.filter((a) => ['kill', 'end-try'].includes(a.type))), j([{ type: 'kill', pid: 4321 }, { type: 'end-try', outcome: 'finished: pushed', path: WT, extra: {} }]));
+  t('one that printed DONE is stopped and its try ended', j(fin.filter((a) => ['kill', 'end-try'].includes(a.type))), j([{ type: 'kill', pid: 4321 }, { type: 'end-try', outcome: 'finished: pushed', path: WT, extra: {}, reaped: true }]));
+  t('DS-1219 AC1 a try that exited on its own ends unreaped, so its stop row reads no kill',
+    j(sync(snap({ base_fix: running }), { 'fix-log': { raw: Buffer.from(done), text: done, recent: false, bytes: done.length }, 'end-try': ended }).find((a) => a.type === 'end-try')),
+    j({ type: 'end-try', outcome: 'finished: pushed', path: WT, extra: {} }));
   t('and said', lines(fin)[0], 'base conflict fix: try 1 of 2 on feat/x finished: pushed (session still live, stopped pid 4321)');
   t('then the base syncs again', types(fin).includes('sync'), true);
   t('a dry run stops no process', types(sync(snap({ base_fix: running }, { dry: true, registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }),
@@ -331,16 +334,27 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1057 AC1 AC2 the base no longer waits on it: the sync runs and a new try starts', j([state(moved).baseFixLive, types(moved).includes('sync'), state(moved).baseFix?.fix.try]), j([false, true, 1]));
   t('DS-1057 AC2 the report says it ended, spending no try, and that a new try starts', j([lines(moved)[0].endsWith('; it spends no try'), lines(moved).some((l) => l.includes('Conflict fix try 1 of 2 starts this pass'))]), '[true,true]');
   t('no usage hold or stop is raised for it', j(['usage-hold', 'usage-stop'].map((x) => types(moved).includes(x))), '[false,false]');
+  t('DS-1127 a try that ends for any other reason carries no limit to note', j(fin.find((a) => a.type === 'end-try')?.left ?? null), 'null');
   // On the repo's own login it still waits for its limit, holding the batch as before.
   const own = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
   t('DS-1057 AC4 one gone at a limit with no other login free waits for it', j([types(own).includes('end-try'), state(own).baseFixLive, types(own).includes('usage-stop')]), '[false,true,true]');
+  t('DS-1219 AC1 and its ended session gets a stop row waiting on a usage resume', j(own.filter((a) => a.type === 'stop-row')), j([{ type: 'stop-row', resume: 'usage' }]));
+  t('DS-1219 negative: one paused at a limit with its session live gets no stop row', types(pausedHeld).includes('stop-row'), false);
+  t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
   t('DS-1057 AC4 the batch shows a usage item naming the limit', own.some((a) => a.type === 'report' && a.list === 'stalled' && a.line.includes('weekly')), true);
   t('DS-1057 AC4 and its line names the limit, not a try still merging', j([lines(own).some((l) => l.includes('is merging')), lines(own).some((l) => l.includes('exited at the weekly usage limit') && l.includes('on login login-4') && l.includes(', and no other login takes new work: it resumes its own session there once the limit lifts'))]), '[false,true]');
-  // A review try waits on its own login whatever new work does, so its line never says no other login takes it.
-  const review = { ...running, tries: [{ kind: 'review', try: 1, head: HEAD, pr: 300 }] };
-  const rv = sync(snap({ base_fix: review }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4 });
-  const rvLine = lines(rv).find((l) => l.includes('exited at the weekly usage limit')) ?? '';
-  t('a review try gone at a limit on another login waits for it, its line not claiming no other login is free', j([types(rv).includes('end-try'), state(rv).baseFixLive, rvLine.includes('on login login-4 (session sid-fix): it resumes its own session there once the limit lifts'), rvLine.includes('no other login')]), '[false,true,true,false]');
+  // DS-1127 AC3: an epic PR review or promotion check try gone at a limit on a login new work moved off
+  // ends too, spending none (base-fix.mjs prTryCall then starts the next try at the same head).
+  for (const kind of ['review', 'checks']) {
+    const prTry = { ...running, tries: [{ kind, try: 1, head: HEAD, pr: 300 }] };
+    const rv = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, 'end-try': { ...prTry, tries: [{ ...prTry.tries[0], outcome: 'x', usage_moved: true }], running: null, port: null } });
+    const rvEnd = rv.find((a) => a.type === 'end-try');
+    t(`DS-1127 AC3 a ${kind} try gone at a limit on a login new work moved off has its try ended, spending none`, j([rvEnd?.extra, state(rv).baseFixLive, lines(rv).some((l) => l.endsWith('; it spends no try'))]), j([{ usage_moved: true }, false, true]));
+    t(`DS-1127 AC1 the ended ${kind} try carries its known reset for the login it left, for the pass to note`, j([rvEnd?.left?.login?.name, rvEnd?.left?.limit?.resetsAt]), j(['login-4', Math.floor(NOW / 1000) + 4 * 86400]));
+    // On the repo's own login it waits, and with no fallback taking new work no other login does.
+    const rvOwn = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
+    t(`DS-1127 AC6 a ${kind} try on the repo's own login waits for its limit`, j([types(rvOwn).includes('end-try'), state(rvOwn).baseFixLive, lines(rvOwn).some((l) => l.includes(', and no other login takes new work'))]), '[false,true,true]');
+  }
   // Once its limit has lifted it resumes its own session, wherever new work starts.
   const upMoved = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, lifted: true });
   t('one whose limit lifted resumes rather than ending', j([types(upMoved).includes('end-try'), !!state(upMoved).baseFixResume]), '[false,true]');

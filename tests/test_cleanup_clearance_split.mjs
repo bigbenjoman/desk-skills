@@ -7,48 +7,36 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSplit, norm, walk } from './split_check.mjs';
+import { CAP } from './skill_size.mjs';
+import { stepTableRows } from './split_cases.mjs';
+import { norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const CAP = 20480;
 
-// Each skill: the word for its steps, their numbers, how many headings the old file had, and the
-// reference files it already had, which the split left alone, plus what later tickets rewrote
-// (`split_check.mjs`'s `rewritten`).
+// Each skill: the word for its steps, their numbers, and the reference files it already had, which
+// the split left alone.
 const SKILLS = {
-  'desk-cleanup': {
-    unit: 'step', steps: ['1', '2', '3', '4', '5', '6'], headings: 19, kept: ['portable-checks.md'],
-    rewritten: [
-      ['DS-460', 'the path with `/` turned into `-`', 1], // the folder name maps every non-alphanumeric character
-      ['DS-875', 'Then **Read the `CONFIG` file**.', 1], // read by section through desk-env show, never whole
-    ],
-  },
-  'desk-clearance': {
-    unit: 'phase', steps: ['1', '2', '3', '4', '5', '6', '7', '8'], headings: 30, kept: ['hazards.md', 'repo-facts.md', 'reviewer-patterns.md', 'subagent-briefs.md'],
-    rewritten: [
-      ['DS-875', 'Then **Read the `CONFIG` file**.', 1], // read by section through desk-env show, never whole
-      ['DS-915', '*enqueues* — poll `.merged`. Merge stacks bottom-up.', 1], // a stacked merge is one merge lease hold, merge-lease-hold.mjs
-    ],
-  },
+  'desk-cleanup': { unit: 'step', steps: ['1', '2', '3', '4', '5', '6'], kept: ['portable-checks.md'] },
+  'desk-clearance': { unit: 'phase', steps: ['1', '2', '3', '4', '5', '6', '7', '8'], kept: ['hazards.md', 'repo-facts.md', 'reviewer-patterns.md', 'subagent-briefs.md'] },
 };
 
 const loaded = {};
-for (const [name, { unit, steps, headings: headingCount, kept, rewritten = [] }] of Object.entries(SKILLS)) {
+for (const [name, { unit, steps, kept }] of Object.entries(SKILLS)) {
   const dir = join(root, 'skills', name);
   const refs = join(dir, 'references');
   const core = readFileSync(join(dir, 'SKILL.md'), 'utf8');
   const before = readFileSync(join(root, `tests/fixtures/${name}-before-split.md`), 'utf8');
 
-  // AC1: the core is within the cap, which the file before the split was not.
+  // AC1: the core is within the cap (the static stage's check, tests/static_checks.mjs), which the
+  // file before the split was not.
   const within = (s) => Buffer.byteLength(s) <= CAP;
-  t(`AC1 ${name} core is at most 20,480 bytes (${Buffer.byteLength(core)})`, within(core), true);
   t(`AC1 ${name} before the split would have failed it`, within(before), false);
 
   // AC3: the core's table names a file for every step, each exists, and each opens by saying it is
   // read at that step alone. Rows numbered "—" are situations, read when they come up.
-  const table = [...core.matchAll(/^\| (\d+|—) \| [^|]+ \| `references\/([\w-]+\.md)` \|$/gm)].map((m) => [m[1], m[2]]);
+  const table = stepTableRows(core);
   const numbered = new Map(table.filter(([n]) => n !== '—'));
   const named = table.map(([, f]) => f);
   t(`AC3 ${name} core table lists every ${unit}`, [...numbered.keys()], steps);
@@ -63,14 +51,13 @@ for (const [name, { unit, steps, headings: headingCount, kept, rewritten = [] }]
   }
   t(`AC3 ${name} a ${unit} file that cannot be read stops the run`, new RegExp(`\\*\\*A ${unit} file you cannot read stops the (run|pass)\\.\\*\\*`).test(core), true);
 
-  // AC2: every heading, table row and paragraph of the old file is in exactly one file of the split.
-  // A reference file the table does not name is one that was there before the split; any other is a
-  // copy hiding from the count.
+  // AC2: every heading, table row and paragraph of the old file is in exactly one file of the split
+  // (the static stage's check, tests/split_cases.mjs). A reference file the table does not name is one
+  // that was there before the split; any other is a copy hiding from the count.
   const onDisk = readdirSync(refs).filter((f) => f.endsWith('.md'));
   t(`AC2 ${name} every reference file is named by the table or predates the split`, onDisk.filter((f) => !named.includes(f) && !kept.includes(f)), []);
   const files = ['SKILL.md', ...named];
   const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8'));
-  checkSplit({ t, label: `AC2 ${name}`, before, files, read, headings: headingCount, minRows: 15, rewritten });
 
   // A name is at home where it is a heading, or a bold or italic lead at the start of a line or item.
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -313,6 +313,16 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC3 once its push lands the pass reads the new head and the ticket is done on its PR again" '[ "$(field CW-3 state)" = "\"done\"" ] && [ "$(field CW-3 result.pr)" = 40 ] && field CW-3 result.summary | grep -qF "pushed its fix try 1 of 2" && [ "$(field CW-3 cloud.fix)" = null ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ]'
 check "issue-1857 AC3 the fix-push done line goes through the same reason, and an unread verdict gets none" 'echo "$out" | grep -F "CW-3: review read from the PR: unread" | grep -qF "; cloud session" && ! echo "$out" | grep -qF "cloud self-review is off"'
 check "issue-1552 AC4 the try is the one it was, of the same count" '[ "$(field CW-3 fix.try)" = 1 ] && [ "$(field CW-3 fix.of)" = 2 ]'
+# issue-1923 AC1: a review try out to a cloud session disputes a finding in a PR comment, which the pass
+# records on the ticket once the session's push lands, as it does a local worker's marker.
+q set CW-3 state=running stage=cloud 'fix={"try":1,"of":2,"pr":40,"kind":"review","head":"bbbb2222","findings":[{"sev":"P1","text":"src/a.ts:12 the loop never ends"}]}' \
+  'cloud={"session":"session_01Vy49H7Z4T3CSgAhSxsuhqj","url":"https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj","pr_at":"2026-11-20T10:00:00Z","opener":"cw-bot","fix":{"try":1,"of":2,"kind":"review","pr":40,"head":"bbbb2222","sent_at":"2026-11-30T10:00:00Z"}}'
+node -e 'console.log(JSON.stringify({ number: 40, state: "OPEN", headRefOid: "cccc3333", headRefName: "feat/CW-3", title: "feat: CW-3", url: "u", createdAt: "2026-11-20T10:00:00Z", reviews: [],
+  comments: [{ author: { login: "cw-bot" }, createdAt: "2026-11-30T10:30:00Z", body: "Fixed the rest.\nAUTOPILOT_DISPUTE: {\"finding\": \"P1: src/a.ts:12 the loop never ends\", \"reasoning\": \"it breaks at src/a.ts:15\"}" },
+    { author: { login: "someone" }, createdAt: "2026-11-30T10:31:00Z", body: "AUTOPILOT_DISPUTE: {\"finding\": \"P1: other\", \"reasoning\": \"r\"}" }] }))' > "$T/cloud-fixpr.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "issue-1923 AC1 a cloud review try's dispute in its PR comment is recorded on the ticket once its push lands" '[ "$(field CW-3 disputes | jq -c "map([.try, .finding, .reasoning])")" = "[[1,\"P1: src/a.ts:12 the loop never ends\",\"it breaks at src/a.ts:15\"]]" ] && echo "$out" | grep -qF "CW-3: fix try 1 disputed 1 review finding(s)"'
+q set CW-3 disputes=null
 # issue-1743 AC2: a send whose error does not say the session has ended (here the CLI's refusal; a
 # timeout is the same) may have reached a live session, so it is not recorded abandoned: the try stays
 # queued, unsent, and the next pass sends it again.
@@ -1510,6 +1520,21 @@ node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileS
 : > "$T/rc-gh.log"; out=$(DESK_CONFIG="$T/config-tl.md" node "$B/pass.mjs" 2>&1)
 check "DS-1212 AC4 a red-base repair in a repo with the row set opens its draft with the ticketless label, in conventional form" \
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK2 --title fix: pin the clock in the date spec --body-file .*/state-rc/pr-bodies/$RK2.md --label no-jira$" "$T/rc-gh.log" && [ "$(field "$RK2" result.pr)" = 91 ]'
+# A repair whose push origin refuses for good (its branch there moved on) keeps the head refused, so the
+# stall check stops counting on that push and the red can go to a fixing PR or a second repair.
+RK3="base-red-main-20261126180000"
+git -C "$T/repo" worktree add -q -b "fix/$RK3" "$T/wt/$RK3" main
+echo h > "$T/wt/$RK3/guard.txt"; git -C "$T/wt/$RK3" add guard.txt; git -C "$T/wt/$RK3" commit -q -m "fix(guards): $RK3 one"
+git -C "$T/wt/$RK3" push -q origin "fix/$RK3" 2>/dev/null
+git -C "$T/wt/$RK3" commit -q --amend -m "fix(guards): $RK3 two"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T18:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK3" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q add "$RK3"; q set "$RK3" state=failed lane=A "branch=fix/$RK3" "worktree=$T/wt/$RK3"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 a repair push origin refuses is said, and the head it refused is kept on the repair" \
+  '[ "$(field "$RK3" push_refused)" = "\"$(git -C "$T/wt/$RK3" rev-parse HEAD)\"" ] && echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: git push origin fix/$RK3 was refused"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 and the next pass does not try that head again" \
+  'echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: its push was refused at $(git -C "$T/wt/$RK3" rev-parse HEAD | cut -c1-12), so it is not tried again until a new commit lands"'
 rm -f "$T/state-rc/base-red.json"
 
 # DS-1214 AC3: the driver's red record is live and the batch has escalated it, but main's required
@@ -2086,7 +2111,7 @@ case "$*" in
   "pr view 702 "*) echo '{"state":"OPEN","isDraft":true,"mergedAt":null}' ;;
   *"--state merged --search MT-1 in:title"*) echo '[{"number":701,"title":"fix(x): MT-1 add x","headRefName":"fix/MT-1"}]' ;;
   *"--state merged --search MT-5 in:title"*) echo '[{"number":705,"title":"fix(x): MT-5 add x","headRefName":"fix/MT-5"}]' ;;
-  "pr list --repo "*" --state merged --search "*) echo '[{"number":701,"headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
+  "pr list --repo "*" --state merged --limit "*" --json number,headRefName,mergedAt,url") echo '[{"number":701,"headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
   "pr list"*) echo '[]' ;;
 esac
 exit 0
@@ -3111,6 +3136,32 @@ check "DS-1036 AC5 a drawn model the CLI cannot start on: the worker runs on the
   'grep -qx "WM-2 model= fallback=sonnet" "$T/wm-spawns" && [ "$(field WM-2 state)" = "\"running\"" ] && [ "$(field WM-2 model)" = "\"default\"" ] && [ "$(field WM-2 model_fallback)" = "\"sonnet\"" ] && echo "$out" | grep -q "WM-2 .*model=default (the worker-model lever drew sonnet, which the CLI could not start on)"'
 check "DS-1036 the drawn model's preflight tells spawn-worker.sh it was drawn, so a rejection is not the preflight lever's step; the baseline's retry does not" \
   'grep -qx "WM-2 model=sonnet drawn=1 finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-2 model= drawn= finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-3 model= drawn= finder= drawn_finder=" "$T/wm-preflights"'
+# DS-1259: each start attempt leaves one launch evidence line (model-router-evidence.mjs).
+launch(){ jq -c "$2" "$T/state-wm/workers/$1.launch.jsonl"; }
+check "DS-1259 AC1 a fresh start that drew sonnet records its attempt, session, routes and outcome" \
+  '[ "$(launch WM-1 "[.v, .kind, .routes, .outcome, .fallback, (.attempt | length > 0), .session]")" = "[1,\"fresh\",{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"sonnet\"},\"spawned\",null,true,$(field WM-1 session_id)]" ]'
+check "DS-1259 AC1 a forced fallback records the drawn route, the preflight-selected one and why" \
+  '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"default\"},\"spawned\",\"model_rejected\"]" ]'
+# AC4: the same three starts again with capture off, then with a sink that cannot be written: the
+# preflights and spawns they make are the same as with capture on.
+wm_trace(){ cat "$T/wm-preflights" "$T/wm-spawns" "$T/wm-whys"; }
+trace_on=$(wm_trace)
+wm_again(){ for k in WM-1 WM-2 WM-3; do q set "$k" state=triaged session_id=null; done; : > "$T/wm-spawns"; : > "$T/wm-preflights"; : > "$T/wm-whys"; }
+wm_again; lines_before=$(cat "$T/state-wm/workers/"*.launch.jsonl | wc -l)
+DESK_LAUNCH_EVIDENCE=off node "$B/pass.mjs" >/dev/null 2>&1; trace_off=$(wm_trace)
+check "DS-1259 AC4 with capture off the draw, preflights and launch arguments are the same, and nothing is recorded" \
+  '[ -n "$trace_on" ] && [ "$trace_off" = "$trace_on" ] && [ "$(cat "$T/state-wm/workers/"*.launch.jsonl | wc -l)" = "$lines_before" ]'
+wm_again; mv "$T/state-wm/workers" "$T/state-wm/workers.kept"; : > "$T/state-wm/workers"
+node "$B/pass.mjs" >/dev/null 2>&1; trace_nosink=$(wm_trace)
+rm -f "$T/state-wm/workers"; mv "$T/state-wm/workers.kept" "$T/state-wm/workers"
+check "DS-1259 AC4 with the sink unwritable the draw, preflights and launch arguments are the same" '[ "$trace_nosink" = "$trace_on" ]'
+# DS-1260 AC2: the shadow observer (model-router-observe.mjs) on, with its store unavailable: the pass
+# neither runs nor waits on it, so the same starts make the same draw, preflights and launches.
+mkdir -p "$T/usage-obs"; : > "$T/usage-obs/model-router-observer"
+printf '{"shadow":"on","approval":{"provider":"opencode-go","origin":"https://opencode.ai","projection_version":1,"approved_at":"2026-12-01T00:00:00Z","revoked_at":null},"key_file":"router.key","deadline_ms":120000,"request_limit_per_day":5,"billing":{"limits_verified":true,"overage":false,"shares_quota_with_workers":false},"observe":{"activated_at":"2026-01-01T00:00:00Z","until":null,"retention_days":7}}' > "$T/usage-obs/model-router.json"
+wm_again; DESK_USAGE_DIR="$T/usage-obs" node "$B/pass.mjs" >/dev/null 2>&1; trace_obs=$(wm_trace)
+check "DS-1260 AC2 with observation on and its store unavailable the draw, preflights and launch arguments are the same" \
+  '[ "$trace_obs" = "$trace_on" ] && [ -f "$T/usage-obs/model-router-observer" ] && [ ! -e "$T/usage-obs/model-router-requests.jsonl" ]'
 for k in WM-1 WM-2 WM-3; do q set "$k" state=done session_id=null; done
 fm_pin='levers={"set":["finder-model"],"arms":{"finder-model":"haiku"},"trial_ids":{},"values":{"finder-model":"haiku"},"at":"2026-11-27T00:00:00Z"}'
 q add WM-4; q set WM-4 state=triaged lane=A branch=feat/WM-4 "$fm_pin"
@@ -3120,6 +3171,7 @@ check "DS-1036 AC5 a drawn finder model the CLI cannot start on: proved beside t
   'grep -qx "WM-4 model= drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model= drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model= fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
 check "DS-1036 a drawn finder model failing beside another check is no fallback: the preflight's failure stands and nothing starts" \
   '[ "$(grep -c "^WM-5 " "$T/wm-preflights")" = 1 ] && ! grep -q "^WM-5 " "$T/wm-spawns" && [ "$(field WM-5 state)" != "\"running\"" ] && [ "$(field WM-5 finder_fallback)" = null ]'
+check "DS-1259 AC1 a failed preflight is an attempt's outcome, with no session" '[ "$(launch WM-5 "[.outcome, .session]")" = "[\"preflight_failed\",null]" ]'
 # DS-1200: an endpoint value whose endpoint cannot be used (no providers file in this scratch HOME, so
 # no key file) is refused before any preflight on it, and the start runs on the row's model.
 for k in WM-4 WM-5; do q set "$k" state=done session_id=null; done
@@ -3127,5 +3179,13 @@ q add WM-6; q set WM-6 state=triaged lane=A branch=feat/WM-6 "$(wm_pin opencode-
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
   'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
+check "DS-1259 AC5 an endpoint refusal is recorded as a code, never its reason in words, which names a path" \
+  '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"default\",\"endpoint_refused\"]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
+# A ticket with a draft PR behind it that starts at Stage 0 again is no fresh local build.
+q set WM-6 state=done session_id=null
+q add WM-7; q set WM-7 state=triaged lane=A branch=feat/WM-7 draft_pr=97
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1259 AC3 a Stage 0 start with a draft PR behind it is recorded as restarted, not fresh" \
+  '[ "$(launch WM-7 "[.kind, .outcome]")" = "[\"restarted\",\"spawned\"]" ]'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

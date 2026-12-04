@@ -340,7 +340,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 600 "*) echo '{"state":"OPEN","url":"https://github.com/acme/widgets/pull/600","isDraft":true,"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
-  *"--search X-7 "*) cat "$T/prs-x7.json" ;;
+  # DS-1332: a blocker's PRs are read by state, with no search, and matched to its key in intake.mjs.
+  "pr list "*"--json number,title,headRefName,state,author,baseRefName"*) cat "$T/prs-x7.json" 2>/dev/null || echo '[]' ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac
@@ -1102,7 +1103,7 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 91"[0-9]" "*) n=\$(echo "\$*" | cut -d' ' -f3); echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/'"\$n"'","mergedAt":"2026-12-01T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
-  "pr list "*"--state open --search DD-5 "*) if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
+  "pr list "*"--state open --limit 500 --json number,headRefName,title") if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac

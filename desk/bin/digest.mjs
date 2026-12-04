@@ -26,6 +26,7 @@ import {
 } from './ask-ledger.mjs';
 import {
   ageingText,
+  browserRead,
   heldBehindOf,
   isHeld,
   leftToPass,
@@ -61,6 +62,10 @@ import {
   newHoldPrs,
   stalledPrs as stalledOf,
 } from './desk-q-model.mjs';
+import {
+  digestLines as spendLines,
+  readLedger,
+} from './desk-spend.mjs';
 import { unreadableFollowOn } from './harvest.mjs';
 import {
   SIGNIN_STALL,
@@ -106,12 +111,14 @@ import {
 } from './pass-metrics.mjs';
 import {
   PRODUCTION_BROKEN,
+  STANDING_ROW,
   approve,
   promotionFor,
   promotionInputs,
   promotionQuestion,
   promotionSlot,
   recordOffered,
+  standingOn,
 } from './promotion.mjs';
 import {
   pushedAsks,
@@ -344,6 +351,8 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       if (leftToPass(t, maxMs)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
+      // A browser read or design snapshot waits for the next interactive session (needs-you queued), unpushed.
+      if (browserRead(t.park?.question)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
       if (parkClaim({ slug: r.slug, stateDir: r.state }, t, register)) continue;
       const l = parkPutOff(register, t);
@@ -457,7 +466,10 @@ const buildLeversPage = () => {
 // The page: every repo with something to answer or something taken, questions first.
 // The weekly maintenance window's notes are the computer's, not a repo's, so they head the page, and so
 // do the lever changes, which end on the Levers page's link.
-export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], levers = [], leversPage = leversPageUrl() }) {
+// Paid test calls are this computer's ledger too (desk-spend.mjs): one line per repo with ledger rows
+// this month, shown on every page that has them and never counted as something to answer.
+const spendSection = (spend) => (spend.length ? ['## Spend on paid test calls', '', ...spend.map((l) => `- ${l}`), ''] : []);
+export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl() }) {
   const nq = groups.reduce((n, g) => n + g.questions.length, 0);
   const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
   const nc = groups.reduce((n, g) => n + (g.checks?.length ?? 0), 0);
@@ -483,7 +495,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nb = groups.filter((g) => g.base).length;
   const nst = groups.filter((g) => g.stops).length;
   if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst) {
-    lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '');
+    lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '', ...spendSection(spend));
     return footer();
   }
   lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}.`, '');
@@ -492,6 +504,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
     lines.push('');
   }
+  lines.push(...spendSection(spend));
   if (nl) {
     lines.push('## Levers', '');
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
@@ -598,6 +611,8 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
 // A repo's promotion for the day's last slot: {why} (no Promotion ref, or unreadable), {empty: true}
 // (nothing merged since it) or {range, prs, page}. Tests pass their own.
 const readPromotion = (r) => promotionFor(promotionInputs(r.slug));
+// Whether a repo has config §4 "Promotion: standing item" on.
+const readStanding = (r) => { try { return standingOn(E.repoConfigValue(r.slug, STANDING_ROW)); } catch { return false; } };
 // Each ticket whose worker's follow_on= field no step could be read from, as a warning dated when the pass read it.
 // Archived tickets too: one whose PR merged before the check-in has left the live queue.
 const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson(r.queue, null) ?? { tickets: {} }, r.queue)))
@@ -612,7 +627,7 @@ export function followsOf(r, register = readRegister(r.state), checks = followCh
   return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? null }));
 }
 
-export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, checkJira = doneParks } = {}) {
+export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks } = {}) {
   const slot = latestSlot(times, now);
   if (!slot) return { status: 'not_due', push: null };
   mkdirSync(dir, { recursive: true });
@@ -637,9 +652,10 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
     const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
-    // Promotion is the repo's, so only its standing batch asks it.
+    // Promotion is the repo's, so only its standing batch asks it. A repo with the standing item on has
+    // that item in needs-you instead, so the window asks nothing.
     const promotionOf = (r) => {
-      if (r.batch || !promotionSlot(times, slot.id)) return null;
+      if (r.batch || !promotionSlot(times, slot.id) || standingFor(r)) return null;
       let p;
       try { p = promote(r); } catch (e) { p = { why: `the promotion range could not be read: ${e.message}` }; }
       if (!p || p.empty) return null;
@@ -683,7 +699,9 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       if (why) levers.push({ slug: null, line: `the Levers page could not be rebuilt, so it may be out of date: ${why}`, open: false });
     }
     const page = join(dir, `${name}.md`);
-    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, levers }));
+    let spend;
+    try { spend = spendLines(readLedger()); } catch (e) { spend = [`the spend ledger could not be read: ${e.message}`]; }
+    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers }));
     const nq = groups.reduce((n, g) => n + g.questions.length, 0);
     const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
     const nc = groups.reduce((n, g) => n + g.checks.length, 0);

@@ -1587,19 +1587,21 @@ t('DS-218 AC1 (DS-279) a PR\'s own page says whether it needs you: a draft, one 
   ['hold B-DRAFT', 'hold B-READY', 'holdsup B-CONF', 'holdsup B-HOLD'].map((s) => rail217(...s.split(' '))).join(' / '),
   'Needs you: PR #175, draft · undraft it once it is reviewed. / Needs you: PR #176, tests running, 0m · 0 of 1 done · merge it once green. / '
   + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2. / Needs you: PR #180, only a person merges it: build and push the Lambda images first · take that step, then merge it.');
-t('DS-503 AC4 a hold an agent can check with no routine asks for a routine, not the person\'s step', rail217('holdsup', 'B-DRY'),
-  'Needs you: PR #181, merge hold with no routine for its check: skim the Confluence Sync dry-run comment first · give the hold a routine (/desk-update).');
-t('DS-411 a merge hold note is read for its step, its routine and the step a failed routine stopped at',
+// DS-503 asked for a check for such a hold; DS-1157 asks it only once desk ships a hold check to name
+// (gate.mjs holdConfigGap, tested in test_gate.mjs), and desk ships none yet.
+t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can check is the person\'s step', rail217('holdsup', 'B-DRY'),
+  'Needs you: PR #181, only a person merges it: skim the Confluence Sync dry-run comment first · take that step, then merge it.');
+t('DS-1157 a merge hold note is read for its step, its check and why a failed check failed',
   JSON.stringify(['merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql',
-    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh --all` not run: §3 merge-hold-routine is no',
-    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh` failed at 1234abcde (exit 2): staging: P3009', 'review feedback: x',
+    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no',
+    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` failed at 1234abcde: handler plan-read exited 2: staging: P3009', 'review feedback: x',
     'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))'].map((n) => Q.parseHoldNote(n))),
   JSON.stringify([
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: null, off: null, failed: null, more: 0 },
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh --all` not run: §3 merge-hold-routine is no', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: './apply.sh --all', off: '§3 merge-hold-routine is no', failed: null, more: 0 },
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh` failed at 1234abcde (exit 2): staging: P3009', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: './apply.sh', off: null, failed: { sha: '1234abcde', exit: 2, step: 'staging: P3009' }, more: 0 },
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: null, off: null, failed: null, more: 0 },
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: 'plan-read', off: '§3 merge-hold-routine is no', failed: null, more: 0 },
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` failed at 1234abcde: handler plan-read exited 2: staging: P3009', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: 'plan-read', off: null, failed: { sha: '1234abcde', step: 'handler plan-read exited 2: staging: P3009' }, more: 0 },
     null,
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: null, off: null, failed: null, more: 2 }]));
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: null, off: null, failed: null, more: 2 }]));
 t('DS-218 AC1 a PR that merges by itself moves without you', rail217('holdsup', 'B-GREEN').startsWith('Moves without you: PR #177, tests running'), true);
 const halted218 = Q.loadRepos(NOW).find((r) => r.name === 'halted');
 t('DS-218 AC1 with passes stopped a ready ticket will not move until they resume, and says how',
@@ -2966,6 +2968,9 @@ t('DS-1049 AC2 a config row set to ask: amber, ending with where to approve the 
   notesIn(lines(ov1049(['actf'])), 'actf').join(' / '), 'nothing started or merged for 3h 5m: a config row asks for your approval before passes run. Run /desk-autopilot in actf to approve them.');
 t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscription',
   /Press 6 to switch subscription and lift it sooner\.$/.test(notesIn(act1049, 'actd').join(' / ')), true);
+const cellActd = (rowOf(act1049.join('\n'), 'actd') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];
+t(`DS-1300 a batch held only on a usage limit with a known reset reads paused until it, not no progress (${cellActd})`,
+  cellActd, `● paused until ${whenAt((Math.floor(NOW / 1000) + 3600) * 1000, NOW)}`);
 t('DS-1049 every worker this computer allows running: grey, nothing to do, and none of the budget\'s own words',
   `${greyIn(act1049, 'actb').join(' / ')} | ${notesIn(act1049, 'actb').length}`,
   'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
@@ -3537,6 +3542,17 @@ try {
   rmSync(join(dir, 'SV-5.log'));
   t('#912 more than three are cut to three and a count', (() => { for (const k of ['SV-3', 'SV-4']) writeFileSync(join(dir, `${k}.log`), '{}\n'); return rowOf(tw.run('--plain').out, 'sv')?.endsWith(' · triaging SV-1, SV-2, SV-3 +1'); })(), true);
   t('#912 a batch with no triage folder has none', triagingKeys(join(tw.T, 'nowhere'), null).length, 0);
+  // A fresh log ending in a result line is a triage that ended, one whose challenge pass has started
+  // after it is not, and one Claude refused at a usage limit waits for its reset, and says so.
+  writeFileSync(join(dir, 'SV-4.log'), '{"type":"system"}\n{"type":"result","subtype":"success","is_error":false}\n');
+  writeFileSync(join(dir, 'SV-6.log'), '{"type":"system"}\n{"type":"result","subtype":"success","is_error":false}\n{"type":"system"}\n{"type":"assistant"}\n');
+  const reset1300 = Math.floor(NOW / 1000) + 3 * 3600;
+  writeFileSync(join(dir, 'SV-3.log'), `{"type":"system"}\n{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":${reset1300},"rateLimitType":"seven_day"}}\n{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your weekly limit"}\n`);
+  const row1300 = rowOf(tw.run('--plain').out, 'sv') ?? '';
+  t(`DS-1300 a triage that ended, or was refused at the usage limit, is not triaging, and the refused one waits for the reset (${row1300})`,
+    / · triaging SV-1, SV-2, SV-6 · triage of SV-3 waits for the usage limit \(resets [^)]+\)$/.test(row1300), true);
+  const { triageWaits } = await import('../desk/bin/desk-q-model.mjs');
+  t('DS-1300 a usage-limit refusal past its reset no longer waits', triageWaits(join(tw.env.HOME, '.desk-autopilot', 'acme__sv'), null, (reset1300 + 60) * 1000).length, 0);
 }
 
 // ---- DS-935: a live merge driver is shown on the repo's Queue and counted on home; a stopped one is not.
