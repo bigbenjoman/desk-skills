@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // Shared resolver for the desk/bin scripts: one place that turns "who am I, where is the repo,
 // what am I allowed to do" into values, so no script hardcodes a person or a machine.
 //
@@ -1164,6 +1165,7 @@ export function commandItemProblem(cmd) {
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
+/** @param {{ env?: string, id?: string, fallback?: any, identity?: boolean }} opts */
 export function resolve({ env, id, fallback, identity = false }) {
   const fromEnv = env ? process.env[env] : undefined;
   if (!unset(fromEnv)) return expandHome(fromEnv);
@@ -1399,6 +1401,7 @@ export function codexRiskyPaths() {
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
+/** @param {{ lane?: string | null, size?: string | null }} [triage] */
 export function modelTier({ lane, size } = {}) {
   return ['A', 'E'].includes(String(lane ?? '').toUpperCase()) && ['XS', 'S'].includes(String(size ?? '').toUpperCase())
     ? 'standard' : 'high';
@@ -1899,8 +1902,8 @@ export function repoQueueFiles({ archived = true } = {}) {
   return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
 }
 // The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+const queueSeen = new Map();
 function queueTickets(file) {
-  const queueSeen = (queueTickets.seen ??= new Map());
   let st;
   try { st = statSync(file); } catch { return {}; }
   const stamp = `${st.mtimeMs}:${st.size}`;
@@ -1914,8 +1917,8 @@ function queueTickets(file) {
 // Whether one of this repo's batches holds `key`, live or archived.
 export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
 // Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+const issueStates = new Map();
 function issueOpen(n) {
-  const issueStates = (issueOpen.states ??= new Map());
   if (!issueStates.has(n)) {
     let repo = null;
     try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
@@ -2506,6 +2509,10 @@ export function parseBudgetList(body) {
 // The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
 // token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
 // and no error names it. -> budgets; throws with the reason.
+/**
+ * @param {{ teamId?: string, tokenSecret?: string }} source
+ * @param {{ fetch?: typeof globalThis.fetch, resolveSecret?: (id: string) => { value?: string, error?: string } }} [opts]
+ */
 export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
   if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
   const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
@@ -3187,18 +3194,28 @@ function logRowChange(row, LL) {
 // One row as `get --json` reports it; `get` prints its value and `list` its items, so the three agree.
 //   { id, section, label, kind, type,
 //     set      whether the environment, the repo config or the machine profile gave the value
-//     source   'environment' | 'repo' | 'machine', or where nothing did, 'default' for a row whose
+//     source   'environment' | 'repo' | 'machine', or where nothing did, 'early' for a new behaviour's
+//              early-channel value (behaviours.mjs; not set), 'default' for a row whose
 //              reader still answers (default-branch, suite-weight) and 'unset' for one that does not
 //     value    what `get` prints (`perm` for a permission), null where it exits 3
 //     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission
 //     parsed   the value as the row's type reads it, null where value is null or errors is not empty
 //     default  the schema's default, never substituted into value; null where it has none
 //     errors   [{ item, error, fatal }]: each item that does not fit the type, and list's refusal (fatal) }
+/** @typedef {{ item: string | null, error: string, fatal: boolean }} RowError */
+/**
+ * @typedef {{ section: string, label: string, kind: string, type: string, set: boolean,
+ *   source: 'environment' | 'repo' | 'machine' | 'early' | 'default' | 'unset', value: string | null, items: string[] | null,
+ *   parsed: unknown, default: unknown, errors: RowError[] }} ConfigRowJson
+ */
+/** @typedef {ConfigRowJson & { id: string }} ConfigRowRead */
 const ROW_ENTRY = new Map(ROWS.map((e) => [e.id, e]));
 const rowHead = (e) => ({ id: e.id, section: e.section, label: e.label, kind: e.kind, type: e.type });
+/** @returns {ConfigRowRead} */
 function readRow(id) {
   return PERMISSION_KEYS[id] ? permRow(id) : valueRow(id);
 }
+/** @returns {ConfigRowRead} */
 function permRow(id) {
   const parsed = parseConfig();
   const e = ROW_ENTRY.get(id);
@@ -3226,6 +3243,7 @@ function rowItems(id, rows = CONFIG_ROWS) {
 }
 // A declared row other than a permission. Its type is checked on the row's items where the value is
 // the row's own, and on the value itself where something else gave it (a cap, an override, a fallback).
+/** @returns {ConfigRowRead} */
 function valueRow(id) {
   const e = ROW_ENTRY.get(id);
   const { value, source, fromRow } = rowValue(id, DECLARED_ROWS);
@@ -3239,7 +3257,7 @@ function valueRow(id) {
   const errors = !refused ? checked.errors
     : readsAsList(e) ? checked.errors.map((x) => ({ ...x, error: refused.message }))
       : [{ item: null, error: refused.message, fatal: false }, ...checked.errors];
-  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source, value, items,
+  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source: /** @type {ConfigRowJson['source']} */ (source), value, items,
     parsed: errors.length ? null : checked.value, default: e.default ?? null, errors };
 }
 
@@ -3250,8 +3268,15 @@ function valueRow(id) {
 // caller learns the repo and its rows in one run. A DESK_CONFIG_FILE stands in for a missing config:
 // its rows are read and `config` is null. Asked for jira-required-fields as well, it adds
 // `required_fields`, what `required-fields` prints for every type the rules name (requiredFieldsByType).
+/** @typedef {{ slug: string, gh_repo: string, config: string, creds: string, exists: boolean }} WhereJson */
+/**
+ * What `desk-env get --json` prints.
+ * @typedef {{ where?: WhereJson, config: string | null, rows: Record<string, ConfigRowJson>,
+ *   required_fields?: { need: Record<string, string[]>, malformed: string[] } }} GetJson
+ */
 class GetJsonUsage extends Error {}
 export const SECTIONS = Object.freeze([...new Set(ROWS.map((e) => e.section))]);
+/** @returns {WhereJson} */
 function whereJson() {
   const r = currentRepo(); const p = configPathOrNull();
   return { slug: r.slug ?? '', gh_repo: r.ownerRepo ?? '', config: p ?? '', creds: repoConfigDir() ?? '', exists: !!(p && existsSync(p)) };
@@ -3270,6 +3295,7 @@ function checkIds(cmd, ids) {
   const unknown = ids.filter((id) => !ROW_ENTRY.has(id));
   if (unknown.length) throw new GetJsonUsage(`${cmd}: unknown config id ${unknown.map((id) => `"${id}"`).join(', ')} (the schema does not declare it)`);
 }
+/** @returns {GetJson & { noConfig?: boolean }} */
 function getJson(args) {
   const ids = [], named = [];
   let where = false;
@@ -3668,7 +3694,7 @@ if (isMain) {
         }
         const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
           { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
-        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message}`); process.exit(1); }
         process.exit(r.status ?? 1);
         break;
       }
