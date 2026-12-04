@@ -689,6 +689,18 @@ a = addRow(conf({ b3: false }), '3b', 'Worker models', 'default');
 t('DS-389 a §3b row is added by its name, before the row below it', `${a.code} ${a.file.split('\n').findIndex((l) => l.startsWith('| Worker models'))} ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times'))}`,
   `0 ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times')) - 1} ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times'))}`);
 t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const c = join(T, 'gate.md');
+  writeFileSync(c, `${P4}| Pre-push checks | \`none\` |\n`);
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const w = run('4', 'Local gate attestation', 'web = pnpm --filter web test', 'python = apps/data/scripts/test-like-ci.sh', '--note', 'set by you');
+  t('local gate: add-row writes a list row one span per value', w.out, 'ADDED §4 Local gate attestation: | Local gate attestation | `web = pnpm --filter web test` `python = apps/data/scripts/test-like-ci.sh` (set by you) |');
+  const items = execFileSync('node', [BIN, 'list', 'local-gate'], { encoding: 'utf8', env: realEnv(c) }).trim().split('\n');
+  t('local gate: and desk-env reads both items back', items.join(' | '), 'web = pnpm --filter web test | python = apps/data/scripts/test-like-ci.sh');
+  const v = run('4', 'Merge method', 'merge', 'squash');
+  t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
+}
 
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
 // /desk-setup asks for it (its step 1 says to, writing none when given none), and none reads as no labels.
@@ -955,6 +967,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
     'sweep-files|3b|Sweep: files in scope', // DS-1193
     'sweep-wait-max-h|3b|Sweep: wait limit (hours)', // DS-1193
+    'expedite-label|3b|Expedite label', // DS-208
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
@@ -992,6 +1005,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'smoke-tier|4|Smoke tier', // DS-1176
+    'local-gate|4|Local gate attestation',
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run']; // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
   const sorted = (a) => [...a].sort().join('\n');
@@ -1048,6 +1062,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
+    ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
     JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));

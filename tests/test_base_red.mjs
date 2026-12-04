@@ -643,10 +643,10 @@ const ghLoop = (path, run, now, { viaGit = false, tip = null } = {}) => {
   return s;
 };
 
-test('DS-970 parseHttp reads the status, the ETag, the head and the body, whatever the line endings; null status for no response', () => {
-  assert.deepEqual(parseHttp('HTTP/2.0 200 OK\nEtag: W/"ab"\r\nX: 1\r\n\r\n{"a":1}'), { status: 200, etag: 'W/"ab"', head: 'HTTP/2.0 200 OK\nEtag: W/"ab"\r\nX: 1', body: '{"a":1}' });
-  assert.deepEqual(parseHttp('HTTP/2.0 304 Not Modified\r\netag: "x"\r\n\r\n'), { status: 304, etag: '"x"', head: 'HTTP/2.0 304 Not Modified\r\netag: "x"', body: '' });
-  assert.deepEqual(parseHttp(''), { status: null, etag: null, head: '', body: '' });
+test('DS-970 parseHttp reads the status, the ETag and the body, whatever the line endings; null status for no response', () => {
+  assert.deepEqual(parseHttp('HTTP/2.0 200 OK\nEtag: W/"ab"\r\nX: 1\r\n\r\n{"a":1}'), { status: 200, etag: 'W/"ab"', body: '{"a":1}' });
+  assert.deepEqual(parseHttp('HTTP/2.0 304 Not Modified\r\netag: "x"\r\n\r\n'), { status: 304, etag: '"x"', body: '' });
+  assert.deepEqual(parseHttp(''), { status: null, etag: null, body: '' });
   assert.equal(parseHttp(null).status, null);
 });
 

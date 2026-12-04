@@ -3,8 +3,9 @@
 // covers: desk/bin/wait-graph.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('wait-graph-');
@@ -13,6 +14,8 @@ process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { buildGraph, compareLine, loadBatches, queueGraph, reportCycles: reportCyclesOf } = await import('../desk/bin/wait-graph.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+// Put-offs at fixed dates hide their park for ten years, so the 7-day deadline (DS-1110) never lapses mid-test.
+const LONG = 3650;
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -84,8 +87,8 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
         'H-7': { blockers: [{ key: 'O-2', category: 'new', priority: 'Post-launch' }] },
       },
       register: [
-        putOffEntry({ question: 'B question', ticket: 'B', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z' }),
-        putOffEntry({ question: 'CH question', ticket: 'CH', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z' }),
+        putOffEntry({ question: 'B question', ticket: 'B', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z', days: LONG }),
+        putOffEntry({ question: 'CH question', ticket: 'CH', inputs, by: 'Ben', at: '2026-11-30T10:00:00Z', days: LONG }),
         putOffEntry({ question: 'O-3 waits', ticket: 'O-3', by: 'Ben' }),
         { key: 'k2', ticket: 'N', claim: { item: 'x', session: 's' } },
       ],
@@ -186,7 +189,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     { 'triage/WEB-1.json': j({ blockers: [{ key: 'KAN-1', category: 'new', assignee: 'Dana Ops' }] }) });
   write(epic, { 'WEB-5': held('KAN-1', { held_outside: 'KAN-1' }) });
   write(api, { 'API-7': held('KAN-1', { held_outside: 'KAN-1' }), 'API-9': { state: 'parked', park: { question: 'API-9 copy?' } }, 'API-8': held('API-9') },
-    { 'not-now.jsonl': `${j(putOffEntry({ question: 'API-9 copy?', ticket: 'API-9', by: 'Ben', at: '2026-11-29T09:00:00Z' }))}\n` });
+    { 'not-now.jsonl': `${j(putOffEntry({ question: 'API-9 copy?', ticket: 'API-9', by: 'Ben', at: '2026-11-29T09:00:00Z', days: LONG }))}\n` });
   const { batches, unread } = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('loadBatches reads the standing and named batches of each repo', j(batches.map((b) => `${b.repo} ${b.batch}`)), j(['acme__api null', 'acme__web null', 'acme__web EP-1']));
   const g = buildGraph(batches);
@@ -194,6 +197,14 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     j(g.roots.map(rootLine).sort()), j(['API-9 1 person dead:put off', 'KAN-1 3 Dana Ops']));
   const own = loadBatches({ slugs: ['acme__api', 'acme__web'], own: { repo: 'acme__web', stateDir: web.state, q: queue({ 'WEB-1': { state: 'running' } }) } });
   t('the pass\'s own queue replaces its file', j(buildGraph(own.batches).roots.map(rootLine).sort()), j(['API-9 1 person dead:put off', 'KAN-1 2 unknown']));
+  // DS-1110: the graph is read only. A register still holding legacy lines (real ones, scrubbed) is
+  // read migrated in memory, yet left byte for byte as it was, with no legacy copy written beside it.
+  const legacyText = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'not-now-legacy-real.jsonl'), 'utf8');
+  const epicReg = join(epic.state, 'not-now.jsonl');
+  writeFileSync(epicReg, legacyText);
+  const ro = loadBatches({ slugs: ['acme__web'] });
+  t('DS-1110 loadBatches reads a legacy register migrated in memory', (ro.batches.find((b) => b.batch === 'EP-1')?.register.size ?? 0) > 0, true);
+  t('DS-1110 loadBatches writes no migration into any batch\'s register', `${readFileSync(epicReg, 'utf8') === legacyText} ${existsSync(join(epic.state, 'not-now.legacy.json'))}`, 'true false');
   writeFileSync(api.queue, '{not json');
   const bad = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('a queue that does not read is left out and named', `${bad.batches.length} ${bad.unread.length} ${bad.unread[0]?.startsWith(api.queue)}`, '2 1 true');

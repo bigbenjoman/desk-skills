@@ -40,8 +40,10 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
 // `closed` are PRs outside the open set, read only by number. A number in neither answers as GitHub
 // does: HTTP 200, the alias null, a NOT_FOUND error. `refused(token)` answers 401 for a read made with
 // that GH_TOKEN; `tokens` keeps each read's GH_TOKEN and DESK_GH_IDENTITY (null for the gh login).
-function github(prs, { threadsFail = false, closed = [], refused = () => false } = {}) {
-  const w = { prs, closed, version: 1, calls: [], tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
+// `slowAbove` answers a snapshot page of more PRs than it with `slowStatus` (502), as GitHub does a query
+// too slow to resolve.
+function github(prs, { threadsFail = false, closed = [], refused = () => false, slowAbove = Infinity, slowStatus = 502 } = {}) {
+  const w = { prs, closed, version: 1, calls: [], tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail, slowAbove };
   const answer = (status, resource, body, extra = []) => {
     const b = w.buckets[resource];
     b.remaining = Math.max(0, b.remaining - (status === 304 ? 0 : 1));
@@ -83,10 +85,15 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false }
       return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: rest } } } } });
     }
     const from = after ? Number(after.slice(1)) : 0;
-    w.calls.push({ kind: 'snapshot', after });
-    const page = w.prs.slice(from, from + 100);
-    const more = from + 100 < w.prs.length;
-    return answer(200, 'graphql', { data: { rateLimit: { cost: 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + 100}` : null }, nodes: page } } } });
+    const size = Number(/pullRequests\([^)]*first: (\d+)/.exec(query)[1]);
+    if (size > w.slowAbove) {
+      w.calls.push({ kind: 'snapshot', after, size, status: slowStatus });
+      return answer(slowStatus, 'graphql', { message: 'Bad gateway' });
+    }
+    w.calls.push({ kind: 'snapshot', after, ...(size !== 100 ? { size } : {}) });
+    const page = w.prs.slice(from, from + size);
+    const more = from + size < w.prs.length;
+    return answer(200, 'graphql', { data: { rateLimit: { cost: 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + size}` : null }, nodes: page } } } });
   };
   return w;
 }
@@ -790,6 +797,65 @@ const SLUG = 'acme__widgets';
   await M.daemon({ root, run: w.run, auth, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
     sleep: async (ms) => { naps.push(ms); } });
   t('DS-1255 with a request waiting on an empty installation bucket, the daemon wakes when it reopens', naps, [20000]);
+}
+
+// ---- DS-1350: a snapshot GitHub answers 502 or 504 retries with a smaller page and backs off ------------
+{
+  const root = join(T, 'ds1350');
+  const w = github(Array.from({ length: 60 }, (_, i) => node(i + 1)), { slowAbove: 25 });
+  logs = [];
+  cycleAt(root, w, 0);
+  const sizes = (c) => c.filter((x) => x.kind === 'snapshot').map((x) => [x.size ?? 100, x.after, x.status ?? 200]);
+  t('DS-1350 AC1 a page answered 502 is asked again at half the size until one succeeds, paging on from there',
+    sizes(w.calls), [[100, null, 502], [50, null, 502], [25, null, 200], [25, 'c25', 200], [25, 'c50', 200]]);
+  t('DS-1350 AC1 the snapshot is recorded once a page size succeeds', [Object.keys(S.readPrs('acme__widgets', root).prs).length, !!S.readRepo('acme__widgets', root).snapshot_at], [60, true]);
+  t('DS-1350 AC1 each halving is logged', logs.filter((l) => /the snapshot at \d+ PRs a page was answered HTTP 502, so it is asked again at/.test(l)).length, 2);
+  w.calls.length = 0;
+  cycleAt(root, w, 6);
+  t('DS-1350 AC2 the next snapshot starts at the size that last worked', sizes(w.calls)[0], [25, null, 200]);
+  t('DS-1350 AC2 and a repo with a working page size is not backing off', S.readRepo('acme__widgets', root).backoff_until, undefined);
+}
+{
+  const root = join(T, 'ds1350b');
+  const w = github([node(1), node(2)], { slowAbove: 5, slowStatus: 504 });
+  logs = [];
+  cycleAt(root, w, 0);
+  const sizes = () => w.calls.filter((x) => x.kind === 'snapshot').map((x) => x.size);
+  t('DS-1350 AC3 a 504 halves the page down to the smallest size, 10', sizes(), [100, 50, 25, 12, 10]);
+  const r0 = S.readRepo('acme__widgets', root);
+  t('DS-1350 AC3 failing at the smallest size backs off two minutes, and the log says until when',
+    [r0.backoff_ms, r0.backoff_until, logs.some((l) => l.includes('acme/widgets: the snapshot fails at 10 PRs a page too, so the repo is backing off: no snapshot until ' + iso(at(2))))], [120000, iso(at(2)), true]);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  t('DS-1350 AC3 no snapshot is asked for while it backs off', sizes(), []);
+  const waits = [];
+  for (let m = 2; m <= 90; m++) {
+    w.calls.length = 0;
+    cycleAt(root, w, m);
+    if (sizes().length) waits.push([m, sizes(), S.readRepo('acme__widgets', root).backoff_ms / 60000]);
+  }
+  t('DS-1350 AC3 each later try starts at the smallest size, and the wait doubles up to 30 minutes',
+    waits, [[2, [10], 4], [6, [10], 8], [14, [10], 16], [30, [10], 30], [60, [10], 30], [90, [10], 30]]);
+  w.slowAbove = Infinity;
+  w.calls.length = 0;
+  cycleAt(root, w, 120);
+  const r1 = S.readRepo('acme__widgets', root);
+  t('DS-1350 AC3 a snapshot that succeeds again ends the backoff and keeps the size',
+    [sizes(), r1.backoff_ms, r1.backoff_until, r1.page, Object.keys(S.readPrs('acme__widgets', root).prs).length], [[10], undefined, undefined, 10, 2]);
+}
+{
+  const root = join(T, 'ds1350c');
+  const w = github(Array.from({ length: 130 }, (_, i) => node(i + 1)));
+  for (const m of [0, 6]) cycleAt(root, w, m);
+  const r = S.readRepo('acme__widgets', root);
+  t('DS-1350 AC4 a repo that never failed reads 100 to a page and keeps no page size or backoff',
+    [w.calls.filter((c) => c.kind === 'snapshot').map((c) => c.size ?? 100), 'page' in r, 'backoff_until' in r, 'backoff_ms' in r], [[100, 100, 100, 100], false, false, false]);
+  t('DS-1350 AC4 a failure other than 502 or 504 is not retried smaller', (() => {
+    const w2 = github([node(1)], { slowAbove: 0, slowStatus: 500 });
+    cycleAt(join(T, 'ds1350d'), w2, 0);
+    const r2 = S.readRepo('acme__widgets', join(T, 'ds1350d'));
+    return [w2.calls.filter((c) => c.kind === 'snapshot').map((c) => c.size), r2.page, r2.backoff_until];
+  })(), [[100], undefined, undefined]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

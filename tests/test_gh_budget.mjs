@@ -23,10 +23,10 @@ const B = await import('../desk/bin/gh-budget.mjs');
 const M = await import('../desk/bin/mirror/mirror.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const { SHIM_DIR, bucketOf } = await import('../desk/bin/gh-calls.mjs');
-const { parseHttp } = await import('../desk/bin/base-red.mjs');
+const { splitHttp } = await import('../desk/bin/gh-calls.mjs');
 const { tryLock, unlock } = await import('../desk/bin/dir-lock.mjs');
 // An answer's text as a reading, as the mirror and the wrapper read it.
-const readingIn = (text, opts) => { const { status, head, body } = parseHttp(text); return B.readingOf(head, { status, body, ...opts }); };
+const readingIn = (text, opts) => { const { status, head, body } = splitHttp(text); return B.readingOf(head, { status, body, ...opts }); };
 
 const T0 = Date.parse('2026-12-03T10:00:00Z');
 const R1 = T0 / 1000 + 3600, R2 = T0 / 1000 + 1800;

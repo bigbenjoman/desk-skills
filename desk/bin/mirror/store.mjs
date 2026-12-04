@@ -14,7 +14,10 @@
 //                                    | { via: 'login', why } } }: who the last cycle read each repo as
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, snapshot_at, snapshot_cost,
-//                                    snapshot_calls, running, synced_at }
+//                                    snapshot_calls, running, synced_at, page, backoff_ms, backoff_until }:
+//                                    `page` the snapshot's page size where GitHub's 502 or 504 cut it,
+//                                    `backoff_*` the wait while it fails at the smallest
+//                                    (mirror.mjs MIN_PAGE)
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)

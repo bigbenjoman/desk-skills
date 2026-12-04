@@ -166,6 +166,32 @@ check "with every batch left to a driver of its own, it waits with no idle mark"
 kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
 for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
 
+# ---- DS-1228: an empty standing queue is still swept; an empty named batch is not ------------------
+# The standing queue has no ticket, only a fenced desk PR no ticket owns, and an open Dependabot patch PR
+# that §4 Dependabot merge `patch` admits, each green and clean-reviewed; both named batches have no
+# ticket either. Three sweeps: the first confirms the green heads, and each after merges one, since a
+# loop that merges waits for the base to move before the next.
+write_rv_config; printf '| Main deploys production | `no` |\n| Dependabot merge | `patch` |\n' >> "$T/config-rv.md"
+SHA301=e301111111111111111111111111111111111111; SHA302=e302222222222222222222222222222222222222
+cp "$T/prs.json" "$T/prs.kept"; for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; done
+jq '.tickets = {} | .ticketless_prs = [{ pr: 301, title: "fix: stray 301", branch: "fix/stray-301", since: "2026-11-29T10:00:00Z" }]' "$SQ.kept" > "$SQ"
+for q in "$XQ" "$YQ"; do jq '.tickets = {}' "$q.kept" > "$q"; done
+vp 301 "$SHA301" "$CLEAN"; vp 302 "$SHA302" "$CLEAN"
+jq -n --arg sha "$SHA301" --arg pl "$T/vp-301.json" --arg sha2 "$SHA302" --arg pl2 "$T/vp-302.json" \
+  '{ "301": { head: "fix/stray-301", base: "main", sha: $sha, state: "open", draft: false, title: "fix: stray 301", payload: $pl, checks: [["test", "SUCCESS"]] },
+     "302": { head: "dependabot/npm_and_yarn/lodash-4.17.21", base: "main", sha: $sha2, state: "open", draft: false, title: "Bump lodash from 4.17.20 to 4.17.21", author: "app/dependabot", feedback: "", payload: $pl2, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
+: > "$T/merges.log"; rm -f "$SS/merge-driver"/green-*; echo 2 > "$T/sleep.pass"
+DESK_CONFIG="$T/config-rv.md" sweep; rm -f "$T/sleep.pass"
+check "DS-1228 AC1: an empty standing queue is swept, and a Dependabot patch PR §4 Dependabot merge admits, green and clean-reviewed, merges pinned to its head" 'grep -qx "302 main $SHA302" "$T/merges.log" && echo "$out" | grep -q "#302 MERGED (a Dependabot PR)"'
+check "DS-1228 AC2: an empty standing queue is swept, and a desk PR no ticket owns, green and clean-reviewed, merges pinned to its head" 'grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED (a desk PR no ticket owns)" && echo "$out" | grep -q "merge driver up: .*base=main .*tickets=\[\]"'
+check "DS-1228 AC3: a named batch with an empty queue is still skipped" '! echo "$out" | grep -q "merge driver up: .*base=feat/x" && ! echo "$out" | grep -q "merge driver up: .*base=feat/y" && echo "$out" | grep -q "batches: standing$"'
+# Outside a sweep, and for a named batch inside one, a driver still needs a ticket.
+out=$(bash "$B/merge-driver.sh" --tickets "" 2>&1); rc=$?
+check "DS-1228: outside a sweep, --tickets still must name a ticket" '[ $rc -eq 2 ] && echo "$out" | grep -q "must name at least one ticket"'
+out=$(MERGE_DRIVER_SWEEP=1 MERGE_DRIVER_ONE_LOOP=1 bash "$B/merge-driver.sh" --batch X-1 --tickets "" 2>&1); rc=$?
+check "DS-1228: a named batch's loop in a sweep still must name a ticket" '[ $rc -eq 2 ] && echo "$out" | grep -q "must name at least one ticket"'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
+
 # ---- DS-1254: idle sweeps back off across restarts, drafts are idle, and wakes come at most every 2 minutes ----
 # Every batch's PR in draft. 15 one-minute slices are the 60, 120, 240 and 480s pauses; the 16th stops it.
 cp "$T/prs.json" "$T/prs.kept"
@@ -302,6 +328,18 @@ for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.k
 rvsweep
 check "DS-1154: with no standing loop, a light loop drops a gone base's offline runs and the standing batch's" 'echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop" && { [ ! -s "$SS/offline-runners.json" ] || ! grep -q -e "feat/gone" -e "\"pr\":998" "$SS/offline-runners.json"; }'
 for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; rm -f "$SS/offline-runners.json"
+# DS-1228: an empty standing batch on a feature base runs its own loop, and that base, owned by no batch
+# with tickets, a light loop too. The PR its queue records is its own loop's alone, so one still pending
+# is said red once a sweep, not once in each loop. A loop that tries it logs its reason once
+# ("#303 red at <sha>: <reason>") and may follow it with what it did about it, so only the reason is counted.
+SHA303=f303333333333333333333333333333333333333
+cp "$SQ" "$SQ.kept"
+jq '.tickets = {} | .base = "feat/s" | .ticketless_prs = [{ pr: 303, title: "t", branch: "fix/stray-303", since: "2026-11-29T10:00:00Z" }]' "$SQ.kept" > "$SQ"
+addpr 303 fix/stray-303 feat/s "$SHA303" "$FENCE"
+cp "$T/prs.json" "$T/prs.303"; jq '.["303"].checks = [["test", "PENDING"]]' "$T/prs.303" > "$T/prs.json"
+rvsweep
+check "DS-1228: a PR an empty standing batch's queue records on its feature base is its own loop's, never the light loop's too" 'echo "$out" | grep -q "merge driver up: .*base=feat/s .*light loop" && [ "$(echo "$out" | grep -c "#303 red at [0-9a-f]*: ")" = 1 ]'
+mv "$SQ.kept" "$SQ"; cp "$T/prs.json" "$T/prs.303"; jq '.["303"].state = "closed"' "$T/prs.303" > "$T/prs.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"

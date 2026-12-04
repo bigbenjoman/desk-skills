@@ -74,7 +74,7 @@ export function logLine(line, { root = mirrorRoot(), now = Date.now() } = {}) {
   } catch { return false; }
 }
 
-// An answer's head (the status line and headers `gh api -i` prints, as base-red.mjs parseHttp cuts it) as
+// An answer's head (the status line and headers `gh api -i` prints, as gh-calls.mjs splitHttp cuts it) as
 // { resource, limit, remaining, used, reset, request_id, retry_after, headers }, `headers` every
 // x-ratelimit-* header as GitHub sent it. Numbers are null where the header is missing.
 export function headersOf(head) {
@@ -105,7 +105,7 @@ export function refusal({ status, remaining = null, retry_after = null }, body =
 }
 
 // One answer as a reading for its bucket, or null where it carried no rate-limit headers and was not
-// refused. `head`, `status` and `body` are the answer as parseHttp reads it, and `resource` the bucket to
+// refused. `head`, `status` and `body` are the answer as splitHttp reads it, and `resource` the bucket to
 // file it under where the answer does not name one. A refused one reads 0 left, until its reset, else
 // after its retry-after, else REFUSED_FALLBACK_S; `reset_from` says which of the last two.
 export function readingOf(head, { status = null, body = '', resource = null, source, now = Date.now() } = {}) {

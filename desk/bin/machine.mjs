@@ -129,6 +129,12 @@ export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
 export const LOCK_PRIORITY_KEY = 'lock-priority-repair';
 const LOCK_PRIORITY_MODES = Object.freeze(['off', 'log', 'on']);
 export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); return LOCK_PRIORITY_MODES.includes(s) ? s : 'off'; };
+// The durable-request lever: a lock request marked resumable keeps its place in the queue when its owner
+// exits, and a slot that frees for it is held for its resume for lock-handoff-min minutes. Off unless `on`.
+export const LOCK_DURABLE_KEY = 'lock-durable-requests';
+export const lockDurableOn = (v) => String(v ?? '').trim() === 'on';
+export const LOCK_HANDOFF_KEY = 'lock-handoff-min';
+export const LOCK_HANDOFF_MIN = 10;
 // Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
 // suites run it on its own.
 export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
@@ -177,11 +183,14 @@ const BENCH_RULES = Object.freeze({
   [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
     'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
   'gh-call-log': onOffRule('gh-call-log',
-    'on sends every gh a process desk starts runs through the wrapper that logs it to the machine\'s GitHub call log (gh-calls.mjs); off when unset, so gh runs directly'),
+    'on has desk\'s gh wrapper log every gh a process desk starts runs to the machine\'s GitHub call log (gh-calls.mjs); off when unset, so those calls go unlogged'),
   'github-mirror': onOffRule('github-mirror',
     'on has the GitHub mirror service (mirror/mirror.mjs) keep every configured repo\'s open PRs on disk; off when unset, so the service stays idle and reads nothing'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
     why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there (with lease-kinds slot=on) and never skips its wait; off when unset' },
+  [LOCK_DURABLE_KEY]: onOffRule(LOCK_DURABLE_KEY,
+    'on keeps a resumable lock request in the queue when its owner exits, and holds a freed slot for its resume (with lease-kinds slot=on); off when unset'),
+  [LOCK_HANDOFF_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0', why: `minutes a slot freed for a resumable lock request waits for its resume before going to the next request; ${LOCK_HANDOFF_MIN} when unset` },
   // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
   // minutes when unset.
   'vmmem-reclaim': onOffRule('vmmem-reclaim',
@@ -222,7 +231,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh runs directly, unlogged'], ['github-mirror', 'the GitHub mirror stays idle']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

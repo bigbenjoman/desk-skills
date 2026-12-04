@@ -45,6 +45,14 @@ export function parseCommandItem(item) {
   return { dir: '.', cmd: String(item).trim() };
 }
 
+// A §4 Local gate attestation item, `<suite> = [<dir>: ]<command>` (local-gate.mjs): the attestation name
+// a full, passing run of that command earns. -> { suite, dir, cmd } with cmd's spaces collapsed, or null.
+export function parseGateItem(item) {
+  const m = /^([^\s=]+)\s*=\s*(\S.*)$/.exec(String(item ?? '').trim());
+  if (!m || !/^[a-z0-9][a-z0-9-]*$/.test(m[1])) return null;
+  const { dir, cmd } = parseCommandItem(m[2]);
+  return { suite: m[1], dir, cmd: cmd.split(/\s+/).join(' ') };
+}
 // A §4 Test sign-in item, `<app dir>: <email>` or a bare email for the root: an existing development
 // user's address, never a password; `<app dir>: none` for an app that needs no sign-in.
 // -> { dir, email }, email null for `none`, or null where the rest is not one address.
@@ -632,6 +640,7 @@ export const TYPES = Object.freeze({
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
+  'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
@@ -802,6 +811,7 @@ export const ROWS = Object.freeze([
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
+  v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),
   v('sentry-anomaly-rule', '3b', 'Sentry anomaly rule', 'sentry-rule', 'is:unresolved level:error; events >= 20; users >= 3', dflt('none')),
   v('investigations-per-day', '3b', 'Investigations per day', 'whole', '3', dflt('0')),
   l('investigator-labels', '3b', 'Investigator labels', 'text', ['sentry'], dflt(['none'])),
@@ -896,6 +906,7 @@ export const ROWS = Object.freeze([
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
   l('codegen-cmd', '4', 'Codegen', 'command', ['pnpm prisma generate']),
   l('pre-push-checks', '4', 'Pre-push checks', 'command', ['pnpm prisma generate', 'pnpm lint', 'pnpm typecheck']),
+  l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
   l('merged-tree-check-cmd', '4', 'Merged-tree check', 'command', ['apps/api: uv run python scripts/check_alembic_heads.py']),
   l('pr-description-checks', '4', 'PR-description checks', 'command', ['node scripts/check-pr-body.mjs']),
   l('env-files', '4', 'Env files', 'text', ['frontend/.env.local', 'portal/.env.local']),
