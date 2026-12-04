@@ -106,6 +106,14 @@ function goPick(ctx) {
   return { login: ctx.ownLogin, email, go, vars: { AUTOPILOT_MODEL: sub.model, AUTOPILOT_GO_KEY: sub.dir },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email, go })}`, line: ` on ${label}` };
 }
+// A blind audit or shadow review reviews on its own fixed model, so on a repo that codes on an OpenCode
+// Go subscription it starts on the pass's own login, as everything but that repo's coding does, never on
+// the subscription's model and key. `reviewPick` is its first pick; `reviewOf` reads a pick limitPreflight
+// moved it to, and `reviewVars` the variables its preflight takes, the same way.
+const ownPick = (ctx) => ({ login: ctx.ownLogin, email: ctx.ownLogin.account ?? null, vars: {}, row: 'login=null', line: '' });
+export const reviewPick = (ctx) => (ctx.repoSub?.go ? ownPick(ctx) : repoLogin(ctx));
+export const reviewOf = (ctx, pick) => (pick?.go ? ownPick(ctx) : pick);
+export const reviewVars = (vars) => (vars?.AUTOPILOT_GO_KEY ? {} : vars);
 export function noLogin(ctx, why) {
   if (ctx.noLoginWhy) return;
   ctx.noLoginWhy = why;

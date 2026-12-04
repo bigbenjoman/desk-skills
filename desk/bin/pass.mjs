@@ -882,6 +882,9 @@ import {
   preflightNote,
   refusedOf,
   repoLogin,
+  reviewOf,
+  reviewPick,
+  reviewVars,
   signedOut,
 } from './pass/start-login.mjs';
 import {
@@ -9687,7 +9690,8 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const first = repoLogin(CTX);
+  // On its own fixed model: never on a Go-coding repo's subscription model and key (reviewPick).
+  const first = reviewPick(CTX);
   if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
@@ -9703,7 +9707,9 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   // On the login new work starts on: refused on the default with new work moved to the fallback, it
   // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
   // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
-  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const limited = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  const { pre, wait } = limited;
+  const pick = reviewOf(CTX, limited.pick);
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };

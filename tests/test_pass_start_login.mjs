@@ -6,6 +6,9 @@ import {
   preflightHitLimit,
   repoLogin,
   limitPreflight,
+  reviewOf,
+  reviewPick,
+  reviewVars,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
 import { limitName } from '../desk/bin/usage-limit.mjs';
@@ -215,6 +218,21 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   room.ctx.goFullWhy = () => null;
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
+
+  // A blind audit or shadow review keeps its own fixed model: on a Go-coding repo it runs on the pass's
+  // own login, never on the subscription's model and key, and the subscription's limit does not hold it.
+  const audit = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
+  audit.ctx.goFullWhy = () => '#6 Go Plus is at its 5-hour limit until 14:00';
+  const auditPick = reviewPick(audit.ctx);
+  t('DS-1277 a review on a Go-coding repo starts on the pass\'s own login with no Go variables', `${auditPick?.login === own} ${j(auditPick?.vars)} ${auditPick?.line === ''}`, 'true {} true');
+  const auditRuns = [];
+  const ar = limitPreflight(audit.ctx, 'audit.DS-9', auditPick, (vars) => { auditRuns.push(vars); return { failure: null, limit: false, cost: {} }; });
+  t('DS-1277 and the subscription\'s limit neither holds it nor reaches its preflight', `${ar.wait} ${j(auditRuns)} ${audit.waits.length}`, 'null [{}] 0');
+  t('DS-1277 a pick limitPreflight moved to that names the Go subscription reads as the pass\'s own login', j(reviewOf(ctx, pick)?.vars), '{}');
+  t('DS-1277 and its variables carry no Go model or key', j(reviewVars(pick.vars)), '{}');
+  const workIn = { work: { state: 'signed in', email: 'work@example.com' } };
+  t('DS-1277 on a Claude-coding repo a review picks as repoLogin does', j(reviewPick(fakeCtx(workIn).ctx)), j(repoLogin(fakeCtx(workIn).ctx)));
+  t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));
 }
 
 // DS-1277 AC10: a start on a Claude subscription names it by number and plan too.
