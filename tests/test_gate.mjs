@@ -46,6 +46,12 @@ t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 
   t('DS-1310 isAdvisory: a check by its workflow', isAdvisory({ name: 'macOS related suites', workflow: 'macOS PR' }, adv), true);
   t('DS-1310 isAdvisory: a run by its workflowName', isAdvisory({ name: 'mac', workflowName: 'macOS PR' }, adv), true);
   t('DS-1310 isAdvisory: a check with no workflow, by name only', isAdvisory({ name: 'macOS related suites', workflow: null }, adv), false);
+  // A waived check (an offline runner's, a flake waiver's) named like its own workflow waives itself,
+  // never its still-running sibling in that workflow.
+  const wf = (c) => ({ ...c, workflowName: 'Integration' });
+  const sib = [...green, wf(cr('Integration', 'COMPLETED', 'FAILURE', 5)), wf(cr('browser suite', 'IN_PROGRESS', null, 5))];
+  t('DS-1310 a waived check named like its workflow leaves a running sibling holding', G(sib, { waived: ['Integration'] }).state, 'pending');
+  t('DS-1310 the waived check itself no longer fails the gate', G([...green, wf(cr('Integration', 'COMPLETED', 'FAILURE', 5))], { waived: ['Integration'] }).state, 'pass');
 }
 t('non-required running blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('x', 'IN_PROGRESS', null)]).state, 'pending');
 t('run in flight blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')], { runs: [{ name: 'CI', status: 'queued' }] }).state, 'pending');

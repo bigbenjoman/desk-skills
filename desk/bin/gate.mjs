@@ -463,9 +463,13 @@ export const isAdvisory = (c, adv) => {
   const wf = c.workflow ?? c.workflowName;
   return adv.has(c.name) || (!!wf && adv.has(wf));
 };
-export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], jobsOf = () => null } = {}) {
+// waived: check names the gate's own repairs leave out (an offline runner's checks, a flake waiver's),
+// matched by the check's name alone, never as a workflow: a check named like its workflow (`tests`) waives
+// only itself, not every check that workflow reports. A run they name is left out as before.
+export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], waived = [], jobsOf = () => null } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
+  const wv = new Set(waived);
   const off = new Map((offline ?? []).filter((o) => !required.includes(o.name) && !extra.includes(o.name) && !adv.has(o.name)).map((o) => [o.name, o]));
   const offRuns = new Set([...off.values()].map((o) => String(o.runId ?? '')).filter(Boolean));
   const reasons = [];
@@ -511,14 +515,14 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   // 2. Everything else: no failure and nothing in flight, unless advisory.
   const req = new Set(required);
   for (const c of checks) {
-    if (req.has(c.name) || ext.has(c.name) || isAdvisory(c, adv)) continue;
+    if (req.has(c.name) || ext.has(c.name) || wv.has(c.name) || isAdvisory(c, adv)) continue;
     if (c.status !== 'completed' && off.has(c.name)) { pending.push(c.name); reasons.push(`"${c.name}" queued on an offline runner since ${utcMinute(off.get(c.name).since)}`); }
     else if (c.status !== 'completed') { pending.push(c.name); running.push({ name: c.name, runId: c.runId ?? null }); reasons.push(`"${c.name}" is ${c.status}`); }
     else if (FAILED.has(c.conclusion)) { failing.push({ name: c.name, conclusion: c.conclusion, runId: c.runId }); reasons.push(`"${c.name}" ${c.conclusion}`); }
   }
   for (const r of runs) {
     if (offRuns.has(String(r.databaseId ?? ''))) continue;
-    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !isAdvisory(r, adv) &&!staleCrossEvent(r, runs, jobsOf)) {
+    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !isAdvisory(r, adv) && !wv.has(r.name) && !wv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
       pending.push(`run ${r.name || r.workflowName || r.databaseId}`);
       running.push({ name: `run ${r.name || r.workflowName || r.databaseId}`, runId: r.databaseId ?? null });
       reasons.push(`workflow run "${r.name || r.workflowName || r.databaseId}" is ${lc(r.status)}`);
@@ -536,7 +540,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     : reasons.length ? 'fail'
     : 'pass';
   const repairState = off.size
-    ? evaluateGate(allChecks, { required, advisory: [...advisory, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf }).state
+    ? evaluateGate(allChecks, { required, advisory, waived: [...waived, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf }).state
     : state;
   return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
@@ -854,7 +858,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     }
   }
   if (hits.length) return no('paths', { hits });
-  const rest = evaluateGate(checks, { required, advisory: [...advisory, ...names], runs, extra, jobsOf });
+  const rest = evaluateGate(checks, { required, advisory, waived: names, runs, extra, jobsOf });
   if (rest.state !== 'pass') return no('gate', { reasons: rest.reasons });
   return { applies: true, reason: null, checks: names, tests: waivedTests };
 }

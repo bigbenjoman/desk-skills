@@ -39,7 +39,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluateGate, isAdvisory, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
+import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
 import { baseSplit, runnerOrResource } from './failure-class.mjs';
 import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
 import { normaliseLine, readError, pathsIn } from './evidence.mjs';
@@ -1001,13 +1001,17 @@ export const reviewGates = (stateChecks) => new Set([VERDICT_CHECK, ...(stateChe
 function platformReds(prs, lists) {
   const out = [];
   const gates = lists?.gates ?? new Set();
-  const adv = new Set(lists?.advisory ?? []);
   for (const { t, s } of prs ?? []) {
     const checks = s?.checks ?? [];
     const gate = evaluateGate(checks, { required: lists?.required ?? [], advisory: lists?.advisory ?? [] });
-    for (const name of new Set(gate.failing.map((f) => f.name).filter((n) => !gates.has(n)))) {
-      // The failing check the gate counted, never a same-named one in an advisory workflow.
-      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x) && !isAdvisory(x, adv));
+    const seen = new Set();
+    for (const f of gate.failing) {
+      const name = f.name;
+      if (gates.has(name) || seen.has(name)) continue;
+      seen.add(name);
+      // The failing check the gate counted, by its run: never a same-named one in an advisory workflow,
+      // and a required check is kept whatever workflow reports it.
+      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x) && (f.runId == null || String(x.runId) === String(f.runId)));
       if (!c) continue;
       const text = outageText(c);
       if (text == null) continue;
