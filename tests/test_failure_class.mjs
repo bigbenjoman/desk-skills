@@ -480,4 +480,34 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('issue-1605 AC1 end to end through the reads: not base red', `${split.red.length} ${JSON.stringify(split.mine[0]?.own)}`, '0 ["DS-226 AC1 FileVault on is reported"]');
 }
 
+// A PR job the default branch never runs (an aggregate job, a PR-only workflow) is not walked commit by
+// commit: the tip's job names are read once, and a name not among them reads as unknown at once. With
+// that read failing, or the tip holding no runs yet, every job is walked as before.
+{
+  const R = 'acme/widgets', TIP = 'd'.repeat(40), C2 = 'e'.repeat(40);
+  const line = [TIP, C2], parents = [C2, MB];
+  const answers = {
+    [`repos/${R}/compare/main...${HEAD}`]: `${TIP}\t${MB}`,
+    [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
+    [`repos/${R}/commits/main/check-runs?per_page=100`]: 'shard 1/2\nshard 2/2\n',
+  };
+  for (const sha of [...line, MB]) {
+    answers[`repos/${R}/commits/${sha}/check-runs?check_name=tests&filter=latest&per_page=100`] = '[]';
+    answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent('shard 1/2')}&filter=latest&per_page=100`] = JSON.stringify([{ status: 'completed', conclusion: 'success' }]);
+  }
+  const make = (drop = []) => {
+    const calls = [];
+    const gh = (args) => { calls.push(args[1]); return args[1] in answers && !drop.includes(args[1]) ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }; };
+    return { br: makeBaseReads({ gh, repo: R, branch: 'main' }).forHead(HEAD), calls };
+  };
+  const walked = (calls, name) => calls.filter((c) => c.includes(`check_name=${encodeURIComponent(name)}&`)).length;
+  const { br, calls } = make();
+  t('a job main never runs reads unknown with no commit walked', `${br.latestOnBase('tests')} ${br.latestOnBase('tests', { held: true })} ${br.repairedOnBase('tests')} ${walked(calls, 'tests')}`, 'null null null 0');
+  t('a job main runs is still read along the walk', `${br.latestOnBase('shard 1/2')} ${walked(calls, 'shard 1/2')}`, 'pass 1');
+  t('main\'s job names are read once per reader', calls.filter((c) => c === `repos/${R}/commits/main/check-runs?per_page=100`).length, 1);
+  const unread = make([`repos/${R}/commits/main/check-runs?per_page=100`]);
+  unread.br.latestOnBase('tests');
+  t('with main\'s job names unread, the job is walked as before', walked(unread.calls, 'tests'), 3);
+}
+
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }
