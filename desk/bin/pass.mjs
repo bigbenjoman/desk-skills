@@ -1948,13 +1948,13 @@ function againstRegister(t, question, log, cond) {
 // A file is read against the park's question (withQuestion): one whose path the question contradicts
 // is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
 // from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
-// or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
+// or a CI run (transientTimer) is recorded as that timer, so a pass settles it rather than the person or
 // the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
 // the last park already cleared on: its worker parked on it again, so it is theirs. A GitHub limit gh
 // gives no reset ahead for, or a GitHub server error, backs off along health.mjs serverDelay (5, 15
-// and 45 minutes), a step further for each park in a row its last timer on GitHub cleared (prev_park's
-// round); once those are spent, a GitHub timer of either kind is the person's, so a limit that never
-// lifts cannot loop.
+// and 45 minutes). A GitHub timer records which one in a row it is (github_wait), so the next park
+// steps from the one its last timer cleared; once those are spent, a GitHub timer of either kind is
+// the person's, so a limit that never lifts cannot loop.
 // A checks-pass is read against the PR's checks and §4 Pre-merge steps (checksWhy): one naming a pre-merge
 // step is recorded none, for the person, naming its host action, and one naming a check the PR does not
 // have is kept as unreadable, naming the PR's checks. A commit-on on the ticket's own branch, or a
@@ -2006,12 +2006,12 @@ function clearsWhenOf(t, log, question) {
     if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
-  const prevPark = t.prev_park;
-  const prev = prevPark?.clears_when;
-  const step = prev?.kind === 'after' && githubWait(prevPark.question) ? (Number(prevPark.round) || 1) + 1 : 1;
+  const prev = t.prev_park?.clears_when;
+  const step = prev?.kind === 'after' && Number(prev.github_wait) > 0 ? Number(prev.github_wait) + 1 : 1;
   const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step) });
-  const timer = wait?.cond ?? null;
-  if (timer?.kind === 'after' && step > SERVER_BACKOFF_STEPS && githubWait(question)) {
+  const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
+  const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
+  if (onGitHub && step > SERVER_BACKOFF_STEPS) {
     report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it is the person's`);
   } else if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
     const backoff = wait.why ? `; no reset used (${wait.why}), so it backs off ${serverDelay(step) / 60000} minutes, step ${step} of ${SERVER_BACKOFF_STEPS}` : '';
