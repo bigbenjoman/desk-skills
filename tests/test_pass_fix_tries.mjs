@@ -1,7 +1,7 @@
 // suite: pass phase: fix tries (the decision, run through the generator runner)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -495,7 +495,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const rSnap = (resumes, fields = {}) => ({ resumes: resumes.map(([tt, s, o = {}]) => ({ t: tt, s, parked: false, notes: [], ...o })), base: 'main', dry: false,
     conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': yes }, ...fields });
   const ask = { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'Resolve an unreviewed PR\'s conflict' } };
-  const RREADS = { 'human-seen': false, 'conflict-files': ['src/a.ts'], requeue: { ok: true, out: 'T-1 requeued' }, apply: true };
+  const RREADS = { 'human-seen': false, 'conflict-files': ['src/a.ts'], 'base-at': null, requeue: { ok: true, out: 'T-1 requeued' }, apply: true };
   const rDrive = (s, answers = {}) => {
     const handlers = Object.fromEntries([...Object.keys(RREADS), 'set', 'report', 'park'].map((type) => [type, (a) => {
       const v = Object.hasOwn(answers, type) ? answers[type] : RREADS[type];
@@ -508,7 +508,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   };
   const tried = rDrive(rSnap([[seven, conflicting]]));
   const a = applied(tried)[0];
-  t('issue-1669 AC1 a Stage 7 resume on a CONFLICTING PR goes to its conflict fix try, the row read first, its files after', j(types(tried)), j(['human-seen', 'conflict-files', 'apply']));
+  t('issue-1669 AC1 a Stage 7 resume on a CONFLICTING PR goes to its conflict fix try, where its head stands read, then the row, its files after', j(types(tried)), j(['base-at', 'human-seen', 'conflict-files', 'apply']));
   t('issue-1669 AC1 the try is try 1 of 2 of a conflict fix at the head, with the files git named, not requeued as the ticket spawns as it is', j([a?.call?.call, a?.call?.fix?.kind, a?.call?.fix?.try, a?.call?.fix?.pr, a?.call?.fix?.head === HEAD, a?.call?.fix?.files, a?.parked]), j(['requeue', 'conflict', 1, 1655, true, ['src/a.ts'], false]));
   t('issue-1669 AC1 it is neither parked nor reported apart from the try', j(types(tried).filter((x) => x === 'park' || x === 'report')), '[]');
   const parkedTry = rDrive(rSnap([[parkedT, conflicting, { parked: true }]]));
@@ -522,25 +522,25 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   // A §3 row that is not yes: parked, not resumed and not sent; its files are never read.
   const rowPark = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }));
   const pk = rowPark.find((x) => x.type === 'park');
-  t('issue-1669 under a conflict row that is not yes it is parked, no try sent and no files read', j([types(rowPark), pk?.question]), j([['human-seen', 'park', 'report'], 'CONFLICT — PR #1655 conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it and it is not resumed at Stage 7: resolve it on the PR\'s branch and push']));
+  t('issue-1669 under a conflict row that is not yes it is parked, no try sent and no files read', j([types(rowPark), pk?.question]), j([['base-at', 'human-seen', 'park', 'report'], 'CONFLICT — PR #1655 conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it and it is not resumed at Stage 7: resolve it on the PR\'s branch and push']));
   t('issue-1669 and the report says it is parked', lines(rowPark, 'report')[0], `T-1: ${pk?.question}`);
   t('issue-1669 a PR a person has seen reads the reviewed row', applied(rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }), { 'human-seen': true })).length, 1);
   const parkedRow = rDrive(rSnap([[parkedT, conflicting, { parked: true }]], { conflictRows: ask }));
-  t('issue-1669 one already parked stays parked: said as waiting, not parked again', j([types(parkedRow), parkedRow.find((x) => x.type === 'report')?.list]), j([['human-seen', 'report'], 'waiting']));
+  t('issue-1669 one already parked stays parked: said as waiting, not parked again', j([types(parkedRow), parkedRow.find((x) => x.type === 'report')?.list]), j([['base-at', 'human-seen', 'report'], 'waiting']));
   const dryRow = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask, dry: true }));
   t('issue-1669 a dry run parks nothing and says it would', j([types(dryRow).includes('park'), /^T-1 \(dry run\): would park instead of resuming at Stage 7: CONFLICT — /.test(lines(dryRow, 'report')[0])]), '[false,true]');
   // A requeue note naming the conflict is the instruction to resolve it, whatever the row says.
   const noted = rDrive(rSnap([[seven, mergeable, { notes: ['Merge main in and resolve the conflict with #1656.'] }]], { conflictRows: ask }));
-  t('issue-1669 AC1 a requeue note naming a conflict sends the try without reading the row', j(types(noted)), j(['conflict-files', 'apply']));
+  t('issue-1669 AC1 a requeue note naming a conflict sends the try without reading the row', j(types(noted)), j(['base-at', 'conflict-files', 'apply']));
   // Its conflict tries spent at this head: parked, naming the conflict.
   const spentT = { ...seven, fix_tries: [{ kind: 'conflict', head: HEAD, try: 1 }] };
   const spent = rDrive(rSnap([[spentT, conflicting]]));
-  t('issue-1669 with its conflict tries spent at this head it is parked naming the conflict', j([types(spent), /^CONFLICT — PR #1655 conflicts with main, and it is still in conflict with main after .*: not resumed at Stage 7/.test(spent.find((x) => x.type === 'park')?.question)]), j([['park', 'report'], true]));
-  t('issue-1669 one already parked so is only said as waiting', j(types(rDrive(rSnap([[{ ...parkedT, fix_tries: spentT.fix_tries }, conflicting, { parked: true }]])))), j(['report']));
+  t('issue-1669 with its conflict tries spent at this head it is parked naming the conflict', j([types(spent), /^CONFLICT — PR #1655 conflicts with main, and it is still in conflict with main after .*: not resumed at Stage 7/.test(spent.find((x) => x.type === 'park')?.question)]), j([['base-at', 'park', 'report'], true]));
+  t('issue-1669 one already parked so is only said as waiting', j(types(rDrive(rSnap([[{ ...parkedT, fix_tries: spentT.fix_tries }, conflicting, { parked: true }]])))), j(['base-at', 'report']));
   // A try the pass did not write (its class waits) on a ticket about to resume: parked, not resumed.
   const unwritten = rDrive(rSnap([[seven, conflicting]]), { apply: false });
-  t('issue-1669 a try the pass did not write parks a ticket about to resume rather than leave it to Stage 7', j([types(unwritten), /^CONFLICT — PR #1655 conflicts with main, and no conflict fix try was sent for it this pass/.test(unwritten.find((x) => x.type === 'park')?.question)]), j([['human-seen', 'conflict-files', 'apply', 'park', 'report'], true]));
-  t('issue-1669 one already parked is left parked', j(types(rDrive(rSnap([[parkedT, conflicting, { parked: true }]]), { apply: false }))), j(['human-seen', 'conflict-files', 'apply']));
+  t('issue-1669 a try the pass did not write parks a ticket about to resume rather than leave it to Stage 7', j([types(unwritten), /^CONFLICT — PR #1655 conflicts with main, and no conflict fix try was sent for it this pass/.test(unwritten.find((x) => x.type === 'park')?.question)]), j([['base-at', 'human-seen', 'conflict-files', 'apply', 'park', 'report'], true]));
+  t('issue-1669 one already parked is left parked', j(types(rDrive(rSnap([[parkedT, conflicting, { parked: true }]]), { apply: false }))), j(['base-at', 'human-seen', 'conflict-files', 'apply']));
   // Not in conflict: a resume goes ahead untouched; a ticket the advance step parked is requeued to finish Stage 7.
   t('issue-1669 a resume whose PR is not in conflict goes ahead, nothing read or written', j(types(rDrive(rSnap([[seven, mergeable]])))), '[]');
   const back = rDrive(rSnap([[parkedT, mergeable, { parked: true }]]));
@@ -548,6 +548,43 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const refused = rDrive(rSnap([[parkedT, mergeable, { parked: true }]]), { requeue: { ok: false, out: 'queue.mjs: busy\nT-1 is held behind T-0' } });
   t('issue-1669 a refused requeue is said as waiting, with the refusal\'s last line', j([lines(refused, 'report')[0], refused.find((x) => x.type === 'report')?.list]), j(['T-1: PR #1655 no longer conflicts with main: its requeue was refused (T-1 is held behind T-0)', 'waiting']));
   t('issue-1669 a dry run requeues nothing', j(types(rDrive(rSnap([[parkedT, mergeable, { parked: true }]], { dry: true })))), '[]');
+  // DS-1354 AC1: where the head stands is read and judges the earlier tries, as fixCall's ctx.baseAt does.
+  const sha = (c) => c.repeat(40);
+  const workedT = { ...seven, fix_tries: [{ try: 1, head: sha('b'), kind: 'conflict', base_sha: sha('1'), merge_base: sha('0') }, { try: 2, head: sha('c'), kind: 'conflict', base_sha: sha('2'), merge_base: sha('1') }] };
+  const readAt = rDrive(rSnap([[workedT, conflicting]]), { 'base-at': { base_sha: sha('3'), merge_base: sha('2') } });
+  const ra = applied(readAt)[0]?.call;
+  t('DS-1354 AC1 a Stage 7 resume whose conflict tries worked is a requeue at try 1, its try carrying where its head stands', j([ra?.call, ra?.fix?.try, ra?.fix?.base_sha === sha('3'), ra?.fix?.merge_base === sha('2'), readAt.find((x) => x.type === 'base-at')?.head === HEAD]), j(['requeue', 1, true, true, true]));
+  t('DS-1354 AC1 unread, its last try is not judged as worked and still counts', applied(rDrive(rSnap([[workedT, conflicting]])))[0]?.call?.fix?.try, 2);
+}
+
+// DS-1354 AC2: a conflict try saved without its base reads has them filled, by its own head and the time it was made.
+{
+  const sha = (c) => c.repeat(40);
+  const AT = '2026-12-03T12:26:21.901Z';
+  const unread = { try: 2, head: sha('6'), kind: 'conflict', what: 'conflicts with main', at: AT, finished: '2026-12-03T18:23:51.479Z' };
+  const read = { try: 1, head: sha('5'), kind: 'conflict', base_sha: sha('1'), merge_base: sha('0'), at: '2026-12-03T10:00:00.000Z' };
+  const T = tk({ key: 'DS-1228', fix_tries: [read, unread] });
+  const fDrive = (s, answers = {}) => {
+    const R = { 'merge-base': sha('4'), 'base-tip': sha('7') };
+    const handlers = Object.fromEntries([...Object.keys(R), 'fill', 'set', 'report'].map((type) => [type, (a) => {
+      const v = Object.hasOwn(answers, type) ? answers[type] : R[type];
+      return typeof v === 'function' ? v(a) : v;
+    }]));
+    const report = { failed: [] };
+    const actions = runSteps({ name: 'conflict try reads', snapshot: () => s, decide: decideConflictReads, handlers, report });
+    if (report.failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(report.failed)}`); }
+    return actions;
+  };
+  const filled = fDrive({ tickets: [T], dry: false });
+  const fill = filled.find((x) => x.type === 'fill');
+  t('DS-1354 AC2 the try with no reads is read by its own head and the time it was made, the one with reads left alone', j(filled.filter((x) => x.type === 'merge-base' || x.type === 'base-tip').map((x) => x.head ?? x.at)), j([sha('6'), AT]));
+  t('DS-1354 AC2 its reads are filled, the rest of it kept', j(fill?.tries), j([read, { ...unread, base_sha: sha('7'), merge_base: sha('4') }]));
+  t('DS-1354 AC2 and the report says so', lines(filled, 'report')[0], 'DS-1228: conflict try 2, saved without its base reads: filled');
+  const failed = fDrive({ tickets: [T], dry: false }, { 'merge-base': null });
+  t('DS-1354 AC2 a read that fails writes nothing, so the next pass tries again', j(types(failed)), j(['merge-base']));
+  t('DS-1354 AC2 so does a base tip that does not read', j(types(fDrive({ tickets: [T], dry: false }, { 'base-tip': '' }))), j(['merge-base', 'base-tip']));
+  t('DS-1354 AC2 a dry run writes nothing and says it would', j([types(fDrive({ tickets: [T], dry: true })).includes('fill'), /would fill them \(dry run\)$/.test(lines(fDrive({ tickets: [T], dry: true }), 'report')[0])]), '[false,true]');
+  t('DS-1354 AC2 a ticket whose tries all have reads reads nothing', j(types(fDrive({ tickets: [tk({ fix_tries: [read] }), tk()], dry: false }))), '[]');
 }
 
 // A ready PR whose head merges from main alone moved since its last clean verdict gets a
