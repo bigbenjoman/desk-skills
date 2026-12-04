@@ -506,7 +506,6 @@ import {
   handoffPath,
   handoffStage,
   handoffTarget,
-  openPrOf,
   raisedThreshold,
   readHandoff,
   renderHandoff,
@@ -996,6 +995,7 @@ import {
 import {
   RECOMMENDS_MARK,
   mergedNaming,
+  ownOpenNaming,
   parkRecommends,
   prNames,
   prTitleIn,
@@ -2130,12 +2130,13 @@ const MID_STAGE_CEILING = 6;
 const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
-// is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none.
+// is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
+// or where GitHub cannot be read. The unrecorded one is matched in the pass's one open-PR list
+// (openPrList), never a list of its own per ticket.
 function handoffPr(t) {
   const own = ownPr(t);
   if (own != null) return own;
-  const open = openPrOf({ key: t.key, repo: GH_REPO, worktree: t.worktree });
-  return open?.head === t.branch ? open.number : null;
+  try { return ownOpenNaming(openPrList().prs, t.key, t.branch); } catch { return null; }
 }
 
 function handedOff(t, said, { log, h, imgs, stopped }) {
@@ -3550,15 +3551,16 @@ function mergedPrList() {
   });
 }
 // Every open PR on the repo, by anyone and into any base: { prs: [{ number, title, url, headRefName,
-// baseRefName, body, createdAt, author, reviewRequests }], reviewsUnread }. The one open-PR list a pass
-// sends: the ticketless step, the tracker Done step and a cloud ticket's PR read each filter it.
+// baseRefName, body, createdAt, author, isCrossRepository, reviewRequests }], reviewsUnread }. The one
+// open-PR list a pass sends: the ticketless step, the tracker Done step, a cloud ticket's PR read and a
+// handoff's unrecorded PR (handoffPr) each filter it.
 // gh pages through PRs up to --limit, and a list that fills it may have left some out, so it is read again
 // at twice the limit until one comes back short. The pending review requests are asked for in the same
 // read; a token that cannot read a team reviewer fails that read (DS-1235), so it is then read once more
 // without them, and reviewsUnread says so.
 function openPrList() {
   return (openPrList.read ??= memo())('open', () => {
-    const fields = 'number,title,url,headRefName,baseRefName,body,createdAt,author';
+    const fields = 'number,title,url,headRefName,baseRefName,body,createdAt,author,isCrossRepository';
     const read = (json) => {
       for (let limit = 500; ; limit *= 2) {
         const out = readOrThrow('gh pr list --state open', 'gh',

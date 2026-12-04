@@ -102,8 +102,9 @@ if (a[0] === 'pr' && a[1] === 'list') {
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
   // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
+  // Only the Dependabot list's fields start number,title,isDraft, whatever state fields follow them.
   const after = '$T/gh.afterdependabot';
-  if (at('--json') === 'number,title,isDraft,author' && fs.existsSync(after)) {
+  if (String(at('--json') ?? '').startsWith('number,title,isDraft,') && fs.existsSync(after)) {
     const c = fs.readFileSync(after, 'utf8');
     fs.rmSync(after);
     require('child_process').execSync(c, { stdio: 'ignore' });
