@@ -374,11 +374,12 @@ git init -q --bare "$T/ch-origin.git"; git clone -q "$T/ch-origin.git" "$T/wt/CH
 git -C "$T/wt/CH-1" checkout -q -b feat/CH-1; git -C "$T/wt/CH-1" -c user.name=t -c user.email=t@e commit -q --allow-empty -m wip
 git -C "$T/wt/CH-1" push -q origin feat/CH-1 2>/dev/null
 { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Cloud for pushed handoffs and fix tries | `off` | `on` |\n'; } > "$T/config-ph.md"
-mkdir -p "$T/state-cl/handoffs"; cloud_ticket CH-1; q set CH-1 location=auto cloud_ok=true "worktree=$T/wt/CH-1" handoff=pending handoff_stage=4b; hfile CH-1 4b "typecheck: pass"
+mkdir -p "$T/state-cl/handoffs"; cloud_ticket CH-1; q set CH-1 location=auto cloud_ok=true "worktree=$T/wt/CH-1" handoff=pending handoff_stage=4b "images_dir=$T/shots-CH-1"; hfile CH-1 4b "typecheck: pass"
 : > "$T/cloud-mode-fail"; q set-batch concurrency=0
 out=$(DESK_CONFIG="$T/config-ph.md" node "$B/pass.mjs" 2>&1)
 check "DS-1220 AC4 a pushed handoff with no local slot free is tried once in a cloud session" '[ -e "$T/cloud-prompt" ] && echo "$out" | grep -qF "CH-1: cloud worker did not start: claude --cloud refused --permission-mode auto"'
 check "DS-1220 AC4 refused Auto, it is not parked: it waits as a handoff pinned here, its stage kept" '[ "$(field CH-1 state)" = "\"triaged\"" ] && [ "$(field CH-1 park)" = null ] && [ "$(field CH-1 handoff)" = "\"pending\"" ] && [ "$(field CH-1 handoff_stage)" = "\"4b\"" ] && [ "$(field CH-1 location)" = "\"local\"" ] && [ "$(field CH-1 start_place.where)" = "\"local\"" ]'
+check "DS-1220 AC4 the screenshot directory its handoff saved is kept for the local worker's PR" '[ "$(field CH-1 images_dir)" = "\"$T/shots-CH-1\"" ]'
 check "DS-1220 AC4 its line says it runs here from its handoff stage" 'echo "$out" | grep -F "CH-1: cloud worker did not start" | grep -qF "its handoff from Stage 4b in its worktree, pinned here"'
 rm -f "$T/cloud-mode-fail" "$T/cloud-prompt"; q set-batch concurrency=2
 out=$(DESK_CONFIG="$T/config-ph.md" node "$B/pass.mjs" 2>&1)

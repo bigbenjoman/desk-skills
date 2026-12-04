@@ -6568,13 +6568,17 @@ function fallbackCloudLocal(t, login, why) {
 // since one would open in Accept edits and wait on its first prompt. A handoff goes back to waiting as
 // one handed off here (handoff=pending, its handoff_stage kept), pinned here so no pass sends it to the
 // cloud again (pushedCloud): a local worker then starts it at that stage, in its worktree, with its
-// handoff briefing (start-local.mjs spawnHandoff), never from Stage 0.
+// handoff briefing (start-local.mjs spawnHandoff), never from Stage 0. The screenshot fields the start
+// cleared (spawnCloud's recordRunning) are written back as the handoff left them, so the resumed worker's
+// PR still finds screenshots saved outside the default directory.
+const IMAGE_FIELDS = ['images_dir', 'images_uploaded', 'images_reported'];
 function modeRefusedLocal(t, why, f, { handoff = false } = {}) {
   cloudModeRefused = { why, fix: null };
   const pinned = ` pinned here (queue.mjs set ${t.key} location=auto clears that)`;
   const what = handoff ? `, its handoff from Stage ${t.handoff_stage} in its worktree,${pinned}`
     : f ? `, its ${tryLabel(f)} from PR #${f.pr}'s branch,${pinned}` : '';
-  cloudStartLocal(t, { placeWhy: 'claude --cloud refused the Auto permission mode', pin: !!f || handoff, sets: handoff ? ['handoff=pending'] : [],
+  const kept = IMAGE_FIELDS.filter((k) => t[k] != null).map((k) => `${k}=${typeof t[k] === 'object' ? JSON.stringify(t[k]) : t[k]}`);
+  cloudStartLocal(t, { placeWhy: 'claude --cloud refused the Auto permission mode', pin: !!f || handoff, sets: handoff ? ['handoff=pending', ...kept] : [],
     line: `cloud worker did not start: ${why}. It runs on this computer instead${what}, not in a cloud session that would open in Accept edits` });
 }
 // With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
