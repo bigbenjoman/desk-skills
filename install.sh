@@ -1575,13 +1575,20 @@ section "Running autopilot  -> onto the code just installed"
 
 # Last, once every file is in place: a merge driver or supervisor agent already running keeps the
 # release it started with until it is started again. The version was recorded as the release went live.
-if [ -f "$DESKDIR/bin/installed.mjs" ]; then
+# A supervisor agent that could not be reloaded is a warning: its line says whether it is now off.
+restart_running() {
+  local out l
   if out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/installed.mjs" restart 2>&1)"; then
     RUNNING="$out"
-    printf '%s\n' "$out" | sed 's/^/  /'
+    while IFS= read -r l; do
+      case "$l" in *": could not be reloaded: "*) warn "$l" ;; *) printf '  %s\n' "$l" ;; esac
+    done <<< "$out"
   else
     warn "could not restart what is running"; show_err "$out"
   fi
+}
+if [ -f "$DESKDIR/bin/installed.mjs" ]; then
+  restart_running
 else
   note "this checkout ships no desk/bin/installed.mjs; nothing restarted"
 fi
