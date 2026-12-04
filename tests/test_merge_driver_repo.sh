@@ -5,7 +5,9 @@
 # batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
 # an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch
 # merges onto that batch's base, a red base holds only its own batch, one `gh pr list` serves a sweep,
-# a sweep's lines are not said again on the next, and TERM lets every lock go.
+# a sweep's lines are not said again on the next, and TERM lets every lock go. A desk PR no ticket owns
+# into a live batch's base merges in that batch's loop; into a base no live batch owns, in a light loop
+# under the standing grant, which lists a PR without desk's fence and leaves a production branch alone.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -50,6 +52,9 @@ cat "$SS/merge-driver/repo.lock.d/pid" > "$T/pid.seen" 2>/dev/null
 { cat "$SS/merge-driver/repo.lock.d/idle" 2>/dev/null || echo none; } >> "$T/idle.log"
 # sleep.hook runs once, at the next wait.
 if [ -f "$T/sleep.hook" ]; then bash "$T/sleep.hook"; rm -f "$T/sleep.hook"; fi
+# With clock holding an epoch, each sleep moves it on by its seconds; with exits.every, each lands a worker's exit.
+if [ -f "$T/clock" ]; then echo \$(( \$(cat "$T/clock") + \$1 )) > "$T/clock"; fi
+if [ -f "$T/exits.every" ]; then mkdir -p "$SS/exits"; touch "$SS/exits/T-9.\$(wc -l < "\$FAKE_SLEEPS" | tr -d ' ').json"; fi
 if [ -f "$T/sleep.real" ]; then exec /bin/sleep "\$@"; fi
 n=\$(cat "$T/sleep.pass" 2>/dev/null || echo 0)
 if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/sleep.pass"; exit 0; fi
@@ -147,7 +152,7 @@ check "with no batch to merge, the driver waits with its own pid in its lock's i
 # One driver going from idle to covering batches: the mark is gone by the sweep's PR list.
 echo "{ cat '$RL/idle' 2>/dev/null || echo none; } > '$T/idle.atlist'" > "$T/gh.atlist"
 echo "for q in '$SQ' '$XQ' '$YQ'; do mv \"\$q.kept\" \"\$q\"; done" > "$T/sleep.hook"
-echo 1 > "$T/sleep.pass"; rm -f "$T/idle.log" "$T/idle.atlist"; sweep; rm -f "$T/gh.atlist" "$T/sleep.pass"
+echo 1 > "$T/sleep.pass"; rm -f "$T/idle.log" "$T/idle.atlist" "$SS/merge-driver/idle-run"; sweep; rm -f "$T/gh.atlist" "$T/sleep.pass"
 check "once it covers a batch, the same driver drops its idle mark as the sweep begins" '[ "$(head -1 "$T/idle.log")" = "$(cat "$T/pid.seen")" ] && [ "$(cat "$T/idle.atlist" 2>/dev/null)" = none ]'
 check "covering batches with no PR to merge or watch, it waits marked idle again" '[ "$(tail -1 "$T/idle.log")" = "$(cat "$T/pid.seen")" ]'
 # A batch left to a merge driver of its own may be merging, so the repo's driver is not idle.
@@ -158,6 +163,118 @@ rm -f "$T/idle.log"; sweep
 check "with every batch left to a driver of its own, it waits with no idle mark" 'echo "$out" | grep -q "its own merge driver (pid $OWN) runs it" && [ "$(idles)" = none ]'
 kill "$OWN" 2>/dev/null; wait "$OWN" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
 for q in "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; mv "$T/prs.kept" "$T/prs.json"
+
+# ---- DS-1254: idle sweeps back off across restarts, drafts are idle, and wakes come at most every 2 minutes ----
+# Every batch's PR in draft. 15 one-minute slices are the 60, 120, 240 and 480s pauses; the 16th stops it.
+cp "$T/prs.json" "$T/prs.kept"
+node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); for (const k in p) p[k].draft = true; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json"
+IR="$SS/merge-driver/idle-run"; rm -f "$IR"
+idles1254(){ echo "$out" | grep -o "idle sweep [0-9]* in a row: next look in [0-9]*s" | grep -o "[0-9]*" | paste -sd" " -; }
+echo 15 > "$T/sleep.pass"; sweep
+check "DS-1254 AC2: a batch whose only PRs are drafts is idle" 'echo "$out" | grep -q "draft (still reviewing): #204" &&echo "$out" | grep -q "no ready batch PRs"'
+check "DS-1254 AC1: idle sweeps reach a 600s pause within 15 minutes, saying idle sweep N in a row" \
+  '[ "$(idles1254)" = "2 120 3 240 4 480 5 600" ] && [ "$(wc -l < "$T/sleeps" | tr -d " ")" = 16 ] && [ "$(sort -u "$T/sleeps")" = 60 ]'
+sweep
+check "DS-1254 AC1: a restarted driver carries on its idle run from the batch state" '[ "$(idles1254)" = "6 600" ] && [ "$(cut -d" " -f1 "$IR")" = 6 ]'
+echo "5 $(( $(date +%s) - 1201 ))" > "$IR"; sweep
+check "DS-1254: an idle run saved more than two longest pauses ago starts again at a minute" '[ -z "$(idles1254)" ] && [ "$(cat "$T/sleeps")" = 60 ] && [ "$(cut -d" " -f1 "$IR")" = 1 ]'
+# A worker exits in every one-minute slice, on a clock the sleeps move: a pause is cut short once per
+# 120s, so 8 slices give 4 wakes, not 7, and the 600s pause ends 2 minutes after the last wake.
+printf '#!/usr/bin/env bash\nif [ "$*" = "+%%s" ] && [ -f "%s/clock" ]; then cat "%s/clock"; else exec /bin/date "$@"; fi\n' "$T" "$T" > "$T/stub/date"; chmod +x "$T/stub/date"
+rm -f "$IR"; echo 1000000 > "$T/clock"; touch "$T/exits.every"; echo 8 > "$T/sleep.pass"; sweep
+check "DS-1254 AC3: workers exiting every slice cut the idle pause short at most once every 2 minutes" \
+  '[ "$(echo "$out" | grep -c "woken: a worker exited")" = 4 ] && [ "$(wc -l < "$T/sleeps" | tr -d " ")" = 9 ] && [ "$(cat "$T/clock")" = 1000540 ]'
+check "DS-1254 AC4: a long idle pause still ends within 2 minutes of a worker's exit" \
+  'echo "$out" | grep -A3 "idle sweep 5 in a row: next look in 600s" | grep -q "woken: a worker exited" && [ "$(idles1254)" = "2 120 3 240 4 480 5 600 6 600" ]'
+rm -f "$T/clock" "$T/exits.every" "$T/stub/date" "$IR" "$T/sleep.pass"; mv "$T/prs.kept" "$T/prs.json"
+
+# ---- DS-1321 AC2: a feature batch made before the driver starts, or while it runs, is watched ----
+# fb <batch> <ticket> <base> <pr> <sha>: a handed-over feature batch (an epic's, on its own base) whose
+# one ticket's PR is open and ready, its check still running.
+fb(){ mkdir -p "$T/desk/repos/$SLUG/batches/$1"
+  printf '{"version":1,"batch":"%s","epic":"%s","supervised":true,"base":"%s","started_at":"2026-12-02T17:45:00Z","approved":{},"tickets":{"%s":{"key":"%s","state":"done","branch":"fix/%s","result":{"pr":%s}}}}\n' \
+    "$1" "$1" "$3" "$2" "$2" "$2" "$4" > "$T/desk/repos/$SLUG/batches/$1/queue.json"
+  node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); p[process.argv[2]] = { head: process.argv[3], base: process.argv[4], sha: process.argv[5], state: "open", draft: false, checks: [["test", "PENDING"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' \
+    "$T/prs.json" "$4" "fix/$2" "$3" "$5"; }
+fb F-1 T-5 feat/f 205 5555555555555555555555555555555555555555
+# H-1 is not handed over: it is said, not covered.
+mkdir -p "$T/desk/repos/$SLUG/batches/H-1"; printf '{"version":1,"batch":"H-1","epic":"H-1","base":"feat/h","approved":{},"tickets":{"T-8":{"key":"T-8","state":"running","branch":"fix/T-8"}}}\n' > "$T/desk/repos/$SLUG/batches/H-1/queue.json"
+# G-1 is made at the first sweep's pause, while the driver runs.
+echo "$(declare -f fb); SLUG='$SLUG' T='$T'; fb G-1 T-6 feat/g 206 6666666666666666666666666666666666666666" > "$T/sleep.hook"
+echo 1 > "$T/sleep.pass"; sweep; rm -f "$T/sleep.pass"
+check "DS-1321 AC2: a feature batch made before the driver started is covered, its PR logged on the first sweep" 'echo "$out" | grep -q "merge driver up: .*base=feat/f" && echo "$out" | grep -q "#205 red at 555555555: required check \"test\" is pending"'
+check "DS-1321 AC2: a feature batch made while the driver runs is covered from the next sweep, its PR logged" '[ "$(echo "$out" | grep -c "^[0-9:]*Z batches: ")" = 2 ] && echo "$out" | grep -q "batches: standing F-1 G-1 X-1 Y-1" && echo "$out" | grep -q "merge driver up: .*base=feat/g" && echo "$out" | grep -q "#206 red at 666666666: required check \"test\" is pending"'
+check "DS-1321: a named batch left out is said once, with why" '[ "$(echo "$out" | grep -c "batch H-1: not covered, not handed over")" = 1 ] && ! echo "$out" | grep -q "base=feat/h"'
+out=$(DESK_BATCH=F-1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1)
+check "DS-1321: a driver pinned to one batch says so, and watches only that one" 'echo "$out" | grep -q "pinned by DESK_BATCH=F-1: only that batch is watched" && echo "$out" | grep -q "base=feat/f" && ! echo "$out" | grep -q "base=feat/x"'
+rm -rf "$T/desk/repos/$SLUG/batches/F-1" "$T/desk/repos/$SLUG/batches/G-1" "$T/desk/repos/$SLUG/batches/H-1" "$SS/batches/F-1" "$SS/batches/G-1" "$SS/batches/H-1"
+
+# ---- desk PRs into a feature base: its live batch's loop, else a light loop -------------------------
+# Under a config that reads a clean desk-review verdict, as a desk PR no ticket owns needs to merge.
+write_rv_config
+rvsweep(){ DESK_CONFIG="${RV_CONFIG:-$T/config-rv.md}" sweep; }
+FENCE='<!-- desk-pr: body -->'
+SHA5=5555555555555555555555555555555555555555; SHA6=6666666666666666666666666666666666666666
+SHA7=7777777777777777777777777777777777777777; SHA8=8888888888888888888888888888888888888888
+# addpr <n> <head> <base> <sha> <body>: an open, green PR with a clean desk-review verdict at its head.
+addpr(){
+  vp "$1" "$4" "$CLEAN"
+  node -e 'const [f, n, head, base, sha, body, pl] = process.argv.slice(1); const p = JSON.parse(require("fs").readFileSync(f, "utf8"));
+    p[n] = { head, base, sha, body, state: "open", draft: false, payload: pl, checks: [["test", "SUCCESS"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' \
+    "$T/prs.json" "$1" "$2" "$3" "$4" "$5" "$T/vp-$1.json"
+}
+checks204 SUCCESS
+addpr 205 fix/stray-205 feat/x "$SHA5" "$FENCE"
+addpr 206 fix/stray-206 feat/z "$SHA6" "$FENCE"
+addpr 207 fix/hand-207 feat/z "$SHA7" "a PR opened by hand"
+addpr 208 main release "$SHA8" "$FENCE"
+# The pass records #205 on X-1's queue as a desk PR no ticket owns.
+cp "$XQ" "$T/xq.json"; jq '.ticketless_prs = [{ pr: 205, title: "t", branch: "fix/stray-205", since: "2026-11-29T10:00:00Z" }]' "$T/xq.json" > "$XQ"
+# Under §3's ask, a Stage 3 approval (here X-1's and the standing batch's) is no grant for a PR no
+# ticket owns, so no light loop runs.
+ask_config(){ node -e 'const fs = require("fs"); fs.writeFileSync(process.argv[2], fs.readFileSync(process.argv[1], "utf8").replace("| Merge batch PRs | `no` | `yes` |", "| Merge batch PRs | `no` | `ask` |"))' "$T/config-rv.md" "$T/config-ask.md"; }
+ask_config; cp "$XQ" "$T/xq.json"; jq '.approved.merge = true' "$T/xq.json" > "$XQ"
+cp "$SQ" "$T/sq.json"; jq '.approved.merge = true' "$T/sq.json" > "$SQ"
+RV_CONFIG="$T/config-ask.md" rvsweep; RV_CONFIG="$T/config-ask.md" rvsweep
+check "DS-1154 AC2: with only a Stage 3 approval, no light loop runs for a base no live batch owns" '! echo "$out" | grep -q "base=feat/z" && ! grep -q "^206 " "$T/merges.log" && [ ! -s "$SS/merge-driver/light-bases" ]'
+cp "$T/xq.json" "$XQ"; cp "$T/sq.json" "$SQ"
+# Both sweeps' lines: a head confirmed green on the sweeps above merges on the first of them.
+rvsweep; first="$out"; rvsweep; out="$first
+$out"
+check "DS-1154 AC1: a desk PR into a live batch's base merges in that batch's loop, onto that base" 'grep -qx "205 feat/x $SHA5" "$T/merges.log" && echo "$out" | grep -q "#205 MERGED (a desk PR no ticket owns)"'
+check "DS-1154 AC2: a desk PR into a base no live batch owns merges in a light loop under the standing grant" 'grep -qx "206 feat/z $SHA6" "$T/merges.log" && echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop"'
+check "DS-1154 AC2: the sweep names the bases its light loops run, and none for a live batch's base or main" 'echo "$out" | grep -q "bases no live batch owns, each run by a light loop: feat/z$" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
+check "DS-1154 AC3: a PR into that base without desk's fence is listed only" '! grep -q "^207 " "$T/merges.log" && echo "$out" | grep -q "#207 listed only: it is into feat/z, which no live batch owns, and it has no desk fence"'
+check "DS-1154: a production branch gets no light loop, whatever its PR carries" '! grep -q "^208 " "$T/merges.log" && ! echo "$out" | grep -q "base=release"'
+check "DS-1154: the light loop's merges are logged under its base, so the standing base's red-base diagnosis never names them" 'jq -e -s "(map(select(.event == \"merged\" and (.pr | tostring) == \"206\"))[-1].by | endswith(\" base=feat/z\")) and (map(select(.event == \"merged\" and (.pr | tostring) == \"205\"))[-1].by | contains(\"base=\") | not)" "$HOME/.desk-autopilot/merges.jsonl" >/dev/null'
+check "DS-1154: the light loop keeps its records apart from the standing batch's" '[ "$(jq -r .branch "$SS/merge-driver/bases/feat~z/base-green.json")" = feat/z ] && [ "$(jq -r .branch "$SS/base-green.json" 2>/dev/null)" != feat/z ]'
+check "DS-1154: the sweep keeps the bases its light loops wait on, for the supervisor to start it after a reboot" '[ "$(cat "$SS/merge-driver/light-bases")" = feat/z ]'
+check "DS-1154: the light loop runs under the standing batch's lock, which the sweep lets go" '[ "$(locks)" = "- - - -" ]'
+# With no batch handed over, the PRs are still read, and a base no live batch owns still gets its loop;
+# a batch with tickets keeps its own base, handed over or not, so its PRs are never a light loop's.
+SHA9=9999999999999999999999999999999999999999
+addpr 209 fix/stray-209 feat/w "$SHA9" "$FENCE"
+SHA10=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+addpr 210 fix/stray-210 feat/x "$SHA10" "$FENCE"
+for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+rvsweep; rvsweep
+check "DS-1154 AC2: with no batch to cover, a desk PR into a base no live batch owns still merges" 'grep -qx "209 feat/w $SHA9" "$T/merges.log" && ! echo "$out" | grep -q "no batch has tickets to merge"'
+check "DS-1154: a batch with tickets not handed over keeps its base from the light loop" '! grep -q "^210 " "$T/merges.log" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done
+# A batch's queue that cannot be read hides which PRs its tickets own, so the light loop judges none unowned.
+SHA11=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+addpr 211 fix/stray-211 feat/v "$SHA11" "$FENCE"
+cp "$YQ" "$YQ.kept"; printf '{ not json' > "$YQ"
+rvsweep; rvsweep
+check "DS-1154: an unreadable batch queue keeps the light loop from merging, saying why" '! grep -q "^211 " "$T/merges.log" && echo "$out" | grep -q "cannot be read, so which PRs its tickets own is unknown"'
+mv "$YQ.kept" "$YQ"; cp "$T/prs.json" "$T/prs.211"; jq '.["211"].state = "closed"' "$T/prs.211" > "$T/prs.json"
+# A light loop keeps only the offline-runner runs of loops the sweep still runs: with no standing batch
+# loop, a base whose last PR closed (feat/gone) and the standing batch's own run are not kept fresh.
+printf '%s\n' '{"at":"X","runners":[{"labels":"self-hosted, vera","since":"2026-12-01T01:10:00.000Z","runs":[{"pr":998,"check":"c","runId":"1","since":"2026-12-01T01:10:00.000Z"},{"pr":999,"check":"c","runId":"2","since":"2026-12-01T01:10:00.000Z","base":"feat/gone"}]}]}' > "$SS/offline-runners.json"
+for q in "$SQ" "$XQ" "$YQ"; do cp "$q" "$q.kept"; jq '.supervised = false' "$q.kept" > "$q"; done
+rvsweep
+check "DS-1154: with no standing loop, a light loop drops a gone base's offline runs and the standing batch's" 'echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop" && { [ ! -s "$SS/offline-runners.json" ] || ! grep -q -e "feat/gone" -e "\"pr\":998" "$SS/offline-runners.json"; }'
+for q in "$SQ" "$XQ" "$YQ"; do mv "$q.kept" "$q"; done; rm -f "$SS/offline-runners.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"

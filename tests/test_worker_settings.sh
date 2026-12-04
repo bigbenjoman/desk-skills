@@ -70,6 +70,7 @@ check "DS-618 AC10 desk-env logins default denied"        'jq -e ".permissions.d
 check "desk-env logins remove denied"                   'jq -e ".permissions.deny | index(\"Bash(desk-env logins remove:*)\") and index(\"Bash(node $B/desk-env.mjs logins remove:*)\")" "$T/ws.json" >/dev/null'
 check "DS-619 AC12 desk-env subscription set denied"     'jq -e ".permissions.deny | index(\"Bash(desk-env subscription set:*)\") and index(\"Bash(node $B/desk-env.mjs subscription set:*)\")" "$T/ws.json" >/dev/null'
 check "desk-design save, status, check and copies allowed, not write" 'allows "Bash(node $B/desk-design.mjs save:*)" && allows "Bash(node $B/desk-design.mjs check:*)" && allows "Bash(node $B/desk-design.mjs status:*)" && allows "Bash(node $B/desk-design.mjs copies:*)" && ! allows "Bash(node $B/desk-design.mjs write:*)" && ! allows "Bash(node $B/desk-design.mjs:*)"'
+check "DS-1133 fix-tries.mjs --verify allowed, and nothing else of it" 'allows "Bash(node $B/fix-tries.mjs --verify:*)" && ! allows "Bash(node $B/fix-tries.mjs:*)"'
 check "DS-593 handoff.mjs write allowed bare, for this ticket only, outside the node .. deny" 'allows "Bash($B/handoff.mjs write fix-thing *)" && ! allows "Bash(node $B/handoff.mjs write fix-thing *)" && ! jq -e ".permissions.allow[] | select(test(\"handoff.mjs write (?!fix-thing )\"))" "$T/ws.json" >/dev/null && ! jq -e ".permissions.deny[] | select(startswith(\"Bash($B/handoff.mjs\") or . == \"Bash(*..*)\")" "$T/ws.json" >/dev/null'
 check "DS-705 desk-wait allowed bare and through node, at the installed bin" 'allows "Bash($B/desk-wait.mjs:*)" && allows "Bash(node $B/desk-wait.mjs:*)"'
 check "desk-design render allowed under the browser lock only" 'allows "Bash($B/with-lock.sh browser node $B/desk-design.mjs render:*)" && ! allows "Bash(node $B/desk-design.mjs render:*)"'
@@ -331,6 +332,11 @@ check "DS-1179 AC2 the .env files in the worktree and main checkout are refused 
   'unreadable "$T/repo/.env" "$T/repo/.env.local" "$T/repo/apps/web/.env.local" "$T/repo/apps/web/.env.development.local" "$T/repo/.env.production" "$T/repo/config/app.secrets"'
 check "DS-1179 AC2 an env file anywhere else is denied to the Read tool" 'grep -qF "\"Read(//**/.env)\"" "$T/ws.json" && grep -qF "\"Read(//**/.env.*.local)\"" "$T/ws.json"'
 check "DS-1179 AC2 an example env file stays readable"     '[ "$(readable "$T/repo/.env.example")" = allow ]'
+check "DS-1144 AC3 the cloud and tool credential files an SDK falls back to are refused to the Read tool and to read commands" \
+  'unreadable "$HOME/.aws/credentials" "$HOME/.aws/sso/cache/x.json" "$HOME/.config/gcloud/application_default_credentials.json" "$HOME/.azure/msal_token_cache.json" "$HOME/.kube/config" "$HOME/.docker/config.json" "$HOME/.netrc" "$HOME/.config/gh/hosts.yml" \
+   && no "cat ~/.aws/credentials" "cat $HOME/.aws/config" "grep -r token $HOME/.config/gcloud" "head ~/.netrc"'
+check "DS-1144 AC3 the Read denies are explicit, not only the absence of a grant (home is outside every granted directory here)" \
+  'grep -qF "\"Read(/$HOME/.aws/**)\"" "$T/ws.json" && grep -qF "\"Read(/$HOME/.config/gcloud/**)\"" "$T/ws.json" && grep -qF "\"Read(/$HOME/.netrc)\"" "$T/ws.json" && grep -qF "\"Read(/$HOME/.config/gh/hosts.yml)\"" "$T/ws.json"'
 check "DS-1179 AC2 the read commands are refused an argument naming an env file (by this suite's matcher)" \
   'no "cat .env" "cat $T/repo/.env" "grep -c PATRICK_AI_GATEWAY_API_KEY=. $T/repo/.env" "grep -o ^[A-Z_]*= .env" "rg KEY apps/web/.env.local" "head -5 ./.env" "cat \".env\"" "tail config/app.secrets" "rg --file=.env x"'
 check "DS-1179 AC2 git diff --no-index, which prints any file, is refused" 'no "git diff --no-index .env /dev/null" "git diff --stat --no-index a b"'

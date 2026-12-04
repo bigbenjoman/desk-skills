@@ -112,6 +112,7 @@ function put(name, r) {
     (r.project ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Jira project | \`${r.project}\` |\n` : '') +
     (r.owner ? `\n## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | \`${r.owner}\` |\n` : '') +
     (r.promotionRef ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Promotion ref | \`${r.promotionRef}\` |\n` : '') +
+    (r.standing ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Promotion: standing item | \`${r.standing}\` |\n| Promotion command | \`true\` |\n` : '') +
     (r.deploysProd ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`${r.deploysProd}\` |\n` : '') +
     (r.inputLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-input labels | \`${r.inputLabels}\` |\n` : '') +
     (r.stepLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-step labels | \`${r.stepLabels}\` |\n` : '') +
@@ -696,7 +697,9 @@ t('DS-586 the item still offers answer first', gq['GQ-1']?.actions.map((a) => a[
 const R9 = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'ds-1233-round9-verdict.md'), 'utf8');
 const R9_HEAD = /sha=([0-9a-f]{40})/.exec(R9)[1];
 const r9Draft = (pr, extra = {}) => ({ ...draftPr(pr, passed, { call: 'findings', why: `its review verdict at ${R9_HEAD.slice(0, 9)} is not clean (p0=2)`, action: `settle the findings on #${pr}` }), ...extra });
-const spent1233 = [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }];
+// DS-1133: once the review fix tries are spent, one diagnosis try runs before the person gets the PR, so
+// the tries have run out only once it is on record too.
+const spent1233 = [{ try: 1, head: 'b'.repeat(40), kind: 'review' }, { try: 2, head: 'e'.repeat(40), kind: 'review' }, { try: 1, head: 'f'.repeat(40), kind: 'diagnosis' }];
 put('r1233', { handle: 'me', port: 4233, beat: 1, supervised: true, tickets: {
   'R-1': r9Draft(1944),
   'R-2': r9Draft(1945, { fix_tries: spent1233 }),
@@ -712,7 +715,7 @@ const NO_LINE = /does not list with a file:line/;
 t('DS-1233 AC1 with a repair left, the draft is not said to lack a file:line, and the next pass sends a worker', r1233['R-1']?.need,
   'PR #1944 is a draft, and its code review found 2 P0 findings, which it lists with a file:line: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Desk still has 2 of its 2 repairs left for them, so nothing is needed from you yet; the next pass sends them to a worker on its branch, and the review of its new head says whether they are gone.');
 t('DS-1233 AC2 with no tries left, it says the tries ran out and names both findings, as stuckPlain does', r1233['R-2']?.need,
-  'PR #1945\'s code review still has findings after desk\'s 2 repairs (2 review fixes): P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; then merge it on GitHub once its checks are green.');
+  'PR #1945\'s code review still has findings after desk\'s 2 repairs (2 review fixes) and its diagnosis try: P0 desk/bin/park-cause.mjs:94 the product-owner veto counts a user only as a possessive, after for/of, or before without; a user as a clause\'s subject, or before a comma, is missed, so product questions read as human capability; P0 desk/bin/park-cause.mjs:95 client and tenant in the possessive, and "from the … page", still veto the worker\'s own credential, so it reads as a product decision. Send it back to a worker for one more try, or fix them on its branch and post a fresh review; then merge it on GitHub once its checks are green.');
 t('DS-1233 AC2 negative: neither says the review lacks a file:line', `${NO_LINE.test(r1233['R-1']?.need ?? '')} ${NO_LINE.test(r1233['R-2']?.need ?? '')}`, 'false false');
 t('DS-1233 AC3 a review read and found to list no finding at a file:line still says so', NO_LINE.test(r1233['R-3']?.need ?? ''), true);
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
@@ -1181,6 +1184,16 @@ t('DS-410 AC1 a ready PR whose required check never runs on its base names the t
   `PR #111 is not green: required check "${LINT}" ${why410}. Re-running cannot help, as no run exists: add feat/E-1 (or a pattern such as feat/**) to the pull_request branches of the workflow that runs "${LINT}", a change to the repo; its next push then runs the check, and desk then merges it once its checks are green. | false`);
 t('DS-410 negative control: with no untriggered record it still says the check has not reported',
   u410['U-2']?.need, `PR #112 is not green: required check "${LINT}" has not reported. Fix that check, or §4 Required checks if it should not be required; desk then merges it once its checks are green.`);
+// DS-1318 AC1: a ready PR whose only missing required check is the review gate, which the pass sent to a
+// review try (applyFix and queue.mjs requeue leave it triaged, then running), is no item for the person.
+const GATE1318 = '🔐 Review gate';
+const ready1318 = (pr, more = {}) => ({ ...ready410(pr, null), pr_status: { ...ready410(pr, null).pr_status, base: 'main' }, ...more });
+const review1318 = (pr) => ({ try: 1, of: 2, pr, head: `h${pr}`, kind: 'rereview', ready: true, what: `review its head: its required "${GATE1318}" check has not reported at its head, and no desk-review verdict is there`, at: minsAgo(1) });
+put('tau1318', { port: 4720, beat: 1, supervised: true, merge: 'yes', required: [GATE1318],
+  tickets: { 'U-1': ready1318(116), 'U-2': ready1318(117, { state: 'triaged', fix: review1318(117) }), 'U-3': ready1318(118, { state: 'running', fix: review1318(118) }) } });
+const u1318 = Object.fromEntries(N.collect({ word: 'tau1318' }).items.map((i) => [i.t.key, i]));
+t('DS-1318 AC1 negative control: before the pass reads it, the missing gate is an item', u1318['U-1']?.need?.startsWith(`PR #116 is not green: required check "${GATE1318}" has not reported.`), true);
+t('DS-1318 AC1 once the pass sent it to a review worker, no person item while it waits to spawn or runs', 'U-2' in u1318 || 'U-3' in u1318, false);
 // DS-701: a check no workflow triggers on a base is settled per base, so PRs into two bases are two causes.
 const onBase701 = (pr, base) => ((x) => ({ ...x, pr_status: { ...x.pr_status, base } }))(ready410(pr, { [LINT]: why410 }));
 put('tau701', { port: 4710, beat: 1, supervised: true, merge: 'yes', required: [LINT], tickets: { 'U-1': onBase701(113, 'feat/E-1'), 'U-2': onBase701(114, 'feat/E-1'), 'U-3': onBase701(115, 'feat/E-2') } });
@@ -2130,6 +2143,202 @@ t('issue-1381 AC3 done requeues a ticket whose artifact is saved on the base, wi
 const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: 'docs/design/R-1/', snapshot: null }], artifacts: [{ url: ART2, saved: null, snapshot: null }] } };
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
+
+// ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
+// a browser write is asked per action, as today
+const BR_READ = 'No worker has a browser: open the Zendesk ticket SV-2295 in Chrome and read what the customer asked.';
+const BR_WRITE = 'No worker has a browser: click Publish on the help-centre article in Chrome, once you approve.';
+t('DS-1170 a park asking for a page read in a browser is a read; one to click or post is a write; one naming no browser is neither',
+  [BR_READ, BR_WRITE, 'Use the long copy or the short one?', 'The browser profile needs you to sign in to GitHub again', 'Check the page in Chrome, then save the setting'].map((q) => BS.browserStep(q)).join(),
+  'read,write,,write,write');
+t('DS-1170 a design snapshot park is a read', BS.browserStep(artPark([ART1])), 'read');
+t('DS-1170 AC3 it fails closed: a write in a sentence naming no browser, a setting, a confirmation, or no read word at all is not a read', [
+  'Open the Stripe dashboard in Chrome. Click Delete on the old webhook endpoint.',
+  'Open the Zendesk article in Chrome. May I publish it?',
+  'Open the GitHub settings in Chrome and add the deploy key.',
+  'Open Vercel in the browser and set the webhook secret.',
+  'Use the browser to confirm the plan upgrade on the billing page.',
+  'No worker has a browser, so it needs you.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write,write,none');
+t('DS-1170 AC3 a request opening with a verb that is no read is never a read, and a tail that asks is still read for writes', [
+  'Open the Stripe dashboard in Chrome and refund the duplicate charge.',
+  'Open the PR in Chrome and close it.',
+  'Use the signed-in profile in Chrome to look at the Jira board and mark DS-12 as done.',
+  'Open the Stripe dashboard in Chrome. Not reached: the Jira transition, so click Confirm in Chrome.',
+  'No worker has a browser: open https://example.com/a.b/c in Chrome and say what it shows.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,write,read');
+t('DS-1170 AC3 a request is read whole, not by its first word: a write after a preposition, pronoun, modal or "where you", or "open" making something, is never a read', [
+  'No worker has a browser: in Chrome refund the duplicate charge on the Stripe dashboard.',
+  'Open the Stripe dashboard in Chrome; it needs refunding.',
+  'Open the PR in Chrome; you should close it.',
+  'Check the dashboard in Chrome where you refund the charge.',
+  'Open the Stripe dashboard in Chrome. Could you refund the duplicate charge?',
+  'Open a pull request from the feature branch in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none');
+t('DS-1170 AC3 a read verb takes only its own endings, and a write after a connective, an -ing verb or a capital AND is never a read', [
+  'Open the DocuSign envelope in Chrome and countersign the contract.',
+  'Open the Stripe dashboard in Chrome and seed the staging database.',
+  'In Chrome, checkout the cart with the company card.',
+  'Open the PR in Chrome before closing it.',
+  'Open the Stripe dashboard in Chrome after refunding the duplicate charge.',
+  'Check the Stripe dashboard in Chrome before refunding the duplicate charge.',
+  'Open the Stripe dashboard in Chrome for a refund of the duplicate charge.',
+  'Open the spam account in Chrome and report it.',
+  'Open the repo in Chrome and watch it.',
+  'Open the Stripe dashboard in Chrome AND refund the duplicate charge.',
+  'Open the Stripe dashboard in Chrome TO REFUND the duplicate charge.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a read\'s object is one noun phrase: a dash, "&" or bracket joining an action, a capital verb after "to", a verb with its object, "check … in" or "open two" is never a read', [
+  'Open the duplicate charge in Chrome — refund it.',
+  'Open the duplicate charge in Chrome & refund it.',
+  'Open the duplicate charge in Chrome (refund it if it is a duplicate).',
+  'Open the Stripe invoice in Chrome to Void it.',
+  'Open the Stripe dashboard in Chrome to Refund the duplicate charge.',
+  'Check the guest in on the hotel dashboard in Chrome.',
+  'Open the GitHub dashboard in Chrome AND please open two pull requests from the release branches.',
+  'Open the Stripe invoice in Chrome, the duplicate one void it.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a copy with a destination, "open" without a definite object, and an arrow joining an action are never a read', [
+  'No worker has a browser: copy the webhook secret from the Stripe dashboard to the Vercel environment variables in Chrome.',
+  'Copy the Google Drive spreadsheet to the Finance folder in Chrome.',
+  'Copy the invoice in Chrome into the Finance folder.',
+  'Open the GitHub dashboard in Chrome and open draft pull requests from the release branches.',
+  'Open the duplicate charge in Chrome → refund $25.',
+  'Open the duplicate charge in Chrome => refund $25.',
+  'Open the duplicate charge in Chrome -> refund $25.',
+  'Open the duplicate charge in Chrome ~ refund it.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a copy is never a read, and a read\'s object holds only listed words, a verb-noun only as its head', [
+  'Copy the Google Drive spreadsheet as Budget-2027 in Chrome.',
+  'No worker has a browser: copy the Stripe webhook secret in Chrome as STRIPE_WEBHOOK_SECRET in the Vercel project settings.',
+  'Copy the error message from the Sentry issue in Chrome.',
+  'Open the pull request from the feature branch in Chrome.',
+  'Open the duplicate charge in Chrome↪refund $25.',
+  'Open the duplicate charge in Chrome refund $25.',
+  'Open the Stripe dashboard in Chrome email customers.',
+  'Open the Stripe dashboard email customers in Chrome.',
+  'Open the Zendesk ticket in Chrome answer.',
+  'Open the Stripe dashboard duplicate charges in Chrome.',
+  'Open the Vercel dashboard in Chrome and go live with the latest deployment.',
+  'Open https://dashboard.stripe.com/charges/ch_1↪refund in Chrome.',
+  'No worker has a browser: https://dashboard.stripe.com/charges/ch_1↪refund in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC1 "open" with a possessive, a URL or a ticket key is a read, as is a verb-noun heading its phrase', [
+  "Open Stripe's dashboard in Chrome and read the last charge.",
+  'Open SV-2295 in Chrome and read what the customer asked.',
+  'Open https://example.com/a in Chrome and say what it shows.',
+  'Read the duplicate charge on the Stripe dashboard in Chrome.',
+  'Read the Zendesk help centre article in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,read,read');
+t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
+  'Open the Zendesk ticket in Chrome and read what the customer asked.',
+  'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+  'Untick the box in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,write');
+t('DS-1170 AC3 a capture moves money, so it is a write in every form', [
+  'In Chrome, capture the Stripe charge.',
+  'Open the Stripe dashboard in Chrome and capture the authorised charge.',
+  'Capture the Shopify order in Chrome.',
+  'No worker has a browser: the charge needs capturing in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write');
+t('DS-1170 AC3 "say" or "tell us" naming a place is a post there, never a read; answering here still is', [
+  'Read the Zendesk ticket in Chrome and tell us in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and say on the ticket what it shows.',
+  'Read the Zendesk ticket in Chrome and tell desk via email what the customer asked.',
+  'Read the Zendesk ticket in Chrome and summarise in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and show us in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and describe on the ticket what it shows.',
+  'Read the Zendesk ticket in Chrome and tell us what the customer asked.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,read');
+t('DS-1170 AC3 a screenshot, snapshot or render makes a file that goes somewhere, and a read sending its object to a place writes it there: never a read', [
+  'Read the Zendesk ticket in Chrome and screenshot it to the Slack thread.',
+  'Snapshot the Figma board in Chrome to the Notion page.',
+  'Render the Storybook story in Chrome to the Figma board.',
+  'Find the Stripe invoice in Chrome to the customer.',
+  'Screenshot the Zendesk ticket in Chrome onto the Jira ticket.',
+  'Read the Zendesk ticket in Chrome and screenshot it in the Slack thread.',
+  'Read the Zendesk ticket in Chrome and screenshot it on the Jira ticket.',
+  'Screenshot the Zendesk ticket in Chrome via Slack.',
+  'Screenshot the Zendesk ticket in Chrome.',
+  'Screenshot the Zendesk ticket in Chrome to DS-1170.',
+  'Find the Zendesk ticket in Chrome to DS-1170.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170.',
+  'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x.',
+  'Find the Zendesk ticket in Chrome, into DS-1170.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 in Chrome.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 via the browser.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 for the workers.',
+  'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a statement stands only before the first read request, never after one', [
+  'No worker has a browser: read the Zendesk ticket in Chrome.',
+  'Read the Zendesk ticket in Chrome. No worker has a browser.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
+t('DS-1170 AC3 a read after "to" counts as the first read, and a statement naming a key or URL is a destination wherever it sits', [
+  'Use Chrome to read the Zendesk ticket SV-2295 to summarise what the customer asked, on DS-1170 in Chrome.',
+  'Use Chrome to read the Zendesk ticket and use Chrome to summarise what the customer asked, on DS-1170 in Chrome.',
+  'No worker has a browser to read the Zendesk ticket SV-2295 to summarise what the customer asked, on DS-1170 for the workers.',
+  'On DS-1170 in Chrome: read the Zendesk ticket SV-2295 and summarise what the customer asked.',
+  'Via https://hooks.slack.com/x in Chrome: read the Zendesk ticket and tell us what it shows.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read');
+t('DS-1170 AC3 a statement says something with a verb, so a piece that is only a place, or names a channel, is where a later request writes', [
+  'In #desk: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'In desk: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'In @desk via Chrome: read the Zendesk ticket and tell us what it shows.',
+  'No #desk worker has a browser: read the Zendesk ticket in Chrome.',
+  'No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,read');
+t('DS-1170 AC3 a statement is one of an exact list of shapes: a place carrying "use" or "using" is still where a later request writes', [
+  'In desk using Chrome: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'On the board in Chrome use: read the Zendesk ticket and say what it shows.',
+  'In the Slack thread, use Chrome: read the Zendesk ticket and tell us what it shows.',
+  'Using Chrome in desk: read the Zendesk ticket in Chrome and say what the customer asked.',
+  'Desk workers use the browser in the Slack thread: read the Zendesk ticket in Chrome.',
+  'Workers cannot use the browser: read the Zendesk ticket in Chrome.',
+  'Only an interactive session has Chrome: read the Zendesk ticket in Chrome.',
+  'Using the signed-in profile in Chrome: read the Zendesk ticket.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read,read,read');
+t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
+  'Navigate to the Stripe dashboard in Chrome and read the last charge.',
+  'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read');
+t('DS-1170 AC3 a request in another script is a word, never trimmed away into a statement', [
+  'Read the Stripe dashboard in Chrome and 返金して。',
+  'No worker has a browser: 返金して in Chrome.',
+  'Read the Stripe dashboard in Chrome, затем верни деньги.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none');
+t('DS-1170 the not-reached tail is not read for write words', BS.browserStep('No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked. Not reached: the PR, post the review comment, the Jira transition.'), 'read');
+const laneDGap = { lane: 'D', lane_reason: 'a new screen', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: null, snapshot: null }] } };
+t('DS-1170 AC1 a lane D park waiting only on its canvas being saved or snapshotted is a design snapshot; one asking to confirm its lane is not',
+  [BS.lanePark(laneDGap), BS.lanePark({ ...laneDGap, lane_challenge: { verdict: 'INCONCLUSIVE' } })].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
+put('br', { port: 5500, beat: 1, supervised: true, tickets: {
+  'BR-1': parked('A', 40, BR_READ),
+  'BR-2': parked('A', 30, BR_WRITE),
+  'BR-3': parked('A', 20, artPark([ART1])),
+  'BR-4': parked('D', 10, BS.lanePark(laneDGap)),
+} });
+const brLaneD = N.collect({ word: 'br' }).items.find((i) => i.t.key === 'BR-4');
+t('DS-1170 AC1 the lane D canvas park stays a session item, and is queued', `${brLaneD?.kind} ${brLaneD?.queued} ${brLaneD?.need.startsWith('queued for your next interactive session')}`, 'session browser-read true');
+const br = () => N.collect({ word: 'br' }).items;
+const brRead = br().find((i) => i.t.key === 'BR-1');
+t('DS-1170 AC1 a browser read is queued for the next interactive session, its need says so, and resume takes it',
+  `${brRead?.queued} ${brRead?.need.startsWith('queued for your next interactive session, a browser read no worker can do: ')} ${brRead?.actions.map((x) => x[0]).join()}`, 'browser-read true resume,drop,not-now');
+const brWrite = br().find((i) => i.t.key === 'BR-2');
+t('DS-1170 AC3 a browser write is an ordinary park, asked as today', `${brWrite?.kind} ${brWrite?.queued} ${brWrite?.need.startsWith('queued')}`, 'parked undefined false');
+t('DS-1170 AC1 the design snapshot park is still the artifacts item, queued too', br().find((i) => i.kind === 'artifacts')?.queued, 'browser-read');
+const { openQuestions: brQuestions } = await import('../desk/bin/digest.mjs');
+const brState = join(env.HOME, '.desk-autopilot', 'acme__br');
+t('DS-1170 AC1 the check-in digest asks only the browser write, so neither read is pushed',
+  brQuestions({ slug: 'acme__br', state: brState, queue: join(env.DESK_HOME, 'repos', 'acme__br', 'queue.json') }).map((q) => q.ticket).join(), 'BR-2');
+const brLeft = N.queuedText({ word: 'br', repos: loadRepos(Date.now(), 'br') });
+t('DS-1170 AC2 the queued items no session took are listed, the write not among them',
+  [brLeft.split('\n')[0], brLeft.includes('- br BR-1: queued for your next interactive session'), brLeft.includes('- br artifacts: A ticket (BR-3)'), brLeft.includes('- br BR-4: queued for your next interactive session'), brLeft.includes('BR-2')].join('|'),
+  'desk: 3 items queued for an interactive session were not taken in this one, so they wait for the next; /desk-needs-you lists them:|true|true|true|false');
+t('DS-1170 AC2 the queued command lists them end to end', cli('queued', 'br').out.split('\n')[0].startsWith('desk: 3 items queued'), true);
+t('DS-1170 AC2 with nothing queued it prints nothing', cli('queued', 'beta').out, '');
 
 // ---- DS-577 AC8: the repo's failing reviewer check is one item, naming every PR the pass holds on it
 const rvWhy = 'the review gate counts agent-pullbot; desk posts verdicts as bigbenjoman';
@@ -3276,9 +3485,11 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const items = () => N.collect({ word: 'ds811' }).items;
   const keys = () => items().map((i) => i.t.key).sort().join();
   const i705 = items().find((i) => i.t.key === 'unpromoted:DS-705:DS-692');
-  t('DS-811 AC1 one held item for the hold, naming the base and its promotion PR, offering promote first then start',
-    `${i705?.kind} ${/^DS-705 is held behind DS-692 \("Adopt the lever"\), Done since \d{4}-\d\d-\d\d, whose code merged into feat\/DS-631-levers-auto-trial-adopt, not main\. No PR promotes feat\/DS-631-levers-auto-trial-adopt into main, so nothing lands it\. Promote feat\/DS-631-levers-auto-trial-adopt, or start DS-705 without DS-692/.test(i705?.need ?? '')} ${i705?.actions.map(([a]) => a).join()}`,
-    'held true promote,start,not-now');
+  t('DS-811 AC1 DS-1319 AC3 one held item for the hold, naming the base and its promotion PR, offering promote first, then onto the base, then start',
+    `${i705?.kind} ${/^DS-705 is held behind DS-692 \("Adopt the lever"\), Done since \d{4}-\d\d-\d\d, whose code merged into feat\/DS-631-levers-auto-trial-adopt, not main\. No PR promotes feat\/DS-631-levers-auto-trial-adopt into main, so nothing lands it\. Promote feat\/DS-631-levers-auto-trial-adopt, move DS-705 onto feat\/DS-631-levers-auto-trial-adopt, or start DS-705 without DS-692/.test(i705?.need ?? '')} ${i705?.actions.map(([a]) => a).join()}`,
+    'held true promote,onto,start,not-now');
+  t('DS-1319 AC3 onto says it moves the ticket onto the branch its blocker merged into',
+    i705?.actions.find(([a]) => a === 'onto')?.[2], 'moves DS-705 onto feat/DS-631-levers-auto-trial-adopt, where DS-692 merged, into the batch running there or one started there for it alone; its PR then targets feat/DS-631-levers-auto-trial-adopt, and that batch\'s next pass lifts the hold');
   t('DS-811 AC2 a blocker Done under a day lists nothing, and no held ticket is listed on its own', keys(), 'unpromoted:DS-705:DS-692,unpromoted:DS-707:DS-694,unpromoted:DS-708:DS-695');
   t('DS-811 AC5 listed again with nothing answered, it is still one item', items().filter((i) => i.t.key === 'unpromoted:DS-705:DS-692').length, 1);
   const before = readFileSync(GH_LOG, 'utf8');
@@ -3302,6 +3513,52 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const q708 = queueOf('ds811').tickets['DS-708'];
   t('DS-811 AC4 start lifts that hold and queues it', `${s.ok} ${q708.state} ${q708.held_by ?? null} ${q708.held_outside ?? null} ${q708.unpromoted ?? null} ${q708.freed_from}`, 'true triaged null null null DS-695');
   t('DS-811 AC4 and its item leaves the list', items().some((i) => i.t.key === 'unpromoted:DS-708:DS-695'), false);
+}
+
+// DS-1319 AC3: onto moves the held ticket onto the branch its blocker merged into: a batch is started
+// there for it alone, named after the branch and handed to the supervisor, and the standing queue lets
+// it go. The repo's origin is a local bare repo holding that branch. Without §3 autopilot-workers yes no
+// batch is started for it, as admit --base starts none.
+{
+  const BASE = 'feat/SV-4153-exit-survey';
+  const world = (name, grant, before = () => {}) => {
+    put(name, { port: { yes: 5319, ask: 5320 }[grant] ?? 5321, beat: 1, supervised: true, pattern: 'SV-[0-9]+', rows: grant ? { 'autopilot-workers': grant } : {}, tickets: {
+      'SV-4155': { state: 'parked', lane: 'A', held_by: 'SV-4154', held_outside: 'SV-4154', park: { question: 'held by orchestrator: blocked by SV-4154 — starts once SV-4154 is Done and on the base', since: minsAgo(3000) },
+        unpromoted: { 'SV-4154': { branch: BASE, pr: null, state: 'none', since: minsAgo(48 * 60) } } },
+    }, triage: { 'SV-4155': { ticket: 'SV-4155', lane: 'A', blockers: [{ key: 'SV-4154', category: 'done', resolution: 'Done', summary: 'The survey' }] } } });
+    const root = join(T, 'repos', name);
+    // A file URL whose path ends acme/<name>.git, so the repo's slug, read from its origin, stays acme__<name>.
+    const bare = join(T, 'origins', 'acme', `${name}.git`);
+    const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+    g('init', '-q', '--bare', bare);
+    g('-C', root, 'remote', 'set-url', 'origin', `file://localhost${bare}`);
+    g('-C', root, 'commit', '-q', '--allow-empty', '-m', 'init');
+    g('-C', root, 'push', '-q', 'origin', 'HEAD:refs/heads/main', `HEAD:refs/heads/${BASE}`);
+    const fq = join(env.DESK_HOME, 'repos', `acme__${name}`, 'batches', 'feat-SV-4153-exit-survey', 'queue.json');
+    before(fq);
+    const r = N.record({ word: name, ticket: 'unpromoted:SV-4155:SV-4154', action: 'onto' });
+    return { r, fq, moved: existsSync(fq) ? JSON.parse(readFileSync(fq, 'utf8')) : {} };
+  };
+  const { r, moved } = world('ds1319', 'yes');
+  t('DS-1319 AC3 onto moves it into a batch started on that branch for it alone, handed to the supervisor',
+    `${r.ok} ${moved.base} ${moved.epic ?? null} ${moved.supervised} ${Object.keys(moved.tickets ?? {}).join()} ${moved.tickets?.['SV-4155']?.held_outside}`,
+    `true ${BASE} null true SV-4155 SV-4154`);
+  t('DS-1319 AC3 and says so', /^ds1319 unpromoted:SV-4155:SV-4154: SV-4155 moved from the standing batch to batch feat-SV-4153-exit-survey: .*; batch feat-SV-4153-exit-survey was started on feat\/SV-4153-exit-survey for it and handed to the supervisor \(queue\.mjs transfer --base\); that batch's next pass lifts the hold on SV-4154 once it reads it on feat\/SV-4153-exit-survey\./.test(r.line), true);
+  t('DS-1319 AC3 the standing queue no longer holds it, and its item leaves the list',
+    `${queueOf('ds1319').tickets['SV-4155'] ?? null} ${N.collect({ word: 'ds1319' }).items.some((i) => i.t.key === 'unpromoted:SV-4155:SV-4154')}`, 'null false');
+  const no = world('ds1319b', 'ask');
+  t('DS-1319 onto starts no batch without §3 autopilot-workers yes, and leaves the ticket where it was',
+    `${no.r.ok} ${existsSync(no.fq)} ${queueOf('ds1319b').tickets['SV-4155']?.state} ${/onto refused: SV-4155 not moved onto feat\/SV-4153-exit-survey: no batch runs on feat\/SV-4153-exit-survey, and starting one without a plan approval needs config §3 autopilot-workers to be "yes" \(it is "ask"\)/.test(no.r.line)}`,
+    'false false parked true');
+  // A batch a --base start left on the branch unsupervised (that run cut off before it handed over) is
+  // taken over and handed to the supervisor, not joined as it is: no supervisor would run the ticket.
+  const cut = world('ds1319c', 'no', (fq) => {
+    mkdirSync(dirname(fq), { recursive: true });
+    writeFileSync(fq, `${JSON.stringify({ version: 1, batch: 'feat-SV-4153-exit-survey', base: BASE, tickets: {} })}\n`);
+  });
+  t('DS-1319 onto takes over a batch a cut-off start left unsupervised on the branch, and hands it to the supervisor',
+    `${cut.r.ok} ${cut.moved.supervised} ${Object.keys(cut.moved.tickets ?? {}).join()} ${/batch feat-SV-4153-exit-survey was left unsupervised by a cut-off start, taken over and handed to the supervisor/.test(cut.r.line)}`,
+    'true true SV-4155 true');
 }
 
 // DS-1102: a promotion PR that conflicts with its base or fails a check does not answer the promote
@@ -5185,7 +5442,43 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
 // no gh, git, desk-jira or launchctl process.
 t('DS-929 AC1 no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
-t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,record');
+t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,queued,record');
+
+// DS-1164: the standing promotion item, as the pass left it in the standing batch's promotion.json.
+{
+  const SHA = '1'.repeat(40);
+  const standing = (name, port, row, rec) => {
+    put(name, { port, beat: 1, promotionRef: 'origin/production', standing: row, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
+    writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${name}`, 'promotion.json'), JSON.stringify(rec));
+    return N.collect({ word: name }).items.filter((i) => ['promote', 'promotion-refused'].includes(i.kind));
+  };
+  const rec = { standing: { sha: SHA, from: '2'.repeat(40), target: 'origin/production', prs: 3, loose: 0, oldest_at: new Date(Date.now() - 5 * 3600000).toISOString(), at: new Date().toISOString() } };
+  const on = standing('promo1164', 7164, 'on', rec);
+  t('DS-1164 AC1 one standing item reads Promote: N PRs, oldest X h, with the main SHA', on.map((i) => `${i.t.key} ${i.need}`).join(' | '),
+    `promote:acme__promo1164:${SHA}@origin/production Promote: 3 PRs, oldest 5 h, main ${SHA.slice(0, 12)} to origin/production. main is green at that commit, and only that commit is promoted`);
+  t('DS-1164 AC1 it offers go and not-now', on[0]?.actions.map((a) => a[0]).join(), 'go,not-now');
+  t('DS-1164 with the row off there is no item', standing('promooff1164', 7165, 'off', rec).length, 0);
+  t('DS-1164 AC7 with no standing record (main red) there is no item', standing('promored1164', 7166, 'on', { standing: null }).length, 0);
+  t('DS-1164 a SHA already promoted lists no item', standing('promodone1164', 7167, 'on', { ...rec, approvals: [{ repo: 'acme__promodone1164', sha: SHA, target: 'origin/production', by: 'Ben', at: 'x', promoted_at: 'y' }] }).length, 0);
+  // go on a SHA the repo root does not have: the go is recorded, and the promotion refused.
+  const go = N.record({ word: 'promo1164', ticket: `promote:acme__promo1164:${SHA}@origin/production`, action: 'go' });
+  t('DS-1164 AC5 go on a SHA not on main is recorded and refused', `${go.ok} ${/go recorded for 111111111111 to origin\/production by .*, and the promotion was refused: 111111111111 is no longer on origin\/main/.test(go.line)}`, 'false true');
+  const after = N.collect({ word: 'promo1164' }).items.filter((i) => ['promote', 'promotion-refused'].includes(i.kind));
+  t('DS-1164 AC5 one item says why, in place of the standing item', after.map((i) => i.t.key).join(), 'promote:acme__promo1164:refused');
+  const done = N.record({ word: 'promo1164', ticket: 'promote:acme__promo1164:refused', action: 'done' });
+  t('DS-1164 done clears the refusal', `${done.ok} ${N.collect({ word: 'promo1164' }).items.filter((i) => i.kind === 'promotion-refused').length}`, 'true 0');
+  // A pass moved the item on to a newer SHA between the list and the go: the go finds nothing to promote.
+  const NEWER = '3'.repeat(40);
+  standing('promomoved1164', 7168, 'on', { standing: { ...rec.standing, sha: NEWER } });
+  const stale = N.record({ word: 'promomoved1164', ticket: `promote:acme__promomoved1164:${SHA}@origin/production`, action: 'go' });
+  const kept = JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__promomoved1164', 'promotion.json'), 'utf8'));
+  t('DS-1164 AC2 a go on the SHA shown, after a pass moved the item on, records and promotes nothing', `${stale.ok} ${(kept.approvals ?? []).length}`, 'false 0');
+  // The same SHA, but a pass rewrote the item for another target: the go on the target shown finds nothing.
+  standing('promoretarget1164', 7169, 'on', { standing: { ...rec.standing, target: 'origin/release' } });
+  const moved = N.record({ word: 'promoretarget1164', ticket: `promote:acme__promoretarget1164:${SHA}@origin/production`, action: 'go' });
+  const keptT = JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__promoretarget1164', 'promotion.json'), 'utf8'));
+  t('DS-1164 AC6 a go on the target shown, after a pass moved the item to another target, records and promotes nothing', `${moved.ok} ${(keptT.approvals ?? []).length}`, 'false 0');
+}
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
 process.exit(fails ? 1 : 0);

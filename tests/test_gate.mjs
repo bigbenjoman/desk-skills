@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -165,6 +165,62 @@ t('issue-1966 AC1 a re-run attempt of an older run does not outrank a newer run'
 t('issue-1966 AC1 the run created last is kept, not the attempt that ran last', latestPerCheck(normaliseRollup(rerunOld)).filter((c) => c.name === req[1]).map((c) => `${c.runId} ${c.conclusion}`).join(), '46498092772 success');
 t('issue-1966 within one run the later attempt wins', latestPerCheck(normaliseRollup([run('b', 'FAILURE', 5, '2026-11-30T09:00:00Z'), run('b', 'SUCCESS', 5, '2026-11-30T11:00:00Z')])).map((c) => c.conclusion).join(), 'success');
 t('same name, other workflow kept', latestPerCheck(normaliseRollup([run('build', 'SUCCESS', 1, '2026-10-09T05:00:00Z', 'A'), run('build', 'FAILURE', 2, '2026-10-09T05:01:00Z', 'B')])).length, 2);
+// DS-1321: two Review Gate runs from an Actions outage still listed as queued at the head, while a
+// newer run of the same check passed there: the newest completed run stands, and the PR is green.
+const outage = [run(req[0], 'SUCCESS', 46930000000, '2026-12-02T19:40:00Z'), run(req[1], 'SUCCESS', 46930000000, '2026-12-02T19:40:00Z'),
+  { name: req[1], status: 'QUEUED', conclusion: null, workflowName: 'Validate PRs', detailsUrl: 'https://github.com/o/r/actions/runs/46925083473/job/1' },
+  { name: req[1], status: 'IN_PROGRESS', conclusion: null, workflowName: 'Validate PRs', startedAt: '2026-12-02T17:00:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/46927959282/job/2' }];
+const outageRuns = [{ databaseId: 46925083473, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' },
+  { databaseId: 46927959282, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'in_progress' },
+  { databaseId: 46930000000, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status: 'completed', conclusion: 'success' }];
+t('DS-1321 AC1 an older run still queued or in progress gives way to the newest completed run: green', G(outage, { runs: outageRuns }).state, 'pass');
+t('DS-1321 AC1 nothing is pending or running for the superseded runs', `${G(outage, { runs: outageRuns }).pending.length} ${G(outage, { runs: outageRuns }).running.length}`, '0 0');
+t('DS-1321 a newer run still queued holds the PR', G(outage, { runs: [...outageRuns, { databaseId: 46940000000, name: 'Validate PRs', workflowName: 'Validate PRs', status: 'queued' }] }).state, 'pending');
+t('DS-1321 an older run of another workflow still in flight holds the PR', G(outage, { runs: [...outageRuns, { databaseId: 46920000000, name: 'Deploy', workflowName: 'Deploy', status: 'waiting' }] }).state, 'pending');
+t('DS-1321 an older run is superseded only by a completed one, whatever status it is listed in',
+  ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => supersededRun({ databaseId: 1, workflowName: 'W', status: s }, [{ databaseId: 2, workflowName: 'W', status: 'completed' }])).join(), 'true,true,true,true,true');
+t('DS-1321 a newer run not yet completed supersedes nothing', supersededRun({ databaseId: 1, workflowName: 'W', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', status: 'in_progress' }]), false);
+t('DS-1321 a newer run of another event (a review, its jobs skipped) supersedes nothing: the PR waits for its own run',
+  G([run(req[0], 'SUCCESS', 50, '2026-12-02T19:40:00Z'), { ...run(req[1], 'SKIPPED', 51, '2026-12-02T19:41:00Z') }],
+    { runs: [{ databaseId: 50, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, { databaseId: 51, workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'skipped' }] }).state, 'pending');
+t('DS-1321 a newer run of the same event supersedes', supersededRun({ databaseId: 1, workflowName: 'W', event: 'pull_request', status: 'queued' }, [{ databaseId: 2, workflowName: 'W', event: 'pull_request', status: 'completed' }]), true);
+t('DS-1321 a run with no id is never superseded', supersededRun({ name: 'CI', status: 'queued' }, [{ databaseId: 2, name: 'CI', status: 'completed' }]), false);
+// DS-1323: desk's gate runs on pull_request and pull_request_review. The PR's own run (60) is still listed
+// as in progress at the head; a review's newer run (61) passed every required check there.
+const cross = [run(req[0], 'SUCCESS', 61, '2026-12-02T19:40:00Z'), run(req[1], 'SUCCESS', 61, '2026-12-02T19:40:00Z')];
+const crossRuns = (status = 'in_progress', newer = {}) => [{ databaseId: 60, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request', status },
+  { databaseId: 61, name: 'Validate PRs', workflowName: 'Validate PRs', event: 'pull_request_review', status: 'completed', conclusion: 'success', ...newer }];
+const jobs = (...st) => (id) => (String(id) === '60' ? st.map((status) => ({ status })) : null);
+t('DS-1323 AC1 the older run of another event with no job left to report gives way: green', G(cross, { runs: crossRuns(), jobsOf: jobs('completed', 'completed') }).state, 'pass');
+t('DS-1323 AC1 so for a queued one', G(cross, { runs: crossRuns('queued'), jobsOf: jobs('completed') }).state, 'pass');
+t('DS-1323 AC1 nothing pending or running for it', `${G(cross, { runs: crossRuns(), jobsOf: jobs('completed') }).pending.length} ${G(cross, { runs: crossRuns(), jobsOf: jobs('completed') }).running.length}`, '0 0');
+t('DS-1323 AC2 a job that can still report holds the PR, whatever its status',
+  ['queued', 'in_progress', 'waiting', 'requested', 'pending'].map((s) => G(cross, { runs: crossRuns(), jobsOf: jobs('completed', s) }).state).join(), 'pending,pending,pending,pending,pending');
+t('DS-1323 AC2 jobs that cannot be read hold it', G(cross, { runs: crossRuns() }).state, 'pending');
+t('DS-1323 AC2 a reader that throws holds it', G(cross, { runs: crossRuns(), jobsOf: () => { throw new Error('gh'); } }).state, 'pending');
+t('DS-1323 AC1 a run that lists no job at all has none left to report: green', G(cross, { runs: crossRuns('queued'), jobsOf: jobs() }).state, 'pass');
+t('DS-1323 AC2 a run waiting, requested or pending (an approval, a concurrency group) holds it, jobs or not',
+  ['waiting', 'requested', 'pending', 'action_required'].map((s) => G(cross, { runs: crossRuns(s), jobsOf: jobs('completed') }).state).join(), 'pending,pending,pending,pending');
+t('DS-1323 AC2 a newer run that skipped (a review run whose jobs were all skipped) passes over nothing',
+  G(cross, { runs: crossRuns('in_progress', { conclusion: 'skipped' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 AC2 a newer run still in flight passes over nothing', G(cross, { runs: crossRuns('in_progress', { status: 'in_progress', conclusion: null }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 a newer run of the same event is supersededRun\'s: it passes over the older run without reading its jobs', G(cross, { runs: crossRuns('in_progress', { event: 'pull_request' }), jobsOf: () => { throw new Error('read'); } }).state, 'pass');
+t('DS-1323 staleCrossEvent itself passes over no run for a newer one of the same event', staleCrossEvent(crossRuns()[0], crossRuns('in_progress', { event: 'pull_request' }), () => [{ status: 'completed' }]), false);
+t('DS-1323 an older passing run of another event passes over nothing', staleCrossEvent({ databaseId: 62, workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]), false);
+t('DS-1323 another workflow\'s passing run passes over nothing', G(cross, { runs: crossRuns('in_progress', { workflowName: 'Deploy', name: 'Deploy' }), jobsOf: jobs('completed') }).state, 'pending');
+t('DS-1323 a run with no event or id is never passed over',
+  [staleCrossEvent({ databaseId: 60, workflowName: 'Validate PRs', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }]),
+    staleCrossEvent({ workflowName: 'Validate PRs', event: 'pull_request', status: 'queued' }, crossRuns(), () => [{ status: 'completed' }])].join(), 'false,false');
+{
+  // readRunJobs reads one page: a run GitHub counts more jobs for than that page holds reads as unread.
+  const tmp = scratch('gate-run-jobs-');
+  writeFileSync(join(tmp, 'gh'), '#!/bin/sh\nprintf \'%s\' "$JOBS_JSON"\n', { mode: 0o755 });
+  const read = (json) => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { readRunJobs } from ${JSON.stringify(new URL('../desk/bin/gate.mjs', import.meta.url).pathname)}; console.log(JSON.stringify(readRunJobs('o/r', 60)));`],
+    { encoding: 'utf8', env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, JOBS_JSON: json } }).stdout.trim();
+  t('DS-1323 every job on the page GitHub counts: read', read('{"total_count":1,"jobs":[{"status":"completed"}]}'), '[{"status":"completed"}]');
+  t('DS-1323 more jobs than the page read: null, so the run holds', read('{"total_count":101,"jobs":[{"status":"completed"}]}'), 'null');
+}
 
 // A required check whose workflow never runs on the PR's base: ci.yml runs only on PRs into main and
 // production, and on pushes to main.
@@ -216,6 +272,74 @@ const wfGh = (args) => {
 const readWf = readWorkflows({ repo: 'o/r', ref: 'abc', run: wfGh });
 t('DS-410 readWorkflows reads the yaml files at the ref, leaving out one it cannot read', JSON.stringify(readWf.map((w) => w.file)), JSON.stringify(['.github/workflows/ci.yml']));
 t('DS-410 readWorkflows reads nothing when the directory cannot be listed', readWorkflows({ repo: 'o/r', ref: 'x', run: () => { throw new Error('404'); } }).length, 0);
+
+// DS-1331: workflow files are read once per repo and commit. The listing gives each file's blob SHA.
+{
+const SHA_A = 'a'.repeat(40), SHA_B = 'b'.repeat(40), BLOB_CI = '1'.repeat(40), BLOB_LINT = '2'.repeat(40);
+const wfDir = scratch('gate-workflows-');
+const wfCachePath = join(wfDir, 'workflows.json');
+const wfCalls = [];
+const blobs = { [SHA_A]: [BLOB_CI, BLOB_LINT], [SHA_B]: [BLOB_CI, '3'.repeat(40)] };
+const wfApi = (args) => {
+  wfCalls.push(args.join(' '));
+  const listing = /contents\/\.github\/workflows\?ref=(.+)$/.exec(args[1]);
+  const [ci, lint] = listing ? blobs[listing[1]] ?? blobs[SHA_A] : [];
+  if (listing) return `${ci} .github/workflows/ci.yml\n${lint} .github/workflows/lint.yml`;
+  return ciYml('[main]');
+};
+const wfRead = (ref, o = {}) => readWorkflows({ repo: 'O/R', ref, run: wfApi, cache: workflowsCache(() => wfDir), commit: (r) => (r === 'feat/x' ? SHA_A : r), ...o });
+const first = wfRead(SHA_A);
+const firstCalls = wfCalls.length;
+const again = wfRead(SHA_A);
+t('DS-1331 AC1 the first read at a commit reads the listing and each file', firstCalls, 3);
+t('DS-1331 AC1 a second read at the same commit, from a newly opened cache, makes no GitHub call', wfCalls.length, firstCalls);
+t('DS-1331 AC1 and gives the same files', JSON.stringify(again), JSON.stringify(first));
+t('DS-1331 AC1 the entry is keyed by repo and commit', Object.hasOwn(JSON.parse(readFileSync(wfCachePath, 'utf8')), `workflows:o/r@${SHA_A}`), true);
+wfCalls.length = 0;
+wfRead(SHA_B);
+t('DS-1331 a new commit reads its listing and only the file whose blob changed', wfCalls.length, 2);
+wfCalls.length = 0;
+const viaBranch = wfRead('feat/x');
+t('DS-1331 AC2 a branch is read at the commit it resolves to, with no GitHub call', JSON.stringify([wfCalls.length, viaBranch.length]), JSON.stringify([0, 2]));
+const gitCalls = [];
+const fakeGit = (args) => { gitCalls.push(args.join(' ')); return `${SHA_A}\trefs/heads/feat/x\n${SHA_B}\trefs/heads/feat/x-2\n`; };
+t('DS-1331 AC2 refCommit resolves a branch with git ls-remote on origin', refCommit('O/R', 'feat/x', { url: 'git@github.com:o/r.git\n', git: fakeGit }), SHA_A);
+t('DS-1331 AC2 by git alone', gitCalls.join('; '), 'ls-remote origin refs/heads/feat/x');
+t('DS-1331 AC2 a full SHA is its own commit, with no git call', refCommit('o/r', SHA_B.toUpperCase(), { url: 'https://github.com/o/r', git: () => { throw new Error('called'); } }), SHA_B);
+t('DS-1331 AC2 negative control: an origin that is another repo resolves nothing', refCommit('o/r', 'feat/x', { url: 'https://github.com/o/other.git', git: fakeGit }), null);
+t('DS-1331 AC2 negative control: a branch not on origin resolves nothing', refCommit('o/r', 'feat/none', { url: 'https://github.com/o/r', git: fakeGit }), null);
+t('DS-1331 AC2 negative control: an unreadable origin resolves nothing', refCommit('o/r', 'feat/x', { url: null, git: fakeGit }), null);
+wfCalls.length = 0;
+wfRead('feat/unresolved', { commit: () => null });
+wfRead('feat/unresolved', { commit: () => null });
+t('DS-1331 an unresolved branch is read as it is, each time, as before', JSON.stringify([wfCalls.length, wfCalls[0]]), JSON.stringify([6, 'api repos/O/R/contents/.github/workflows?ref=feat%2Funresolved --jq .[] | select(.type == "file") | "\\(.sha) \\(.path)"']));
+// AC3: an entry that does not read as one, then a cache file that is not JSON.
+const kept = JSON.parse(readFileSync(wfCachePath, 'utf8'));
+kept[`workflows:o/r@${SHA_A}`].value = 'garbage';
+writeFileSync(wfCachePath, JSON.stringify(kept));
+wfCalls.length = 0;
+const reread = wfRead(SHA_A);
+t('DS-1331 AC3 an unreadable entry is read again', JSON.stringify([wfCalls.length > 0, JSON.stringify(reread) === JSON.stringify(first)]), JSON.stringify([true, true]));
+t('DS-1331 AC3 and rewritten', Array.isArray(JSON.parse(readFileSync(wfCachePath, 'utf8'))[`workflows:o/r@${SHA_A}`].value), true);
+writeFileSync(wfCachePath, '{ not json');
+wfCalls.length = 0;
+wfRead(SHA_A);
+const rewritten = wfCalls.length;
+wfRead(SHA_A);
+t('DS-1331 AC3 an unreadable cache file is read again, rewritten, and then serves the next read', JSON.stringify([rewritten, wfCalls.length]), JSON.stringify([3, 3]));
+// A read that left a file out keeps no listing, so the next read tries that file again.
+const failing = (args) => { if (args.at(-1).includes('lint.yml')) throw new Error('HTTP 500'); return wfApi(args); };
+const fresh = scratch('gate-workflows-part-');
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: failing, cache: workflowsCache(() => fresh) });
+wfCalls.length = 0;
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: workflowsCache(() => fresh) });
+t('DS-1331 a partial read keeps no listing: the next read lists again and reads only the file it missed', wfCalls.length, 2);
+const noDir = () => workflowsCache(() => { throw new Error('no state'); });
+wfCalls.length = 0;
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
+t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCalls.length, 6);
+}
 
 // A base cut before main added 'feat/**' to the trigger: the head's copy and the base's copy lack it,
 // main's has it.
@@ -360,6 +484,22 @@ rmSync(gtmp, { recursive: true, force: true });
   const waiver = flakyWaiver(normaliseRollup([...ok, run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]),
     { required: req, extra: [mac], flaky: [{ name: mac, paths: ['nothing/**'] }], files: ['src/x.ts'] });
   t('DS-1188 AC5 an extra check is never waived as a known flake', `${waiver?.applies} ${waiver?.reason}`, 'false required');
+  // DS-1307: GitHub's auto-merge waits only for required checks, so no session arms it while the row
+  // names a check, and the merge driver disarms one already armed; the session merges on gate.mjs pr.
+  t('DS-1307 AC1 an extra check named: auto-merge is never armed, and the reason names the check', autoMergeHold({ required: req, extra: [mac] }),
+    `§4 Merge extra checks names "${mac}", which GitHub's auto-merge does not wait for: the merge waits for that check to pass on the head`);
+  // may-arm, the first step of a session's arming command, refuses on the config row alone.
+  const armConf = (extraRow) => { const f = join(scratch('gate-1307-'), 'config.md');
+    writeFileSync(f, `## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Required checks | \`${req[0]}\` |\n| Merge extra checks | ${extraRow} |\n`); return f; };
+  const mayArm = (extraRow) => spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'may-arm'], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: armConf(extraRow) } });
+  const refused = mayArm(`\`${mac}\``);
+  t('DS-1307 AC1 may-arm refuses to arm while the row names a check, naming it', `${refused.status} ${refused.stderr.includes(`names "${mac}"`)}`, '3 true');
+  t('DS-1307 AC3 may-arm allows arming with the row none, as today', mayArm('`none`').status, 0);
+  t('DS-1307 AC3 with no extra check, auto-merge is armed as today', autoMergeHold({ required: req, extra: [] }), null);
+  t('DS-1307 AC3 an extra check that is also required adds no hold: auto-merge waits for it', autoMergeHold({ required: [mac], extra: [mac] }), null);
+  t('DS-1307 AC2 a head as #2110 and #2151 merged at: tests green, the draft\'s macOS run skipped and the ready run queued, holds a session\'s merge and names the check',
+    X([run('COMPLETED', 'SKIPPED', 47062444010, '2026-12-03T07:59:01Z'), run('QUEUED', null, 47077732844, '2026-12-03T09:36:40Z')]).reasons.join('; '),
+    `merge extra check "${mac}" is queued`);
 }
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {
@@ -571,6 +711,13 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-924 a run a stale holder file names by a reused pid is not', slot(61), false);
   t('DS-924 a run a test or light flock(1) runs as its child is in its slot, though no file names it', [slot(42), slot(81)].join(','), 'true,true');
   t('DS-924 a waiting flock, a run beside the holders and an unlisted pid are not', [slot(51), slot(70, [...light, ...execd]), slot(99), inSlot(12, { procs: null, holders: new Set([12]) })].join(','), 'false,false,false,false');
+  // DS-1173: the wrapper execs into locked-run.mjs, which the holder file names, and runs the command as
+  // its child; a child of a holder that is not locked-run.mjs, or of a stale one, is not in a slot.
+  const run = [{ pid: 90, ppid: 1, args: 'node /h/.claude/desk/bin/locked-run.mjs run test -- bash tests/related.sh' }, { pid: 91, ppid: 90, args: 'bash tests/related.sh' },
+    { pid: 92, ppid: 1, args: 'bash tests/run.sh' }, { pid: 93, ppid: 92, args: 'bash tests/related.sh' }];
+  const runSlot = (pid, stamp) => inSlot(pid, { procs: run, holders: new Set([90, 92]), ages: new Map([[90, 60], [92, 60]]), stamps: new Map([[90, stamp], [92, now - 30000]]), now });
+  t('DS-1173 a command a current holder\'s locked-run.mjs runs is in its slot; a plain holder\'s child or a stale locked-run.mjs\'s is not',
+    [runSlot(91, now - 30000), runSlot(93, now - 30000), runSlot(91, now - 600000)].join(','), 'true,false,false');
 }
 // DS-909 AC12: with the slot kind on, a suite holds a slot lease and leaves no holder file, and the pass
 // reads the worktree as it did from the holder file with the kind off.
@@ -737,5 +884,34 @@ rmSync(gtmp, { recursive: true, force: true });
       { pr: 3970, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:05:00.000Z' },
       { pr: 3968, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z' }], since: '2026-12-01T01:05:00.000Z' }] }));
   t('DS-1213 AC2 no offline check, no record', offlineRecord([]), null);
+
+  // DS-1154: a light loop's runs carry its base; its full read replaces that base's runs and keeps the rest.
+  const od = scratch('ds1154-offline-');
+  const run = (pr, base) => ({ pr, check: 'VERA walks the preview', runId: '10', since: '2026-12-01T01:10:00.000Z', ...(base ? { base } : {}) });
+  writeFileSync(join(od, 'offline-runners.json'), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera', since: '2026-12-01T01:10:00.000Z',
+    runs: [run(1, 'feat/z'), run(2), run(3, 'feat/w')] }] }));
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 4, base: 'feat/z' })}\n`);
+  const orec = (...a) => { spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'offline-record', od, join(od, 'seen'), ...a]);
+    return JSON.parse(readFileSync(join(od, 'offline-runners.json'), 'utf8')).runners[0].runs.map((u) => `${u.pr}${u.base ? `@${u.base}` : ''}`).sort().join(' '); };
+  t('DS-1154 --replace-base drops that base\'s kept runs, keeps the batch\'s and other bases\', adds what it saw',
+    orec('--keep', '--replace-base', 'feat/z'), '2 3@feat/w 4@feat/z');
+  t('DS-1154 --keep alone keeps every run, its base with it', orec('--keep'), '2 3@feat/w 4@feat/z');
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 5 })}\n`);
+  t('DS-1154 a batch loop\'s full read keeps only the --keep-base bases\' runs, and replaces its own',
+    orec('--keep-base', 'feat/w'), '3@feat/w 5');
+  // A light loop keeps only the runs of loops the sweep still runs: a base whose last PR closed, or the
+  // standing batch's loop when the sweep runs none, is not kept fresh by another base's light loop.
+  const reset = () => writeFileSync(join(od, 'offline-runners.json'), JSON.stringify({ at: 'X', runners: [{ labels: 'self-hosted, vera',
+    since: '2026-12-01T01:10:00.000Z', runs: [run(1, 'feat/z'), run(2), run(3, 'feat/w')] }] }));
+  writeFileSync(join(od, 'seen'), `${JSON.stringify({ ...off[0], pr: 4, base: 'feat/z' })}\n`);
+  reset();
+  t('DS-1154 a light loop\'s full read drops a base no longer in the sweep, and the batch\'s runs with no standing loop',
+    orec('--keep', '--replace-base', 'feat/z', '--keep-base', 'feat/z'), '4@feat/z');
+  reset();
+  t('DS-1154 a light loop keeps the standing batch\'s runs while its loop runs, and each light base\'s',
+    orec('--keep', '--replace-base', 'feat/z', '--keep-batch', '--keep-base', 'feat/z', '--keep-base', 'feat/w'), '2 3@feat/w 4@feat/z');
+  reset();
+  t('DS-1154 a light loop\'s partial read keeps its own base\'s runs, and drops a base gone',
+    orec('--keep', '--keep-batch', '--keep-base', 'feat/z'), '1@feat/z 2 4@feat/z');
 }
 process.exit(fails ? 1 : 0);

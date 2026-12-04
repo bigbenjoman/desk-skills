@@ -4,7 +4,7 @@
 //
 // Its input is bench-results.jsonl in the desk usage dir, one line per report bench-report.mjs wrote
 // (resultsLine). A model's bench row is its arm in the newest line that ran it. The row passes when
-// that report's baseline arm (its one arm on Claude) ran the same tasks, and the model's £ per accepted task is no
+// that report's baseline arm (lineBaseline) ran the same tasks, and the model's £ per accepted task is no
 // more than the baseline arm's while its pass rate (accepted of every run accepted, rejected or failed)
 // is no lower: a run that failed, a timeout included, counts against it.
 // Any figure missing on either side is not a pass, and the row says which.
@@ -15,7 +15,7 @@
 // is never drawn.
 import { readFileSync } from 'node:fs';
 import { GO, accountFor, armVendor, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
-import { loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
+import { chooseBaseline, loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -44,15 +44,21 @@ export function passRate(a) {
   return of ? a.accepted / of : null;
 }
 
+// A results line's baseline arm and why: the one it names, else the one bench-report.mjs would choose
+// from its arms (a line written before several arms on Claude got one names none).
+//   -> { baseline: <arm> | null, why: string | null }
+export const lineBaseline = (line) => (line.baseline ? { baseline: line.baseline, why: line.baseline_why ?? null } : chooseBaseline(line.arms));
+
 // The model's bench row and whether it passes.
 //   -> { passed, why, report: <results line> | null, arm: <its arm> | null, base: <baseline arm> | null }
 export function benchStanding(model, rows) {
   const line = [...rows].reverse().find((r) => r.arms.some((a) => lower(a.model) === lower(model)));
   if (!line) return { passed: false, why: `no bench report has run ${model}`, report: null, arm: null, base: null };
   const arm = line.arms.find((a) => lower(a.model) === lower(model));
-  const base = line.baseline ? line.arms.find((a) => a.arm === line.baseline) ?? null : null;
+  const chosen = lineBaseline(line);
+  const base = chosen.baseline ? line.arms.find((a) => a.arm === chosen.baseline) ?? null : null;
   const out = (why) => ({ passed: !why, why, report: line, arm, base });
-  if (!base) return out(`its bench report ${line.report} has no baseline arm${line.baseline_why ? `: ${line.baseline_why}` : ''}`);
+  if (!base) return out(`its bench report ${line.report} has no baseline arm${chosen.why ? `: ${chosen.why}` : ''}`);
   const armRate = passRate(arm);
   const baseRate = passRate(base);
   if (armRate == null) return out(`no run of it was scored in ${line.report}`);
@@ -67,21 +73,30 @@ export function benchStanding(model, rows) {
 }
 
 // Why a model that passed the bench may not be drawn now for its allowance, or null.
-export function allowanceWhy(model, standing, { ledger = ledgerPath(), settings = null, plansOf = loadPlans, env = process.env, now = Date.now() } = {}) {
+export function allowanceWhy(model, standing, opts) {
+  return allowanceCheck(model, standing, opts)?.why ?? null;
+}
+
+// The same check, saying whether the allowance is full or could not be read.  -> null | { why, unreadable }
+export function allowanceCheck(model, standing, { ledger = ledgerPath(), settings = null, plansOf = loadPlans, env = process.env, now = Date.now() } = {}) {
+  const cannot = (why) => ({ why, unreadable: true });
   const vendor = armVendor({ model });
-  if (vendor !== GO) return `${vendor} has no allowance guard desk can read`;
+  if (vendor !== GO) return cannot(`${vendor} has no allowance guard desk can read`);
   let s = settings;
-  try { s ??= quotaSettings(); } catch (e) { return e.message; }
+  try { s ??= quotaSettings(); } catch (e) { return cannot(e.message); }
   // The bench's own spelling of the model, so the ledger is read under the key the bench wrote.
   const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
   const l = goLimit(plansOf(standing.report.plans), arm);
   const account = accountFor(GO, env, arm);
-  if (l.why) return `the allowance of ${account.name} cannot be read: ${l.why}`;
-  return goGate({ account, use: goUse(readLedger(ledger), account, l.limit, now), settings: s });
+  if (l.why) return cannot(`the allowance of ${account.name} cannot be read: ${l.why}`);
+  const use = goUse(readLedger(ledger), account, l.limit, now);
+  const why = goGate({ account, use, settings: s });
+  return why ? { why, unreadable: !!use.unknown } : null;
 }
 
 // A check of lever values, reading its files once: (value) -> null where the value may be drawn, else
-// { kind: 'bench' | 'endpoint' | 'allowance', why }. A value naming no endpoint model is always null.
+// { kind: 'bench' | 'endpoint' | 'allowance', why }, an allowance that could not be read carrying
+// `unreadable: true`. A value naming no endpoint model is always null.
 // `endpointWhy` (value) -> why | null, where given, is why a worker could not start on its endpoint
 // (worker-endpoint.mjs: its key file missing or open to others), checked once its bench row passed.
 export function endpointGate({ rows = null, results = resultsPath(), endpointWhy = null, ...opts } = {}) {
@@ -93,8 +108,9 @@ export function endpointGate({ rows = null, results = resultsPath(), endpointWhy
       read ??= readResults(results);
       const st = benchStanding(value, read);
       const ep = st.passed && endpointWhy ? endpointWhy(value) : null;
-      const why = st.passed && !ep ? allowanceWhy(value, st, opts) : null;
-      memo.set(value, !st.passed ? { kind: 'bench', why: `waiting on the bench: ${st.why}` } : ep ? { kind: 'endpoint', why: ep } : why ? { kind: 'allowance', why } : null);
+      const a = st.passed && !ep ? allowanceCheck(value, st, opts) : null;
+      memo.set(value, !st.passed ? { kind: 'bench', why: `waiting on the bench: ${st.why}` } : ep ? { kind: 'endpoint', why: ep }
+        : a ? { kind: 'allowance', why: a.why, ...(a.unreadable ? { unreadable: true } : {}) } : null);
     }
     return memo.get(value);
   };
