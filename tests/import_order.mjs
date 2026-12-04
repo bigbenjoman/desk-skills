@@ -11,7 +11,7 @@
 // The import block runs from the first top-level `import` to the end of the last. A comment inside it
 // travels with the import below it; anything else inside it but blank lines is a file --fix refuses.
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const cmp = (a, b) => {
   const x = [...a], y = [...b];
@@ -129,7 +129,10 @@ export function fileProblems(files, read = (f) => readFileSync(f, 'utf8')) {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
   const args = process.argv.slice(2), fix = args[0] === '--fix';
   let failed = false;
   if (fix) {

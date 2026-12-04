@@ -50,6 +50,8 @@ t('AC2 run by a path with a space, through a symlink, it still exits 1', linked.
 t('AC2 and prints the same message', linked.stdout.split('\n')[0], run.stdout.split('\n')[0]);
 const order = spawnSync(process.execPath, [join(L, 'tests/import_order.mjs'), join(I, 'desk/bin/pass.mjs')], { cwd: R, encoding: 'utf8' });
 t('so does import_order.mjs', order.status, 1);
+const piped = spawnSync(process.execPath, ['--input-type=module', '-'], { cwd: R, encoding: 'utf8', input: "import './tests/static_checks.mjs';\nimport './tests/import_order.mjs';\n" });
+t('imported from a script read on stdin, neither module throws or runs its command', [piped.status, piped.stderr, piped.stdout], [0, '', '']);
 put(I, 'desk/bin/undraft.mjs', "import { a, b } from './a.mjs';\n");
 t('names on one line fail in any module it names', importsCheck(I).at(-1), "desk/bin/undraft.mjs:1: 2 names not one per line in the import from './a.mjs'");
 t('a module it names that is missing is a problem, not a pass', importsCheck(scratch('desk-static-none-')).length, IMPORT_FILES.length);
