@@ -1,5 +1,5 @@
 // suite: mirror-shadow (the gate's and the pass's live PR reads compared with the GitHub mirror's copy, and the report)
-// layer: L2
+// layer: L3
 // covers: desk/bin/mirror/shadow.mjs desk/bin/mirror/store.mjs desk/bin/gate.mjs desk/bin/pass.mjs
 // A stub mirror store (a daemon record naming this process, so it reads as running) holding matching,
 // differing, old, stale and missing copies; the gate's and the pass's `gh pr view` answers as fixtures;
@@ -248,16 +248,26 @@ if (a[0] === 'pr' && a[1] === 'view') {
     '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, ''].join('\n'));
   writeFileSync(join(W, 'view.json'), JSON.stringify({ ...passView(7, { headAt: Date.now() - 3600000 }), url: 'https://github.com/acme/widgets/pull/7', mergedAt: null,
     baseRefOid: 'b1', author: { login: 'me' }, mergeCommit: null }));
+  // No real claude for the pass to ask about sessions or usage.
+  writeFileSync(join(stub, 'claude'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+  let floor = 47900;
   const pass = (name, root) => {
     const state = join(W, name);
     mkdirSync(join(state, 'logs'), { recursive: true });
+    // Its own lock dir, so the pass neither waits on nor leaves a lock in the machine's /tmp, where
+    // other suites and passes running at once take theirs.
+    mkdirSync(join(state, 'locks'), { recursive: true });
     const q = join(state, 'queue.json');
     writeFileSync(q, JSON.stringify({ version: 1, batch: name, tickets: { 'D-1': { key: 'D-1', state: 'done', branch: 'b7', result: { pr: 7 } } } }));
-    spawnSync(process.execPath, [join(BIN, 'pass.mjs')], { encoding: 'utf8', cwd: repo, timeout: 120000,
+    const r = spawnSync(process.execPath, [join(BIN, 'pass.mjs')], { encoding: 'utf8', cwd: repo, timeout: 120000,
       env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
-        WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
+        DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
+        AUTOPILOT_PORT_FLOOR: String(floor += 100),
         DESK_MIRROR_DIR: root, DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: join(state, 'gh.log'), GH_VIEW: join(W, 'view.json') } });
-    return { calls: readFileSync(join(state, 'gh.log'), 'utf8').split('\n').filter((l) => l.startsWith('pr view 7 ')), logged: loggedIn(join(state, 'shadow')) };
+    // A pass that read no PR says why, rather than the suite dying on the missing log.
+    if (!existsSync(join(state, 'gh.log'))) console.log(`pass ${name} made no gh call: status ${r.status} signal ${r.signal} error ${r.error?.code ?? '-'}\n${String(r.stderr ?? '').split('\n').slice(-15).join('\n')}`);
+    const calls = existsSync(join(state, 'gh.log')) ? readFileSync(join(state, 'gh.log'), 'utf8') : '';
+    return { calls: calls.split('\n').filter((l) => l.startsWith('pr view 7 ')), logged: loggedIn(join(state, 'shadow')) };
   };
   const off = pass('pass-off', join(T, 'pass-none'));
   const on = pass('pass-on', liveMirror('pass-live', 7, prOf(node(7, { draft: true }))));
