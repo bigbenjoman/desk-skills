@@ -108,6 +108,7 @@ import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
+import { SERVER_ERROR } from './clears-when.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -134,14 +135,16 @@ const HOLDS_NO_SPAWN = new Set(['browser']);
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
 const NETWORK = /timed? ?out|timeout|could not resolve|couldn't resolve|no such host|name resolution|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network is unreachable|connection (refused|reset)|error connecting|failed to connect|unable to connect|could not connect|could not reach|internet connection|dial tcp|offline/i;
-// A host that answered with a server error (`HTTP 502`, `503 Service Unavailable`): reached, and no
-// sign-in. Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
-const SERVER = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:? 5\d\d\b/i;
-const failureKind = (out) => (SERVER.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
+// A host that answered with a server error (clears-when.mjs SERVER_ERROR): reached, and no sign-in.
+// Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
+const failureKind = (out) => (SERVER_ERROR.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
 // A server error is tried again after 5, 15 and 45 minutes, then three times longer each time up to a
 // day, and told as one item for the repo once the third retry has failed too. It holds no spawn.
 const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
 const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
+// How many tries that ladder has before it is told: a park waiting on GitHub backs off along it too
+// (pass.mjs clearsWhenOf), and goes to the person once it is spent.
+export const SERVER_BACKOFF_STEPS = SERVER_BACKOFF_MS.length;
 // How long after its `n`th failing try in a row a server error is tried again.
 export const serverDelay = (n) => Math.min(SERVER_BACKOFF_MS[n - 1] ?? SERVER_BACKOFF_MS.at(-1) * 3 ** (n - SERVER_BACKOFF_MS.length), SERVER_BACKOFF_CAP_MS);
 const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;

@@ -5,6 +5,7 @@
 // ask naming the session, the ticket and each key's prefix only. Scratch state directory only.
 import { writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, transcriptKeys, keyScanPath } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -42,7 +43,7 @@ t('a later pass finding the same worker exited does not ask again', asks.length,
 appendFileSync(log, assistant('Carrying on with no keys.'));
 scanSession({ stateDir: state, key: 'AA-60', session: '933cbb5a', log, ask });
 t('a resumed session is read from where the last read stopped, so its old key is not asked twice', asks.length, 1);
-appendFileSync(log, toolResult(`token ghp_${body}`));
+appendFileSync(log, toolResult(`token ghp_${body}${body}`));
 scanSession({ stateDir: state, key: 'AA-60', session: '933cbb5a', log, ask });
 t('a key its new lines hold is asked, naming only the new prefix', [asks.length, asks[1]?.includes('"ghp_"'), asks[1]?.includes('"sk-"')], [2, true, false]);
 
@@ -57,6 +58,50 @@ let threw = false;
 try { scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask: () => { throw new Error('asks.json locked'); } }); } catch { threw = true; }
 const retried = scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask });
 t('an ask that throws leaves the log to be read again, so the next pass still asks', [threw, retried?.prefixes, asks.length], [true, ['sk-'], 3]);
+
+// Repo fixtures and grep patterns are not keys: only what follows a prefix counts, against that provider's minimum.
+const falseAlerts = [
+  "const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];",
+  "envOf('sk_test_abc\\u0001')",
+  "GH_TOKEN: 'ghs_INSTALLATION'",
+  'https://hooks.slack.com/x',
+  'sk-xxxx|github_pat_|xoxb-',
+];
+for (const text of falseAlerts) t(`no prefix in ${text}`, keyPrefixesIn(text), []);
+const fixtures = join(state, 'AA-64.log');
+writeFileSync(fixtures, falseAlerts.map((s, i) => (i % 2 ? assistant(s) : toolResult(s))).join(''));
+t('a session reading those fixtures and patterns raises no security ask',
+  [scanSession({ stateDir: state, key: 'AA-64', session: 'fixtures1', log: fixtures, ask }), asks.length], [null, 3]);
+
+const b36 = `${body}${body}`.slice(0, 36);
+const real = [
+  ['ghp_', `ghp_${b36}`], ['gho_', `gho_${b36}`], ['ghu_', `ghu_${b36}`], ['ghs_', `ghs_${b36}`], ['ghr_', `ghr_${b36}`],
+  ['sk_live_', `sk_live_${body}`], ['sk_test_', `sk_test_${body}`], ['rk_live_', `rk_live_${body}`], ['rk_test_', `rk_test_${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/services/T0123ABCD/B0123ABCD/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/workflows/T0123ABCD/A0123ABCD/123456789012345678/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/triggers/T0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/actions/T0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/actions/A0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/app/T0123ABCD/1234567890123/${body}`],
+  ['https://discord.com/api/webhooks/', `https://discord.com/api/webhooks/123456789012345678/${body}${body}${body}`],
+  ['https://discordapp.com/api/webhooks/', `https://discordapp.com/api/webhooks/123456789012345678/${body}${body}${body}`],
+  ['AKIA', `AKIA${body.toUpperCase().slice(0, 16)}`],
+  ['sk-', `sk-proj-${body}`],
+  ['SG.', `SG.${body.slice(0, 22)}.${body}${body}`],
+  ['sk.', `sk.${body}.${body}`],
+  ['pat', `pat${body.slice(0, 14)}.${'0123456789abcdef'.repeat(4)}`],
+  ['dp.', `dp.st.prd.${body}`],
+  // Every other prefix the scanner knows, with a generated key's body after it.
+  ...['whsec_', 'xoxb-', 'xoxp-', 'xoxa-', 'xoxe-', 'xapp-', 'ASIA', 'AIza', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'shpat_',
+    'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_', 'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'secret_',
+    'ntn_', 'r8_', 'figd_', 'glc_', 'glsa_', 'pypi-'].map((p) => [p, `${p}${body}`]),
+];
+for (const [prefix, key] of real) {
+  t(`a real-shaped ${prefix} key still gives its prefix, alone and inside a |-joined line`,
+    [keyPrefixesIn(key), keyPrefixesIn(`sk-xxxx|${key}|xoxb-`)], [[prefix], [prefix]]);
+}
+t('a ghs_ key of 35 characters after the prefix gives nothing; one of 36 gives ghs_',
+  [keyPrefixesIn(`ghs_${b36.slice(0, 35)}`), keyPrefixesIn(`ghs_${b36}`)], [[], ['ghs_']]);
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);
