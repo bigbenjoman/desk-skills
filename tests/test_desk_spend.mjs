@@ -22,7 +22,7 @@ import {
   spendRow,
   totals,
 } from '../desk/bin/desk-spend.mjs';
-import { DESK_CODE, createRegistry, handleRequest, hostActionAsk, logFile, actionRecord, spendRefusal } from '../desk/bin/host-actions.mjs';
+import { DESK_CODE, createRegistry, handleRequest, hostActionAsk, logFile, actionRecord, spendRefusal, spendLedger } from '../desk/bin/host-actions.mjs';
 import { benchSettingError } from '../desk/bin/machine.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { scratch } from './scratch.mjs';
@@ -206,24 +206,28 @@ const run = (args, env) => new Promise((done) => {
 }
 
 // AC8: a paid handler refused a reservation stops with one ask naming the budget, and is not run again.
+// The pass reserves before the handler is given its key (host-actions.mjs spendLedger).
 {
   const dir = fresh();
   const spendDir = join(dir, 'spend');
-  const prof = machine(dir, '10');
   const paid = {
-    id: 'fixture-paid', capability: 'capped-call', bins: ['node'], params: { cents: { type: 'integer', min: 1, max: 100 } },
-    run: (p) => ({ bin: 'node', args: [join(DESK_CODE, 'bin', 'desk-spend.mjs'), 'reserve', 'forewatt', 'F-9', String(p.cents)], env: { DESK_SPEND_DIR: spendDir, DESK_MACHINE: prof } }),
+    id: 'fixture-paid', capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'],
+    params: { model: { type: 'string' }, max_tokens: { type: 'integer' }, purpose: { type: 'string' }, cents: { type: 'integer', min: 1, max: 100 } },
+    run: () => ({ bin: 'node', args: [join(DESK_CODE, 'bin', 'desk-spend.mjs'), 'status', 'forewatt'], env: { DESK_SPEND_DIR: spendDir } }),
   };
   const reg = createRegistry([paid]);
   const hostDir = join(dir, 'host');
-  const r = handleRequest({ key: 'F-9', head: 'h1', handler: 'fixture-paid', params: { cents: 50 } }, { enabled: ['fixture-paid'], dir: hostDir, registry: reg });
+  const call = (head, cents) => handleRequest({ key: 'F-9', head, handler: 'fixture-paid', params: { model: 'm', max_tokens: 10, purpose: 'record', cents } },
+    { enabled: ['fixture-paid'], dir: hostDir, registry: reg, smokeTier: ['m'], spend: spendLedger({ repo: 'forewatt', key: 'F-9', ceiling: '10', dir: spendDir }) });
+  const r = call('h1', 50);
   t('AC8 a refused reservation comes back as a spend refusal naming the budget', `${r.ok} ${r.spend}`, "false $0.50 is over forewatt's per-call limit of $0.10");
   const log = readFileSync(logFile(hostDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   t('AC8 it is logged as spend-refused', `${log.length} ${log[0].outcome}`, '1 spend-refused');
   t('AC8 the run is recorded, so the pass never runs it again at that head', !!actionRecord(hostDir, 'F-9', 'h1', 'fixture-paid'), true);
   t('AC8 nothing was reserved', readLedger(ledgerFile(spendDir)).length, 0);
-  const ok = handleRequest({ key: 'F-9', head: 'h2', handler: 'fixture-paid', params: { cents: 5 } }, { enabled: ['fixture-paid'], dir: hostDir, registry: reg });
+  const ok = call('h2', 5);
   t('a granted reservation runs as before', `${ok.ok} ${ok.spend ?? 'none'}`, 'true none');
+  t('DS-1176 and its reservation is in the ledger before the call ran', readLedger(ledgerFile(spendDir)).map((e) => `${e.kind} ${e.ticket} ${e.cents}`).join(), 'reserve F-9 5');
   t('a failure that is not the ledger\'s is not a spend refusal', spendRefusal({ code: REFUSED_EXIT, err: 'something else' }), null);
   t('a refusal line on another exit code is not a spend refusal', spendRefusal({ code: 1, err: 'desk-spend: refused: x' }), null);
   t('AC8 the pass puts a refused reservation to the person as one ask naming the budget', hostActionAsk('fixture-paid', r), "host action fixture-paid stopped on the spend budget, so no paid call was made: $0.50 is over forewatt's per-call limit of $0.10");
