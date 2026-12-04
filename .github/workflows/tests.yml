@@ -47,7 +47,8 @@ jobs:
         with:
           node-version: 24
       # The static stage (tests/static_checks.mjs): import order, the core size caps, the split survival
-      # check, the prose baseline and the pass's cause routing. File reads only, done in seconds, so a
+      # check, the prose baseline, the pass's cause routing and dead code (a module nothing imports or
+      # runs, an export only the suites use). File reads only, done in seconds, so a
       # pull request that breaks one fails here, before any shard starts, rather than minutes into one.
       - name: Static checks
         run: node tests/static_checks.mjs
@@ -59,6 +60,10 @@ jobs:
       - name: The script line counts do not rise
         if: github.event_name == 'pull_request'
         run: node tests/script_line_counts.mjs --base HEAD^1
+      # The dead-code baseline only shrinks.
+      - name: The dead-code baseline does not grow
+        if: github.event_name == 'pull_request'
+        run: node tests/dead_code.mjs --base HEAD^1
       - name: Choose the suites
         id: scope
         env:
