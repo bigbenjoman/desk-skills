@@ -43,6 +43,13 @@ entry, park naming the call.
 alike: `AUTOPILOT_PARK: host action <id> {"<param>": "<value>"}`. Desk's handler runs, not your
 branch, if each parameter passes its schema; its output returns as `host-<id>-<head>.json`.
 
+**A live model fixture is the `gateway-broker` host action's**, where the row switches it on: commit
+the request's JSON input (`{"messages": [...]}`, text only) first, then park as
+`host action gateway-broker {"model": "<id>", "max_tokens": <n>, "purpose": "record", "cents": <n>, "input": "<path at your head>"}`.
+Purpose is `record`, `refresh` or, on a ticket with a live-behaviour criterion, `live`. Reserve
+enough cents for every input character as a token plus `max_tokens` out at the model's price, or it
+is refused unmade. Copy the response from the returned fixture into your tests' fixtures and replay it.
+
 **Before you park for a person to build an image from your branch** (a Flows or Grader image),
 `git merge` origin's §0 Default branch (not your batch's base) into your branch and push it: a build
 script may refuse a branch behind it or in conflict with it. Conflicts as the Stage 5 file's §4 says.
