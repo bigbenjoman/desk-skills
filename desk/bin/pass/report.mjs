@@ -365,7 +365,7 @@ export function decideVerdict(s) {
   if (v.needsYou.length) acts.push(line(notifyLine(s.queue, v.needsYou)));
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
-  for (const p of urgentParks(ownParks(s).map(({ p }) => p), s.slug)) acts.push({ type: 'push', push: p });
+  for (const p of urgentParks(ownParks(s).map(({ t, p }) => ({ ...p, expedited: !!t.expedited })), s.slug)) acts.push({ type: 'push', push: p });
   for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
   return acts;
 }

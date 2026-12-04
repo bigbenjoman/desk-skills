@@ -53,7 +53,8 @@ ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSU
 | Intake query | \`none\` | ${2-\`project = ACME AND labels = autopilot\`} |
 | Triage concurrency | \`1\` | \`${TRIAGE_K:-TODO}\` |
 | Batches run by | \`supervisor\` | \`${RUN_BY:-supervisor}\` |
-${WORKER_LOC:+| Worker location | \`local\` | \`$WORKER_LOC\` |}
+${WORKER_LOC:+| Worker location | \`local\` | \`$WORKER_LOC\` |
+}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |}
 EOF
 }
 config yes
@@ -237,6 +238,18 @@ check "the report names each ticket handed on" 'grep -q "intake: handed C-1 to t
 search Q-1 X-1; out=$(intake)
 check "AC5: open triage questions are not admitted, and go to the digest" '[ "$(qget tickets.Q-1)" = undefined ] && [ "$(handed Q-1)" = "handed: open question(s): which plan tier?" ]'
 check "AC6: size XL is not admitted, and the digest item says it needs splitting" '[ "$(qget tickets.X-1)" = undefined ] && [ "$(handed X-1)" = "handed: size XL: it needs splitting before a worker takes it" ]'
+
+# ---- DS-209: a ticket handed on that carries the expedite label is recorded expedited ----------
+EXPEDITE=expedite config yes
+printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Ticket key pattern | `[A-Z][A-Z0-9]*-[0-9]+` |\n' >> "$T/cfg/repos/acme__widgets/config.md"
+rec XP-1 C; rec XP-2 C; mkdir -p "$T/get"
+jq -n '{key: "XP-1", fields: {labels: ["autopilot", "Expedite"], summary: "Checkout 500s on retry"}}' > "$T/get/XP-1.json"
+jq -n '{key: "XP-2", fields: {labels: ["autopilot"], summary: "Plain"}}' > "$T/get/XP-2.json"
+search XP-1 XP-2; out=$(intake)
+expd(){ node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets[process.argv[2]]; console.log(`${e.outcome} ${e.expedited ?? "-"} ${e.summary ?? "-"}`)' "$T/state/intake.json" "$1"; }
+check "DS-209 AC1: a ticket handed on with the expedite label is recorded expedited, with its summary" '[ "$(expd XP-1)" = "handed true Checkout 500s on retry" ]'
+check "DS-209 AC3: one without the label is handed on as before" '[ "$(expd XP-2)" = "handed - -" ]'
+config yes
 n=$(count "$T/triage.calls")
 # An epic whose triage names no branch has no feature batch to start: it goes to the digest with why.
 rec E-1 A '"type":"Epic"'

@@ -12,8 +12,9 @@
 // the pass's take or urgent push), its raised step carries the arm and the flag (raisedOf).
 //
 // Nothing is pushed in quiet hours, 22:00 to 08:00 local time: an ask handed on then is pushed once
-// they end, unless a check-in digest has listed it first. A park reading `PRODUCTION BROKEN:` is the
-// pass's to push, at any hour and on every arm (digest.mjs urgentParks), so it is never pushed here.
+// they end, unless a check-in digest has listed it first. A park reading `PRODUCTION BROKEN:`, and an
+// expedited ticket's park, is the pass's to push, at any hour and on every arm (digest.mjs urgentParks),
+// so it is never pushed here.
 //
 // The pushes are reconciled on each supervisor tick, under its batch lock (duePushes): every park
 // still handed on and unanswered (<state>/handed.json) that its arm pushes, and that no push and no
@@ -96,7 +97,7 @@ export function duePushes(state, q, { queue, slug, now = new Date() } = {}) {
     if (!(arm === 'one-at-a-time' || (arm === 'mixed' && blocking(e.ticket, q)))) return [];
     const question = String(t.park.question ?? e.text ?? '');
     // A browser read waits for the next interactive session (needs-you queued), so it is never pushed.
-    if (PRODUCTION_BROKEN.test(question) || browserRead(question)) return [];
+    if (PRODUCTION_BROKEN.test(question) || t.expedited || browserRead(question)) return [];
     return [{ entry: e, ask: askId(e.ticket, since), ticket: e.ticket, since, question }];
   });
   if (!asks.length) return [];

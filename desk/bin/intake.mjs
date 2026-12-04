@@ -83,7 +83,8 @@ import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredWhy } from './batch-state.mjs';
+  coveredWhy, stepLabel } from './batch-state.mjs';
+import { expediteLabel } from './queue-writer.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
@@ -128,9 +129,10 @@ export function readIntake(state) {
 }
 const writeIntake = (state, r) => writeFileSync(intakePath(state), `${JSON.stringify(r, null, 2)}\n`);
 
-// What the digest lists: every ticket intake handed on, with why.
+// What the digest lists: every ticket intake handed on, with why, and whether it is expedited (expediteOf).
 export const handedByIntake = (state) => Object.entries(readIntake(state).tickets)
-  .filter(([, e]) => e.outcome === 'handed').map(([ticket, e]) => ({ ticket, text: e.text, at: e.at }));
+  .filter(([, e]) => e.outcome === 'handed')
+  .map(([ticket, e]) => ({ ticket, text: e.text, at: e.at, ...(e.expedited ? { expedited: true, summary: e.summary ?? '' } : {}) }));
 
 // Why a triage record keeps its ticket from a worker, one reason each: [] admits it. A canvas no worker
 // can read is not a lint reason as well: the ticket is admitted parked on it (designPark), which names it.
@@ -816,9 +818,24 @@ async function intake({ state, query, reg, now }) {
   return done({ started });
 }
 
+// Whether ticket `key` carries config §3b Expedite label, read from Jira only where that row names one:
+// -> { expedited: true, summary } for one that does, else {}. The supervisor pushes such a ticket handed
+// on at once (supervisor.mjs expeditedHanded), not at the next check-in.
+export function expediteOf(key) {
+  const label = expediteLabel(E.configValue('expedite-label'));
+  const k = E.ticketKind(key);
+  if (!label || !k.ok || k.kind !== 'tracker') return {};
+  const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
+  if (r.status !== 0) return {};
+  try {
+    const f = JSON.parse(r.stdout).fields ?? {};
+    return stepLabel(f.labels, [label]) ? { expedited: true, summary: String(f.summary ?? '') } : {};
+  } catch { return {}; }
+}
+
 // Hands a ticket to the digest, its register entry written and the line said: -> (key, text).
 const handTo = ({ state, reg, now, handed, lines }) => (key, text) => {
-  reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text };
+  reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text, ...expediteOf(key) };
   writeIntake(state, reg);
   handed.push(key);
   lines.push(`intake: handed ${key} to the digest: ${text}`);
@@ -829,7 +846,7 @@ const handTo = ({ state, reg, now, handed, lines }) => (key, text) => {
 function triageFailed({ key, why, reg, now, lines, handed }) {
   const tries = (reg.tickets[key]?.tries ?? 0) + 1;
   if (tries >= TRIAGE_TRIES) {
-    reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text: `${why} (${tries} intakes in a row)`, tries };
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text: `${why} (${tries} intakes in a row)`, tries, ...expediteOf(key) };
     handed.push(key);
     lines.push(`intake: handed ${key} to the digest: ${why}, ${tries} intakes in a row`);
     return 'handed';
