@@ -14,8 +14,9 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { GO, accountOf, numbered, planOf, readKey, readSubscriptions, withBenchGo } from './logins.mjs';
+import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
+import { GO, accountOf, numbered, planOf, readKey } from './logins.mjs';
+import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
 import { loadPlans } from './bench-report.mjs';
@@ -32,7 +33,7 @@ const lower = (s) => String(s ?? '').toLowerCase();
 
 // The Go subscriptions, numbered as `desk-env subscription list` numbers them, the bench's key included.
 export const goSubscriptions = (path = subscriptionsPath()) =>
-  numbered(withBenchGo(readSubscriptions(path), benchGoKeyFile())).filter((s) => s.tool === GO);
+  numbered(readSubs(Logins, path)).filter((s) => s.tool === GO);
 
 // The ledger lines spent on subscription `sub`'s model with its key; `benchKey` is the bench's key file.
 export function subscriptionLines(entries, sub, benchKey = benchGoKeyFile()) {
@@ -107,10 +108,14 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE
 export function goStartWhy(reading, now = Date.now()) {
   if (reading.key === 'refused') return `key refused (${reading.keyWhy})`;
   if (reading.key === 'missing') return `no key (${reading.keyWhy})`;
-  const full = GO_KEYS.filter((k) => reading[k]?.limited && reading[k].resetsAt * 1000 > now);
-  if (!full.length) return null;
-  const k = full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a));
-  return `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}`;
+  const k = goFullWindow(reading, now);
+  return k ? `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}` : null;
+}
+// The window of a Go reading at its limit with its reset still ahead, the one lifting last where several
+// are, or null: what the start gate holds a Go subscription on, and desk-q's Usage shows as its limit.
+export function goFullWindow(reading, now = Date.now()) {
+  const full = GO_KEYS.filter((k) => reading?.[k]?.limited && reading[k].resetsAt * 1000 > now);
+  return full.length ? full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a)) : null;
 }
 
 // The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):

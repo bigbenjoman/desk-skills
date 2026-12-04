@@ -3126,7 +3126,8 @@ export function benchGoKeyFile() {
 }
 const usageDirPath = () => expandHome(process.env.DESK_USAGE_DIR ?? join(HOME, '.desk-autopilot', 'usage'));
 // subscriptions.md as the subscription commands read it: with the bench's Go key as a subscription.
-const readSubs = (L, path = subscriptionsPath()) => L.withBenchGo(L.readSubscriptions(path), benchGoKeyFile());
+// `L` is logins.mjs, which this module imports only when a command needs it.
+export const readSubs =(L, path = subscriptionsPath()) => L.withBenchGo(L.readSubscriptions(path), benchGoKeyFile());
 // The file once each configured repo's §3b Subscription pin naming an account has moved into its Repos
 // table, which then alone decides that repo: the first read makes the table, and a later one adds a repo
 // set up since. Never by a worker, and not where there is no file and no row pins anything.

@@ -3,7 +3,7 @@
 // desk-q's view 6 changing a repo's Subscription row from its dropdown, under a throwaway HOME, DESK_HOME,
 // DESK_CONFIG_ROOT, DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and codex
 // binaries the account check calls. A pick runs desk-env's subscription set for real, writing the fixture
-// repo's pin to the subscriptions file's Repos table. Drawn at 104 columns under NO_COLOR. One check or more per DS-625 acceptance criterion
+// repo's pin to the subscriptions file's Repos table. Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR. One check or more per DS-625 acceptance criterion
 // that a key, a click or a save drives.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -65,7 +65,7 @@ function open() {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 104, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const output = { buf: '', columns: 126, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const ui = Q.interactive({ input, output, start: { kind: 'overview', all: false }, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }), subscriptionWith });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   // Each key on its own read, as a terminal sends them; a lone esc once readline's escape timeout passes.
@@ -73,9 +73,11 @@ function open() {
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
   return { frame, press, until, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
-const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `)) ?? null;
+// A repo row's name is 2 columns in; a subscription row's 5, after its number.
+const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `) || (/^. [ \d]{3}/.test(l) && l.slice(5).startsWith(`${name} `))) ?? null;
 const setOf = (f) => rowOf(f, 'forewatt')?.slice(46, 59).trimEnd() ?? null;
-const useOf = (f, name) => rowOf(f, name)?.slice(36, 50).trimEnd() ?? null;
+// A subscription row's CODING cell.
+const useOf = (f, name) => rowOf(f, name)?.slice(59, 69).trimEnd() ?? null;
 const isOpen = (f) => f.some((l) => l.includes('┌──'));
 const saved = (f) => !f.includes('Saving…') && f.some((l) => l.startsWith('✓') || l.startsWith('Not saved:'));
 const message = (f) => { const i = f.findIndex((l) => l.startsWith('✓')); return i < 0 ? null : [f[i], f[i + 1]]; };
@@ -92,14 +94,14 @@ async function usage() {
 // ---- AC4, AC5, AC14: 4 pins forewatt to spare, option 4
 let S = await usage();
 let f = S.frame();
-t('forewatt starts on the default', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '○ default | ○ unused');
+t('forewatt starts on the default', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '○ default | ○');
 await S.press('\r');
 t('enter opens its dropdown', isOpen(S.frame()), true);
 await S.press('4');
 f = await S.until(saved);
 t('AC4 4: forewatt\'s coding is pinned to the spare login', subRow(), 'claude spare');
 t('AC4 the dropdown closes', isOpen(f), false);
-t('AC4 its SET reads ● pinned, and spare\'s USE goes up by one', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '● pinned | ● 1 repo');
+t('AC4 its SET reads ● pinned, and spare\'s CODING goes up by one', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '● pinned | ● 1 repo');
 t('AC5 the message lines', message(f)?.join('\n'),
   '✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.\n  Saved in subscriptions.md. Pick Default to unpin.');
 t('AC14 a repo row selected after a save: the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · u undo · : command · q quit');
