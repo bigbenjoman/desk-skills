@@ -1,14 +1,20 @@
-// The Codex login a desk-codex call runs on: the repo's reviews subscription, its Repos table reviewer
-// pin, else the reviews default, the Codex default (logins.mjs repoRole), or the one a review already
-// started on (`held`). With no subscriptions file, or that subscription the Codex default of ~/.codex
-// and no other Codex folder, the call keeps the caller's environment, unless the file sets every Codex
-// login it lists off, when no call runs. Otherwise it runs on that subscription and only there: one at
-// its limit, signed out or with its folder gone is never swapped for another, and `wait` says why the
-// review waits. Off, a pin that names no subscription, or a kind desk cannot review on yet: no call
-// runs, and `dead` says why.
+// The login a desk-codex call runs on: the repo's reviews subscription, its Repos table reviewer pin,
+// else the reviews default (logins.mjs repoRole), or the one a review already started on (`held`).
+// With no subscriptions file, or that subscription the Codex default of ~/.codex and no other Codex
+// folder, the call keeps the caller's environment, unless the file sets every Codex login it lists
+// off, when no call runs. Otherwise it runs on that subscription and only there: one at its limit,
+// signed out, with its folder gone or, for OpenCode Go, with no key desk can use is never swapped for
+// another, Codex included, and `wait` says why the review waits. Off, a pin that names no subscription,
+// or a kind desk cannot review on: no call runs, and `dead` says why. `runner` says what runs the call:
+// `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
+// endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { codexLogins, readCodexUsage } from './codex-usage.mjs';
-import { KIND_LABEL, REVIEWS_ON, checkLogin, loginEnv, numbered, pinWord, planOf, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
+import { GO, KIND_LABEL, REVIEWS_ON, checkLogin, isGoModel, loginEnv, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
+import { goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
+import { ledgerPath, readLedger } from './bench-quota.mjs';
+import { fullWindow, newestReading } from './usage-pace.mjs';
+import { loginProbeLog } from './usage-probe.mjs';
 
 // A Codex window in a Claude reading's shape.
 const asClaude =(w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
@@ -22,19 +28,45 @@ export function benchedUntil(reading) {
 
 // A subscription by number, kind and plan, as a review's verdict names it: `#4 Codex Pro`. The plan is
 // its folder's record (logins.mjs planOf), else the plan its newest usage reading logged.
+// A plan that starts with the kind's own word (`Claude Max`, `Go Plus`) loses it: `#2 Claude Max`,
+// `#7 OpenCode Go Plus`.
+const KIND_WORD = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'Go' });
 export function reviewerLabel(sub, reading = null) {
   const raw = planOf(sub) ?? reading?.plan ?? null;
-  const plan = raw && titleCase(raw);
+  const titled = raw && titleCase(raw);
+  const plan = titled && titled.startsWith(`${KIND_WORD[sub.tool]} `) ? titled.slice(KIND_WORD[sub.tool].length + 1) : titled;
   return `#${sub.n} ${KIND_LABEL[sub.tool]} ${plan ?? '(plan unknown)'}`;
 }
 
-// -> { login, sub, label, env, dead, wait }: the login chosen (null when the caller's own is kept), the
-// numbered subscription the call is on and its label (reviewerLabel; both null where none resolves), the
-// environment the call runs in, and, when no call may run, why: `dead` where no review can run on it,
-// `wait` ({ why, until: epoch seconds or null }) where the review waits for it.
+// A Claude login's newest reading (its worker logs and its own usage probe's output) and when the
+// window at its limit lifts, in epoch seconds, or null.
+export function claudeUntil(login, now = Date.now()) {
+  const full = fullWindow(newestReading({ files: [loginProbeLog(undefined, login)], login, now }), now);
+  return full ? full.resetsAt : null;
+}
+
+// Why an OpenCode Go subscription can take no review call now, and when that lifts (epoch seconds, or
+// null), from its key file and its own windows on the ledger.   -> { why, until } | null
+export function goWait(sub, { ledger = ledgerPath(), now = Date.now() } = {}) {
+  const k = readKey(sub.dir);
+  if (k.why) return { why: `has no key desk can use: ${k.why}`, until: null };
+  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub), now });
+  const why = goStartWhy(reading, now);
+  if (!why) return null;
+  const resets = ['five_hour', 'seven_day', 'monthly'].map((w) => reading[w]).filter((w) => w?.limited && w.resetsAt * 1000 > now).map((w) => w.resetsAt);
+  const until = resets.length ? Math.max(...resets) : null;
+  return { why: until ? `is at its limit until ${new Date(until * 1000).toISOString()}` : `is ${why}`, until };
+}
+
+// -> { login, sub, label, env, runner, dead, wait }: the login chosen (null when the caller's own is
+// kept), the numbered subscription the call is on and its label (reviewerLabel; both null where none
+// resolves), the environment the call runs in, what runs it (`codex` or `claude`), and, when no call may
+// run, why: `dead` where no review can run on it, `wait` ({ why, until: epoch seconds or null }) where
+// the review waits for it.
 //   slug: the repo whose review this is (its Repos table pin decides), null for the reviews default
 //   held: { kind, name } of the subscription the review started on, which it keeps while listed
-export function codexCallLogin({ env = process.env, slug = null, held = null, now = Date.now() } = {}) {
+//   claude: (login, now) -> when a Claude login's limit lifts (claudeUntil); go: (sub, { now }) -> goWait
+export function codexCallLogin({ env = process.env, slug = null, held = null, now = Date.now(), claude = claudeUntil, go = goWait } = {}) {
   // With no subscriptions file desk has one login per tool, whatever folders exist (logins.mjs), read
   // as desk-env subscription list reads it, so the numbers match.
   const subs = withBenchGo(readSubscriptions(subscriptionsPath()), benchGoKeyFile());
@@ -43,24 +75,31 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   const role = kept ? { pinned: false, pin: null, sub: kept } : repoRole(subs, slug, 'reviews', all);
   const sub = role.sub;
   const named = (s) => ({ sub: s, label: s ? reviewerLabel(s, s.tool === 'codex' ? readCodexUsage({ login: s, now }) : null) : null });
-  const keep = { login: null, env, dead: null, wait: null, ...named(sub) };
+  const keep = { login: null, env, runner: 'codex', dead: null, wait: null, ...named(sub) };
   if (!subs.exists) return keep;
   const who = kept ? `the subscription this review started on, ${subLabel(sub)}`
-    : role.pinned ? `${slug}'s reviewer pin, ${sub ? subLabel(sub) : pinWord(role.pin)}` : `the Codex default, ${sub?.name}`;
+    : role.pinned ? `${slug}'s reviewer pin, ${sub ? subLabel(sub) : pinWord(role.pin)}`
+      : subs.reviewer ? `the reviews default, ${sub ? subLabel(sub) : pinWord(subs.reviewer)}` : `the Codex default, ${sub?.name}`;
   const dead = (why) => ({ ...keep, dead: `${who}, ${why}` });
-  if (!sub) return dead(role.pinned ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
+  const wait = (why, until = null) => ({ ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', wait: { why: `${who}, ${why}`, until } });
+  if (!sub) return dead(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
   if (!REVIEWS_ON.includes(sub.tool)) return dead(`is ${KIND_LABEL[sub.tool]}, and desk cannot review on ${KIND_LABEL[sub.tool]} yet`);
+  if (sub.tool === GO) {
+    if (!isGoModel(sub.model)) return dead(`has no OpenCode Go model to review with (desk-env subscription model ${sub.n} <model>)`);
+    const w = go(sub, { now });
+    return w ? wait(w.why, w.until) : { ...keep, runner: 'claude', login: sub };
+  }
   // The default `logins list` shows (logins.mjs toolDefault). A file whose Codex rows are all off
   // picks an off one, and no call runs until a person names a default.
-  if (sub.rule === 'off') return dead(`is off (${role.pinned || kept ? `desk-env logins set codex ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
+  if (sub.rule === 'off') return dead(`is off (${role.pinned || kept || sub.tool !== 'codex' ? `desk-env logins set ${sub.tool} ${sub.name} unused` : 'desk-env logins default codex <name>'})`);
   // A default of ~/.codex with no other Codex folder found runs as a sole login always has, unchecked.
-  if (!sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
+  if (sub.tool === 'codex' && !sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
   const { state, why } = checkLogin(sub, { env });
   if (state === 'error') return dead(`is not checked: ${why} (desk-env logins check)`);
-  if (state !== 'signed in') return { ...keep, wait: { why: `${who}, is not signed in (desk-env logins check)`, until: null } };
-  const until = codexReading(sub, now).until;
-  if (until && until * 1000 > now) return { ...keep, wait: { why: `${who}, is at its limit until ${new Date(until * 1000).toISOString()}`, until } };
-  return { ...keep, login: sub, env: loginEnv(sub, env) };
+  if (state !== 'signed in') return wait('is not signed in (desk-env logins check)');
+  const until = sub.tool === 'codex' ? codexReading(sub, now).until : claude(sub, now);
+  if (until && until * 1000 > now) return wait(`is at its limit until ${new Date(until * 1000).toISOString()}`, until);
+  return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, env) };
 }
 
 // A Codex login's newest reading and when its limit lifts. `claude` is the reading in a Claude reading's
