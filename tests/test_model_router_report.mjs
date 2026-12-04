@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pairedInterval, pairedReport, planDigest, readResults, renderPaired, renderShadow, shadowSummary, ticketOutcomes } from '../desk/bin/model-router-report.mjs';
+import { pairedInterval, pairedReport, planDigest, readResults, renderPaired, renderShadow, selectedAttempts, shadowSummary, ticketOutcomes } from '../desk/bin/model-router-report.mjs';
 import { scratch } from './scratch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -63,8 +63,10 @@ const row = ({ attempt, ticket = 'RS-1', tier = 'M', configured = 'default', dra
     [/did not run has no observed outcome/.test(text), /not sandbox acceptance/.test(text)], [true, true]);
   // A ticket still in flight has no historical outcome yet; one whose PR closed unmerged has.
   const q = { tickets: { 'RS-1': { key: 'RS-1', merged_at: '2026-12-01T00:00:00Z' }, 'RS-3': { key: 'RS-3', state: 'running' },
-    'RS-4': { key: 'RS-4', state: 'done', result: { pr: 5 }, pr_status: { pr: 5, state: 'CLOSED' } } } };
-  t('AC5 historical outcomes: merged, closed unmerged, and in flight unknown', [...ticketOutcomes(q)], [['RS-1', 'merged'], ['RS-4', 'not_merged']]);
+    'RS-4': { key: 'RS-4', state: 'done', result: { pr: 5 }, pr_status: { pr: 5, state: 'CLOSED' } },
+    // Closed by the pass only to restart its CI, and owed a reopen: still in flight.
+    'RS-5': { key: 'RS-5', state: 'done', result: { pr: 6 }, pr_status: { pr: 6, state: 'CLOSED' }, reopening: 6 } } };
+  t('AC5 historical outcomes: merged, closed unmerged, and in flight (a reopen owed included) unknown', [...ticketOutcomes(q)], [['RS-1', 'merged'], ['RS-4', 'not_merged']]);
 }
 
 // ---- paired evidence ----------------------------------------------------------------------------
@@ -138,6 +140,14 @@ const close = (a, b) => Math.abs(a - b) < 1e-9;
   const scr = pairedReport(sc, R([...goodRecords(sc, ['c0', 'c1', 'c2', 'c3', 'c4']), rec(sc, 'c5', 'shared', 'preflight', { cost: { incremental_usd: 0.2, subscription_usd: 0 } })]));
   t('AC2 a shared cost is counted once against its assigned arm, even where that arm never started',
     [close(scr.cost.control.incremental.total, 6.2), close(scr.cost.jev.incremental.total, 5.55), scr.counts.M.control.attempted], [true, true, 5]);
+  t('AC4 ... but an arm that never ran adds no paired cost difference', [scr.assigned.incremental_usd.n, scr.assigned.subscription_usd.n], [5, 5]);
+
+  // Five scored pairs that miss the cost threshold, beside five selected cases nobody ran: the unrun
+  // cases add no zero-cost pairs to pull the difference under it.
+  const ids = ['c0', 'c1', 'c2', 'c3', 'c4', 'u0', 'u1', 'u2', 'u3', 'u4'];
+  const un = mkPlan({ cases: ids.map((id) => kase(id)), thresholds: { cost_max_diff_usd: 0.005 } });
+  const ur = pairedReport(un, R(goodRecords(un, ids.slice(0, 5))));
+  t('AC4/AC6 unrun cases add no cost pairs, and a threshold miss stays no-go', [ur.assigned.incremental_usd.n, ur.verdict], [5, 'no_go']);
 }
 
 {
@@ -238,6 +248,19 @@ const close = (a, b) => Math.abs(a - b) < 1e-9;
     const bad = spawnSync(process.execPath, [CLI, '--plan', join(S, `${name}.json`), '--results', join(S, 'results.jsonl'), '--json'], { env, encoding: 'utf8' });
     t(`the CLI reports an invalid plan (${name}) as inconclusive`, bad.status === 0 && JSON.parse(bad.stdout).paired.verdict, 'inconclusive');
   }
+  writeFileSync(join(S, 'garbled.json'), '{"v": 1, ');
+  const garbled = spawnSync(process.execPath, [CLI, '--plan', join(S, 'garbled.json'), '--results', join(S, 'results.jsonl'), '--json'], { env, encoding: 'utf8' });
+  const gp = garbled.status === 0 ? JSON.parse(garbled.stdout).paired : null;
+  t('AC6 the CLI reports a plan file that is not JSON as inconclusive, not a crash', [garbled.status, gp?.verdict, /^plan unreadable: /.test(gp?.why?.[0] ?? '')], [0, 'inconclusive', true]);
+  t('the CLI still exits 1 on a plan file it cannot read', spawnSync(process.execPath, [CLI, '--plan', join(S, 'absent.json'), '--results', join(S, 'results.jsonl')], { env, encoding: 'utf8' }).status, 1);
+}
+
+{
+  // Only a valid plan whose digest holds marks shadow attempts as selected.
+  const plan = mkPlan();
+  t('AC6/AC8 a frozen plan marks its selected shadow attempts', [...selectedAttempts(plan)], ['sh-c0', 'sh-c1', 'sh-c2', 'sh-c3', 'sh-c4', 'sh-c5']);
+  t('AC6/AC8 ... a plan changed after its digest, one with none, an invalid one or none at all marks nothing',
+    [{ ...plan, seed: 8 }, { ...plan, digest: undefined }, mkPlan({ rubric: '' }), null].map((p) => selectedAttempts(p).size), [0, 0, 0, 0]);
 }
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall ok');

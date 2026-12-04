@@ -45,7 +45,7 @@ import { bootstrap, seedOf } from './lever-stats.mjs';
 import { plain } from './model-router-classify.mjs';
 import { auditJoin } from './model-router-observe.mjs';
 import { leverOf, parseRoute } from './model-router.mjs';
-import { everyTicket, isArchived, prClosed } from './queue-store.mjs';
+import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
 const PLAN_VERSION = 1;
@@ -120,12 +120,13 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
 
 // Each ticket's historical outcome from the queue: `merged` once it records a merge, `not_merged` once
 // it is archived without one or its PR was closed unmerged. A ticket still in flight has none yet, and
-// is left out, so it reads as unknown.  -> Map(key -> outcome)
+// is left out, so it reads as unknown; so is a PR the pass closed only to restart its CI and owes a
+// reopen.  -> Map(key -> outcome)
 export function ticketOutcomes(q) {
   const out = new Map();
   for (const [key, t] of Object.entries(everyTicket(q))) {
     if (t?.merged_at) out.set(key, 'merged');
-    else if (isArchived(q, key) || prClosed(t)) out.set(key, 'not_merged');
+    else if (isArchived(q, key) || (prClosed(t) && !owesReopen(t))) out.set(key, 'not_merged');
   }
   return out;
 }
@@ -156,6 +157,13 @@ function planInvalid(p) {
     if (!ARMS.every((a) => parseRoute(c.routes?.[a]) && DIGEST.test(c.inputs?.[a] ?? ''))) return 'cases';
   }
   return null;
+}
+
+// The shadow attempts a plan selected for trial. Only a valid plan whose digest holds marks any: another
+// gets its inconclusive verdict, and its selections are not evidence.  -> Set(attempt id)
+export function selectedAttempts(plan) {
+  if (plan == null || planInvalid(plan) || plan.digest !== planDigest(plan)) return new Set();
+  return new Set(plan.cases.filter((c) => c.selected && c.source?.attempt).map((c) => c.source.attempt));
 }
 
 // A results record checked.  -> null | why it is invalid
@@ -218,8 +226,10 @@ const METRICS = [
   ['acceptance', (c) => (c.scored ? Number(c.accepted) : null)],
   ['rework', (c) => c.rework],
   ['elapsed_ms', (c) => c.elapsed_ms],
-  ['incremental_usd', (c) => c.incremental.total],
-  ['subscription_usd', (c) => c.subscription.total],
+  // An arm that never ran has no paired cost: its known-zero total (or its share of a shared cost) counts
+  // in the arm's cost per acceptance, never as a difference beside an arm that did run.
+  ['incremental_usd', (c) => (c.attempted ? c.incremental.total : null)],
+  ['subscription_usd', (c) => (c.attempted ? c.subscription.total : null)],
 ];
 function differences(pairs, seed) {
   return Object.fromEntries(METRICS.map(([name, get]) => {
@@ -404,18 +414,20 @@ if (isMain()) {
     else usage();
   }
   if (!opt.plan !== !opt.results) usage();
-  let plan = null;
+  let planText = null;
   let results = null;
   if (opt.plan) {
-    try { plan = JSON.parse(readFileSync(opt.plan, 'utf8')); results = readResults(readFileSync(opt.results, 'utf8')); } catch (e) { console.error(`model-router-report: ${e.message}`); process.exit(1); }
+    try { planText = readFileSync(opt.plan, 'utf8'); results = readResults(readFileSync(opt.results, 'utf8')); } catch (e) { console.error(`model-router-report: ${e.message}`); process.exit(1); }
   }
+  // A plan file that is not JSON is evidence that cannot be read: an inconclusive verdict, not a crash.
+  let plan = null;
+  let unparsed = null;
+  if (planText != null) { try { plan = JSON.parse(planText); } catch (e) { unparsed = e.message; } }
   const state = stateDir();
   let outcomes = new Map();
   try { outcomes = ticketOutcomes(readQueue(queueFile())); } catch { /* an unreadable queue leaves every outcome unknown */ }
-  // Only a valid plan's selections are marked; an invalid plan gets its inconclusive verdict below.
-  const selected = new Set(opt.plan && !planInvalid(plan) ? plan.cases.filter((c) => c.selected && c.source?.attempt).map((c) => c.source.attempt) : []);
-  const shadow = shadowSummary(auditJoin(state, { key: null }), { selected, outcomes });
-  const paired = opt.plan ? pairedReport(plan, results) : null;
+  const shadow = shadowSummary(auditJoin(state, { key: null }), { selected: selectedAttempts(plan), outcomes });
+  const paired = !opt.plan ? null : unparsed != null ? { verdict: 'inconclusive', why: [`plan unreadable: ${unparsed}`] } : pairedReport(plan, results);
   if (opt.json) console.log(JSON.stringify({ shadow, paired }, null, 2));
   else console.log([...renderShadow(shadow), ...(paired ? ['', ...renderPaired(paired)] : [])].join('\n'));
 }
