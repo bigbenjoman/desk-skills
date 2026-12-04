@@ -50,8 +50,8 @@ const DIR = 'docs/design';
 // ---- parsing ----
 t('parseBoards reads names and widths', parseBoards(json(join(snapshot(join(T, 's0')), 'project/canvas.json'))).map((b) => `${b.name}@${b.width}`).join(' '), 'Admin 390@390 Admin 1280@1280');
 const c0 = collect(join(T, 's0'));
-t('collect: canvas, boards, runtime, stylesheet and the font it loads', c0.files.join(' '),
-  'project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/fonts/Inter.woff2 project/styles/fonts.css project/support.js');
+t('collect: canvas, boards, runtime, stylesheet, the font it loads and every other file', c0.files.join(' '),
+  'project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/fonts/Inter.woff2 project/styles/fonts.css project/support.js project/unrelated.txt');
 t('collect: a remote font is reported, not copied', c0.remote.join(' '), 'https://fonts.googleapis.com/css2?family=Inter');
 t('collect: nothing missing', c0.missing.length, 0);
 t('canonicalUrl ignores a trailing slash, fragment and host case', canonicalUrl('https://Claude.ai/design/p/abc123/#x'), URL1);
@@ -179,7 +179,7 @@ put(join(sKeep, 'project/deck-data.json'), '{"a":1}');
 put(join(sKeep, 'project/app.js'), 'go();');
 put(join(sKeep, 'project/png/admin@390.png'), 'PNG');
 put(join(sKeep, 'project/screenshots/admin.webp'), 'WEBP');
-put(join(sKeep, 'project/Screens/admin.jpg'), 'JPG');
+put(join(sKeep, 'project/boards/PNG/admin.jpg'), 'JPG');
 put(join(sKeep, 'project/listed.png'), 'PNG');
 put(join(sKeep, 'project/logo.gif'), 'GIF');
 put(join(sKeep, 'source.json'), JSON.stringify({ url: URL1, version: '7', screens: { images: [{ file: 'project/listed.png' }, { file: 'project/screens/loaded.png' }] } }));
@@ -190,7 +190,7 @@ t('AC2 save: an image a board loads is kept even where a source.json lists it as
 t('AC1 save: every non-image file is kept', ['spec.md', 'deck-data.json', 'app.js', 'unrelated.txt'].every((f) => existsSync(join(dKeep, 'project', f))), true);
 t('AC1 save: an image outside screens/, png/ and screenshots/ is kept, and a gif anywhere', `${existsSync(join(dKeep, 'project/icons/loose.png'))} ${existsSync(join(dKeep, 'project/logo.gif'))}`, 'true true');
 t('AC1 save: an image under png/ a text file names is kept', existsSync(join(dKeep, 'project/png/hero.png')), true);
-t('AC1 save: the rendered screenshots are dropped and listed', kept.dropped.join(' '), 'project/Screens/admin.jpg project/listed.png project/png/admin@390.png project/screenshots/admin.webp');
+t('AC1 save: the rendered screenshots are dropped and listed', kept.dropped.join(' '), 'project/boards/PNG/admin.jpg project/listed.png project/png/admin@390.png project/screenshots/admin.webp');
 t('AC1 save: nothing dropped is on disk or in source.json', kept.dropped.some((f) => existsSync(join(dKeep, f)) || kept.files.includes(f)), false);
 {
   put(join(T, 'keep-config.md'), '## 2. Paths\n| Field | Value |\n|---|---|\n| Design canvases directory | `docs/design/` |\n');
