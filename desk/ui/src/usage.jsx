@@ -321,7 +321,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
   const [repo, setRepo] = useState(null);
   const [costs] = useCosts(get, days, repo);
   const repos = snapshot?.repos ?? [];
-  const picks = useRepoPicks(get);
+  const picks = useRepoPicks(get, tab === 'usage');
   const [adding, setAdding] = useState(false);
   const write = (body) => postJson(get, '/api/logins', body);
   const onAdd = () => setAdding(true);
