@@ -63,7 +63,7 @@ jobs:
       # The dead-code baseline only shrinks.
       - name: The dead-code baseline does not grow
         if: github.event_name == 'pull_request'
-        run: node tests/dead_code.mjs --base HEAD^1
+        run: node tests/dead_code_guard.mjs --base HEAD^1
       - name: Choose the suites
         id: scope
         env:

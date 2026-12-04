@@ -197,7 +197,7 @@ t('AC1 the command exits 1, naming each, with how to fix it', [dead.status, dead
 // ---- the dead-code baseline only shrinks: the guard CI runs against a pull request's base --------
 const G = scratch('desk-static-dead-guard-');
 const git = (...a) => execFileSync('git', ['-C', G, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const guard = (ref = 'HEAD') => spawnSync(process.execPath, [join(R, 'tests/dead_code.mjs'), '--base', ref], { cwd: G, encoding: 'utf8' });
+const guard = (ref = 'HEAD') => spawnSync(process.execPath, [join(R, 'tests/dead_code_guard.mjs'), '--base', ref], { cwd: G, encoding: 'utf8' });
 git('init', '-q');
 put(G, 'README', 'x\n');
 git('add', '-A');
@@ -235,9 +235,9 @@ t('AC1 before the suites are chosen and the shards planned', si >= 0 && si < ste
 t('AC1 the shards need the plan job, so none starts until the stage passes', /\bplan\b/.test(job('shard').keys.needs?.value ?? ''), true);
 t('AC1 and the required tests job needs it, so its failure fails `tests`', /\bplan\b/.test(job('tests').keys.needs?.value ?? ''), true);
 t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 10, true);
-const gs = steps.find((s) => text(s.run).includes('dead_code.mjs')) ?? {};
+const gs = steps.find((s) => text(s.run).includes('dead_code_guard.mjs')) ?? {};
 t('the plan job runs the dead-code baseline guard against the base on every pull request', [gs.run?.value, gs.if?.value, Object.keys(gs).sort()],
-  ['node tests/dead_code.mjs --base HEAD^1', "github.event_name == 'pull_request'", ['if', 'name', 'run']]);
+  ['node tests/dead_code_guard.mjs --base HEAD^1', "github.event_name == 'pull_request'", ['if', 'name', 'run']]);
 
 console.log(fails ? `${fails} FAILED` : 'all ok');
 process.exit(fails ? 1 : 0);
