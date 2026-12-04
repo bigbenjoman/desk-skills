@@ -7,7 +7,7 @@
 // recommendation it did not run is unobserved, never a counterfactual. A ticket's merge is the historical
 // outcome of the ticket, kept apart from sandbox acceptance.
 //
-// The paired half reads two files trial preparation writes in these shapes (PLAN_VERSION):
+// The paired half reads two files trial preparation (model-router-trial.mjs) writes in these shapes (PLAN_VERSION):
 //   plan.json  {"v": 1, "digest": "<planDigest of the rest>", "seed": <int>, "rubric": "<name>",
 //     "shared_cost": "control" | "jev" | "split",
 //     "thresholds": {"min_pairs": <int>, "cost_coverage_min": <0..1>, "acceptance_min_diff": <n> | null,
@@ -48,10 +48,10 @@ import { leverOf, parseRoute } from './model-router.mjs';
 import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
-const PLAN_VERSION = 1;
+export const PLAN_VERSION = 1;
 const MIN_INTERVAL_PAIRS = 5;
 const DRAWS = 2000;
-const ARMS = ['control', 'jev'];
+export const ARMS = ['control', 'jev'];
 const PHASES = ['classifier', 'preflight', 'build', 'review'];
 const SHARED = ['control', 'jev', 'split'];
 const DIGEST = /^[0-9a-f]{16,64}$/;
@@ -140,7 +140,7 @@ export function planDigest(plan) {
 
 const threshold = (v) => v === null || num(v);
 // A plan checked.  -> null | why it is invalid
-function planInvalid(p) {
+export function planInvalid(p) {
   if (!plain(p) || p.v !== PLAN_VERSION) return 'plan_version';
   if (!Number.isInteger(p.seed)) return 'seed';
   if (typeof p.rubric !== 'string' || !p.rubric) return 'rubric';
