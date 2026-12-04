@@ -339,6 +339,10 @@ t('an unlisted folder on a pinned account is not pinnable', `${stOf(pinCheck(), 
 t('and names the login that account is pinned to', stOf(pinCheck(), 'login-4').why, 'the same account as login-3');
 t('checkLines gives that reason, not "not signed in"', checkLines(pinCheck(), join(T, 'subscriptions.md')).includes('claude login-4 is not set up: the same account as login-3; desk won\'t use it'), true);
 claudeIn(L4, 'c@x.io', 'Pro');
+writeFileSync(join(L4, 'status.json'), 'not json');
+t('an unlisted folder whose check errors is left out', stOf(pinCheck(), 'login-4'), undefined);
+t('unless kept, as a sign-in being added is: then its error shows', stOf(pinCheck({ keep: [L4] }), 'login-4')?.state, 'error');
+claudeIn(L4, 'c@x.io', 'Pro');
 writeFileSync(join(L2, 'status.json'), 'not json');
 pc = pinCheck();
 t('a check that errors on a pinned folder stays error', `${stOf(pc, 'login-2').state} ${stOf(pc, 'login-2').account}`, 'error a@x.io');
