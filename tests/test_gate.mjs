@@ -1,11 +1,12 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, agentLast, NO_REASON } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { collectAnswers, capNotes, ANSWER_HEAD, SIBLING_HEAD, MAX_NOTES } from '../desk/bin/briefing.mjs';
 import { gateReviewersIn } from '../desk/bin/desk-env.mjs';
+import { createRegistry } from '../desk/bin/host-actions.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -23,6 +24,36 @@ t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 
 t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
 t('non-required failing blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE', 9)]).state, 'fail');
 t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE')], { advisory: ['e2e'] }).state, 'pass');
+{
+  const mac = (status, conclusion) => ({ ...cr('macOS related suites', status, conclusion, 77), workflowName: 'macOS PR' });
+  const green = [cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')];
+  const macRun = { databaseId: 77, name: 'macOS PR', workflowName: 'macOS PR', event: 'pull_request', status: 'queued' };
+  for (const advisory of [['macOS related suites', 'macOS PR'], ['macOS PR']]) {
+    const as = `advisory ${advisory.join(' + ')}`;
+    t(`DS-1310 AC1 Linux green, macOS queued: merges (${as})`, G([...green, mac('QUEUED', null)], { advisory, runs: [macRun] }).state, 'pass');
+    const red = G([...green, mac('COMPLETED', 'FAILURE')], { advisory, runs: [{ ...macRun, status: 'completed', conclusion: 'failure' }] });
+    t(`DS-1310 AC2 macOS red: merges (${as})`, red.state, 'pass');
+    t(`DS-1310 AC2 a red advisory check is not a failing one to rerun (${as})`, red.failing.length, 0);
+    t(`DS-1310 AC3 Linux red holds as before (${as})`, G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'FAILURE'), mac('QUEUED', null)], { advisory, runs: [macRun] }).state, 'fail');
+  }
+  t('DS-1310 a queued macOS check not listed advisory still holds', G([...green, mac('QUEUED', null)]).state, 'pending');
+  const stuck = { jobOf: () => ({ status: 'queued', labels: ['self-hosted', 'macOS'], created_at: '2026-12-01T00:00:00Z' }), now: Date.parse('2026-12-02T00:00:00Z') };
+  t('DS-1310 a check queued on an offline runner is offline when nothing names it', offlineQueued(normaliseRollup([mac('QUEUED', null)]), stuck).length, 1);
+  t('DS-1310 a check in an advisory-named workflow is never offline', offlineQueued(normaliseRollup([mac('QUEUED', null)]), { ...stuck, advisory: ['macOS PR'] }).length, 0);
+  // The fields pass.mjs readPrStatus keeps on pr_status, which desk-q and the fix tries gate on.
+  const saved = latestPerCheck(normaliseRollup([...green, mac('COMPLETED', 'FAILURE')])).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion }));
+  t('DS-1310 AC2 a saved pr_status check keeps its workflow, so it reads advisory there too', evaluateGate(saved, { required: req, advisory: ['macOS PR'] }).state, 'pass');
+  const adv = new Set(['macOS PR']);
+  t('DS-1310 isAdvisory: a check by its workflow', isAdvisory({ name: 'macOS related suites', workflow: 'macOS PR' }, adv), true);
+  t('DS-1310 isAdvisory: a run by its workflowName', isAdvisory({ name: 'mac', workflowName: 'macOS PR' }, adv), true);
+  t('DS-1310 isAdvisory: a check with no workflow, by name only', isAdvisory({ name: 'macOS related suites', workflow: null }, adv), false);
+  // A waived check (an offline runner's, a flake waiver's) named like its own workflow waives itself,
+  // never its still-running sibling in that workflow.
+  const wf = (c) => ({ ...c, workflowName: 'Integration' });
+  const sib = [...green, wf(cr('Integration', 'COMPLETED', 'FAILURE', 5)), wf(cr('browser suite', 'IN_PROGRESS', null, 5))];
+  t('DS-1310 a waived check named like its workflow leaves a running sibling holding', G(sib, { waived: ['Integration'] }).state, 'pending');
+  t('DS-1310 the waived check itself no longer fails the gate', G([...green, wf(cr('Integration', 'COMPLETED', 'FAILURE', 5))], { waived: ['Integration'] }).state, 'pass');
+}
 t('non-required running blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('x', 'IN_PROGRESS', null)]).state, 'pending');
 t('run in flight blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS')], { runs: [{ name: 'CI', status: 'queued' }] }).state, 'pending');
 t('no checks at all', evaluateGate([]).state, 'absent');
@@ -35,11 +66,18 @@ t('hold split on first ": "', holds[0].why, 'build and push Lambda images first 
 t('hold match', matchHolds(['backend/app/x.py', 'frontend/a.ts'], holds).map((h) => h.glob).join(','), 'backend/**');
 t('hold basename any depth', matchHolds(['docs/claude.md'], holds).length, 1);
 t('no hold', matchHolds(['backendish/x', 'frontend/backend.ts'], holds).length, 0);
-t('DS-411 a hold names no routine unless the item does', JSON.stringify(holds.map((h) => h.routine)), '[null,null]');
-const routined = parseHolds(['prisma/migrations/**: apply it to staging and production first; desk runs: ./scripts/apply.sh --both', 'db/**: ; desk runs: ./a.sh', 'x/**: runs; desk runs:']);
-t('DS-411 `; desk runs: <command>` is the routine, and the reason stops before it', JSON.stringify(routined.map((h) => [h.why, h.routine])),
-  JSON.stringify([['apply it to staging and production first', './scripts/apply.sh --both'], ['(no reason given in §4 Merge holds)', './a.sh'], ['runs; desk runs:', null]]));
-t('DS-411 a matched hold keeps its routine', matchHolds(['prisma/migrations/1/m.sql'], routined).map((h) => h.routine).join(), './scripts/apply.sh --both');
+t('a hold names no check unless the item does', JSON.stringify(holds.map((h) => [h.handler, h.refused])), '[[null,null],[null,null]]');
+const holdReg = createRegistry([{ id: 'plan-read', capability: 'read', hold: true, bins: ['true'], params: { pr: { type: 'integer' } }, run: () => ({ bin: 'true', args: [] }) },
+  { id: 'not-a-hold', capability: 'read', bins: ['true'], run: () => ({ bin: 'true', args: [] }) }]);
+const checked = parseHolds(['prisma/migrations/**: apply it to staging and production first; desk checks: plan-read', 'db/**: ; desk checks: plan-read'], holdReg);
+t('DS-1157 `; desk checks: <id>` names the hold check, and the reason stops before it', JSON.stringify(checked.map((h) => [h.why, h.handler, h.refused])),
+  JSON.stringify([['apply it to staging and production first', 'plan-read', null], ['(no reason given in §4 Merge holds)', 'plan-read', null]]));
+t('DS-1157 a matched hold keeps its check', matchHolds(['prisma/migrations/1/m.sql'], checked).map((h) => h.handler).join(), 'plan-read');
+const refusedHolds = parseHolds(['db/**: apply it first; desk runs: ./scripts/apply.sh --both', 'x/**: read it; desk checks: nope', 'y/**: read it; desk checks: not-a-hold'], holdReg);
+t('DS-1157 AC2 an item carrying command text is refused naming it and the handler-id form, and keeps its hold with no check',
+  JSON.stringify(refusedHolds.map((h) => [h.glob, h.why, h.handler])), JSON.stringify([['db/**', 'apply it first', null], ['x/**', 'read it', null], ['y/**', 'read it', null]]));
+t('DS-1157 AC2 the refusal names the item, the handler-id form and /desk-update', /^`db\/\*\*: apply it first; desk runs: \.\/scripts\/apply\.sh --both` carries command text.*`<glob>: <why>; desk checks: <handler id>`.*\/desk-update/.test(refusedHolds[0].refused), true);
+t('DS-1157 an id that is no hold check desk ships is refused, naming what it ships', `${refusedHolds[1].refused.includes('`nope`, which is no merge hold check desk ships (it ships plan-read)')} ${refusedHolds[2].refused.includes('`not-a-hold`')}`, 'true true');
 const kids = [
   { key: 'T-1', merged_at: '2026-10-01T10:00:00Z', result: { pr: 11 }, promotion_hold: 'deploys infra — infra/**, 1 file(s), e.g. infra/a.tf' },
   { key: 'T-2', merged_at: '2026-10-03T10:00:00Z', result: { pr: 12 }, promotion_hold: 'build the images first — backend/**, 2 file(s), e.g. backend/x.py' },
@@ -273,6 +311,74 @@ const readWf = readWorkflows({ repo: 'o/r', ref: 'abc', run: wfGh });
 t('DS-410 readWorkflows reads the yaml files at the ref, leaving out one it cannot read', JSON.stringify(readWf.map((w) => w.file)), JSON.stringify(['.github/workflows/ci.yml']));
 t('DS-410 readWorkflows reads nothing when the directory cannot be listed', readWorkflows({ repo: 'o/r', ref: 'x', run: () => { throw new Error('404'); } }).length, 0);
 
+// DS-1331: workflow files are read once per repo and commit. The listing gives each file's blob SHA.
+{
+const SHA_A = 'a'.repeat(40), SHA_B = 'b'.repeat(40), BLOB_CI = '1'.repeat(40), BLOB_LINT = '2'.repeat(40);
+const wfDir = scratch('gate-workflows-');
+const wfCachePath = join(wfDir, 'workflows.json');
+const wfCalls = [];
+const blobs = { [SHA_A]: [BLOB_CI, BLOB_LINT], [SHA_B]: [BLOB_CI, '3'.repeat(40)] };
+const wfApi = (args) => {
+  wfCalls.push(args.join(' '));
+  const listing = /contents\/\.github\/workflows\?ref=(.+)$/.exec(args[1]);
+  const [ci, lint] = listing ? blobs[listing[1]] ?? blobs[SHA_A] : [];
+  if (listing) return `${ci} .github/workflows/ci.yml\n${lint} .github/workflows/lint.yml`;
+  return ciYml('[main]');
+};
+const wfRead = (ref, o = {}) => readWorkflows({ repo: 'O/R', ref, run: wfApi, cache: workflowsCache(() => wfDir), commit: (r) => (r === 'feat/x' ? SHA_A : r), ...o });
+const first = wfRead(SHA_A);
+const firstCalls = wfCalls.length;
+const again = wfRead(SHA_A);
+t('DS-1331 AC1 the first read at a commit reads the listing and each file', firstCalls, 3);
+t('DS-1331 AC1 a second read at the same commit, from a newly opened cache, makes no GitHub call', wfCalls.length, firstCalls);
+t('DS-1331 AC1 and gives the same files', JSON.stringify(again), JSON.stringify(first));
+t('DS-1331 AC1 the entry is keyed by repo and commit', Object.hasOwn(JSON.parse(readFileSync(wfCachePath, 'utf8')), `workflows:o/r@${SHA_A}`), true);
+wfCalls.length = 0;
+wfRead(SHA_B);
+t('DS-1331 a new commit reads its listing and only the file whose blob changed', wfCalls.length, 2);
+wfCalls.length = 0;
+const viaBranch = wfRead('feat/x');
+t('DS-1331 AC2 a branch is read at the commit it resolves to, with no GitHub call', JSON.stringify([wfCalls.length, viaBranch.length]), JSON.stringify([0, 2]));
+const gitCalls = [];
+const fakeGit = (args) => { gitCalls.push(args.join(' ')); return `${SHA_A}\trefs/heads/feat/x\n${SHA_B}\trefs/heads/feat/x-2\n`; };
+t('DS-1331 AC2 refCommit resolves a branch with git ls-remote on origin', refCommit('O/R', 'feat/x', { url: 'git@github.com:o/r.git\n', git: fakeGit }), SHA_A);
+t('DS-1331 AC2 by git alone', gitCalls.join('; '), 'ls-remote origin refs/heads/feat/x');
+t('DS-1331 AC2 a full SHA is its own commit, with no git call', refCommit('o/r', SHA_B.toUpperCase(), { url: 'https://github.com/o/r', git: () => { throw new Error('called'); } }), SHA_B);
+t('DS-1331 AC2 negative control: an origin that is another repo resolves nothing', refCommit('o/r', 'feat/x', { url: 'https://github.com/o/other.git', git: fakeGit }), null);
+t('DS-1331 AC2 negative control: a branch not on origin resolves nothing', refCommit('o/r', 'feat/none', { url: 'https://github.com/o/r', git: fakeGit }), null);
+t('DS-1331 AC2 negative control: an unreadable origin resolves nothing', refCommit('o/r', 'feat/x', { url: null, git: fakeGit }), null);
+wfCalls.length = 0;
+wfRead('feat/unresolved', { commit: () => null });
+wfRead('feat/unresolved', { commit: () => null });
+t('DS-1331 an unresolved branch is read as it is, each time, as before', JSON.stringify([wfCalls.length, wfCalls[0]]), JSON.stringify([6, 'api repos/O/R/contents/.github/workflows?ref=feat%2Funresolved --jq .[] | select(.type == "file") | "\\(.sha) \\(.path)"']));
+// AC3: an entry that does not read as one, then a cache file that is not JSON.
+const kept = JSON.parse(readFileSync(wfCachePath, 'utf8'));
+kept[`workflows:o/r@${SHA_A}`].value = 'garbage';
+writeFileSync(wfCachePath, JSON.stringify(kept));
+wfCalls.length = 0;
+const reread = wfRead(SHA_A);
+t('DS-1331 AC3 an unreadable entry is read again', JSON.stringify([wfCalls.length > 0, JSON.stringify(reread) === JSON.stringify(first)]), JSON.stringify([true, true]));
+t('DS-1331 AC3 and rewritten', Array.isArray(JSON.parse(readFileSync(wfCachePath, 'utf8'))[`workflows:o/r@${SHA_A}`].value), true);
+writeFileSync(wfCachePath, '{ not json');
+wfCalls.length = 0;
+wfRead(SHA_A);
+const rewritten = wfCalls.length;
+wfRead(SHA_A);
+t('DS-1331 AC3 an unreadable cache file is read again, rewritten, and then serves the next read', JSON.stringify([rewritten, wfCalls.length]), JSON.stringify([3, 3]));
+// A read that left a file out keeps no listing, so the next read tries that file again.
+const failing = (args) => { if (args.at(-1).includes('lint.yml')) throw new Error('HTTP 500'); return wfApi(args); };
+const fresh = scratch('gate-workflows-part-');
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: failing, cache: workflowsCache(() => fresh) });
+wfCalls.length = 0;
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: workflowsCache(() => fresh) });
+t('DS-1331 a partial read keeps no listing: the next read lists again and reads only the file it missed', wfCalls.length, 2);
+const noDir = () => workflowsCache(() => { throw new Error('no state'); });
+wfCalls.length = 0;
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
+readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
+t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCalls.length, 6);
+}
+
 // A base cut before main added 'feat/**' to the trigger: the head's copy and the base's copy lack it,
 // main's has it.
 const stale = (atBase, atDefault) => staleTriggers(never, FEAT, { branch: HEADB, defaultBranch: 'main', atBase, atDefault });
@@ -365,7 +471,8 @@ t('DS-422 stateFailing keeps only the state checks, with their kinds', JSON.stri
 const kinds = (items) => parseHolds(items).map(holdKind).join();
 const dryRun = 'frontend/e2e/**: skim the Confluence Sync dry-run comment first (AGENTS.md)';
 t('DS-503 AC1 a hold asking for a bot comment to be read is an agent\'s check', kinds([dryRun]), 'agent');
-t('DS-503 AC1 with its routine named, it is a routine hold', kinds([`${dryRun}; desk runs: bash ~/routines/confluence-dry-run.sh`]), 'routine');
+t('DS-1157 with a hold check desk ships named, it is a check hold', parseHolds([`${dryRun}; desk checks: plan-read`], holdReg).map(holdKind).join(), 'check');
+t('DS-1157 with command text, it is refused', kinds([`${dryRun}; desk runs: bash ~/routines/confluence-dry-run.sh`]), 'refused');
 const askClass = ['content/legal/**: legal copy sign-off', 'src/billing/**: touches billing', 'prisma/migrations/**: apply the migration to staging and production first',
   'infra/**: cdk deploy the stack', 'auth/**: rotate the OAuth client secret', 'pricing/**: pricing changes are signed off by finance', 'backend/**: build and push Lambda images first',
   'copy/**: customer emails, whose length is what they cost', 'pnpm-lock.yaml: dependency changes are merged by a person'];
@@ -379,22 +486,29 @@ const factsAndCopy = ['launch/**: Ben confirms the launch date first', 'marketin
 t('DS-503 AC3 a fact only the person holds, or copy that costs, stays a person\'s', kinds(factsAndCopy), factsAndCopy.map(() => 'person').join());
 t('DS-503 a reason desk wrote itself (no reason given) is a person\'s, never a config gap',
   `${kinds(['legacy/**'])} ${holdKind({ why: `${NO_REASON} (scripts could not be compared, so held)` })}`, 'person person');
-const order = [{ glob: 'a', why: 'read the bot comment' }, { glob: 'b', why: 'legal sign-off' }, { glob: 'c', why: 'x', routine: './c.sh' }, { glob: 'd', why: 'read the dry-run' }, { glob: 'e', why: 'y', routine: './e.sh' }];
+const order = [{ glob: 'a', why: 'read the bot comment' }, { glob: 'b', why: 'legal sign-off' }, { glob: 'c', why: 'x', handler: 'c-check' }, { glob: 'd', why: 'read the dry-run' }, { glob: 'e', why: 'y', handler: 'e-check' }];
 t('DS-503 agentLast puts a person\'s hold before an agent\'s, so the merge driver\'s note names the person\'s step', agentLast(order).map((h) => h.glob).join(''), 'bcead');
 const ciRows = [...setup.matchAll(/\| `` `([^`]+)` `` \|/g)].map((m) => m[1]).filter((x) => /^[^:]+: changes /.test(x));
 t('DS-503 AC3 every hold on the checks desk-setup proposes stays a person\'s', `${ciRows.length > 5} ${kinds(ciRows)}`, `true ${ciRows.map(() => 'person').join()}`);
 t('DS-503 negative control: a check with no ask-class word is an agent\'s', kinds(['claude.md: house rules', 'e2e/**: read the dry-run comment the docs bot posts']), 'agent,agent');
-t('DS-503 AC1 desk-setup sorts each proposed hold with hold-kind and gives an agent\'s a routine', /gate\.mjs hold-kind/.test(setup) && /\*\*`agent`\*\*: .*Write it a routine/.test(setup), true);
+t('DS-503 AC1 desk-setup sorts each proposed hold with hold-kind and gives an agent\'s a hold check', /gate\.mjs hold-kind/.test(setup) && /\*\*`agent`\*\*: .*propose the item as `` `<glob>: <why>; desk checks: <handler id>` ``/.test(setup), true);
 // The CLI desk-setup and desk-update run: items given, else the config's §4 Merge holds.
 const gtmp = scratch('gate-503-');
 const gconf = join(gtmp, 'config.md');
 writeFileSync(gconf, `## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Merge holds | \`${dryRun}\`, \`content/legal/**: legal copy sign-off\`, \`db/**: check the plan; desk runs: ./plan.sh\` |\n`);
 const gcli = (args) => spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'hold-kind', ...args], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: gconf } });
-t('DS-503 AC2 hold-kind names the config\'s hold an agent can check but no routine clears', gcli([]).stdout,
-  `agent\t${dryRun}\nperson\tcontent/legal/**: legal copy sign-off\nroutine\tdb/**: check the plan; desk runs: ./plan.sh\n`);
+t('DS-503 AC2 hold-kind names the config\'s hold an agent can check but no check clears, and the one desk refuses', gcli([]).stdout,
+  `agent\t${dryRun}\nperson\tcontent/legal/**: legal copy sign-off\nrefused\tdb/**: check the plan; desk runs: ./plan.sh\n`);
 t('DS-503 AC1 hold-kind sorts the items it is given', gcli(['a/**: legal sign-off', 'b/**: read the bot comment']).stdout, 'person\ta/**: legal sign-off\nagent\tb/**: read the bot comment\n');
 const update = readFileSync(new URL('../skills/desk-update/references/repo-drift.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
-t('DS-503 AC2 desk-update proposes a routine for each agent line hold-kind prints', /gate\.mjs hold-kind/.test(update) && /\*\*Each `agent` line gets a routine proposed\*\*/.test(update), true);
+t('DS-503 AC2 desk-update proposes a hold check for each agent line hold-kind prints', /gate\.mjs hold-kind/.test(update) && /\*\*Each `agent` line gets a hold check proposed\*\*/.test(update), true);
+// A held PR's hold that waits on a config change: only while desk ships a hold check the item could name.
+const agentHold = { why: 'read the dry-run comment' };
+t('DS-1157 a hold an agent can check is a config gap once desk ships a hold check', holdConfigGap(agentHold, holdReg), true);
+t('DS-1157 while desk ships none, it is the person\'s step, never a config change nothing could make',
+  `${holdConfigGap(agentHold, createRegistry([]))} ${holdConfigGap(agentHold)}`, 'false false');
+t('DS-1157 a hold that names a check, whose check failed, or that is a person\'s, is never a config gap',
+  [{ ...agentHold, handler: 'plan-read' }, { ...agentHold, failed: { sha: 'abc', step: 'x' } }, { why: 'legal sign-off' }, null].map((h) => holdConfigGap(h, holdReg)).join(), 'false,false,false,false');
 rmSync(gtmp, { recursive: true, force: true });
 // DS-1188 AC5: a §4 Merge extra checks check holds the merge until it completed with success on the head.
 {
@@ -416,6 +530,22 @@ rmSync(gtmp, { recursive: true, force: true });
   const waiver = flakyWaiver(normaliseRollup([...ok, run('COMPLETED', 'FAILURE', 5, '2026-11-29T10:00:00Z')]),
     { required: req, extra: [mac], flaky: [{ name: mac, paths: ['nothing/**'] }], files: ['src/x.ts'] });
   t('DS-1188 AC5 an extra check is never waived as a known flake', `${waiver?.applies} ${waiver?.reason}`, 'false required');
+  // DS-1307: GitHub's auto-merge waits only for required checks, so no session arms it while the row
+  // names a check, and the merge driver disarms one already armed; the session merges on gate.mjs pr.
+  t('DS-1307 AC1 an extra check named: auto-merge is never armed, and the reason names the check', autoMergeHold({ required: req, extra: [mac] }),
+    `§4 Merge extra checks names "${mac}", which GitHub's auto-merge does not wait for: the merge waits for that check to pass on the head`);
+  // may-arm, the first step of a session's arming command, refuses on the config row alone.
+  const armConf = (extraRow) => { const f = join(scratch('gate-1307-'), 'config.md');
+    writeFileSync(f, `## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Required checks | \`${req[0]}\` |\n| Merge extra checks | ${extraRow} |\n`); return f; };
+  const mayArm = (extraRow) => spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'may-arm'], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: armConf(extraRow) } });
+  const refused = mayArm(`\`${mac}\``);
+  t('DS-1307 AC1 may-arm refuses to arm while the row names a check, naming it', `${refused.status} ${refused.stderr.includes(`names "${mac}"`)}`, '3 true');
+  t('DS-1307 AC3 may-arm allows arming with the row none, as today', mayArm('`none`').status, 0);
+  t('DS-1307 AC3 with no extra check, auto-merge is armed as today', autoMergeHold({ required: req, extra: [] }), null);
+  t('DS-1307 AC3 an extra check that is also required adds no hold: auto-merge waits for it', autoMergeHold({ required: [mac], extra: [mac] }), null);
+  t('DS-1307 AC2 a head as #2110 and #2151 merged at: tests green, the draft\'s macOS run skipped and the ready run queued, holds a session\'s merge and names the check',
+    X([run('COMPLETED', 'SKIPPED', 47062444010, '2026-12-03T07:59:01Z'), run('QUEUED', null, 47077732844, '2026-12-03T09:36:40Z')]).reasons.join('; '),
+    `merge extra check "${mac}" is queued`);
 }
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {

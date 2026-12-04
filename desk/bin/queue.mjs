@@ -29,7 +29,7 @@ import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './di
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, stuckAtHead, stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings } from './fix-tries.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
@@ -573,6 +573,9 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // One adopted with its ticket (--filed, or a ticket key) takes fix and review tries on its PR's branch
   // like any batch PR (desk-env.mjs adoptedTicketless).
   if (adoptedTicketless(t)) throw new Error(`${key} is PR #${t.result?.pr ?? '?'}, adopted with no ticket, so no worker takes it: undraft it, review it or fix its checks on the PR itself, and the merge driver merges it once it is green`);
+  // A PR is reviewed once per head: a review-only try at a head with a verdict recorded, or an adopted PR's second there, is refused.
+  const reviewRefused = reviewOnlyRefusal(t);
+  if (reviewRefused) throw new Error(`${key}'s review-only try is refused: ${reviewRefused}. To send it a worker for other work, queue.mjs set ${key} fix=null first`);
   if (!t.adopted && !['A', 'B', 'D', 'E'].includes(t.lane)) throw new Error(`${key} is lane ${t.lane ?? '?'}, and only lanes A, B and E, and D with its canvas saved, go to a headless worker. Only if the user rules the lane wrong: queue.mjs set ${key} lane=<A, B or E>, then requeue`);
   // A standard-model worker that failed, or was stopped as stalled, comes back one step stronger
   // (config §3b Worker models). A park with a question keeps its model, and so does a ticket whose
@@ -1214,6 +1217,10 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
   tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
   if (handOver) tq.supervised = true;
+  // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
+  // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
+  const epicRow = q.epic && q.epic !== key ? q.tickets[q.epic] : null;
+  if (planPark(epicRow)) epicRow.moved_out = [...(Array.isArray(epicRow.moved_out) ? epicRow.moved_out : []), { key, to: batchWord(dest), base: dest.base, at: tq.tickets[key].moved_from.at }];
   // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
@@ -1922,6 +1929,8 @@ switch (cmd) {
     }
     const first = t.merged_at == null;
     t.merged_at ??= new Date(when).toISOString();
+    // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
+    if (t.hold_green) t.hold_green = null;
     // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
     // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
     if (pr != null || t.merge == null) {

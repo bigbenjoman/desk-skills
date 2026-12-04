@@ -24,9 +24,14 @@ the AWS runner labels the repo's `.github/desk-ci.yml` declares (*A repo's AWS r
 | declares no AWS runner labels | changes nothing |
 | its `.github/desk-ci.yml` cannot be read (no file, or an API error) | changes nothing, names the repo and the error in the run's log, and fails the run once every repo is checked |
 
-It reads and writes the watched repos with the desk-skills secret `DESK_AWS_FALLBACK_TOKEN`, a
-fine-grained token with Variables and Actions write and Contents read on each of them. With no secret
-the run fails and changes nothing.
+It reads each watched repo with an installation token of the read-only `desk-mirror-reader` GitHub
+App (desk-skills secrets `DESK_GH_APP_ID` and `DESK_GH_APP_PRIVATE_KEY`), which the workflow mints in
+one step per owner. A repo whose owner has no such step, or whose token could not be minted (the App
+is not installed there, or the secrets are wrong), is logged as unchecked and fails the run once every
+other repo is checked. It writes (the fallback variable, the cancels and re-runs) only with the
+desk-skills secret `DESK_AWS_FALLBACK_TOKEN`, a fine-grained token with Variables and Actions write on
+each watched repo. With no such secret the run fails and changes nothing. Watching a repo of a new
+owner means installing the App there and adding that owner's step to the workflow.
 
 **Status and off** run from the user's machine with their own `gh` login:
 

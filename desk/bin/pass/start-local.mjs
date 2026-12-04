@@ -43,7 +43,7 @@ import {
   requeueStage,
   resumeCheck,
 } from '../handoff.mjs';
-import { copyFixtures } from '../live-read.mjs';
+import { copyFixtures, worktreeHead } from '../live-read.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -187,6 +187,21 @@ const tailBrief = (t) => `## Your PR has merged: run only the steps after the me
   `Run only the steps left after a merge: desk-ticket Stage 8 (the Jira comment, then the move to §4 Done state where config §3 jira-close-own-merged is yes, else to §4 Review state) and Stage 9, ` +
   `then end with AUTOPILOT_DONE: pr=${t.cleared.tail.pr} jira=<its status>. A step config §3 does not grant parks naming that step, as it would at Stage 8.\n`;
 
+// What settled the ticket's last park, for its briefing. A result that holds for one commit only (a
+// host action's, `cleared.head`) is given only while the worktree is still at that commit: once the
+// branch has moved, the worker is told the result is stale and is not handed it (copyFixtures leaves
+// its fixture out too).
+function clearedBrief(t, wt) {
+  if (!t.cleared?.what) return '';
+  const parked = t.prev_park?.question ? `The last round parked on: ${t.prev_park.question}\n` : '';
+  const at = t.cleared.head ? worktreeHead(wt) : null;
+  if (t.cleared.head && at !== t.cleared.head) {
+    return `## What cleared your last park\n\n${parked}A pass ran what it asked for at ${t.cleared.head.slice(0, 9)}, but your worktree is now at ${at?.slice(0, 9) ?? 'no readable commit'}, ` +
+      'so that result is stale and is not given to you. Park asking for it again if you still need it at your new head.\n';
+  }
+  return `## What cleared your last park\n\n${parked}A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`;
+}
+
 // The briefing carries what a fresh `claude -p` cannot infer: who to ask, what sibling tickets have
 // learnt, and — critically — the answers the user has already given. Compose it, never overwrite the
 // answers: answer.mjs writes into this file, and clobbering it silently sends the worker in without the
@@ -225,9 +240,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrate
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
     fixturesBrief(ctx, t.key, wt),
-    t.cleared?.tail ? tailBrief(t)
-      : t.cleared?.what && `## What cleared your last park\n\n${t.prev_park?.question ? `The last round parked on: ${t.prev_park.question}\n` : ''}` +
-      `A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`,
+    t.cleared?.tail ? tailBrief(t) : clearedBrief(t, wt),
     leaseRefusedBrief(t),
     priorAnswers && `These questions were put to the user before you started. Their answers are binding — do not re-ask them.\n\n${priorAnswers}`,
     notes && existsSync(notesFile) ? `${notesHead}${capNotes(readFileSync(notesFile, 'utf8'), notesFile, MAX_NOTES - Buffer.byteLength(notesHead))}` : '',

@@ -558,6 +558,16 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1038 AC5 each model\'s £ per accepted task, pass rate and blind score', [rowOf('opus (baseline)').includes('<td class="n">£2.00</td><td class="n">75% (3 of 4)</td><td class="n">4.25 (4 scored)</td>'),
     rowOf(EP).includes('<td class="n"><span class="muted" title="not measured: no accepted run recorded its use in weekly points">—</span></td><td class="n">50% (2 of 4)</td><td class="n">—</td>')].join(' '), 'true true');
   t('DS-1038 AC1 the page says the endpoint model is not drawn while it waits on the bench', /Not drawn on live tickets.*waiting on the bench: its £ per accepted task reads not measured/s.test(sec), true);
+  // A line written before two arms on Claude got a baseline: the view chooses opus, and the page names it.
+  const two = join(process.env.HOME, 'usage', 'bench-two-claude.jsonl');
+  w(two, jsonl([{ at: '2026-12-03T10:00:00Z', report: '/bench/two/report.md', plans: '/bench/one/plans.json', baseline: null, baseline_why: 'it has 2 arms on Claude (opus, pack-4b), so no one baseline arm',
+    arms: [arm('opus', 'opus', {}), arm('pack-4b', 'opus', {}), arm('go-kimi', EP, {})] }]));
+  const twoPanel = V.benchPanel(two, Date.parse('2026-12-04T00:00:00Z'), reg);
+  t('DS-1343 the view names the chosen baseline arm of two on Claude, and why', j(twoPanel.reports.map((r) => [r.baseline, r.baseline_why])),
+    j([['opus', 'it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus']]));
+  const twoPage = P.renderPages({ ...six, panels: { ...six.panels, bench: twoPanel } })['lever-worker-model.html'];
+  t('DS-1343 the worker-model page names the baseline arm where it said there was none',
+    [twoPage.includes('Bench report 2026-12-03 judges endpoint models against opus: it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus.</p>'), twoPage.includes('has no baseline arm')].join(' '), 'true false');
   t('DS-1038 a lever that picks no model has no bench section', pages['lever-codex.html'].includes('bench-h"'), false);
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
 }

@@ -88,10 +88,9 @@ else bad "DS-985 AC2 layer: a suite with no layer line is not refused by name (r
 if out=$(node "$S/scope_sections.mjs" --layers 2>&1); then ok "layer: every suite declares one"
 else while IFS= read -r l; do bad "layer $l"; done <<< "$out"; fi
 
-# Imports (tests/import_order.mjs): in each of IMPORT_FILES, a named import of two or more names lists
-# one name per line with a trailing comma, the names and the statements in code-point order. Each check
-# fails on a made-up bad input and passes on a good one first, then the files are checked.
-IMPORT_FILES=(desk/bin/pass.mjs desk/bin/desk-q.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs desk/bin/digest.mjs desk/bin/undraft.mjs)
+# Imports (tests/import_order.mjs): a named import of two or more names lists one name per line with a
+# trailing comma, the names and the statements in code-point order. Each check fails on a made-up bad
+# input and passes on a good one. The static stage (tests/static_checks.mjs) holds the real files to it.
 IO="$S/import_order.mjs"
 printf '%s\n' "import { a, b } from './a.mjs';" > "$BT/names_line.mjs"
 printf '%s\n' "import {" "  b," "  a," "} from './a.mjs';" > "$BT/names_order.mjs"
@@ -112,9 +111,6 @@ printf '%s\n' "// head" "import { y, B as z } from './a.mjs';" "// for x" "impor
 printf '%s\n' "// head" "import {" "  a," "  b," "} from '../a.mjs';" "import {" "  B as z," "  y," "} from './a.mjs';" "// for x" "import { x } from './a.mjs'" "const k = 1;" > "$BT/fixed.mjs"
 if node "$IO" --fix "$BT/fix.mjs" && diff "$BT/fixed.mjs" "$BT/fix.mjs" >/dev/null && node "$IO" "$BT/fix.mjs" >/dev/null; then ok "imports: --fix writes the shape the check holds a file to"
 else bad "imports: --fix does not write the checked shape: $(diff "$BT/fixed.mjs" "$BT/fix.mjs")"; fi
-for f in "${IMPORT_FILES[@]}"; do
-  if out=$(node "$IO" "$f" 2>&1); then ok "imports $f"; else while IFS= read -r l; do bad "imports $l"; done <<< "$out"; fi
-done
 
 if command -v shellcheck >/dev/null 2>&1; then
   for f in "${shells[@]}"; do
