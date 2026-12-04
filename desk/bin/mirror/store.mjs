@@ -5,9 +5,14 @@
 //   <root>/mirror.json             { pid, started_at, cycle_at, on, commit }: the daemon now running,
 //                                  rewritten every cycle (its heartbeat)
 //   <root>/buckets.json            { <resource>: { limit, remaining, reset, at, resume_at } } from the
-//                                  rate-limit headers of the mirror's own answers: its gate on its reads
+//                                  rate-limit headers of the mirror's own answers, the gh login's under
+//                                  the resource's name and an App installation's as <resource>@<owner>:
+//                                  its gate on its reads
 //   <root>/budget.json             the machine's budget per token identity, which every process reads
 //                                  (gh-budget.mjs, which owns it and its log)
+//   <root>/app.json                { at, available, why, repos: { <owner/name>: { via: 'app', installation }
+//                                    | { via: 'login', why } } }: who the last cycle read each repo as
+//   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, snapshot_at, snapshot_cost,
 //                                    snapshot_calls, running, synced_at }
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
@@ -40,6 +45,7 @@ export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readMirror = (root = mirrorRoot()) => readJson(join(root, 'mirror.json'));
 export const readBuckets = (root = mirrorRoot()) => readJson(join(root, 'buckets.json')) ?? {};
+export const readApp = (root = mirrorRoot()) => readJson(join(root, 'app.json'));
 export const readRepo = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'repo.json'));
 export const readPrs = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'prs.json'));
 export const readClosed = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'closed.json'));
@@ -49,6 +55,7 @@ export function readSeq(slug, root = mirrorRoot()) {
 
 export const writeMirror = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, 'mirror.json'), v);
 export const writeBuckets = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, 'buckets.json'), v);
+export const writeApp = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, 'app.json'), v);
 export const writeRepo = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'repo.json'), v);
 export const writePrs = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'prs.json'), v);
 export const writeClosed = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'closed.json'), v);
@@ -137,6 +144,16 @@ export function daemonDown(m, { now = Date.now(), live = alive } = {}) {
 export const mirrorDown = ({ root = mirrorRoot(), now, live } = {}) => daemonDown(readMirror(root), { now, live });
 // When a buckets.json entry `b` that is empty lets requests through again (ms), or NaN while it is not empty.
 export const bucketResume = (b) => (b?.remaining === 0 ? (b.resume_at ? Date.parse(b.resume_at) : b.reset * 1000) : NaN);
+// The buckets.json name of `resource`'s bucket for reads as `owner`'s App installation, or as the gh
+// login with no owner.
+export const bucketName = (resource, owner = null) => (owner ? `${resource}@${String(owner).toLowerCase()}` : resource);
+// The bucket a repo's `resource` reads spend: its owner's installation's while app.json says the last
+// cycle read the repo as the App, else the gh login's.
+export function repoBucket(slug, resource, root = mirrorRoot()) {
+  const ghRepo = readRepo(slug, root)?.repo;
+  const app = ghRepo && readApp(root)?.repos?.[ghRepo]?.via === 'app';
+  return bucketName(resource, app ? ghRepo.split('/')[0] : null);
+}
 
 // Why the mirror's copy of a repo is not fresh, or null when it is: no daemon running, one idle
 // because the machine profile has it off, or one that has not snapshotted the repo since it started

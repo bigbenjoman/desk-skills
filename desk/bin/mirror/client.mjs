@@ -17,7 +17,7 @@ function unservable(slug, { root, now, deadline, live }) {
   const down = S.mirrorDown({ root, now, live });
   if (down) return down;
   if (!S.readRepo(slug, root)) return `the mirror does not keep ${slug}`;
-  const resume = S.bucketResume(S.readBuckets(root).graphql);
+  const resume = S.bucketResume(S.readBuckets(root)[S.repoBucket(slug, 'graphql', root)]);
   if (resume > deadline) return `the graphql rate-limit bucket is empty until ${iso(resume)}, past this request's timeout`;
   return null;
 }
