@@ -6487,10 +6487,11 @@ function cloudReview() {
 // cloud-eligible ticket after it this pass runs here too, by the gap the caller set (cloudGap). `pin`
 // pins it here as well (location=local), for a fix try on its cloud PR, which placement alone would send
 // to a new cloud session again: a local worker then takes the try from the PR's branch (fromCloudPr).
-function cloudStartLocal(t, { placeWhy, line, pin = false }) {
+// `sets` are the ticket's other fields to write with it.
+function cloudStartLocal(t, { placeWhy, line, pin = false, sets = [] }) {
   const at = new Date().toISOString();
   q('set', t.key, 'state=triaged', 'stage=null', `location=${pin ? 'local' : 'auto'}`, `requeued_at=${at}`,
-    `start_place=${JSON.stringify({ where: 'local', why: placeWhy, at })}`);
+    `start_place=${JSON.stringify({ where: 'local', why: placeWhy, at })}`, ...sets);
   report.advanced.push(`${t.key}: ${line}`);
 }
 // A first cloud session the fallback login failed to start: not started in the cloud on the default
@@ -6501,12 +6502,18 @@ function fallbackCloudLocal(t, login, why) {
     line: `cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default` });
 }
 // A cloud session whose start the CLI refused the Auto permission mode on (cloud-worker.mjs startCloud's
-// `modeRefused`), a first session's or a fix try's (`f`): no session starts without it, since one would
-// open in Accept edits and wait on its first prompt.
-function modeRefusedLocal(t, why, f) {
+// `modeRefused`), a first session's, a fix try's (`f`) or a handoff's: no session starts without it,
+// since one would open in Accept edits and wait on its first prompt. A handoff goes back to waiting as
+// one handed off here (handoff=pending, its handoff_stage kept), pinned here so no pass sends it to the
+// cloud again (pushedCloud): a local worker then starts it at that stage, in its worktree, with its
+// handoff briefing (start-local.mjs spawnHandoff), never from Stage 0.
+function modeRefusedLocal(t, why, f, { handoff = false } = {}) {
   cloudModeRefused = { why, fix: null };
-  cloudStartLocal(t, { placeWhy: 'claude --cloud refused the Auto permission mode', pin: !!f,
-    line: `cloud worker did not start: ${why}. It runs on this computer instead${f ? `, its ${tryLabel(f)} from PR #${f.pr}'s branch, pinned here (queue.mjs set ${t.key} location=auto clears that)` : ''}, not in a cloud session that would open in Accept edits` });
+  const pinned = ` pinned here (queue.mjs set ${t.key} location=auto clears that)`;
+  const what = handoff ? `, its handoff from Stage ${t.handoff_stage} in its worktree,${pinned}`
+    : f ? `, its ${tryLabel(f)} from PR #${f.pr}'s branch,${pinned}` : '';
+  cloudStartLocal(t, { placeWhy: 'claude --cloud refused the Auto permission mode', pin: !!f || handoff, sets: handoff ? ['handoff=pending'] : [],
+    line: `cloud worker did not start: ${why}. It runs on this computer instead${what}, not in a cloud session that would open in Accept edits` });
 }
 // With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
 // out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.
@@ -6590,11 +6597,9 @@ function spawnCloud(t, pick, { handoff = false } = {}) {
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
+    if (s.modeRefused) { modeRefusedLocal(t, why, f, { handoff }); return; }
     // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
-    // fallback's local start would begin the ticket afresh from Stage 0. So does a handoff whose start
-    // refused the Auto mode, while the pass's other cloud-eligible tickets still run here (cloudGap).
-    if (s.modeRefused && !handoff) { modeRefusedLocal(t, why, f); return; }
-    if (s.modeRefused) cloudModeRefused = { why, fix: null };
+    // fallback's local start would begin the ticket afresh from Stage 0.
     if (pick.fallback && !f && !handoff) { fallbackCloudLocal(t, login, why); return; }
     park(why);
     return;

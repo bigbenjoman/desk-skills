@@ -258,7 +258,8 @@ A start the CLI refuses `--permission-mode auto` on (an older Claude Code, or Au
 the account) is never retried without it: the ticket runs on this computer, as do the pass's other
 cloud-eligible tickets, and the pass's line names the refused flag. A fix try on a cloud PR refused
 that way is pinned here (`location=local`), and a local worker takes it from the PR's branch; a
-handoff parks, as on a failed fallback start, so a requeue resumes it.
+handoff is pinned here too, its handoff stage kept, and a local worker starts it at that stage in its
+worktree, never from Stage 0.
 Any other start that fails parks with the CLI's error and is never run locally without asking; one that does
 not answer within its timeout parks naming the login and the one-time `claude --cloud` to run on it
 in a terminal, since a first start on a login asks a question nothing answers in the background.
