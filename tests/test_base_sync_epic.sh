@@ -275,15 +275,15 @@ Q1="requeue me once the hotfix is on main and main has been merged into feat/x"
 Q2="requeue me once main is merged into feat/x, then build the image"
 fresh bparks; node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
 waitpark W-1 "$Q1"; waitpark W-2 "$Q2"; node "$B/not-now.mjs" add W-2 "$Q2" >/dev/null 2>&1
-put_off(){ node "$B/not-now.mjs" check "$1" >/dev/null 2>&1; [ $? -eq 3 ]; }
-check "DS-542 a put-off park starts in the not-now register" 'put_off "$Q2"'
+put_off(){ node "$B/not-now.mjs" check "$1" "$2" >/dev/null 2>&1; [ $? -eq 3 ]; }
+check "DS-542 a put-off park starts in the not-now register" 'put_off W-2 "$Q2"'
 pass
 check "DS-542 AC1 with nothing to spawn, main is merged into the base and pushed" 'origin_has_main && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"spawned:"* ]]'
 check "DS-542 AC2 the park on the base containing main is requeued in the same pass, naming the condition" \
   '[ "$(jq -r ".tickets[\"W-1\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-1: \"the batch base contains main\" holds: requeued"* ]]'
 check "DS-542 AC2 the next worker is told what cleared it" '[ "$(jq -r ".tickets[\"W-1\"].cleared.what" "$DESK_QUEUE")" = "the batch base contains main" ]'
 check "DS-542 AC3 a put-off one is requeued and its not-now entry lifted" \
-  '[ "$(jq -r ".tickets[\"W-2\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-2: \"the batch base contains main\" holds: requeued, its not-now entry lifted"* ]] && ! put_off "$Q2"'
+  '[ "$(jq -r ".tickets[\"W-2\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-2: \"the batch base contains main\" holds: requeued, its not-now entry lifted"* ]] && ! put_off W-2 "$Q2"'
 
 fresh bparkconflict; conflict; node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
 waitpark W-3 "$Q1"; tip=$(origin_tip); pass
