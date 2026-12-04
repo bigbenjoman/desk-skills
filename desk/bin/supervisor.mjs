@@ -485,9 +485,23 @@ const sentThisTick = new Set();
 // counts, since it never comes back: the check-in digest (its slot) and main's failed release (its
 // commit). An idle batch's stored keys never change, and would silence a repeat of any other. A refused
 // config row is recorded for the whole repo instead (configRefused).
+// A key that names what it is about is sent once ever: once sent it is kept for the repo, in
+// <repo state>/once-pushed.json (the newest ONCE_KEEP), so it is not sent again when it drops out of a
+// pass's pushes and comes back, as main's failed release does while main moves and stays red, nor by a
+// batch that was idle when it went out.
 const ONCE_EVER = ['digest:', 'release-failed-'];
+const ONCE_PUSHED = 'once-pushed.json';
+const ONCE_KEEP = 200;
+const onceEver = (key) => ONCE_EVER.some((p) => key.startsWith(p));
 const sentElsewhere = (state, key) => sentThisTick.has(key)
-  || (ONCE_EVER.some((p) => key.startsWith(p)) && tickStates.some((d) => d !== state && readState(d).notified.includes(key)));
+  || (onceEver(key) && (readRepoKeys(state, ONCE_PUSHED).includes(key) || tickStates.some((d) => d !== state && readState(d).notified.includes(key))));
+// Records the once-ever keys among `keys` as sent for the repo.
+function noteOnce(state, keys) {
+  const add = keys.filter(onceEver);
+  if (!add.length) return;
+  const had = readRepoKeys(state, ONCE_PUSHED);
+  try { writeRepoKeys(state, ONCE_PUSHED, [...new Set([...had, ...add])].slice(-ONCE_KEEP)); } catch { /* the batch's own list still holds it */ }
+}
 
 // Points this process, and every child it starts, at batch `name` (null for the standing batch).
 function enterBatch(name) {
@@ -980,6 +994,7 @@ function pushFresh(state, s, all, named, again) {
   const { err, said } = notify(title(), fresh.map((p) => p.text).join(' · '));
   if (err) return { sent: false, line: `notification: failed (${err}) for ${named(fresh)}; the next ${again} tries again` };
   fresh.forEach((p) => sentThisTick.add(p.key));
+  noteOnce(state, fresh.map((p) => p.key));
   return { sent: true, line: `notification: ${said} for ${named(fresh)}` };
 }
 
@@ -1081,7 +1096,7 @@ function pushOnce(state, s, log, stamp, what, p) {
   if (sentElsewhere(state, p.key)) { s.notified.push(p.key); writeState(state, s); return; }
   const { err, said } = notify(title(), p.text);
   log([`== ${stamp()} ${what}: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
-  if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s); }
+  if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); writeState(state, s); }
 }
 
 // An idle batch runs no pass, so a pass's scheduled steps run from here: `script step`, whose JSON

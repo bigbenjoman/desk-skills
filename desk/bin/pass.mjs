@@ -18,6 +18,7 @@ import {
   markLogged,
   pruneAsks,
   readAsks,
+  removeAsk,
   settleDrift,
   unlogged,
 } from './asks.mjs';
@@ -558,10 +559,13 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
+  advanceRequests,
   claudeAncestor,
+  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
+  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -740,6 +744,7 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import { scanSession } from './pass/key-scan.mjs';
+import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   decideClears,
   decideDateHolds,
@@ -1116,6 +1121,7 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
+  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -4368,7 +4374,14 @@ const baseReranFile = () => { try { return JSON.parse(readFileSync(BASE_RERAN_FI
 const baseReran = () => { const v = baseReranFile(); return Array.isArray(v.runs) ? v.runs.map(String) : []; };
 const baseTimeouts = () => { const v = baseReranFile(); return Array.isArray(v.timeouts) ? v.timeouts : []; };
 const ghRun = (id, fields) => { const r = shOut('gh', ['run', 'view', String(id), '--repo', GH_REPO, '--json', fields]); try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; } };
+// What became of the spell's repair: { key, state | line | first, needs?, dead? } or { off, needs? }.
+// A repair is live (baseRedLive) where it names a key, needs nobody and has not stalled with nothing
+// replacing it: the red base's escalation then waits BASE_RED_REPAIR_MS (pass/deadlines.mjs).
 let baseRedRepair = null;
+// The repair cap's needs-you ask (capRepairs) says this; green finds the ask by it, as its marked row may be archived.
+const CAP_ASK_STOP = 'so desk starts no further repair';
+const isCapAsk = (text, branch) => text.startsWith(`${branch} is still red on `) && text.includes(`, ${CAP_ASK_STOP}: `);
+const baseRedLive = () => !!(baseRedRepair?.key && !baseRedRepair.needs && !baseRedRepair.off && !baseRedRepair.dead);
 // The repair key the live spell is on (base-red.mjs repairAfter), which may follow the spell's own.
 let baseRedRepairKey = null;
 // That key and whether it waits or is capped, kept on the batch's base_red so a change mid-spell is said.
@@ -4400,7 +4413,8 @@ if (BASE_RED) {
   else if (chain.cap && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (chain.cap) baseRedRepair = { key, line: capRepairs(chain), needs: true };
   else if (had) {
-    baseRedRepair = { key, state: had.state };
+    // Without the push grant a stalled repair is never replaced, so it holds no repair live (`dead`).
+    baseRedRepair = { key, state: had.state, ...(!BASE_PUSH.ok && repairStall(had, Date.now(), willPushFix, redOnFix) ? { dead: true } : {}) };
     // A repair that stalled is followed by an open PR that fixes the red, else a second repair.
     if (BASE_PUSH.ok) {
       const nextKey = repairScope().secondKey;
@@ -4455,20 +4469,21 @@ function redRunHolds(w) {
 }
 // Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
 // still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
-// (cap_asked) so a later pass, or a done on it, does not raise it again. -> the batch line.
+// (cap_asked, with the spell it was asked in, cap_spell) so a later pass of that spell, or a done on it, does
+// not raise it again; a later spell past the cap asks afresh, as green may have taken the ask off. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
-  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), so desk starts no further repair: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (newest.cap_asked != null) asked = 'asked on needs-you';
+  if (newest.cap_asked != null && newest.cap_spell === BASE_RED.since) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
       // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
-      qTry(['set', newest.key, `cap_asked=${id}`]);
+      qTry(['set', newest.key, `cap_asked=${id}`, `cap_spell=${BASE_RED.since}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
@@ -4496,7 +4511,8 @@ function noteOnOpen(open, key) {
         appendFileSync(join(STATE, 'tickets', `${open.key}.md`), `\n${BASE_RED.branch} went red again since this ticket was made: ${BASE_RED.checks.map((c) => `${c.name}${c.url ? ` (run ${c.url})` : ''}`).join(', ')} at ${String(BASE_RED.sha).slice(0, 12)}, since ${BASE_RED.since}. Fix it with this repair; no second repair ticket is made while this one is open.\n`);
       } catch {}
   }
-  baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}` };
+  baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}`,
+    ...(repairStall(open, Date.now(), willPushFix, redOnFix) ? { dead: true } : {}) };
 }
 // An earlier spell's repair that stalled (replaceStalled) no longer holds this one back.
 function admitBaseRepair(key, was, closed, qB, note, after = null) {
@@ -4540,7 +4556,7 @@ function replaceStalled(repair, second) {
   } else if (d.follow) {
     const p = d.follow;
     baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it` };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -10313,6 +10329,37 @@ runPhase({
   report,
 });
 
+// ---- lock requests ---------------------------------------------------------
+// The resumable lock requests this repo's tickets left in the machine's lease queue: those whose ticket
+// ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
+runPhase({
+  name: 'lock requests',
+  snapshot: () => {
+    let requests = null;
+    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
+    let tickets = null;
+    if (requests?.length && REPO_SLUG != null) {
+      try {
+        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
+        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
+        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
+          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
+        const before = others();
+        tickets = new Map(Object.entries(queue().tickets));
+        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
+      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
+    }
+    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
+  },
+  decide: decideLockRequests,
+  handlers: {
+    ...OUT_HANDLERS,
+    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
+    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
+  },
+  report,
+});
+
 // ---- deadlines -----------------------------------------------------------
 // Each wait a ticket is in, read once this pass's PR reads, undrafts and spawns are made, with its
 // deadline; one past it is escalated once (pass/deadlines.mjs). A pending handoff a running ticket's
@@ -10420,6 +10467,7 @@ runPhase({
 // only once the driver has removed its record (a green read): one left stale, or caught mid-write and
 // unreadable, says nothing about the base now, so the batch's is kept as it is.
 let baseRedNotice = null;
+let capDropFailed = false;
 {
   const kept = readBaseRed(STATE);
   runPhase({
@@ -10428,13 +10476,33 @@ let baseRedNotice = null;
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
+      liveRepair: !!BASE_RED && baseRedLive(),
+      capAsks: capAsksOf(),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
-    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), notice: (a) => { baseRedNotice = a.line; } },
+    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists
+    // before it, so the next pass, still holding it, tries again.
+    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!(capDropFailed && a.fields.includes('base_red=null'))) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
+      // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it,
+      // so a later red past the cap asks again.
+      'drop-cap-ask': (a) => {
+        let gone;
+        try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { capDropFailed = true; report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
+        if (a.key) qTry(['set', a.key, 'cap_asked=null', 'cap_spell=null']);
+        if (gone) report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id}${a.key ? ` (on ${a.key})` : ''} is taken off needs-you, as ${DEFAULT_BRANCH} reads green`);
+      } },
     report,
   });
+}
+// The repair-cap asks to take off once the base reads green, each { id, key }: every cap ask on needs-you
+// for this base, found by its text, with the live row marked with it (key null where that row is archived
+// or never took the mark), and each live row still marked for an ask no longer there, so its mark clears.
+function capAsksOf() {
+  const marked = Object.values(queue().tickets).filter((t) => t.cap_asked != null);
+  const ids = new Set([...readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH)).map((a) => a.id), ...marked.map((t) => t.cap_asked)]);
+  return [...ids].map((id) => ({ id, key: marked.find((t) => t.cap_asked === id)?.key ?? null }));
 }
 
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the

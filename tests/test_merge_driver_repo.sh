@@ -50,8 +50,10 @@ echo "\$*" >> "\$FAKE_SLEEPS"
 # What the repo's lock says as the driver waits: its pid, and its idle mark at each wait in idle.log.
 cat "$SS/merge-driver/repo.lock.d/pid" > "$T/pid.seen" 2>/dev/null
 { cat "$SS/merge-driver/repo.lock.d/idle" 2>/dev/null || echo none; } >> "$T/idle.log"
-# sleep.hook runs once, at the next wait.
+# sleep.hook runs once, at the next wait; sleep.hook.<k> once, at the run's k-th wait.
 if [ -f "$T/sleep.hook" ]; then bash "$T/sleep.hook"; rm -f "$T/sleep.hook"; fi
+k=\$(wc -l < "\$FAKE_SLEEPS" | tr -d ' ')
+if [ -f "$T/sleep.hook.\$k" ]; then bash "$T/sleep.hook.\$k"; rm -f "$T/sleep.hook.\$k"; fi
 # With clock holding an epoch, each sleep moves it on by its seconds; with exits.every, each lands a worker's exit.
 if [ -f "$T/clock" ]; then echo \$(( \$(cat "$T/clock") + \$1 )) > "$T/clock"; fi
 if [ -f "$T/exits.every" ]; then mkdir -p "$SS/exits"; touch "$SS/exits/T-9.\$(wc -l < "\$FAKE_SLEEPS" | tr -d ' ').json"; fi
@@ -208,6 +210,26 @@ check "DS-1321: a named batch left out is said once, with why" '[ "$(echo "$out"
 out=$(DESK_BATCH=F-1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1)
 check "DS-1321: a driver pinned to one batch says so, and watches only that one" 'echo "$out" | grep -q "pinned by DESK_BATCH=F-1: only that batch is watched" && echo "$out" | grep -q "base=feat/f" && ! echo "$out" | grep -q "base=feat/x"'
 rm -rf "$T/desk/repos/$SLUG/batches/F-1" "$T/desk/repos/$SLUG/batches/G-1" "$T/desk/repos/$SLUG/batches/H-1" "$SS/batches/F-1" "$SS/batches/G-1" "$SS/batches/H-1"
+
+# ---- DS-1330: an unchanged PR reuses its verdict, and the busy pause backs off while none changes ----
+# #204 waits on its pending check through every sweep. Its gate reads (`pr view` with its checks, and
+# `run list`) are counted across one run of sweeps: 120s, then 240s, 480s and 600s in 60s slices.
+# The feature batches' PRs above are closed, so no light loop reads them.
+cp "$T/prs.json" "$T/prs.1330"; jq '.["205"].state = "closed" | .["206"].state = "closed"' "$T/prs.1330" > "$T/prs.json"
+gates(){ grep -c "^pr view 204 .*statusCheckRollup" "$T/gh.log"; }
+runs(){ grep -c "^run list .*--commit $SHA4" "$T/gh.log"; }
+checks204 PENDING; rm -f "$XS/merge-driver/green-204" "$XS/merge-driver/verdict-204.json"
+echo 13 > "$T/sleep.pass"; sweep; rm -f "$T/sleep.pass"
+check "DS-1330 AC1: a PR whose head and checks match its last verdict is gated once across four sweeps, with no gate reads after" '[ "$(gates)" = 1 ] && [ "$(runs)" = 1 ] && [ "$(lists)" = 4 ]'
+check "DS-1330 AC4: the log says the verdict was reused, not re-read, naming its head and when it was read" 'echo "$out" | grep -Eq "#204 verdict reused at 444444444, read at [0-9]{2}:[0-9]{2}Z: its head, checks and merge state are unchanged — no gate reads"'
+check "DS-1330 AC2: with no PR changed, the pause grows from 120s to 240s, 480s, then holds at 600s" \
+  '[ "$(head -1 "$T/sleeps")" = 120 ] && echo "$out" | grep -q "no ready PR changed for 1 loop(s) in a row: next look in 240s" && echo "$out" | grep -q "no ready PR changed for 2 loop(s) in a row: next look in 480s" && echo "$out" | grep -q "no ready PR changed for 3 loop(s) in a row: next look in 600s" && [ "$(sed -n 2p "$T/sleeps")" = 60 ]'
+# A new run reuses the kept verdict from its first sweep; during its 480s wait (the run's 6th), #204's
+# check completes red.
+echo "$(declare -f checks204); T='$T'; checks204 FAILURE" > "$T/sleep.hook.6"
+echo 13 > "$T/sleep.pass"; sweep; rm -f "$T/sleep.pass" "$T/sleep.hook.6"
+check "DS-1330 AC3: a check completing is gated afresh on the next sweep, and only then" '[ "$(gates)" = 1 ] && [ "$(runs)" = 1 ] && echo "$out" | grep -q "#204 red at 444444444: required check \"test\" is failure"'
+check "DS-1330 AC3: and the pause after that sweep is back to 120s" 'echo "$out" | grep -q "next look in 480s" && [ "$(sed -n 14p "$T/sleeps")" = 120 ] && ! echo "$out" | grep -q "next look in 600s"'
 
 # ---- desk PRs into a feature base: its live batch's loop, else a light loop -------------------------
 # Under a config that reads a clean desk-review verdict, as a desk PR no ticket owns needs to merge.
