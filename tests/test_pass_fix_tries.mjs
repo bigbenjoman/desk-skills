@@ -573,6 +573,29 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   t('issue-1885 AC1 with tries left too it is a review try, not a fix try spent on the threads', j([applied(fresh)[0]?.call.fix?.kind, /\(free of the fix tries: head moved by a merge from main only\)/.test(applied(fresh)[0]?.call.fix?.what)]), j(['rereview', true]));
   const own = drive(snap([[spentT, green]]), { feedback: fb, reads: moved(false) });
   t('issue-1885 AC2 at try 2 of 2, a head with a commit of its own follows the tries: the person\'s', j([applied(own)[0]?.call.call, /^review feedback still open after 2 fix tries/.test(applied(own)[0]?.call.why)]), j(['stuck', true]));
+  t('DS-1133 AC4 a stuck feedback route on a head nothing owes a review is marked the feedback\'s and not owed', j([applied(own)[0]?.call.feedback, applied(own)[0]?.call.review_owed]), j([true, undefined]));
+  // On a head a fix try pushed CI-first (atHead `owed`), the feedback route's stuck call holds the merge for
+  // that head's review only while no clean verdict is at it.
+  const owedReads = (at) => () => reads({ reads: { atHead: () => at, verdict: () => at, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => false }) } });
+  // Desk's own old threads are settled only by a verdict at the owed head, so its review try goes first.
+  const owedFirst = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 an owed head with no clean verdict gets its review try before the feedback route', j([owedFirst?.call, owedFirst?.fix?.kind, owedFirst?.fix?.owed]), j(['requeue', 'rereview', true]));
+  // The threads the last try answered go with that review try, so they still wait on their reviewer after it.
+  const answered = [{ id: 'T1', at: '2026-11-29T10:00:00Z' }];
+  const owedAnswered = applied(drive(snap([[{ ...spentT, fix: { ...spentT.fix, answered } }, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 the review try keeps the threads the last try answered', j([owedAnswered?.fix?.kind, owedAnswered?.fix?.answered]), j(['rereview', answered]));
+  // With its review tries at the head spent, the feedback route's stuck call keeps the review owed.
+  const reviewedT = { ...spentT, fix_tries: [...spentT.fix_tries, { try: 1, head: HEAD, kind: 'rereview', what: 'w' }, { try: 2, head: HEAD, kind: 'rereview', what: 'w' }] };
+  const owedOpen = applied(drive(snap([[reviewedT, green]]), { feedback: fb, reads: owedReads({ ...stale, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 a stuck feedback route on an owed head with no clean verdict keeps the review owed', j([owedOpen?.call, owedOpen?.feedback, owedOpen?.review_owed]), j(['stuck', true, true]));
+  const owedClean = applied(drive(snap([[spentT, green]]), { feedback: fb, reads: owedReads({ head: HEAD, clean: true, owed: true }) }))[0]?.call;
+  t('DS-1133 AC4 one with a clean verdict at that head owes no review: the feedback\'s own line', j([owedClean?.call, owedClean?.feedback, owedClean?.review_owed]), j(['stuck', true, undefined]));
+  // Nor one whose outside reviewer's state check passed at the head: the merge driver takes that review as the
+  // head's (driverReviewTry), so no desk review is owed or sent, and the stuck call stays the feedback's.
+  const EXTS = { gate: { required: ['tests', '🔐 Review gate'], advisory: [] }, stateChecks: [{ name: '🔐 Review gate', kind: 'external', login: 'agent-pullbot' }] };
+  const extReads = () => reads({ ctx: { stateChecks: EXTS.stateChecks }, reads: { atHead: () => ({ ...stale, owed: true }), verdict: () => ({ ...stale, owed: true }), moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: () => false }) } });
+  const owedExt = applied(drive(snap([[spentT, pr([ok('tests'), ok('🔐 Review gate')])]], EXTS), { feedback: fb, reads: extReads }))[0]?.call;
+  t('DS-1133 AC4 one whose outside reviewer\'s state check passed at that head owes no review: the feedback\'s own line', j([owedExt?.call, owedExt?.feedback, owedExt?.review_owed]), j(['stuck', true, undefined]));
   const ownLeft = drive(snap([[tk({ fix_tries: [{ try: 1, head: OLD, kind: 'checks', what: 'red: Lint' }] }), green]]), { feedback: fb, reads: moved(false) });
   t('issue-1885 AC2 with a try left, it is that fix try, as now', j([applied(ownLeft)[0]?.call.fix?.kind, applied(ownLeft)[0]?.call.fix?.try]), j(['feedback', 2]));
   const noThreads = drive(snap([[spentT, green]]), { feedback: { ...fb, left: [] }, reads: moved(true) });
@@ -761,6 +784,25 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const dry = refunds([[spent(), redPr()]], [BASE], { dry: true });
   t('issue-1919 AC2 a dry run writes nothing and says it would', j([types(dry).includes('refund'), lines(dry)[0].startsWith('fix tries: (dry run) would give back fix try 1 of 2')]), j([false, true]));
   t('issue-1919 AC2 the step starts no process and writes nothing itself', j(withNoIo(() => types(refunds([[spent(), redPr()]], [BASE]))).calls), '[]');
+}
+
+// DS-1133: a ready PR whose review fix tries are spent, red with checks still running or a rerun due,
+// and an unclean review at its head: the diagnosis try waits for CI to settle on the checks path, and the
+// review route does not send it first.
+{
+  const item = [{ sev: 'P1', text: 'src/a.ts:12 the loop never ends' }];
+  const tried = [{ try: 1, head: 'b'.repeat(40), kind: 'review', findings: item }, { try: 2, head: 'c'.repeat(40), kind: 'review', findings: item }];
+  const fb = { head: HEAD, left: [], decision: null, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- src/a.ts:12 the loop never ends' }, payload: {} };
+  const running = pr([ok('tests'), red('Backend tests', '901'), { name: 'e2e', status: 'in_progress', conclusion: null }]);
+  const settles = (as) => j([applied(as).length, lines(as).some((l) => l.includes('waits for them to settle'))]);
+  // The budget's tries spent: six review tries with no progress.
+  const six = [1, 2, 3, 4, 5, 6].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: item }));
+  for (const [label, o] of [['the fixed cap', {}], ['the progress budget', { levers: { set: ['progress-budget'] }, fix_tries: six }]]) {
+    t(`DS-1133 ${label}: checks still running, no diagnosis try from the review route`, settles(drive(snap([[tk({ fix_tries: tried, ...o }), running]]), { feedback: fb })), j([0, true]));
+    t(`DS-1133 ${label}: a rerun due, no diagnosis try from the review route`, settles(drive(snap([[tk({ fix_tries: tried, ...o }), redPr()]]), { feedback: fb, reads: () => reads({ ctx: { reruns: () => 1 } }) })), j([0, true]));
+    const settled = applied(drive(snap([[tk({ fix_tries: tried, ...o }), redPr()]]), { feedback: fb }))[0]?.call;
+    t(`DS-1133 ${label}: once CI settles, the diagnosis try goes`, `${settled?.call} ${settled?.fix?.kind}`, 'requeue diagnosis');
+  }
 }
 
 // A fix try whose commit changes the line an open review thread is on answers that thread, and

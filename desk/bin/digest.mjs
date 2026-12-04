@@ -26,6 +26,7 @@ import {
 } from './ask-ledger.mjs';
 import {
   ageingText,
+  browserRead,
   heldBehindOf,
   isHeld,
   leftToPass,
@@ -110,12 +111,14 @@ import {
 } from './pass-metrics.mjs';
 import {
   PRODUCTION_BROKEN,
+  STANDING_ROW,
   approve,
   promotionFor,
   promotionInputs,
   promotionQuestion,
   promotionSlot,
   recordOffered,
+  standingOn,
 } from './promotion.mjs';
 import {
   pushedAsks,
@@ -348,6 +351,8 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
       if (leftToPass(t, maxMs)) continue;
       // A park a live session claimed is that session's to settle, in any lane.
       if (planFirst(t) || sessionClaim(t)) continue;
+      // A browser read or design snapshot waits for the next interactive session (needs-you queued), unpushed.
+      if (browserRead(t.park?.question)) continue;
       // So is one a batch session claimed to answer (needs-you.mjs claim), until it parks again.
       if (parkClaim({ slug: r.slug, stateDir: r.state }, t, register)) continue;
       const l = parkPutOff(register, t);
@@ -608,6 +613,8 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
 // A repo's promotion for the day's last slot: {why} (no Promotion ref, or unreadable), {empty: true}
 // (nothing merged since it) or {range, prs, page}. Tests pass their own.
 const readPromotion = (r) => promotionFor(promotionInputs(r.slug));
+// Whether a repo has config §4 "Promotion: standing item" on.
+const readStanding = (r) => { try { return standingOn(E.repoConfigValue(r.slug, STANDING_ROW)); } catch { return false; } };
 // Each ticket whose worker's follow_on= field no step could be read from, as a warning dated when the pass read it.
 // Archived tickets too: one whose PR merged before the check-in has left the live queue.
 const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson(r.queue, null) ?? { tickets: {} }, r.queue)))
@@ -622,7 +629,7 @@ export function followsOf(r, register = readRegister(r.state), checks = followCh
   return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? null }));
 }
 
-export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, checkJira = doneParks } = {}) {
+export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks } = {}) {
   const slot = latestSlot(times, now);
   if (!slot) return { status: 'not_due', push: null };
   mkdirSync(dir, { recursive: true });
@@ -647,9 +654,10 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
     const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
-    // Promotion is the repo's, so only its standing batch asks it.
+    // Promotion is the repo's, so only its standing batch asks it. A repo with the standing item on has
+    // that item in needs-you instead, so the window asks nothing.
     const promotionOf = (r) => {
-      if (r.batch || !promotionSlot(times, slot.id)) return null;
+      if (r.batch || !promotionSlot(times, slot.id) || standingFor(r)) return null;
       let p;
       try { p = promote(r); } catch (e) { p = { why: `the promotion range could not be read: ${e.message}` }; }
       if (!p || p.empty) return null;

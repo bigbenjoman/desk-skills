@@ -28,9 +28,10 @@ export const FOLD_RULES = 2;
 export const LOCK_WAIT_MS = 2000;
 export const MODES = ['shadow', 'record'];
 // Observations a pass recomputes on every run: written to queue.json, never appended, ignored by the diff.
-export const PROJECTION_ONLY = ['log_bytes', 'idle_passes', 'pr_status', 'suite_wait_since', 'progress_sha', 'progress_at'];
+export const PROJECTION_ONLY = ['log_bytes', 'idle_passes', 'pr_status', 'suite_wait_since', 'progress_sha', 'progress_at', 'output_at'];
 export { PARK_KINDS };
-export const ESCALATE_TO = ['person', 'repair', 'requeue'];
+// `log`: a wait past its deadline is said once in the pass report, for nobody to act on (pass/deadlines.mjs).
+export const ESCALATE_TO = ['person', 'repair', 'requeue', 'log'];
 // How an ask reached its answerer (ask_presented), and who answered it (ask_answered): ask-ledger.mjs.
 export const ASK_VIA = ['push', 'digest', 'decider', 'session'];
 export const ASK_BY = ['person', 'decider', 'default'];

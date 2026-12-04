@@ -105,6 +105,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { psRows } from './ps-rows.mjs';
+import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
@@ -116,13 +117,18 @@ import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './cand
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { postMergeDue } from './post-merge.mjs';
+import {
+  STANDING_ROW,
+  promotionRef,
+  standingOn,
+} from './promotion.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
 import { outAt, pushClaim } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
-import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
+import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -164,24 +170,7 @@ const domain = launchdDomain;
 const launchctl = (...args) => spawnSync('launchctl', args, { encoding: 'utf8' });
 const loaded = supervisorLoaded;
 
-const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function plistValue(v, pad) {
-  if (typeof v === 'boolean') return `${pad}<${v}/>`;
-  if (typeof v === 'number') return `${pad}<integer>${v}</integer>`;
-  if (Array.isArray(v)) return `${pad}<array>\n${v.map((x) => plistValue(x, `${pad}\t`)).join('\n')}\n${pad}</array>`;
-  if (v && typeof v === 'object') {
-    const rows = Object.entries(v).map(([k, x]) => `${pad}\t<key>${xml(k)}</key>\n${plistValue(x, `${pad}\t`)}`);
-    return `${pad}<dict>\n${rows.join('\n')}\n${pad}</dict>`;
-  }
-  return `${pad}<string>${xml(v)}</string>`;
-}
-function plist(job) {
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
-}
-
 // ---- systemd -----------------------------------------------------------------------------------
-// A value inside a unit's double quotes: systemd reads C escapes there and % as a specifier.
-const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 // The service runs one tick; the timer runs it at once when started (at install and at login) and an
 // interval after each run, the path unit whenever an entry in the exits folder changes, and systemd
 // starts no second run while one is still active. The tick returns at once, so a burst of exits (and the
@@ -275,17 +264,12 @@ function install(interval, reload = false) {
     // The tick leaves the merge driver behind it; launchd would otherwise kill it when the tick exits.
     AbandonProcessGroup: true,
   };
-  const text = plist(job);
-  const file = plistPath(slug);
-  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded(slug)) {
+  const r = loadLaunchd(job, plistPath(slug), { loaded: () => loaded(slug), reload });
+  if (r.error) die(r.error);
+  if (!r.changed) {
     console.log(`supervisor: ${label(slug)} is already installed and loaded, unchanged (every ${interval}s, log ${join(state, 'supervisor.log')})`);
     return;
   }
-  mkdirSync(AGENTS, { recursive: true });
-  if (loaded(slug)) launchctl('bootout', `${domain()}/${label(slug)}`);
-  writeFileSync(file, text);
-  const r = launchctl('bootstrap', domain(), file);
-  if (r.status !== 0) die(`launchctl bootstrap ${domain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}`);
   console.log(`supervisor: installed ${label(slug)}: a pass every ${interval}s and at login for a batch handed over at Stage 4 (queue.mjs set-batch supervised=true); log ${join(state, 'supervisor.log')}`);
 }
 
@@ -417,6 +401,12 @@ function toMerge(q) {
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A batch
 // with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none.
+// Whether a base no live batch owns still has the handle's PRs waiting on the driver's light loop, as its
+// last sweep kept them (merge-driver-repo.sh), under §3's own grant: no queue records those PRs, so
+// after a reboot nothing else would start the driver for them.
+const lightWaiting = (state) => {
+  try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
+};
 const ticketlessToMerge = (q) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs) || !Object.keys(q.tickets ?? {}).length ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
 
@@ -453,6 +443,13 @@ const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` 
 function tick() {
   const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
+}
+// A foreground tick, however it was started, runs gh through the GitHub call log's wrapper where the
+// machine profile turns it on, and so does everything it starts (passes, the merge driver), each
+// logged with the background role unless it sets its own (gh-calls.mjs).
+function backgroundGh() {
+  process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+  process.env.DESK_GH_ROLE ||= 'background';
 }
 
 // The supervisor's own run, held in <state>/supervisor.lock from the pass to the last log line.
@@ -597,6 +594,7 @@ function intervalRound(named) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   const intake = [...takePushed(E.stateDir()), ...runIntake()];
   templateCheck(batches[0].state);
+  spendCheck(batches[0].state);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -611,6 +609,7 @@ function intervalRound(named) {
     }
   });
   if (!named) enterBatch(null);
+  if (!named && lightWaiting(batches[0].state)) driverWanted = true;
   try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
@@ -732,6 +731,19 @@ function templateCheck(standing) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} template check failed: ${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]}`]); } catch { /* nowhere to say it */ }
 }
 
+// The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a
+// tick after the day's checks have run reads nothing. What it recorded, and a failure, are logged.
+const SPEND_CHECK_MS = 3 * 60 * 1000;
+function spendCheck(standing) {
+  const script = join(HERE, 'spend-check.mjs');
+  if (!existsSync(script)) return;
+  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout: SPEND_CHECK_MS, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith('spend check: another'))
+    : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
+  if (!lines.length) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+}
+
 // A named batch's archive check (batch.mjs): what it says goes in the batch's own log, and an archive in
 // the standing batch's, since the batch's log moves with it. -> whether the batch's tick ends here: it
 // was archived, or its merge driver was told to stop for the archive, which no pass may start again.
@@ -749,7 +761,7 @@ function archived(b, standing) {
 }
 
 // A feature batch whose epic's plan the person answered (epic-plan.mjs actOnPlan): started, edited and
-// started, asked again, or discarded. A discarded batch's lines go in the standing batch's log, since
+// started, asked again, or discarded, as is one every child was moved out of. A discarded batch's lines go in the standing batch's log, since
 // its own log went with it. -> whether the batch is gone.
 function planAnswered(b, standing) {
   const lock = { take: () => { mkdirSync(b.state, { recursive: true }); return !takeLock(b.state); }, drop: () => dropLock(b.state) };
@@ -829,12 +841,18 @@ function batchInterval(intake) {
     || (since >= RUN_RECHECK_MS && revertFirstDue({ state }) && (() => { try { return revertFirstMode(E.configValue('revert-first')) !== 'off'; } catch { return false; } })());
   // And a blind audit spawned into this batch's state that has ended: only a pass records it.
   const auditDone = (() => { try { return auditEnded(E.repoSlug(), state); } catch { return false; } })();
+  // And, in the standing batch with the standing promotion item on, the recheck interval passing: only a
+  // pass refreshes that item (pass.mjs standingPromotion), and a merge or a check finishing on the
+  // default branch changes nothing the fingerprint reads. With the item on the check-in asks nothing.
+  const promotionDue = !E.batchName() && since >= IDLE_RECHECK_MS && (() => {
+    try { return standingOn(E.configValue(STANDING_ROW)) && Boolean(promotionRef(E.configValue('promotion-ref')).ref); } catch { return false; }
+  })();
   // And, for the standing batch, a change to either free-slot row, or with Propose on the candidates'
   // interval passing: only a pass reads the tracker for them, and admits one with Admit on too. An idle
   // recorded before the rows were kept has no idle_slots, and is not a change.
   const slots = slotRows();
   const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
-  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !slotDue) {
+  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);
     if (reaped.length) { writeState(state, s); log([`== ${stamp()} ${reaped.join('\n')}`]); }
@@ -953,8 +971,10 @@ function configRefused(state, s, log, intake) {
 // One notification for the pushes whose keys have not gone out, from this batch or another this tick:
 // -> { sent, line }. sent is false only when the notification failed, so the caller records nothing
 // and the next run tries again; line is what the log says, null with nothing to push. named(pushes)
-// names them in the log, and `again` is what tries again.
-function pushFresh(state, s, pushes, named, again) {
+// names them in the log, and `again` is what tries again. A `keep` push (report.mjs heldGreenPushes),
+// which the pass's verdict lists under `push_keep` and never in `push`, is never sent.
+function pushFresh(state, s, all, named, again) {
+  const pushes = all.filter((p) => !p.keep);
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
   const { err, said } = notify(title(), fresh.map((p) => p.text).join(' · '));
@@ -1137,7 +1157,10 @@ function runPass(state, q, s, log, stamp, intake = []) {
   const asks = due.push;
   const pushes = [...passPush.push, ...asks];
   for (const l of [...passPush.left, ...due.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
-  const items = pushes.map((p) => p.key);
+  // A key in the verdict's `push_keep` (report.mjs verdictPushes) is never sent, and stays among the keys
+  // sent only once it was sent, so green again at that head sends nothing.
+  const kept = (Array.isArray(v.push_keep) ? v.push_keep : []).filter((k) => typeof k === 'string' && s.notified.includes(k));
+  const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...kept])];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
   if (sent) out.push(...markPushed(state, asks, { queue: qf }));
@@ -1483,6 +1506,6 @@ try {
     install(n, rest.includes('--reload'));
   } else if (cmd === 'uninstall') uninstall();
   else if (cmd === 'status') status();
-  else if (cmd === 'tick') { if (rest.includes('--foreground')) interval(); else tick(); }
+  else if (cmd === 'tick') { if (rest.includes('--foreground')) { backgroundGh(); interval(); } else tick(); }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
 } catch (e) { die(describeCrash(e)); }
