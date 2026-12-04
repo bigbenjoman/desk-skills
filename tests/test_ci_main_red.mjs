@@ -235,6 +235,17 @@ exit 0
   t('DS-1340 AC3 alarm: a new issue for a replaced run names it, not the daily check', /^issue create --label ci-main-red --title [^\n]* --body \*\*macOS\*\* finished \*\*cancelled\*\* before any shard started on main at 1111111: u11$/m.test(named.gh.join('\n')), true);
   put('issues.json', [{ number: 9 }]);
   t('DS-1340 AC3 alarm: and an open issue gets no comment for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue comment')), false);
+
+  // DS-1359: pushes to main share one tests group too, so a waiting tests run can be replaced.
+  const testsCut = (id) => ({ RUN_ID: id, RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: `u${id}`, RUN_SHA: '3333333', RUN_CONCLUSION: 'cancelled', RUN_CREATED: live(0) });
+  put('jobs-30.json', { jobs: [] });
+  put('jobs-31.json', { jobs: [{ name: 'plan', conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'shard 1/6', conclusion: 'cancelled', steps: [{ name: 'Set up job' }] }] });
+  const redCut = cli(['alarm'], testsCut('30'));
+  t('DS-1359 alarm: a replaced tests run adds no comment to the open issue', [redCut.gh.some((l) => l.startsWith('issue comment')), redCut.gh.includes('issue edit 9 --add-assignee owner1')].join(), 'false,true');
+  t('DS-1359 alarm: a tests run cancelled after its jobs started still comments', cli(['alarm'], testsCut('31')).gh.some((l) => l.startsWith('issue comment 9 --body **tests** finished **cancelled** on main')), true);
+  put('runs-nightly-macos.yml.json', [{ databaseId: 10, conclusion: 'success', event: 'push', url: 'u10', headSha: '0000000', createdAt: live(3) }]);
+  const greenCut = cli(['alarm'], testsCut('30'));
+  t('DS-1359 alarm: the issue closes without naming a replaced tests run as passing', [greenCut.gh.includes('issue close 9'), greenCut.gh.some((l) => /^issue comment 9 --body Green again: the latest/.test(l))].join(), 'true,true');
   put('issues.json', []);
 
   // 60 runs replaced before any shard started fill the first page and more; the green run is 61st.

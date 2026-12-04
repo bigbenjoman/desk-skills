@@ -233,14 +233,37 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
 
 // DS-1359: tests.yml's concurrency, evaluated for each kind of run. GitHub keeps one run in progress and
 // one waiting per group, and a run joining it replaces the waiting one; cancel-in-progress also cancels
-// the one in progress. The expressions use only github contexts, string literals, ==, && and ||.
+// the one in progress. The expressions are evaluated as GitHub does: == and != ignore case on strings,
+// && and || return an operand, and null renders as an empty string. Anything else they use throws.
 {
   const wfl = parseWorkflow(own).lines;
   const at = wfl.findIndex((l) => l.indent === 0 && keyOf(l)?.key === 'concurrency');
   const conc = mapping(blockAfter(wfl, at));
-  const expr = (e, github) => Function('g', `return (${e.replace(/'([^']*)'|\bgithub((?:\.\w+)*)|==/g,
-    (m, s, path) => (s !== undefined ? JSON.stringify(s) : m === '==' ? '===' : `g${path.replace(/\./g, '?.')}`))}) ?? null`)(github);
-  const value = (k, github) => unquote(conc[k]?.value ?? '').replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, e) => String(expr(e, github)));
+  const expr = (src, github) => {
+    const toks = src.match(/'(?:[^']|'')*'|[\w.-]+|==|!=|&&|\|\||[()!]|\S/g) ?? [];
+    let i = 0;
+    const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const primary = () => {
+      const tk = toks[i++];
+      if (tk === '(') { const v = or(); if (toks[i++] !== ')') throw new Error(`unclosed ( in ${src}`); return v; }
+      if (tk === '!') return !primary();
+      if (tk?.startsWith("'")) return tk.slice(1, -1).replace(/''/g, "'");
+      if (!/^github(\.[\w-]+)*$/.test(tk ?? '')) throw new Error(`unexpected ${tk} in ${src}`);
+      return tk.split('.').slice(1).reduce((o, k) => o?.[k], github) ?? null;
+    };
+    const cmp = () => {
+      const a = primary();
+      if (toks[i] !== '==' && toks[i] !== '!=') return a;
+      const op = toks[i++];
+      return eq(a, primary()) === (op === '==');
+    };
+    const and = () => { let v = cmp(); while (toks[i] === '&&') { i++; const r = cmp(); if (v) v = r; } return v; };
+    const or = () => { let v = and(); while (toks[i] === '||') { i++; const r = and(); if (!v) v = r; } return v; };
+    const v = or();
+    if (i !== toks.length) throw new Error(`unexpected ${toks[i]} in ${src}`);
+    return v;
+  };
+  const value = (k, github) => unquote(conc[k]?.value ?? '').replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, e) => String(expr(e, github) ?? ''));
   const of = (github) => `${value('group', github)} cancel=${value('cancel-in-progress', github)}`;
   const push = (ref, run) => ({ event_name: 'push', ref, run_id: run, event: {} });
   const pr = (n, run) => ({ event_name: 'pull_request', ref: `refs/pull/${n}/merge`, run_id: run, event: { pull_request: { number: n } } });
