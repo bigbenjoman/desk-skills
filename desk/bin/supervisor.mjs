@@ -761,7 +761,7 @@ function archived(b, standing) {
 }
 
 // A feature batch whose epic's plan the person answered (epic-plan.mjs actOnPlan): started, edited and
-// started, asked again, or discarded. A discarded batch's lines go in the standing batch's log, since
+// started, asked again, or discarded, as is one every child was moved out of. A discarded batch's lines go in the standing batch's log, since
 // its own log went with it. -> whether the batch is gone.
 function planAnswered(b, standing) {
   const lock = { take: () => { mkdirSync(b.state, { recursive: true }); return !takeLock(b.state); }, drop: () => dropLock(b.state) };

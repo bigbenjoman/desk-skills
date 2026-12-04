@@ -1296,10 +1296,29 @@ owner E-6
 q0=$(pq E-5); answer E-5 "not now"; out=$(btick)
 check "DS-354: a not-now answer leaves the plan waiting" '[ "$(pq E-5)" = "$q0" ] && [ -e "$EB/E-5" ]'
 
+# DS-1342 AC1: "discard" or "reject" with a reason is a discard; one naming a child drops that child.
+kinds=$(node --input-type=module -e "import { answerKind, discardReason } from '$B/epic-plan.mjs'; const c = ['E-6', 'E-7']; for (const a of ['discard', 'discard: moved to standing', 'Reject - not needed now', 'discard it, moved to standing', 'discarded E-6', 'discard E-6', 'no', 'no, make E-7 own AC1']) console.log(answerKind(a, c), discardReason(a, c))")
+check "DS-1342 AC1: an answer starting discard or reject with a reason is a discard, with its reason; one naming a child is an edit" '[ "$kinds" = "$(printf "discard null\ndiscard moved to standing\ndiscard not needed now\ndiscard moved to standing\nedit null\nedit null\ndiscard null\nedit null")" ]'
+
 # AC4: discarded on the answer, and the children released.
-answer E-5 discard; out=$(btick)
+answer E-5 "discard: moved to standing"; out=$(btick)
 check "DS-354 AC4: a rejected plan discards the feature batch and its branch" '[ ! -e "$EB/E-5" ] && [ ! -e "$ES/E-5" ] && [ -z "$(git -C "$T/repo" ls-remote --heads origin feat/E-5-a-feature)" ]'
-check "DS-354 AC4: the standing log says the children are released" 'grep -q "^discarded on your answer to its plan; E-6, E-7, E-10 are released: no batch holds them" "$SL"'
+check "DS-354 AC4, DS-1342 AC1: the standing log records the reason and says the children are released" 'grep -q "^discarded on your answer to its plan (moved to standing); E-6, E-7, E-10 are released: no batch holds them" "$SL"'
+
+# DS-1342 AC3: moving the last child out of a plan's batch closes the plan item, naming where the
+# children went. E-9's plan waits with E-19 held behind it, beside a finished base-red ticket.
+hg push -q origin origin/main:refs/heads/feat/dest
+(cd "$T/repo" && node "$T/bin/batch.mjs" start feat-dest feat/dest --no-epic > /dev/null 2>&1)
+jq '.tickets["CU-2"] = {key: "CU-2", state: "triaged"} | .supervised = true' "$EB/feat-dest/queue.json" > "$T/dest.json" && mv "$T/dest.json" "$EB/feat-dest/queue.json"
+jq '.tickets["base-red-e9"] = {key: "base-red-e9", state: "done", spawned_at: "2026-12-03T00:00:00Z"}' "$EB/E-9/queue.json" > "$T/e9.json" && mv "$T/e9.json" "$EB/E-9/queue.json"
+out=$(btick)
+check "DS-1342 AC3: a plan nothing was moved out of still waits" '[ -e "$EB/E-9" ] && [ "$(eget E-9 tickets.E-9.state)" = parked ]'
+out=$(cd "$T/repo" && env -u DESK_QUEUE -u DESK_AUTOPILOT_STATE node "$T/bin/queue.mjs" --batch E-9 transfer E-19 feat-dest 2>&1)
+check "DS-1342 AC3: transfer notes on the epic where its child went" '[ "$(eget E-9 tickets.E-9.moved_out.0.key) $(eget E-9 tickets.E-9.moved_out.0.to)" = "E-19 batch feat-dest" ] && [ "$(eget feat-dest tickets.E-19.state)" = triaged ]'
+out=$(btick)
+check "DS-1342 AC3: the next tick closes the plan item by itself, discarding its batch" '[ ! -e "$EB/E-9" ] && [ ! -e "$ES/E-9" ] && [ -e "$EB/feat-dest" ]'
+check "DS-1342 AC3: the standing log says where the children went" 'grep -q "^E-9: its plan item closed, with no child left to build: E-19 to batch feat-dest (on feat/dest)$" "$SL" && grep -q "^discarded by itself: every child left its plan (E-19 to batch feat-dest (on feat/dest))$" "$SL"'
+rm -rf "$EB/feat-dest" "$ES/feat-dest"; hg push -q origin --delete feat/dest
 out=$(admit E-10 --by ben); rc=$?
 check "DS-354 AC4: a released child can be admitted again" '[ $rc -eq 0 ] && [ "$(qget tickets.E-10.state)" = triaged ]'
 

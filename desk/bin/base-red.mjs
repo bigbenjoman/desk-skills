@@ -17,6 +17,7 @@
 //       answer, so one that has not changed is a 304 the rate limit does not count (condGet). With --keys (the ticket keys of the PRs the driver may merge), a red
 //       answer names in `repairs` those of them that are a repair of this base, any spell's: the pass admits
 //       no second repair while one is open, so an earlier spell's repair is the one merge a later red lets in.
+//       It names too the ticket of an open PR the pass follows for this spell (<state>/base-red-follow.json).
 //
 // The record, <state>/base-red.json:
 //   { branch, sha, checks: [{ name, sha, url, files?, jobs? }], merges: [{ pr, ticket, sha, at }], repair_key, since, at, no_work? }
@@ -55,6 +56,12 @@ export function readGreenRec(state, branch) {
     const g = JSON.parse(readFileSync(join(state, GREEN_FILE), 'utf8'));
     return g?.branch === branch && typeof g.at === 'string' ? { at: g.at, sha: typeof g.sha === 'string' ? g.sha : null } : null;
   } catch { return null; }
+}
+// The open PR the pass follows for a red spell whose repair stalled (pass/base-repair-stalled.mjs),
+// { repair_key, pr, key }: its ticket `key` is let into the red base as a repair is, for that spell only.
+export const FOLLOW_FILE = 'base-red-follow.json';
+export function readFollow(state) {
+  try { const f = JSON.parse(readFileSync(join(state, FOLLOW_FILE), 'utf8')); return f && typeof f.repair_key === 'string' ? f : null; } catch { return null; }
 }
 
 // Whether a passing job's log shows it ran work, for a check the base was red on: a job that tested
@@ -624,7 +631,10 @@ if (isMain) {
     const rec = nextRecord(readBaseRed(state), s, { branch, merges, at: new Date().toISOString() });
     mkdirSync(state, { recursive: true });
     writeFileSync(path, `${JSON.stringify(rec, null, 2)}\n`);
-    const repairs = String(flag('--keys') ?? '').split(',').map((k) => k.trim()).filter((k) => k && E.isBaseRedKey(k, branch));
+    const keys = String(flag('--keys') ?? '').split(',').map((k) => k.trim()).filter(Boolean);
+    const follow = readFollow(state);
+    const followed = follow?.repair_key === rec.repair_key && typeof follow.key === 'string' && keys.includes(follow.key) ? [follow.key] : [];
+    const repairs = [...keys.filter((k) => E.isBaseRedKey(k, branch)), ...followed];
     console.log(JSON.stringify({ ...s, repair_key: rec.repair_key, repairs: [...new Set([rec.repair_key, ...repairs])], line: holdLine(rec) }));
   } else {
     // Unknown is no red: the driver merges as before, so the spell is over, as on a green read.

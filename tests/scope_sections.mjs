@@ -72,8 +72,8 @@
 //                                                                included (tests/related.sh)
 //   node tests/scope_sections.mjs --files <path>...              decide for these paths, as modified
 //   node tests/scope_sections.mjs --full                         every suite (a push to main)
-//   add --json for the decision as JSON, or --github-output to append scope=, suites=, shells= and unclaimed= to
-//   $GITHUB_OUTPUT. --l3-direct (tests/related.sh) runs an L3 suite only for a change it claims
+//   add --json for the decision as JSON, or --github-output to append scope=, suites=, shells=, bash32=
+//   and unclaimed= to $GITHUB_OUTPUT. --l3-direct (tests/related.sh) runs an L3 suite only for a change it claims
 //   directly, and leaves one it reaches only through imports for CI: `ci` in the JSON, a ci= line, and
 //   "left for CI" lines. --by-name (tests/related.sh) narrows a change to a desk/bin/ .mjs module
 //   by the names it changes: `narrowed` in the JSON and a narrowed= line. --claims <path> lists the suites claiming a path; --unclaimed lists tracked files no
@@ -979,13 +979,28 @@ export function parseNameStatus(text) {
   return out;
 }
 
-// -> { scope: 'full' | 'some' | 'none', reason, suites: [file], shells: [path] }
+// -> { scope: 'full' | 'some' | 'none', reason, suites: [file], shells: [path], bash32: [file], unclaimed: [path] }
 // `shells` is the shell scripts to syntax-check under bash 3.2: the changed ones and those the
 // chosen suites claim (every one when the scope is full).
+// `bash32` is the chosen tests/test_*.sh suites, which tests.yml runs again under bash 3.2, where the
+// change adds, edits, renames or deletes a shell script or the bash 3.2 lane's own wiring (BASH32_WIRING),
+// and none otherwise. With no change to read (--full, a push to main) it is every shell suite; a pull
+// request's leaves out BASH32_PR_SLOW.
 // With `l3Direct` (tests/related.sh's local runs; CI never sets it), an L3 suite that claims a changed
 // file only through what loads it, never directly, does not run: it is in `ci`, left for CI, which still
 // runs it before merge. One changed file the suite does claim directly runs it.
-export const fullScope = (map, reason) => ({ scope: 'full', reason, suites: map.suites.map((s) => s.file), shells: [...map.shells].sort() });
+// Shell suites a pull request's bash 3.2 lane leaves to the push to main and the macOS nightly: each
+// alone, under bash 3.2, outlasts the Linux shards by more than the 3 minutes DS-1312 AC3 allows the
+// lane. CI run 47200319855: test_pass_spawns.sh took 867 s under bash 3.2 (534 s on Linux), against
+// 9.6 minutes for the Linux shards' slowest suites.
+export const BASH32_PR_SLOW = new Set(['test_pass_spawns.sh']);
+const shSuites = (suites, pr = false) => suites.filter((s) => s.endsWith('.sh') && !(pr && BASH32_PR_SLOW.has(s)));
+// Not shell scripts, but a change to them changes how the bash 3.2 shards run, so it runs them.
+const BASH32_WIRING = (p) => p.startsWith('.github/actions/bash32/') || p === '.github/workflows/tests.yml';
+export const fullScope = (map, reason, bash32 = true, pr = false) => {
+  const suites = map.suites.map((s) => s.file);
+  return { scope: 'full', reason, suites, shells: [...map.shells].sort(), bash32: bash32 ? shSuites(suites, pr) : [] };
+};
 // With `before` (buildMap() of the merge base's tree, treeMap()), a deleted or renamed file runs the
 // suites that claimed it there and still exist; without it, such a change is full.
 // A changed file no suite claims adds no suite: it is listed in `unclaimed`, which only ALWAYS covers. One
@@ -998,8 +1013,11 @@ export function decide(changes, map, { l3Direct = false, byName = false, before 
   const kept = []; // BY_NAME modules not narrowed, and why
   const unclaimed = [];
   const shellsOf = (paths) => [...new Set(paths.filter((p) => map.shells.has(p)))].sort();
-  const full = (reason) => fullScope(map, reason);
-  if (!changes.length) return { scope: 'none', reason: 'nothing changed', suites: [...ALWAYS], shells: [], unclaimed: [] };
+  // A deleted script is not in the map, so its extension stands in for the shebang read.
+  const isShell = (p) => !!p && (map.shells.has(p) || /\.(sh|bash)$/.test(p) || BASH32_WIRING(p));
+  const shellChange = changes.some((c) => isShell(c.path) || isShell(c.from));
+  const full = (reason) => fullScope(map, reason, shellChange, true);
+  if (!changes.length) return { scope: 'none', reason: 'nothing changed', suites: [...ALWAYS], shells: [], bash32: [], unclaimed: [] };
   const pick = new Set(ALWAYS);
   // A path gone from the tree: the suites that claimed it in the base tree, those still here.
   const goneFrom = (path, what) => {
@@ -1064,7 +1082,7 @@ export function decide(changes, map, { l3Direct = false, byName = false, before 
   const claimed = [...map.claims].filter(([, by]) => [...by].some((s) => pick.has(s))).map(([p]) => p);
   const live = changes.filter((c) => c.status !== 'D').map((c) => c.path);
   const reason = `${changes.length} changed file(s) reach ${suites.length} of ${all.length} suites${ci.length ? `, and ${ci.length} L3 suite(s) only through imports, left for CI` : ''}${narrowed.length ? `, narrowed on the changed names in ${narrowed.join('; ')}` : ''}${kept.length ? `, not narrowed by name in ${kept.join('; ')}` : ''}${unclaimed.length ? `, and no suite claims ${unclaimed.join(', ')} (only ${ALWAYS.join(', ')} covers ${unclaimed.length === 1 ? 'it' : 'them'})` : ''}`;
-  return { scope: 'some', reason, suites, shells: shellsOf([...live, ...suites.map((s) => `tests/${s}`), ...claimed]), unclaimed, ...(l3Direct ? { ci } : {}), ...(byName || narrowed.length ? { narrowed } : {}) };
+  return { scope: 'some', reason, suites, shells: shellsOf([...live, ...suites.map((s) => `tests/${s}`), ...claimed]), bash32: shellChange ? shSuites(suites, true) : [], unclaimed, ...(l3Direct ? { ci } : {}), ...(byName || narrowed.length ? { narrowed } : {}) };
 }
 
 // What a script loads into its own process (ES imports, static or `import()`, and shell `source` / `.`
@@ -1220,6 +1238,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (args.includes('--github-output')) {
     const out = process.env.GITHUB_OUTPUT;
     if (!out || !existsSync(dirname(out))) { console.error('GITHUB_OUTPUT is not set'); process.exit(2); }
-    appendFileSync(out, `scope=${d.scope}\nreason=${d.reason}\nsuites=${d.suites.join(' ')}\nshells=${d.shells.join(' ')}\nunclaimed=${(d.unclaimed ?? []).join(' ')}\n${l3Direct ? `ci=${(d.ci ?? []).join(' ')}\n` : ''}${byName ? `narrowed=${(d.narrowed ?? []).join('; ')}\n` : ''}`);
+    appendFileSync(out, `scope=${d.scope}\nreason=${d.reason}\nsuites=${d.suites.join(' ')}\nshells=${d.shells.join(' ')}\nbash32=${d.bash32.join(' ')}\nunclaimed=${(d.unclaimed ?? []).join(' ')}\n${l3Direct ? `ci=${(d.ci ?? []).join(' ')}\n` : ''}${byName ? `narrowed=${(d.narrowed ?? []).join('; ')}\n` : ''}`);
   }
 }
