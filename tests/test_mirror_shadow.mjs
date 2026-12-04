@@ -80,12 +80,12 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   // The live check finished 10s ago, after the mirror fetched its copy 90s ago.
   const diff = rec(root, 2, gateView(2, { checks: [['tests', 'COMPLETED', 'SUCCESS', NOW - 10000]] }));
   t('AC1 a differing copy: each field with the live and the mirror value, and the age', pick(diff), { result: 'compared', skip: undefined, age_s: 90, mismatches: [
-    ['draft', false, true, false],
+    ['draft', false, true, null],
     ['merge_state', 'CLEAN', 'BLOCKED', true],
     ['checks', ['tests: completed/success'], ['tests: in_progress/-'], true],
   ] });
-  t('AC1 a check that finished before the mirror fetched: not explained by its age',
-    pick(rec(root, 2, gateView(2))).mismatches.map(([f, , , e]) => [f, e]), [['draft', false], ['merge_state', false], ['checks', false]]);
+  t('AC1 a check that finished before the mirror fetched: not explained by its age; the draft, with no change time, judged neither way',
+    pick(rec(root, 2, gateView(2))).mismatches.map(([f, , , e]) => [f, e]), [['draft', null], ['merge_state', false], ['checks', false]]);
   t('AC1 the mismatch carries the PR, the reader and when the mirror fetched it', [diff.pr, diff.reader, diff.repo, diff.fetched_at], [2, 'gate', SLUG, iso(NOW - 90000)]);
   // The checks are left out where the mirror holds only some of them.
   const partial = mirror('ac1-partial', { 3: { node: node(3, { checks: [['tests', 'IN_PROGRESS', null]], complete: false }), fetchedAgo: 30000 } });
@@ -128,13 +128,14 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
 {
   const L = (pr, mismatches, fields = ['draft', 'checks']) => ({ at: iso(NOW - 3600000), repo: SLUG, pr, reader: 'gate', result: 'compared', age_s: 30, fields, mismatches });
   const lines = [
-    L(1, []), L(2, []), L(3, [{ field: 'checks', explained: true }]), L(4, [{ field: 'checks', explained: false }, { field: 'draft', explained: false }]),
+    L(1, []), L(2, []), L(3, [{ field: 'checks', explained: true }]), L(4, [{ field: 'checks', explained: false }, { field: 'draft', explained: null }]),
     { at: iso(NOW - 3600000), repo: SLUG, pr: 5, reader: 'pass', result: 'skipped', skip: 'old' },
     { at: iso(NOW - 3600000), repo: SLUG, pr: 6, reader: 'pass', result: 'skipped', skip: 'missing' },
     { at: iso(NOW - 3 * 86400000), repo: SLUG, pr: 7, reader: 'gate', result: 'compared', fields: ['draft'], mismatches: [{ field: 'draft' }] },
   ];
   const s = SH.summarise(lines.slice(0, 6));
-  t('AC3 per field: comparisons, mismatches and how many the age explains', s.fields, { draft: { compared: 4, mismatched: 1, explained: 0 }, checks: { compared: 4, mismatched: 2, explained: 1 } });
+  t('AC3 per field: comparisons, mismatches, how many the age explains and how many had no time to judge by', s.fields,
+    { draft: { compared: 4, mismatched: 1, explained: 0, untimed: 1 }, checks: { compared: 4, mismatched: 2, explained: 1, untimed: 0 } });
   t('AC3 skipped reads counted by why', [s.compared, s.skipped], [4, { old: 1, missing: 1 }]);
   const dir = join(T, 'log-ac3');
   for (const l of lines) appendRecord(l, dir, new Date(Date.parse(l.at)));
@@ -143,14 +144,15 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC3 a day of lines is read, an older day left out', got.length, 6);
   const out = SH.reportLines(got, { from, to }).join('\n');
   t('AC3 the report prints each field with its rate and the age-explained count',
-    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age', 'checks         4           2  50.00%                 1', 'draft          4           1  25.00%                 0']);
+    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age  no change time',
+      'checks         4           2  50.00%                 1               0', 'draft          4           1  25.00%                 0               1']);
   t('AC3 and the reads compared and skipped', out.split('\n')[1], '4 reads compared, 2 skipped (1 old, 1 missing)');
   t('AC3 a window with no comparisons says so', SH.reportLines([], { from, to }).slice(-1), ['No comparisons in this window.']);
   // The CLI, over the last 24 hours of the folder DESK_MIRROR_SHADOW_DIR names.
   const cliDir = join(T, 'log-cli');
   appendRecord({ ...L(1, [{ field: 'draft', explained: false }]), at: iso(Date.now() - 60000) }, cliDir, new Date());
   const cli = spawnSync(process.execPath, [join(BIN, 'mirror', 'mirror.mjs'), 'shadow'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_SHADOW_DIR: cliDir } });
-  t('AC3 mirror.mjs shadow prints the report', [cli.status, /^draft\s+1\s+1\s+100\.00%\s+0$/m.test(cli.stdout)], [0, true]);
+  t('AC3 mirror.mjs shadow prints the report', [cli.status, /^draft\s+1\s+1\s+100\.00%\s+0\s+0$/m.test(cli.stdout)], [0, true]);
   // A day of 23 hours: in London the clocks go forward on Sunday 2027-03-28, so stepping 24 hours from
   // 23:30 the Saturday before lands on Monday. Every day file the window touches is still read.
   const tz = process.env.TZ;
@@ -223,11 +225,11 @@ if (a[0] === 'pr' && a[1] === 'view') {
   t('AC4 with the mirror off the gate logs nothing', existsSync(join(T, 'gate-log-off')), false);
   t('AC1 the gate logs the head and draft its live read and the mirror disagree on, the head explained by its commit time',
     loggedIn(join(T, 'gate-log-on')).map((r) => [r.reader, r.pr, r.mismatches.map((m) => [m.field, m.live, m.mirror, m.explained])]),
-    [['gate', 1, [['head_sha', 'h1', 'h0', true], ['draft', false, true, false]]]]);
-  // gate.mjs held reads the head and base live too.
+    [['gate', 1, [['head_sha', 'h1', 'h0', true], ['draft', false, true, null]]]]);
+  // gate.mjs held reads the head and base live too, with no commit time to judge the head by.
   const held = gate(live, join(T, 'gh-held.log'), join(T, 'gate-log-held'), 'held');
   t('AC1 gate.mjs held logs its head and base read', [held.status, loggedIn(join(T, 'gate-log-held')).map((r) => [r.reader, r.fields, r.mismatches.map((m) => [m.field, m.explained])])],
-    [0, [['gate', ['head_sha', 'base_ref'], [['head_sha', false]]]]]);
+    [0, [['gate', ['head_sha', 'base_ref'], [['head_sha', null]]]]]);
 }
 
 // ---- the real pass.mjs, its done ticket's PR read against a fake gh, with the mirror running or not --------
