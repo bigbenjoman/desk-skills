@@ -696,14 +696,15 @@ export function repoPlacement(repository, root = deskConfigRoot()) {
   try { own = configValue('gh-repo'); } catch { /* no config here: the remote decides */ }
   const repos = configuredRepos(root);
   if (names(self.ownerRepo) || names(own) || repos.some((r) => r.slug === self.slug && names(r.ghRepo))) return null;
+  // A hit naming this repo is no configured one, so it may carry no ghRepo or config.
+  /** @type {{ slug: string, ghRepo?: string, config?: string }[]} */
   let hits = repos.filter((r) => r.slug !== self.slug && names(r.ghRepo));
   let otherName = false;
   if (!hits.length) {
     const selfHit = [...labelsRow('other-names'), ...(self.slug ? labelsRow('other-names', self.slug, root) : [])].some(names);
     hits = repos.filter((r) => r.slug !== self.slug && labelsRow('other-names', r.slug, root).some(names));
     if (selfHit && !hits.length) return null;
-    // This repo is not a configured one, so it has no ghRepo or config of its own.
-    if (selfHit) hits = [/** @type {(typeof hits)[number]} */ ({ slug: self.slug ?? own ?? 'this repo' }), ...hits];
+    if (selfHit) hits = [{ slug: self.slug ?? own ?? 'this repo' }, ...hits];
     otherName = true;
   }
   if (hits.length !== 1) return { repository, unknown: true, slugs: hits.map((r) => r.slug) };
