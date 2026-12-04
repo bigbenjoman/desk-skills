@@ -559,10 +559,13 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
+  advanceRequests,
   claudeAncestor,
+  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
+  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -741,6 +744,7 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import { scanSession } from './pass/key-scan.mjs';
+import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   decideClears,
   decideDateHolds,
@@ -1117,6 +1121,7 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
+  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -10321,6 +10326,37 @@ runPhase({
   },
   decide: decideTicketless,
   handlers: { ...OUT_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields) },
+  report,
+});
+
+// ---- lock requests ---------------------------------------------------------
+// The resumable lock requests this repo's tickets left in the machine's lease queue: those whose ticket
+// ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
+runPhase({
+  name: 'lock requests',
+  snapshot: () => {
+    let requests = null;
+    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
+    let tickets = null;
+    if (requests?.length && REPO_SLUG != null) {
+      try {
+        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
+        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
+        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
+          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
+        const before = others();
+        tickets = new Map(Object.entries(queue().tickets));
+        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
+      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
+    }
+    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
+  },
+  decide: decideLockRequests,
+  handlers: {
+    ...OUT_HANDLERS,
+    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
+    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
+  },
   report,
 });
 
