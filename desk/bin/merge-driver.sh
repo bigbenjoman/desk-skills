@@ -220,11 +220,17 @@
 # armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
 # auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold).
 #
-# Refuses to start unless config §3 autopilot-merge AND pr-merge-green are both `yes`, or each is `yes`
-# or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch approved.merge=true`),
-# or while another merge driver is running. It reads that again before every merge and stops once it no
-# longer holds (a new batch carries no approval). A merge made under the batch's approval is noted in
-# <state>/batch-notes.md. Where nothing grants it, the orchestrator reports green PRs and the user merges.
+# Refuses to start unless the merge class's standing answer lets it (desk-env mergeGrant, standing.mjs):
+# config §3 standing-merge `yes` or `tap`, or, unset, autopilot-merge AND pr-merge-green both `yes`, or
+# each `yes` or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch
+# approved.merge=true`); or while another merge driver is running. It reads that again before every merge
+# and stops once it no longer holds (a new batch carries no approval). Short of `yes`, a PR merges only
+# at the head and into the target the batch's tap approved (`queue.mjs approve-batch`, recorded as
+# approved.merge { batch, target, heads }); one it does not cover is held and kept in the queue's
+# merge_tap (`queue.mjs tap-merge`), which needs-you shows as one item for the batch, so a head that
+# moved after the tap is asked again. A merge made under the batch's approval is noted in
+# <state>/batch-notes.md, and one under standing-merge `yes` in <state>/taken.jsonl (Taken for you).
+# Where nothing grants it, the orchestrator reports green PRs and the user merges.
 #
 # Environment, for tests and for checking by hand:
 #   MERGE_DRIVER_RELEASE_ONLY=1  one release pass, then exit 0
@@ -390,7 +396,8 @@ if ! REQUIRED="$(desk_list required-checks 2>/dev/null)"; then
 fi
 desk_list merge-holds >/dev/null 2>&1 \
   || { echo "FAIL: config §4 Merge holds is not set — run /desk-setup (\`none\` if no path needs a person to merge it). Refusing to guess." >&2; exit 1; }
-RERUN_PERM="$(desk_perm ci-rerun)"
+# config §3 standing-ci-rerun where set, else ci-rerun (standing.mjs).
+RERUN_PERM="$(node "$DESK_ENV_DIR/standing.mjs" perm ci-rerun 2>/dev/null || echo no)"
 UPDATE_PERM="$(desk_perm pr-update-branch)"
 # Unset, ask and no all leave a hold's check unrun: only `yes` lets the driver run it unattended.
 ROUTINE_PERM="$(desk_perm merge-hold-routine)"
@@ -805,6 +812,19 @@ lease_free(){ # lease_free <n>
   [ -n "$MLEASE" ] || return 0
   node "$DESK_RUN_BIN/leases.mjs" release "$MLEASE" --pid "$$" </dev/null >/dev/null 2>&1 || log "#$1 merge lease $MLEASE not released — it lapses at its TTL"
   MLEASE=""
+}
+# Whether the batch's tap approved PR <n> at <sha> into <target> (standing.mjs covers). Where it did not,
+# the PR is kept in the queue's merge_tap at that head (queue.mjs tap-merge), which needs-you shows as one
+# approve-batch item for the batch, and the PR is held this loop.
+tap_covered(){ # tap_covered <n> <sha> <target> <label>
+  local why
+  why=$(node "$DESK_RUN_BIN/standing.mjs" covers "$1" "$2" "$3" 2>&1) && return 0
+  if node "$Q" tap-merge "$1" "$2" "$3" >/dev/null 2>&1; then
+    log "#$1 $4 at ${2:0:9}, HELD for your one tap on this batch's merges: $why (needs-you approve-batch)"
+  else
+    log "#$1 $4 at ${2:0:9}, HELD: $why, and it could not be put to you on the queue — trying again next loop"
+  fi
+  return 1
 }
 # Turn off a PR's armed auto-merge (disarm <n> <its gate JSON>), and say so in the merge log, which
 # releases the hold an `armed` record keeps on it (merge-log.mjs): otherwise nothing would merge it.
@@ -1977,6 +1997,9 @@ EOF_RESOLVE
     log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
     return 1
   fi
+  # Under the batch's tap (standing.mjs), only at the head and into the target the person approved: any
+  # other waits in the queue's merge_tap, which needs-you shows as one item for the batch.
+  if [ "${grant%%"$TAB"*}" = batch ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
   if [ -n "$DEPENDABOT_PR" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && [ "$(prod_row)" != no ] \
     && ! dependabot_tap "$n" "$sha" "$(printf '%s' "$g" | jq -r '.title // ""')" "$bump"; then
     disarm "$n" "$g"; next_release "$n"; return 1
@@ -2049,6 +2072,8 @@ EOF_RESOLVE
       [ -f "$DESK_STATE/batch-notes.md" ] || printf '# Batch notes\n\n' > "$DESK_STATE/batch-notes.md"
       printf -- '- [%s] merged #%s at %s: %s\n' "${key:-no ticket}" "$n" "$sha" "${grant#*"$TAB"}" >> "$DESK_STATE/batch-notes.md"
     fi
+    # Under config §3 standing-merge yes, listed under Taken for you (standing.mjs).
+    node "$DESK_RUN_BIN/standing.mjs" taken merge "merged #$n at ${sha:0:9} into $want" ${key:+--ticket "$key"} --pr "$n" >/dev/null 2>&1 || true
     # The merge time on the ticket, and its line in the eta history (the epic PR's on the queue's
     # promotion, which releases what waits on the epic). A failure here never undoes the merge.
     # A child merged into a batch base is not on the default branch until its promotion PR merges.

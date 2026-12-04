@@ -30,6 +30,7 @@ import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed } from './pass/base-gate.mjs';
+import { logTaken } from './standing.mjs';
 
 const BIN = E.runBin();
 const started = new Date().toISOString();
@@ -82,15 +83,16 @@ function finish(extra = {}) {
   }
   if (!failures.length && pr != null && note == null) {
     const repo = E.ghRepo();
-    if (E.permission('pr-ready') === 'yes') {
+    if (E.classPerm('undraft') === 'yes') {
       try {
         execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
         ready = true;
+        try { logTaken(E.stateDir(), 'undraft', E.standingAnswer('undraft'), { what: `undrafted the base's PR #${pr}`, pr }); } catch { /* the log never undoes the undraft */ }
       } catch (e) {
         note = `PR #${pr} could not leave draft (${String(e.stderr ?? e.message).trim().split('\n').pop()}): gh pr ready ${pr} --repo ${repo}`;
       }
     } else {
-      note = `config §3 ${E.permissionKey('pr-ready')} is "${E.permission('pr-ready')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`;
+      note = `config §3 ${E.classKey('undraft')} is "${E.standingAnswer('undraft').answer}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`;
     }
   }
   const gate = {

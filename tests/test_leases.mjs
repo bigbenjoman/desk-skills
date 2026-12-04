@@ -216,7 +216,7 @@ try {
   {
     const d = fresh(); const a = owner();
     const k = cli(d, ['acquire', 'socket', '4101', '--ttl', '900', '--pid', String(a.pid)]);
-    t('AC11: an unknown kind exits 2, named', `${k.code} ${k.err.split('\n')[0]}`, '2 desk-env lease: unknown lease kind "socket": want one of port, slot, preview-build, merge, mem');
+    t('AC11: an unknown kind exits 2, named', `${k.code} ${k.err.split('\n')[0]}`, '2 desk-env lease: unknown lease kind "socket": want one of port, slot, preview-build, merge, mem, prod');
     const ttl = cli(d, ['acquire', 'port', '4101', '--pid', String(a.pid)]);
     t('AC11: no TTL exits 2, named', `${ttl.code} ${ttl.err.split('\n')[0]}`, '2 desk-env lease: acquire needs --ttl <seconds>');
     t('AC11: nothing was taken', existsSync(join(d, 'leases.json')), false);

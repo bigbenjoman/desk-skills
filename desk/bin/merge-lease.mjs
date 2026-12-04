@@ -24,10 +24,21 @@
 //   on      a ledger record at this head refuses the merge; a store or ledger that cannot be read
 //           refuses it too, because a double merge cannot be undone.
 // The ledger is read only with the ledger lever on (desk-env levers ledger).
+//
+//   merge-lease.mjs prod <class> --repo <owner/name> --by <who> --approved [--ttl <seconds>] [--wait <seconds>] -- <command> [args…]
+//       runs one production action (a standing.mjs production class: prod-deploy, prod-migration) holding
+//       the prod lease for the repo (leases.mjs, the `prod` kind), always on whatever the machine profile
+//       says, renewed every half TTL (default 600) while it runs and released when it ends. Config §3
+//       standing-<class> must be `ask` (unset is ask), and --approved says the person approved this run:
+//       `no`, a refused `yes`, no --approved, or an autopilot worker (DESK_AUTOPILOT_WORKER=1) runs nothing.
+//       Exit: the command's own code; 3 refused or the lease held (after --wait, default 0); 4 the lease
+//       store unreadable; 2 usage.
 import { realpathSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release } from './leases.mjs';
+import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
+import { PROD_CLASSES } from './standing.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 
@@ -86,7 +97,56 @@ export function take({ pr, sha, repo, base, by, pid, ttl, wait, env, dir = lease
   return out(EXIT_OK, lease, [...lines, `shadow: ${why}, which on would refuse; merging as before`]);
 }
 
-const USAGE = 'usage: merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> --by <merger> (--pid <owner pid> | --owner claude) [--ttl <seconds>] [--wait <seconds>]';
+// A production action's start (DS-1158 AC5, AC6): whether it may run, then the prod lease, always on.
+// `answer` is the class's standing answer (desk-env standingAnswer). -> { code, lease, why }.
+const PROD_TTL_S = 600;
+export function prodTake({ cls, answer, approved, worker, repo, by, pid, ttl, wait, env, dir = leaseDir() }) {
+  if (!PROD_CLASSES.includes(cls)) throw new LeaseUsageError(`prod takes a production class (${PROD_CLASSES.join(', ')}), not "${cls ?? ''}"`);
+  if (worker) return { code: EXIT_REFUSED, lease: null, why: 'an autopilot worker never runs a production action: a person runs it' };
+  if (answer.answer !== 'ask') return { code: EXIT_REFUSED, lease: null, why: `${answer.why}, so no ${cls} runs` };
+  if (!approved) return { code: EXIT_REFUSED, lease: null, why: `${answer.why}: pass --approved once the person has approved this ${cls}` };
+  const r = acquire({ kind: 'prod', key: repo, units: 1, ttl, label: `${by} ${cls}`, pid, wait }, { env, dir, mode: 'on' });
+  return { code: r.code, lease: r.lease?.id ?? null, why: r.why ?? `holding the prod lease for ${repo}` };
+}
+
+const USAGE = 'usage: merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> --by <merger> (--pid <owner pid> | --owner claude) [--ttl <seconds>] [--wait <seconds>]\n'
+  + '       merge-lease.mjs prod <class> --repo <owner/name> --by <who> --approved [--ttl <seconds>] [--wait <seconds>] -- <command> [args…]';
+
+// prod: the command runs only once the lease is held, and the lease is released however it ends.
+async function prodCli(rest) {
+  const dash = rest.indexOf('--');
+  if (dash < 0 || dash === rest.length - 1) throw new LeaseUsageError('prod takes the command to run after --');
+  const cmd = rest.slice(dash + 1);
+  let pos, opt;
+  try { ({ positionals: pos, values: opt } = parseArgs({ args: rest.slice(0, dash), options: { ...OPTIONS, approved: { type: 'boolean' } }, allowPositionals: true, strict: true })); }
+  catch (e) { throw new LeaseUsageError(e.message); }
+  if (pos.length !== 1) throw new LeaseUsageError('prod takes one production class');
+  for (const f of ['repo', 'by']) if (!opt[f]) throw new LeaseUsageError(`prod needs --${f}`);
+  const ttl = opt.ttl == null ? PROD_TTL_S : whole(opt.ttl, '--ttl');
+  if (!ttl) throw new LeaseUsageError('--ttl is 1 second or more');
+  const env = await import('./desk-env.mjs');
+  const pid = process.pid;
+  let r;
+  try {
+    r = prodTake({ cls: pos[0], answer: env.standingAnswer(pos[0]), approved: !!opt.approved, worker: process.env.DESK_AUTOPILOT_WORKER === '1',
+      repo: opt.repo, by: opt.by, pid, ttl, wait: opt.wait == null ? 0 : whole(opt.wait, '--wait'), env });
+  } catch (e) {
+    if (e instanceof LeaseStoreError) { console.error(`merge-lease: the lease store could not be read (${e.message}): no production action runs without the prod lease; a person moves it aside with ${RESET_COMMAND}`); return EXIT_UNREADABLE; }
+    throw e;
+  }
+  if (r.code !== EXIT_OK || !r.lease) { console.error(`merge-lease: NOT run: ${r.why}`); return r.code === EXIT_OK ? EXIT_REFUSED : r.code; }
+  console.error(`merge-lease: ${pos[0]} runs holding the prod lease for ${opt.repo} (${r.lease})`);
+  const req = { kind: 'prod', key: opt.repo, units: 1, ttl, label: `${opt.by} ${pos[0]}`, pid };
+  const keep = setInterval(() => { try { renew(r.lease, req, { env }); } catch { /* it lapses at its TTL */ } }, (ttl * 1000) / 2);
+  const code = await new Promise((done) => {
+    const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' });
+    child.on('error', (e) => { console.error(`merge-lease: ${cmd[0]} could not start: ${e.message}`); done(127); });
+    child.on('exit', (c, sig) => done(c ?? (sig ? 128 : 1)));
+  });
+  clearInterval(keep);
+  try { release(r.lease, pid, { env }); } catch { /* it lapses at its TTL */ }
+  return code;
+}
 const OPTIONS = Object.fromEntries(['repo', 'base', 'by', 'pid', 'owner', 'ttl', 'wait'].map((k) => [k, { type: 'string' }]));
 
 const whole = (v, what) => { if (!/^\d+$/.test(String(v ?? ''))) throw new LeaseUsageError(`${what} is a whole number, not "${v ?? ''}"`); return Number(v); };
@@ -103,6 +163,7 @@ export const repoLedger = (env) => () => fold(ledgerTarget(env.queueFile()).repo
 async function cli(argv) {
   const [sub, ...rest] = argv;
   try {
+    if (sub === 'prod') return await prodCli(rest);
     if (sub !== 'take') throw new LeaseUsageError(sub ? `unknown command "${sub}"` : 'which command?');
     let pos, opt;
     try { ({ positionals: pos, values: opt } = parseArgs({ args: rest, options: OPTIONS, allowPositionals: true, strict: true })); }
