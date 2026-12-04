@@ -44,8 +44,8 @@ import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
 import { alive, tryLock } from './dir-lock.mjs';
 import { tilde } from './logins.mjs';
 import { callerClass, priorityMode } from './lock-priority.mjs';
-import { LOCK_DURABLE_KEY, LOCK_EXIT_KEY, lockDurableOn, lockExitMode } from './machine.mjs';
-import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
+import { LOCK_EXIT_KEY, lockExitMode } from './machine.mjs';
+import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, lockExitActs, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
 import * as TR from './test-runs.mjs';
 
 // How often a run waiting in `on` tries again: each try reads the process table.
@@ -125,8 +125,7 @@ export function exitMode(cls, { env = process.env, read = E } = {}) {
     const slug = read.repoSlug();
     if (!/^[^:\s]+$/.test(String(slug ?? ''))) return 'off';
     // `on` needs a lease queue that keeps a request whose owner left: else the run waits, as in shadow.
-    const acts = mode === 'on' && kindMode('slot', read).mode === 'on' && lockDurableOn(read.machineValue(LOCK_DURABLE_KEY));
-    return `${acts ? 'on' : 'shadow'} ${slug}:${ticket}`;
+    return `${lockExitActs(read) ? 'on' : 'shadow'} ${slug}:${ticket}`;
   } catch { return 'off'; }
 }
 

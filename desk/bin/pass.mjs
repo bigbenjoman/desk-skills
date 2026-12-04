@@ -567,6 +567,7 @@ import {
   dropRequests,
   kindMode,
   ledgerStarts,
+  lockExitActs,
   releasePreviews,
   resumableRequests,
   slotPools,
@@ -631,12 +632,8 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
-  LOCK_DURABLE_KEY,
-  LOCK_EXIT_KEY,
   PAUSED_LOGIN_MOVE_KEY,
   SPEND_CEILING_KEY,
-  lockDurableOn,
-  lockExitMode,
   overrideWhy,
   pausedLoginMoveOn,
   setSizingRows,
@@ -3681,11 +3678,11 @@ const lockRequestRows = (() => {
     return rows;
   };
 })();
-// Whether lock-exit-resume acts (slot-lease.mjs exitMode's `on`): the lever on, with the slot kind on and
-// durable requests on. Once it does not, a resume would not take its request back and would queue behind
-// the slot held for it, so a lock park clears with the ticket's requests dropped (a dry run drops none).
+// Whether lock-exit-resume acts (leases.mjs lockExitActs, which the worker's exitMode reads too). Once it
+// does not, a resume would not take its request back and would queue behind the slot held for it, so a
+// lock park clears with the ticket's requests dropped (a dry run drops none).
 const lockExitActs = () => {
-  try { return lockExitMode(E.machineValue(LOCK_EXIT_KEY)) === 'on' && kindMode('slot', E).mode === 'on' && lockDurableOn(E.machineValue(LOCK_DURABLE_KEY)); } catch { return false; }
+  try { return lockExitActs(E); } catch { return false; }
 };
 const lockParkFree = (ticket, pool) => {
   const repo = E.repoSlug();

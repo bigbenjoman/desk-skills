@@ -45,7 +45,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, admissionRows, leaseKindsProblem, lockDurableOn, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, admissionRows, leaseKindsProblem, lockDurableOn, lockExitMode, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
 import { liveAdmits, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
@@ -388,6 +388,11 @@ const wantBrief = (w) => ({ want: w.want, kind: w.kind, key: w.key, pool: w.pool
   ...(w.resumable ? { resumable: w.resumable } : {}) });
 // The lock-durable-requests lever, and lock-handoff-min in ms, from the machine profile through `env`.
 const durableOn = (env) => { try { return lockDurableOn(env?.machineValue?.(LOCK_DURABLE_KEY)); } catch { return false; } };
+// Whether lock-exit-resume acts, read through `env` (desk-env's exports): the lever `on`, with the slot
+// kind on and durable requests on, so a worker's request outlives it for its resume. The one rule both
+// ends of the handoff read: slot-lease.mjs exitMode (the worker reclaims its request) and the pass (it
+// keeps the request for a lock park, else drops it). Throws where the profile cannot be read.
+export const lockExitActs = (env) => lockExitMode(env.machineValue(LOCK_EXIT_KEY)) === 'on' && kindMode('slot', env).mode === 'on' && durableOn(env);
 function handoffMs(env) {
   let v = null;
   try { v = env?.machineValue?.(LOCK_HANDOFF_KEY); } catch { /* unread: the default */ }
