@@ -29,7 +29,7 @@ import { askId, readAsks, recordAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { ledgerTarget } from './queue-ledger.mjs';
 import { answered, readHanded } from './decider.mjs';
-import { isHeld } from './batch-state.mjs';
+import { browserRead, isHeld } from './batch-state.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { nextCheckin, neverDefault } from './ask-defaults.mjs';
 import { askCategoryIn } from './decisions.mjs';
@@ -95,7 +95,8 @@ export function duePushes(state, q, { queue, slug, now = new Date() } = {}) {
     const arm = armOf(t);
     if (!(arm === 'one-at-a-time' || (arm === 'mixed' && blocking(e.ticket, q)))) return [];
     const question = String(t.park.question ?? e.text ?? '');
-    if (PRODUCTION_BROKEN.test(question)) return [];
+    // A browser read waits for the next interactive session (needs-you queued), so it is never pushed.
+    if (PRODUCTION_BROKEN.test(question) || browserRead(question)) return [];
     return [{ entry: e, ask: askId(e.ticket, since), ticket: e.ticket, since, question }];
   });
   if (!asks.length) return [];

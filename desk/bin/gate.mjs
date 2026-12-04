@@ -7,17 +7,22 @@
 //   1. every §4 Required check completed with success, or skipped as branch protection counts it
 //      (neutral or absent does not count);
 //   2. no other check failed, errored, timed out, was cancelled, or is still queued or running,
-//      unless §4 Advisory checks names it; and no workflow run for that commit is still in flight,
-//      but one a newer completed run of its workflow for the same event superseded (supersededRun),
+//      unless §4 Advisory checks names it or its workflow (isAdvisory); and no workflow run for that
+//      commit is still in flight, but one a newer completed run of its workflow for the same event
+//      superseded (supersededRun),
 //      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
-// The merge is then pinned to that commit with `--match-head-commit <sha>`. The merge driver (`gate.mjs
-// pr`) also waits for each §4 Merge extra checks check to complete with success on that commit.
+// The merge is then pinned to that commit with `--match-head-commit <sha>`. Every desk merge path (the
+// merge driver and a session through `gate.mjs pr`, desk-clearance through evaluateGate) also waits for
+// each §4 Merge extra checks check to complete with success on that commit, and none arms GitHub's
+// auto-merge while that row names a check (autoMergeHold): auto-merge waits only for required checks.
 //
 // Library:
 //   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
+//   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
+//     branch protection does not require, or null when there are none
 //     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
 //     since <time>; repairState: the state with them (and their runs) left out, which a red-base
 //     repair merges on (merge-driver.sh)
@@ -33,20 +38,24 @@
 //     that map split by whether the base's or the default branch's copy of the workflows runs each check
 //   baseUntriggered(required, base, { branches, atBase, atDefault, defaultBranch }) -> { <check>: <why> }
 //     at a batch's admission, the required checks no copy runs on PRs into base from those branches
-//   admissionRefusal(base, { required, branches, defaultBranch, repo, run }) -> why or null
+//   admissionRefusal(base, { required, branches, defaultBranch, repo, run, cache }) -> why or null
 //     that check against the workflows on GitHub, worded as a refused epic admission or batch start
-//   readWorkflows({ repo, ref, run }) -> [{ file, text }] the repo's .github/workflows at ref
+//   readWorkflows({ repo, ref, run, cache }) -> [{ file, text }] the repo's .github/workflows at ref,
+//     read once per commit where `cache` (workflowsCache(E.cacheDir)) is given
+//   refCommit(repo, ref) -> sha or null   a branch's tip on origin, by git ls-remote
 //   normaliseRollup(nodes)   statusCheckRollup / GraphQL context nodes -> checks
-//   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk runs: <command>]`
-//                            -> [{ glob, path, key, why, routine }]
+//   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk checks: <handler id>]`
+//                            -> [{ glob, path, key, why, handler, refused }]
 //   holdNeedsPerson(why)     true where a hold's reason names a step only a person takes (an ask
 //                            class, an approval, a change to the checks, or `person only`)
-//   holdKind(hold)           'routine' (it names one), 'person', or 'agent' (a check with no routine)
+//   holdKind(hold)           'check' (it names a hold check desk ships), 'refused' (its check part is
+//                            command text or an id desk does not ship), 'person', or 'agent' (a check
+//                            with no handler)
 //   agentLast(holds)         the holds with every 'agent' one after the rest, the row's order otherwise
 //   readPrFiles({ repo, n, base, head, run, git, sleep }) -> the PR's files from gh, retried
 //                            after each FILES_RETRY_MS wait, else from git's diff since the merge base; throws
 //                            when neither reads
-//   matchHolds(files, holds, contents) -> [{ glob, why, routine, files }]
+//   matchHolds(files, holds, contents) -> [{ glob, why, handler, files }]
 //   personHolds(held, routinePerm) -> those holds that leave the merge to a person (§3 merge-hold-routine)
 //   readKeyedFiles({ repo, base, head, files, holds, run }) -> contents, for the `#<key>` holds
 //   codeOwnerHolds(held, { repo, base, merger, run }) -> { held, satisfied }: a code-owner hold whose
@@ -82,12 +91,15 @@
 //     also holds a failing state check, rerun by job instead, and stateFailing: the failing state checks,
 //     each { name, kind, listed?, runId, jobId, startedAt, why, rerunWith? } with why the first error its
 //     run annotated, or null),
-//     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
+//     holds (each { glob, why, handler, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
+//     autoMergeHold (autoMergeHold's why, or null: a session arms no auto-merge and the driver disarms one),
 //     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
 //     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
-//     autoMerge, holdsApply, unevaluated: why }
+//     autoMerge, holdsApply, autoMergeHold, unevaluated: why }
+//   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
+//     why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge --auto`
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -102,10 +114,14 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
-//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--drop <pr>]  write
+//   node gate.mjs offline-record <state dir> <seen file> [--keep] [--replace-base <branch>] [--keep-base <branch>]… [--keep-batch] [--drop <pr>]  write
 //     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
-//     line, each with its `pr`; none removes the record. --keep, for a loop that read only some PRs: its
-//     entries are added to the record's runs, which stay. --drop: a PR that merged, whose runs go
+//     line, each with its `pr` (and the light loop's `base`); none removes the record. --keep, for a loop
+//     that read only some PRs: its entries are added to the record's runs, which stay, but those of the
+//     --replace-base branch, which a light loop that read every PR into it replaces. --keep-base with
+//     --keep, a light loop's: only the runs of the bases named stay, and the batch loop's (no base) only
+//     with --keep-batch, so a base or batch no loop runs any more is not kept fresh by another's. --keep-base,
+//     without --keep: a batch loop's full read, which keeps only the runs of each light loop's base it names. --drop: a PR that merged, whose runs go
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -114,8 +130,9 @@ import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.
 import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
-import { execGit } from './remote-git.mjs';
-import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, ROUTINE_MARK, NO_REASON } from './config-schema.mjs';
+import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
+import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON } from './config-schema.mjs';
+import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -361,28 +378,75 @@ export function baseUntriggered(required, base, { branches = [], atBase = [], at
 // Why no child PR into `base` could ever go green, or null: baseUntriggered over the workflows the base
 // and the default branch hold on GitHub, as the line a refused admission or batch start prints. Both
 // epic paths ask it before any worker starts: batch.mjs start (no child branch yet) and startEpic once
-// its children are triaged. run: gh's runner, as readWorkflows takes it.
-export function admissionRefusal(base, { required = [], branches = [], defaultBranch = 'main', repo, run = gh } = {}) {
+// its children are triaged. run and cache: as readWorkflows takes them.
+export function admissionRefusal(base, { required = [], branches = [], defaultBranch = 'main', repo, run = gh, cache = null } = {}) {
   if (!required.length || !repo) return null;
-  const at = (ref) => readWorkflows({ repo, ref, run });
+  const at = (ref) => readWorkflows({ repo, ref, run, cache });
   const never = baseUntriggered(required, base, { branches: [...new Set(branches)], atBase: at(base), atDefault: base === defaultBranch ? [] : at(defaultBranch), defaultBranch });
   const names = Object.keys(never);
   if (!names.length) return null;
   return `${names.length === 1 ? 'a required check does' : 'required checks do'} not run on PRs into ${base}, so no child PR could go green: ${names.map((n) => `"${n}" ${never[n]}`).join('; ')}. Add ${base} (or a pattern such as feat/**) to the pull_request branches of ${names.length === 1 ? 'that workflow' : 'those workflows'}, then admit the epic again`;
 }
 
+// A commit's workflow files never change, so readWorkflows keeps them this long: long only so that the
+// cache file does not grow for ever.
+const WORKFLOWS_TTL_MS =30 * 24 * 60 * 60 * 1000;
+const COMMIT = /^[0-9a-f]{40}$/i;
+// The cache readWorkflows keeps in the directory dir() names (desk-env cacheDir), or one that keeps
+// nothing when it names none or throws.
+export function workflowsCache(dir) {
+  let d = null;
+  try { d = dir(); } catch { /* no state dir: nothing kept */ }
+  return openCache(d ? join(d, 'workflows.json') : null);
+}
+
+// The commit `ref` names: itself when it is a full SHA, else the tip of that branch on origin, read with
+// git ls-remote rather than a GitHub API call, and only where this checkout's origin is `repo`. Null
+// when it cannot be read. url and git: originIs's and lsRemoteTip's, for tests.
+export function refCommit(repo, ref, { url, git } = {}) {
+  if (COMMIT.test(String(ref))) return String(ref).toLowerCase();
+  return originIs(repo, url) ? lsRemoteTip(ref, git)?.sha.toLowerCase() ?? null : null;
+}
+
 // The repo's workflow files at ref, as untriggeredChecks reads them. run(ghArgs) returns gh's stdout
 // and throws on failure; a file that cannot be read is left out, and so are all of them when the
 // directory cannot be listed.
-export function readWorkflows({ repo, ref, run }) {
-  const at = `?ref=${encodeURIComponent(ref)}`;
-  let paths;
-  try { paths = String(run(['api', `repos/${repo}/contents/.github/workflows${at}`, '--jq', '.[] | select(.type == "file") | .path'])).split('\n').filter((p) => /\.ya?ml$/.test(p)); }
-  catch { return []; }
+// cache (workflowsCache): ref is resolved to its commit (refCommit), and the commit's file list is kept
+// as `workflows:<repo>@<sha>` and each file's text under its blob SHA, so a second read at that commit
+// makes no GitHub call, and one at a new commit reads only the files that changed. A ref that cannot be
+// resolved is read as it is, and nothing is kept; so is a read that left any file out. An entry that does
+// not read as one is read again and written afresh. commit(ref): refCommit's answer, for tests.
+export function readWorkflows({ repo, ref, run, cache = null, commit = (r) => refCommit(repo, r) }) {
+  const sha = cache ? commit(ref) : null;
+  const r = String(repo).toLowerCase();
+  const listKey = sha && `workflows:${r}@${sha}`;
+  const blobKey = (blob) => `workflow-blob:${r}@${blob}`;
+  const text = (blob) => { const t = blob ? cache.get(blobKey(blob)) : undefined; return typeof t === 'string' ? t : null; };
+  const kept = listKey ? cache.get(listKey) : undefined;
+  if (Array.isArray(kept) && kept.every((f) => typeof f?.file === 'string' && COMMIT.test(f.blob ?? '') && text(f.blob) != null)) {
+    return kept.map((f) => ({ file: f.file, text: text(f.blob) }));
+  }
+  const at = `?ref=${encodeURIComponent(sha ?? ref)}`;
+  let listed;
+  try {
+    listed = String(run(['api', `repos/${repo}/contents/.github/workflows${at}`, '--jq', '.[] | select(.type == "file") | "\\(.sha) \\(.path)"']))
+      .split('\n').map((l) => { const m = /^([0-9a-f]{40}) (.+)$/i.exec(l); return m ? { blob: m[1].toLowerCase(), file: m[2] } : { blob: null, file: l }; })
+      .filter((f) => /\.ya?ml$/.test(f.file));
+  } catch { return []; }
   const out = [];
-  for (const file of paths) {
-    try { out.push({ file, text: String(run(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${file.split('/').map(encodeURIComponent).join('/')}${at}`])) }); }
-    catch { /* unread: its checks count as running */ }
+  let whole = true;
+  for (const { blob, file } of listed) {
+    const had = listKey ? text(blob) : null;
+    if (had != null) { out.push({ file, text: had }); continue; }
+    try {
+      const t = String(run(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${file.split('/').map(encodeURIComponent).join('/')}${at}`]));
+      out.push({ file, text: t });
+      if (listKey && COMMIT.test(blob)) cache.set(blobKey(blob), t, { ttl: WORKFLOWS_TTL_MS });
+    } catch { whole = false; /* unread: its checks count as running */ }
+  }
+  if (listKey) {
+    if (whole && listed.every((f) => COMMIT.test(f.blob))) cache.set(listKey, listed, { ttl: WORKFLOWS_TTL_MS });
+    cache.save();
   }
   return out;
 }
@@ -396,9 +460,19 @@ export function readWorkflows({ repo, ref, run }) {
 // it, so it is not in `running`, nor is its workflow run pending on its own. repairState is the state
 // with them left out, the one a red base's repair merges on.
 // jobsOf: staleCrossEvent's, for the runs still in flight; by default none is read and each holds.
-export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], jobsOf = () => null } = {}) {
+// An advisory entry names a check or a run, or its workflow: listing a workflow covers every check
+// it reports. `c` is a normalised check (`workflow`) or a run (`workflowName`); `adv` a Set.
+export const isAdvisory = (c, adv) => {
+  const wf = c.workflow ?? c.workflowName;
+  return adv.has(c.name) || (!!wf && adv.has(wf));
+};
+// waived: check names the gate's own repairs leave out (an offline runner's checks, a flake waiver's),
+// matched by the check's name alone, never as a workflow: a check named like its workflow (`tests`) waives
+// only itself, not every check that workflow reports. A run they name is left out as before.
+export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], waived = [], jobsOf = () => null } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
+  const wv = new Set(waived);
   const off = new Map((offline ?? []).filter((o) => !required.includes(o.name) && !extra.includes(o.name) && !adv.has(o.name)).map((o) => [o.name, o]));
   const offRuns = new Set([...off.values()].map((o) => String(o.runId ?? '')).filter(Boolean));
   const reasons = [];
@@ -431,7 +505,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     }
   }
   // 1b. Merge extra checks: each present, completed with success (skipped does not pass).
-  const ext = new Set(extra.filter((n) => !required.includes(n)));
+  const ext = extraOnly(required, extra);
   for (const n of ext) {
     const hits = checks.filter((c) => c.name === n);
     if (!hits.length) { pending.push(n); reasons.push(`merge extra check "${n}" has not reported`); continue; }
@@ -444,14 +518,14 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   // 2. Everything else: no failure and nothing in flight, unless advisory.
   const req = new Set(required);
   for (const c of checks) {
-    if (req.has(c.name) || ext.has(c.name) || adv.has(c.name)) continue;
+    if (req.has(c.name) || ext.has(c.name) || wv.has(c.name) || isAdvisory(c, adv)) continue;
     if (c.status !== 'completed' && off.has(c.name)) { pending.push(c.name); reasons.push(`"${c.name}" queued on an offline runner since ${utcMinute(off.get(c.name).since)}`); }
     else if (c.status !== 'completed') { pending.push(c.name); running.push({ name: c.name, runId: c.runId ?? null }); reasons.push(`"${c.name}" is ${c.status}`); }
     else if (FAILED.has(c.conclusion)) { failing.push({ name: c.name, conclusion: c.conclusion, runId: c.runId }); reasons.push(`"${c.name}" ${c.conclusion}`); }
   }
   for (const r of runs) {
     if (offRuns.has(String(r.databaseId ?? ''))) continue;
-    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !adv.has(r.name) && !adv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
+    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !isAdvisory(r, adv) && !wv.has(r.name) && !wv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
       pending.push(`run ${r.name || r.workflowName || r.databaseId}`);
       running.push({ name: `run ${r.name || r.workflowName || r.databaseId}`, runId: r.databaseId ?? null });
       reasons.push(`workflow run "${r.name || r.workflowName || r.databaseId}" is ${lc(r.status)}`);
@@ -469,10 +543,23 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     : reasons.length ? 'fail'
     : 'pass';
   const repairState = off.size
-    ? evaluateGate(allChecks, { required, advisory: [...advisory, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf }).state
+    ? evaluateGate(allChecks, { required, advisory, waived: [...waived, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf }).state
     : state;
   return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
+
+// Why no desk path arms GitHub's auto-merge on a PR, or null. Auto-merge merges once the checks branch
+// protection requires have passed, so a §4 Merge extra check it does not require would be merged past
+// while still queued: with one named, the PR is undrafted and left to the merge driver, which merges it
+// once evaluateGate passes it.
+export function autoMergeHold({ required = [], extra = [] } = {}) {
+  const ext = [...extraOnly(required, extra)];
+  if (!ext.length) return null;
+  return `§4 Merge extra checks names ${ext.map((n) => `"${n}"`).join(', ')}, which GitHub's auto-merge does not wait for: the merge waits for ${ext.length === 1 ? 'that check' : 'those checks'} to pass on the head`;
+}
+// The §4 Merge extra checks branch protection does not require: the ones evaluateGate holds a merge for
+// and auto-merge would merge past.
+const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(required ?? []).includes(n)));
 
 // The checks no §4 row names (required, advisory, merge extra) whose latest run is queued, never
 // started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
@@ -481,8 +568,9 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
 export function offlineQueued(allChecks, { required = [], advisory = [], extra = [], jobOf = () => null, now = Date.now() } = {}) {
   const named = new Set([...required, ...advisory, ...extra]);
   const out = [];
+  const adv = new Set(advisory);
   for (const c of latestPerCheck(allChecks)) {
-    if (named.has(c.name) || c.status !== 'queued' || !c.jobId) continue;
+    if (named.has(c.name) || isAdvisory(c, adv) || c.status !== 'queued' || !c.jobId) continue;
     const j = jobOf(c.jobId);
     if (!j || lc(j.status) !== 'queued' || !Array.isArray(j.labels) || !j.labels.some((l) => lc(l) === 'self-hosted')) continue;
     const at = Date.parse(j.created_at ?? '');
@@ -501,7 +589,7 @@ export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
     const labels = o.labels.join(', ');
     if (!by.has(labels)) by.set(labels, { labels, runs: [] });
     const r = by.get(labels);
-    if (!r.runs.some((x) => x.pr === o.pr && x.check === o.name)) r.runs.push({ pr: o.pr ?? null, check: o.name, runId: o.runId ?? null, since: o.since });
+    if (!r.runs.some((x) => x.pr === o.pr && x.check === o.name)) r.runs.push({ pr: o.pr ?? null, check: o.name, runId: o.runId ?? null, since: o.since, ...(o.base ? { base: o.base } : {}) });
   }
   const runners = [...by.values()].map((r) => {
     r.runs.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
@@ -510,10 +598,9 @@ export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
   return runners.length ? { at, runners } : null;
 }
 
-
-// The §4 Merge holds grammar (parseHolds, ROUTINE_MARK, NO_REASON) is the config schema's
+// The §4 Merge holds grammar (parseHolds, CHECK_MARK, NO_REASON) is the config schema's
 // (config-schema.mjs).
-export { parseHolds, ROUTINE_MARK, NO_REASON };
+export { parseHolds, CHECK_MARK, NO_REASON };
 
 // A hold's step is a person's when its reason names one of the ask categories (decisions.mjs
 // ASK_TERMS: money, legal, production data and credentials, customer copy, a fact only the person
@@ -521,7 +608,7 @@ export { parseHolds, ROUTINE_MARK, NO_REASON };
 // or someone's review, a deploy or publish, or a change to what checks a merge (`changes …`, as
 // desk-setup words those holds). `person only` (or any `person`) in the reason forces it, and so does
 // the reason desk writes itself (NO_REASON).
-// Anything else is a check an agent can run, which a routine (`; desk runs: <command>`) clears.
+// Anything else is a check an agent can run, which a hold check (`; desk checks: <handler id>`) clears.
 const PERSON_STEP = new RegExp([
   String.raw`\bpersons?\b`, String.raw`\bpeople\b`, String.raw`\bhuman\b`, String.raw`\bmanual(ly)?\b`, String.raw`\bby hand\b`,
   String.raw`sign[- ]?off`, String.raw`\bsigns? off\b`, String.raw`approv`, String.raw`code[- ]?owner`,
@@ -538,9 +625,13 @@ export const holdNeedsPerson = (why) => {
   const s = String(why ?? '').trim();
   return s.startsWith(NO_REASON) || PERSON_STEP.test(s);
 };
-export const holdKind = (h) => (h.routine ? 'routine' : holdNeedsPerson(h.why) ? 'person' : 'agent');
-// The merge driver's note names the first hold with no routine, so a person's step goes before an
-// agent's check: the person is never told a routine alone would merge a PR their step still holds.
+export const holdKind = (h) => (h.handler ? 'check' : h.refused ? 'refused' : holdNeedsPerson(h.why) ? 'person' : 'agent');
+// A held PR's hold (desk-q parseHoldNote) that waits on a config change rather than the person's step:
+// it names no check, an agent could check its step, and desk ships a hold check the item could name.
+// While `registry` ships none, the step is the person's like any other's.
+export const holdConfigGap = (h, registry = REGISTRY) => !!h && !h.handler && !h.failed && !holdNeedsPerson(h.why) && holdCheckIds(registry).length > 0;
+// The merge driver's note names the first hold with no check, so a person's step goes before an
+// agent's check: the person is never told a check alone would merge a PR their step still holds.
 // Otherwise the row's order is kept.
 export const agentLast = (holds) => [...holds].sort((a, b) => (holdKind(a) === 'agent') - (holdKind(b) === 'agent'));
 
@@ -631,9 +722,9 @@ export function matchHolds(files, holds, contents) {
   }).filter((h) => h.files.length);
 }
 
-// matchHolds' holds that leave the merge to a person: all but one whose routine the merge driver runs
+// matchHolds' holds that leave the merge to a person: all but one whose check the merge driver runs
 // itself, which it does only where §3 merge-hold-routine is yes.
-export const personHolds = (held, routinePerm) => held.filter((h) => !(h.routine && routinePerm === 'yes'));
+export const personHolds = (held, routinePerm) => held.filter((h) => !(h.handler && routinePerm === 'yes'));
 
 // A hold whose reason is a code-owner approval stands for the approval GitHub asks of the paths' code
 // owners, which it reads from the base branch's CODEOWNERS, the first of these that exists.
@@ -773,7 +864,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     }
   }
   if (hits.length) return no('paths', { hits });
-  const rest = evaluateGate(checks, { required, advisory: [...advisory, ...names], runs, extra, jobsOf });
+  const rest = evaluateGate(checks, { required, advisory, waived: names, runs, extra, jobsOf });
   if (rest.state !== 'pass') return no('gate', { reasons: rest.reasons });
   return { applies: true, reason: null, checks: names, tests: waivedTests };
 }
@@ -830,7 +921,7 @@ function defaultOf(E) {
   const v = String(E.configValue('default-branch') ?? '').trim();
   return v && !/^(todo|none)\b/i.test(v) ? v : 'main';
 }
-// §3 merge-hold-routine, `no` with no config: the driver then runs no routine (personHolds).
+// §3 merge-hold-routine, `no` with no config: the driver then runs no hold check (personHolds).
 export function routinePerm(E) {
   try { return E.permission('merge-hold-routine'); } catch { return 'no'; }
 }
@@ -978,10 +1069,12 @@ if (isMain) {
       // base behind the default branch has not yet been given the trigger for.
       if (gate.state === 'absent') {
         const branch = pr.headRefName ?? null;
-        const atHead = untriggeredChecks(required, pr.baseRefName, readWorkflows({ repo, ref: pr.headRefOid, run: gh }), { branch });
+        const cache = workflowsCache(E.cacheDir);
+        const at = (ref) => readWorkflows({ repo, ref, run: gh, cache });
+        const atHead = untriggeredChecks(required, pr.baseRefName, at(pr.headRefOid), { branch });
         if (Object.keys(atHead).length) {
           const s = staleTriggers(atHead, pr.baseRefName, { branch, defaultBranch,
-            atBase: readWorkflows({ repo, ref: pr.baseRefName, run: gh }), atDefault: readWorkflows({ repo, ref: defaultBranch, run: gh }) });
+            atBase: at(pr.baseRefName), atDefault: at(defaultBranch) });
           gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
         }
       }
@@ -1017,7 +1110,7 @@ if (isMain) {
         // Only the latest run of each workflow: rerunning a superseded one replays its old payload.
         const latest = new Map();
         for (const r of runs) { const k = r.workflowName || r.name; if (!latest.has(k) || Number(r.databaseId) > Number(latest.get(k).databaseId)) latest.set(k, r); }
-        for (const r of latest.values()) if (lc(r.status) === 'completed' && FAILED.has(lc(r.conclusion)) && !advisory.includes(r.name) && !advisory.includes(r.workflowName)) ids.add(String(r.databaseId));
+        for (const r of latest.values()) if (lc(r.status) === 'completed' && FAILED.has(lc(r.conclusion)) && !isAdvisory(r, new Set(advisory))) ids.add(String(r.databaseId));
         // A run whose only failures are state checks stays out.
         for (const s of state) if (s.runId && !toRerun.some((f) => f.runId === s.runId)) ids.delete(String(s.runId));
         for (const r of byJob) ids.delete(r);
@@ -1027,7 +1120,7 @@ if (isMain) {
       // its auto-merge, logs it not evaluated and reads it again next loop.
       if (owned.files == null && holds.length) {
         console.log(JSON.stringify({ number: pr.number, sha: pr.headRefOid, base: pr.baseRefName, autoMerge: !!pr.autoMergeRequest,
-          holdsApply: pr.baseRefName === defaultBranch, unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
+          holdsApply: pr.baseRefName === defaultBranch, autoMergeHold: autoMergeHold({ required, extra }), unevaluated: `PR #${n}'s files could not be read from gh or git, so §4 Merge holds were not checked` }));
       } else {
         const filesOk = owned.files != null;
         const files = owned.files ?? [];
@@ -1042,12 +1135,18 @@ if (isMain) {
           mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision || 'NONE', autoMerge: !!pr.autoMergeRequest,
           gate: { ...gate, failedRuns: [...ids], failedJobs, stateFailing: state },
           externalReview: externalPassed(checks, stateChecks),
-          holds: held.map((h) => ({ glob: h.glob, why: h.why, routine: h.routine ?? null, files: h.files.slice(0, 5), count: h.files.length })),
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })),
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
+          autoMergeHold: autoMergeHold({ required, extra }),
           waiver, files: filesOk ? files : null,
         }));
       }
+    } else if (cmd === 'may-arm') {
+      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a check.
+      const { required, extra } = await loadConfigLists();
+      const why = autoMergeHold({ required, extra });
+      if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
@@ -1087,11 +1186,19 @@ if (isMain) {
       if (!state || !file) throw new Error('usage: gate.mjs offline-record <state dir> <seen file> [--keep]');
       let seen = [];
       try { seen = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { seen = []; }
-      if (rest.includes('--keep')) {
+      const keep = rest.includes('--keep');
+      const keepBases = rest.flatMap((a, i) => (a === '--keep-base' && rest[i + 1] ? [rest[i + 1]] : []));
+      if (keep || keepBases.length) {
         let was = null;
         try { was = JSON.parse(readFileSync(join(state, OFFLINE_FILE), 'utf8')); } catch { /* none kept */ }
+        const replaced = optOf(rest, '--replace-base');
+        const keepBatch = rest.includes('--keep-batch');
+        const kept = (u) => (u.base ? keepBases.includes(u.base) : keepBatch);
         for (const r of Array.isArray(was?.runners) ? was.runners : []) {
-          for (const u of r.runs ?? []) seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', ') });
+          for (const u of r.runs ?? []) {
+            if (keep ? (replaced && u.base === replaced) || (keepBases.length && !kept(u)) : !keepBases.includes(u.base)) continue;
+            seen.push({ name: u.check, pr: u.pr, runId: u.runId, since: u.since, labels: String(r.labels).split(', '), ...(u.base ? { base: u.base } : {}) });
+          }
         }
       }
       const drop = optOf(rest, '--drop');

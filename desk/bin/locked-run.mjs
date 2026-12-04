@@ -1,10 +1,13 @@
 // What with-lock.sh does to the command it runs under the test lock: it bounds the command's workers,
-// and on WSL it measures the guest's memory while the command runs.
+// runs it as a child so its run record (test-runs.mjs) is kept as running and then closed with its exit
+// status, and on WSL it measures the guest's memory while the command runs.
 //
 //   node locked-run.mjs bound <lock> -- <command...>   # the command's words, NUL-separated, with
 //                                                      # run-bounds.mjs's bound added where it needs one
-//   node locked-run.mjs run <lock> -- <command...>     # runs the command as a child and logs its
-//                                                      # guest memory peak in the lease log
+//   node locked-run.mjs run <lock> [--peak] -- <command...>
+//                                                      # runs the command as a child, keeps its run
+//                                                      # record, and with --peak logs its guest memory
+//                                                      # peak in the lease log
 //
 // Jest's bound is the test cap (config §3b, else the machine profile's test-cap), turbo's the
 // profile's turbo-concurrency, 1 on WSL where that row is unset; each says so on stderr when added.
@@ -81,10 +84,33 @@ export function jestWorkers(procs, root) {
 }
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
 
+// The run's record (test-runs.mjs), as running and then closed, for wrapper DESK_RUN_RECORD (this
+// process where it is unset), in the pool DESK_RUN_POOL names where with-lock.sh ran it outside its
+// class's slots: a record that cannot be written never holds the run up.
+async function runRecord(lock, ws) {
+  const wrapper = Number(process.env.DESK_RUN_RECORD) || process.pid;
+  const pool = process.env.DESK_RUN_POOL || null;
+  // A run its command starts under the lock again has a record of its own.
+  delete process.env.DESK_RUN_RECORD;
+  delete process.env.DESK_RUN_POOL;
+  try {
+    const TR = await import('./test-runs.mjs');
+    let cls = lock;
+    try { if (lock === 'tsc' && (await import('./slot-lease.mjs')).isLint(ws)) cls = 'lint'; } catch { /* a typecheck, as far as it reads */ }
+    if (!TR.RECORDED.includes(cls)) return null;
+    const E = await import('./desk-env.mjs');
+    let start = null;
+    try { start = (await import('./leases.mjs')).ledgerStarts([process.pid], E.psRows).get(process.pid) ?? null; } catch { /* unread */ }
+    TR.running({ wrapper, pid: process.pid, start, cls, pool, ticket: process.env.DESK_EXIT_KEY || null, worktree: process.cwd(), cmd: ws.join(' '), ms: TR.runMs(E.configValue) });
+    return (code, secs) => { try { TR.closed({ wrapper, code, secs }); } catch { /* the record is a measurement */ } };
+  } catch { return null; }
+}
+
 // Runs `ws` as a child with this process's stdio and the lock's descriptor (fd 9, where flock holds
-// it), so the child keeps the lock if this process is killed; samples the guest's used memory until
-// it exits, passing signals on, then logs the peak. -> the exit code to leave with.
-async function runMeasured(lock, ws) {
+// it), so the child keeps the lock if this process is killed, passing signals on, and records it as
+// running and then closed (runRecord). With `peak` it also samples the guest's used memory until it
+// exits, then logs the peak. -> the exit code to leave with.
+async function runMeasured(lock, ws, peak) {
   // with-lock.sh says when it holds fd 9 (DESK_RUN_FD9=1). An fstat here cannot tell: node opens
   // descriptors of its own at start (kqueue and pipes on macOS), so fd 9 can be node's, and passing
   // that on makes spawn fail with EBADF before the command runs.
@@ -93,18 +119,19 @@ async function runMeasured(lock, ws) {
   const stdio = ['inherit', 'inherit', 'inherit', ...(fd9 ? [null, null, null, null, null, null, 9] : [])];
   const every = whole(process.env.DESK_PEAK_SAMPLE_MS) ?? 1000;
   const t0 = Date.now();
-  const start = usedGiB();
-  let peak = start;
+  const start = peak ? usedGiB() : null;
+  let top = start;
   let workers = null;
   let child = null;
   const sample = () => {
     const u = usedGiB();
-    if (u != null && (peak == null || u > peak)) peak = u;
+    if (u != null && (top == null || u > top)) top = u;
     if (lock === 'test' && child?.pid) workers = Math.max(workers ?? 0, jestWorkers(readProcs(), child.pid));
   };
   // Where /proc/meminfo does not read (macOS), the run is left unmeasured and says so.
-  if (start == null) console.error('with-lock.sh: this run\'s memory peak is not measured: /proc/meminfo does not read here');
+  if (peak && start == null) console.error('with-lock.sh: this run\'s memory peak is not measured: /proc/meminfo does not read here');
   const timer = start == null ? null : setInterval(sample, every);
+  const close = await runRecord(lock, ws);
   child = spawn(ws[0], ws.slice(1), { stdio });
   for (const sig of Object.keys(SIGNALS).filter((s) => s !== 'SIGKILL')) process.on(sig, () => { try { child.kill(sig); } catch { /* gone */ } });
   const code = await new Promise((res) => {
@@ -113,6 +140,8 @@ async function runMeasured(lock, ws) {
   });
   if (timer) clearInterval(timer);
   child = null;
+  close?.(code, Math.round((Date.now() - t0) / 1000));
+  if (!peak) return code;
   if (timer) sample();
   const jest = lock === 'test' && workers ? { jest_workers: workers, jest_cap: (await limits().catch(() => ({}))).jest ?? null } : {};
   let step = lock;
@@ -120,16 +149,18 @@ async function runMeasured(lock, ws) {
   const { logEvent } = await import('./leases.mjs');
   logEvent({ event: 'release', kind: 'slot', key: step, class: lock, step, ticket: process.env.DESK_EXIT_KEY || null,
     worktree: process.cwd(), cmd: ws.join(' ').slice(0, 160), secs: Math.round((Date.now() - t0) / 1000), code,
-    start_gb: round1(start), peak_rss_gb: round1(peak), ...jest });
+    start_gb: round1(start), peak_rss_gb: round1(top), ...jest });
   return code;
 }
 
 async function cli(argv) {
-  const [sub, lock, sep, ...ws] = argv;
+  const [sub, lock, ...more] = argv;
+  const peak = sub === 'run' && more[0] === '--peak';
+  const [sep, ...ws] = peak ? more.slice(1) : more;
   if (!['bound', 'run'].includes(sub) || !lock || sep !== '--' || !ws.length) {
-    console.error('usage: locked-run.mjs bound|run <lock> -- <command...>'); return 2;
+    console.error('usage: locked-run.mjs bound <lock> -- <command...> | run <lock> [--peak] -- <command...>'); return 2;
   }
-  if (sub === 'run') return runMeasured(lock, ws);
+  if (sub === 'run') return runMeasured(lock, ws, peak);
   const r = bound(ws, await limits());
   for (const x of r.added) {
     console.error(`with-lock.sh: added ${x.via === 'turbo' ? `-- ${x.flag}` : x.flag} to bound ${x.tool === 'jest' ? `Jest${x.via === 'turbo' ? ' under turbo run' : ''}, the test cap` : 'turbo run, the machine profile\'s turbo-concurrency'}`);

@@ -873,7 +873,7 @@ cat > "$T/fakebin/gh" <<'GH'
 if [ "$1 $2" = "pr list" ]; then
   st=""; prev=""; for a in "$@"; do [ "$prev" = --state ] && st="$a"; prev="$a"; done
   if [ "$st" = merged ]; then n=100; sep=""; printf '['
-    for b in $(cat "$FAKE_MERGED"); do n=$((n+1)); printf '%s{"number":%d,"title":"t","headRefName":"%s","baseRefName":"main","isDraft":false}' "$sep" "$n" "$b"; sep=,; done
+    for b in $(cat "$FAKE_MERGED"); do n=$((n+1)); printf '%s{"number":%d,"title":"t","headRefName":"%s","baseRefName":"main","isDraft":false,"author":{"login":"me"}}' "$sep" "$n" "$b"; sep=,; done
     printf ']\n'; else echo '[]'; fi
   exit 0
 fi
@@ -910,7 +910,7 @@ if [ "$1 $2" = "pr list" ]; then
     : > "$FAKE_DIR/admitted"
     node "$FAKE_Q" add KAN-802 Task A >/dev/null; node "$FAKE_Q" set KAN-802 branch=feat/KAN-802 >/dev/null
   fi
-  echo '[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true}]'
+  echo '[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me"}}]'
   exit 0
 fi
 echo '{}'

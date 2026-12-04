@@ -28,7 +28,7 @@ import { ownRow, ownPerm, rowUnset, ownTicket, ownPlan, unownedLine, askLine } f
 import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles } from './spawn-order.mjs';
+import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles, strongGroups } from './spawn-order.mjs';
 
 const AS_JSON = process.argv.includes('--json');
 // --keep-order: spawn in the order the tickets were named (blockers still first), not by what they gate.
@@ -389,22 +389,9 @@ if (feature?.on && feature.plan) {
 // A merge-order hold counts: one each way, or one against a start hold, waits forever as well.
 const after = (t) => [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])];
 const onCycle = new Map();
-{
-  let n = 0; const idx = {}; const low = {}; const on = new Set(); const stack = [];
-  const strong = (t) => {
-    idx[t] = low[t] = n++; stack.push(t); on.add(t);
-    for (const p of after(t)) {
-      if (idx[p] === undefined) { strong(p); low[t] = Math.min(low[t], low[p]); }
-      else if (on.has(p)) low[t] = Math.min(low[t], idx[p]);
-    }
-    if (low[t] === idx[t]) {
-      const group = [];
-      let x;
-      do { x = stack.pop(); on.delete(x); group.push(x); } while (x !== t);
-      if (group.length > 1) { const label = `${group.reverse().join(' ↔ ')}`; for (const g of group) onCycle.set(g, label); }
-    }
-  };
-  for (const r of planned) if (idx[r.ticket] === undefined) strong(r.ticket);
+for (const group of strongGroups(planned.map((r) => r.ticket), after)) {
+  const label = `${group.reverse().join(' ↔ ')}`;
+  for (const g of group) onCycle.set(g, label);
 }
 // A cycle through a feature-plan hold keeps the queue unseeded: one through an owner-table hold is the
 // table's to fix; one through the spine hold alone is the spine's Jira links to a child.
