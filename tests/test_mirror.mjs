@@ -961,8 +961,6 @@ const SLUG = 'acme__widgets';
   const r = S.readRepo('acme__widgets', root);
   t('DS-1350 AC4 a repo that never failed reads 100 to a page and keeps no page size or backoff',
     [w.calls.filter((c) => c.kind === 'snapshot').map((c) => c.size ?? 100), 'page' in r, 'backoff_until' in r, 'backoff_ms' in r], [[100, 100, 100, 100], false, false, false]);
-  // A failure that is not GitHub straining (neither a 5xx nor a timeout) is not retried smaller, though
-  // it still backs off (DS-1348 AC1); a 500 is retried smaller, as any 5xx is (DS-1348 AC2).
   const failOnce = (status, dir) => {
     const w2 = github([node(1)], { slowAbove: 0, slowStatus: status });
     cycleAt(join(T, dir), w2, 0);
