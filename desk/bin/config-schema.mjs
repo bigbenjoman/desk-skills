@@ -180,6 +180,7 @@ export function parseBudget(raw, label) {
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
+/** @returns {{ off?: boolean, standard?: string, high?: string, finder?: string, text?: string }} */
 export function parseWorkerModels(raw) {
   const words = String(raw ?? '').trim().split(/\s+/);
   const off = /^default$/i.test(words[0]);

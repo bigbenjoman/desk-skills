@@ -66,6 +66,7 @@ export function parseAwsConfig(text) {
 
 // GET /v2/teams. A team without a string id and slug is skipped and counted, never guessed at.
 //   -> { teams: [{ id, slug, name, plan }], skipped }
+/** @returns {{ teams: { id: string, slug: string, name: string, plan: string, projects?: string[] }[], skipped: number }} */
 export function parseVercelTeams(body) {
   const list = Array.isArray(body?.teams) ? body.teams : [];
   const teams = [];
