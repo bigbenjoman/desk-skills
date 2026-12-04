@@ -498,7 +498,8 @@ export function toolLogins(tool, subs, extra = []) {
 // (multi-account mode) ~/.claude is never checked: a pinned folder is signed in only on its own account,
 // wrong account on another, and a check that fails leaves its state as the check reported it, never
 // re-pinning; an unpinned folder is not set up; two rows pinned to one email leave it to the first.
-export function checkLogins(subs, { tools = TOOLS, ...opts } = {}) {
+// `keep` names unlisted folders to list whatever their check found, as a sign-in being added waits on.
+export function checkLogins(subs, { tools = TOOLS, keep = [], ...opts } = {}) {
   const multi = multiAccount(subs);
   const skip = (l) => multi && l.tool === 'claude' && !l.configDir;
   const checked = subs.logins.filter((l) => tools.includes(l.tool) && !skip(l)).map((l) => ({ ...l, ...checkLogin(l, opts) }));
@@ -506,7 +507,7 @@ export function checkLogins(subs, { tools = TOOLS, ...opts } = {}) {
     for (const dir of unlistedFolders(tool, subs.logins, subs.removed)) {
       const l = foundLogin(tool, dir, subs);
       const c = checkLogin(l, opts);
-      if (c.state === 'signed in') checked.push({ ...l, ...c });
+      if (c.state === 'signed in' || keep.includes(dir)) checked.push({ ...l, ...c });
     }
   }
   const claude = checked.filter((l) => l.tool === 'claude');

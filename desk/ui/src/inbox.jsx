@@ -7,7 +7,7 @@
 // route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
 // repo's name is typed.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { COMPACT_BELOW, ExternalLink, Kbd, TicketLink, useWidth, waited } from './frame.jsx';
+import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
@@ -152,7 +152,7 @@ export const brokenFirst = (items) => [...items.filter((i) => i.production_broke
 
 // A repo's snapshot row, by the name needs-you gives it.
 const repoOf = (snapshot, name) => (snapshot?.repos ?? []).find((r) => r.name === name) ?? null;
-const ghRepo = (r) => (r?.slug ? r.slug.replace('__', '/') : null);
+const ghRepo = (r) => (r?.slug ? fullName(r.slug) : null);
 
 // Ticket keys, PR numbers and commit SHAs in a question, each a link by the link rule (§1.6).
 const TOKENS = /(PR #\d+|#\d+\b|\b[A-Z][A-Z0-9]+-\d+\b|(?<![\w./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-]))/g;
@@ -167,7 +167,6 @@ function Linked({ text, repo }) {
   });
 }
 
-const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || e.target?.isContentEditable;
 
 function Kind({ kind }) {
   return (

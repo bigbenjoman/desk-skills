@@ -4,30 +4,18 @@
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
 import { DENSITIES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
+import { useRead as useServerRead } from './connection.jsx';
+import { fullName } from './frame.jsx';
 import { Button, clock, dayClock as day } from './system.jsx';
 import { plural, short } from './words.js';
 
 const SAVED_MS = 2000;
 const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
 
-// One read of a settings route: { data, failed }, read again when `url` changes.
+// One read of a settings route: { data, failed }, read again when `url` changes (connection.jsx useRead).
 function useRead(get, url) {
-  const [state, setState] = useState({ data: null, failed: false });
-  useEffect(() => {
-    if (!url) return undefined;
-    let live = true;
-    setState({ data: null, failed: false });
-    (async () => {
-      try {
-        const r = await get(url);
-        if (r.status !== 200) throw new Error(String(r.status));
-        const data = await r.json();
-        if (live) setState({ data, failed: false });
-      } catch { if (live) setState({ data: null, failed: true }); }
-    })();
-    return () => { live = false; };
-  }, [get, url]);
-  return state;
+  const read = useServerRead(get, url);
+  return { data: read?.body ?? null, failed: !!read?.error };
 }
 
 const COULD_NOT = "Couldn't read this from Desk's server. It tries again when you open the page.";
@@ -269,7 +257,7 @@ function RepoSection({ get, slug, name }) {
   const groups = data?.rows ? [...new Set(data.rows.map((r) => r.group))] : [];
   return (
     <>
-      <Header title={name} sub={`${slug.replace('__', '/')} · read only here`} />
+      <Header title={name} sub={`${fullName(slug)} · read only here`} />
       {failed ? <Note tone="fail">{COULD_NOT}</Note> : !data ? <Skeleton rows={5} /> : data.error ? <Note tone="fail">{data.error}</Note> : (
         <>
           <div className="pb-4"><Note>{`These come from ${name}'s desk setup. To change them, run /desk-setup: it checks each change with you before saving.`}</Note></div>

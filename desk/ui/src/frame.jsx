@@ -48,7 +48,10 @@ export function waited(iso, now = Date.now()) {
 
 // A repo's name as the sidebar draws it: at most NAME_MAX characters, the rest an ellipsis.
 export const shortName = (name) => (name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name);
-const fullName = (slug) => slug.replace('__', '/');
+// A repo's GitHub name from its desk slug: owner__repo is owner/repo.
+export const fullName = (slug) => slug.replace('__', '/');
+// Whether a key press is typing into a field, which a single-key shortcut leaves alone.
+export const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '') || !!e.target?.isContentEditable;
 
 export function Kbd({ children }) {
   return <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-border bg-subtle px-1 font-mono text-[11px] font-medium text-muted-fg">{children}</kbd>;
@@ -331,7 +334,12 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
     <nav aria-label="Desk" data-dimmed={reach ? '' : undefined}
       className={`flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm ${reach ? DIM : ''}`}>
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
-      <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>
+      {routes.repos ? (
+        <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-label="Repos" aria-keyshortcuts="Meta+2" aria-current={path === '/repos' ? 'page' : undefined}
+          className={`${ITEM} mt-2 h-7 px-2 text-xs font-medium text-muted-fg hover:bg-sidebar-accent hover:text-foreground ${path === '/repos' ? `${ON} text-foreground` : ''}`}>
+          Repos<span className="ml-auto font-normal">⌘2</span>
+        </button>
+      ) : <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>}
       <ul aria-labelledby="repos-label" className="flex flex-col gap-px" data-repos="">
         {repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
         {repos.flatMap((r) => [
