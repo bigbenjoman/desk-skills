@@ -3681,12 +3681,12 @@ const lockRequestRows = (() => {
 // Whether lock-exit-resume acts (leases.mjs lockExitActs, which the worker's exitMode reads too). Once it
 // does not, a resume would not take its request back and would queue behind the slot held for it, so a
 // lock park clears with the ticket's requests dropped (a dry run drops none).
-const lockExitActs = () => {
+const lockExitOn = () => {
   try { return lockExitActs(E); } catch { return false; }
 };
 const lockParkFree = (ticket, pool) => {
   const repo = E.repoSlug();
-  if (lockExitActs()) return lockFree(lockRequestRows(), { repo, ticket, pool });
+  if (lockExitOn()) return lockFree(lockRequestRows(), { repo, ticket, pool });
   if (!DRY) dropRequests([{ repo, ticket, why: 'lock-exit-resume no longer acts, so its resume queues afresh' }]);
   return { holds: true, note: `lock-exit-resume no longer acts, so its lock requests were ${DRY ? 'not dropped (dry run)' : 'dropped'} and its resume queues afresh` };
 };
