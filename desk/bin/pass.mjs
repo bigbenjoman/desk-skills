@@ -6180,12 +6180,15 @@ function preflightStart(t, wt, workerEnv, base) {
   // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
   // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
   // count the Go model's run under the drawn arm.
-  // Its baseline arm (base) included: a Go run is evidence for no arm.
+  // Its baseline arm (base) included: a Go run is evidence for no arm. The baseline's model is `base`,
+  // which is '' where §3b Worker models is `default`: that arm's model is read as `default`, so a
+  // baseline-arm start on the Go model is recorded as fallen back too, not counted as baseline evidence.
   const leverDrew = startModel(t, base);
   let pinned = null;
   try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
-  if (workerEnv.AUTOPILOT_GO_KEY && pinned && leverDrew && leverDrew !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
-    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: leverDrew, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  const armModel = pinned ? (leverDrew || 'default') : null;
+  if (workerEnv.AUTOPILOT_GO_KEY && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
   }
   let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
