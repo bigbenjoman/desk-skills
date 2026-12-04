@@ -3436,6 +3436,8 @@ const cached = memo(clearsCache);
 // try reads where its head stands through it too.
 const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached });
 const { baseAtOf } = BASE_READS;
+// A branch fetched from origin into the main checkout, once per pass; throws where the fetch fails.
+const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
 const clearsRead = {
   pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt']))),
   // The latest run of each check, as the gate reads them (gate.mjs latestPerCheck).
@@ -3451,7 +3453,7 @@ const clearsRead = {
   }),
   // From origin as fetched now. A commit not here after the fetch is on no branch this clone has.
   commitOn: (sha, branch) => {
-    cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
+    fetchBranch(branch);
     // READ_BRANCH is the default branch with the schema's `main` when the row is unset; DEFAULT_BRANCH
     // also honours DESK_DEFAULT_BRANCH and a batch's base.
     const merges = [READ_BRANCH, DEFAULT_BRANCH, E.batchBase()].includes(branch);
@@ -4702,16 +4704,18 @@ runSteps({
 // ---- a conflict try saved without where its head stood --------------------------
 // Its base reads are filled before any step judges the PR's conflict tries (pass/fix-tries.mjs
 // decideConflictReads): the merge base by the try's own head, the base's tip from origin as fetched now.
+// A done ticket is read too, as its open PR is the one the fix-try steps judge; one whose PR has
+// merged or closed is not.
 runSteps({
   name: 'conflict try reads',
-  snapshot: () => ({ tickets: Object.values(queue().tickets).filter((t) => t.state !== 'done'), dry: DRY }),
+  snapshot: () => ({ tickets: Object.values(queue().tickets).filter((t) => !(t.state === 'done' && ['MERGED', 'CLOSED'].includes(t.pr_status?.state))), dry: DRY }),
   decide: decideConflictReads,
   report,
   handlers: {
     ...PHASE_HANDLERS,
     'merge-base': (a) => baseAtOf(a.head)?.merge_base ?? null,
     'base-tip': (a) => {
-      try { cached(`fetch:${DEFAULT_BRANCH}`, () => readOrThrow(`git fetch ${DEFAULT_BRANCH}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}`])); } catch { return null; }
+      try { fetchBranch(DEFAULT_BRANCH); } catch { return null; }
       const r = mainGit(['rev-list', '-1', '--first-parent', `--before=${a.at}`, `origin/${DEFAULT_BRANCH}`]);
       return r.ok ? r.out.trim() : null;
     },
