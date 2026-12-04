@@ -15,20 +15,11 @@ let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-// Calls still searching, each named by its file, a piece of the call's own text and how many calls hold
-// it, with why. Each is DS-1334's to convert. An entry matching more calls than its count, or fewer, fails:
-// a new call copying an exempt one's text is named, and a converted call leaves here.
-const EXEMPT = [
-  { file: 'desk/bin/pass.mjs', has: "'--search', `${t.key} in:title`])", count: 1, why: 'a cloud ticket\'s PR by title: DS-1334' },
-  { file: 'desk/bin/pass.mjs', has: "'--state', 'merged', '--search', `${t.key} in:title`", count: 1, why: 'a merged PR naming the key in its title: DS-1334' },
-  { file: 'desk/bin/pass.mjs', has: "'--author', handle", count: 2, why: 'the ticketless PR lists: DS-1334' },
-  { file: 'desk/bin/merge-driver.sh', has: '--author app/dependabot', count: 1, why: 'the Dependabot PR list: DS-1334' },
-  { file: 'desk/bin/candidates.mjs', has: "'--search', key", count: 1, why: 'a spawn candidate\'s merged PRs: DS-1334' },
-  { file: 'desk/bin/candidates.mjs', has: "'--search', `merged:>=", count: 1, why: 'the recently merged PRs\' files: DS-1334' },
-  { file: 'desk/bin/linked-issues.mjs', has: "'--search', key", count: 1, why: 'merged PRs naming a key, for a linked issue: DS-1334' },
-  { file: 'desk/bin/recoveries.mjs', has: "'--search', key", count: 1, why: 'a recovery\'s PRs by key: DS-1334' },
-  { file: 'desk/bin/scope-precision.mjs', has: "'--search', `merged:>=", count: 1, why: 'the merged PRs scope precision measures: DS-1334' },
-];
+// Calls allowed to search, each named by its file, a piece of the call's own text and how many calls hold
+// it, with why. DS-1334 converted the last of them, so it is empty and DS-1334 AC4 keeps it so. An entry
+// matching more calls than its count, or fewer, fails: a new call copying an exempt one's text is named,
+// and a converted call leaves here.
+const EXEMPT = [];
 
 const walk = (dir) => readdirSync(join(root, dir)).flatMap((f) => {
   const p = join(dir, f);
@@ -100,6 +91,7 @@ t('DS-1332 AC4 no background gh pr list passes --author or --search unless EXEMP
 t('every EXEMPT entry still matches as many calls as it counts: a converted call leaves the list',
   EXEMPT.filter((x, i) => used[i] < x.count).map((x) => `${x.file}: ${x.has}`), []);
 t('every EXEMPT entry says why and how many calls', EXEMPT.filter((x) => !String(x.why ?? '').trim() || !(x.count > 0)).length, 0);
+t('DS-1334 AC4 no background gh pr list is exempt', EXEMPT.length, 0);
 
 // AC1: a driver keeps the author's PRs from a list of every author's, and an open list at its limit fails.
 const byAuthor = (login, limit, list) => spawnSync('bash', ['-c', '. "$1"; by_author "$2" "$3"', '_',

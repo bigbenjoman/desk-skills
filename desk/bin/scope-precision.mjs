@@ -46,11 +46,13 @@ export function scopeRecords(states) {
 }
 
 // The PRs merged into a repo on or after `since` (YYYY-MM-DD): [{ number, headRefName, files }].
-// GitHub lists at most 100 files a PR.
+// GitHub lists at most 100 files a PR. The newest 1000 merged PRs are listed and their merge time matched
+// here, never by a GitHub search (--search), whose limit is far tighter than ordinary reads.
 export function mergedPrs(repo, since) {
-  const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--search', `merged:>=${since}`,
-    '--limit', '1000', '--json', 'number,headRefName,files'], { encoding: 'utf8', maxBuffer: 256 << 20 });
-  return JSON.parse(out).map((p) => ({ ...p, files: (p.files ?? []).map((f) => f.path) }));
+  const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged',
+    '--limit', '1000', '--json', 'number,headRefName,files,mergedAt'], { encoding: 'utf8', maxBuffer: 256 << 20 });
+  const from = Date.parse(since);
+  return JSON.parse(out).filter((p) => Date.parse(p.mergedAt) >= from).map((p) => ({ number: p.number, headRefName: p.headRefName, files: (p.files ?? []).map((f) => f.path) }));
 }
 
 // The records with a merged PR naming their key -> [{ key, named, changed }], `changed` the union of

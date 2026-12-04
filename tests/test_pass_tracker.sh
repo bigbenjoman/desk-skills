@@ -1103,7 +1103,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 91"[0-9]" "*) n=\$(echo "\$*" | cut -d' ' -f3); echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/'"\$n"'","mergedAt":"2026-12-01T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
-  "pr list "*"--state open --limit 500 --json number,headRefName,title") if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
+  "pr list "*"--search"*|"pr list "*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
+  "pr list "*"--state open --limit "*) echo "\$*" >> "$T/dd-open-lists"; if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest","baseRefName":"main"}]'; else echo '[]'; fi ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac
@@ -1130,7 +1131,7 @@ ddconfig(){
 }
 ddconfig yes
 export DESK_CONFIG="$T/config-dd.md" DESK_QUEUE="$T/queue-dd.json" DESK_AUTOPILOT_STATE="$T/state-dd"
-mkdir -p "$T/state-dd/logs"; : > "$T/dd-calls"; touch "$T/dd5-open"; q init dd
+mkdir -p "$T/state-dd/logs"; : > "$T/dd-calls"; : > "$T/dd-open-lists"; touch "$T/dd5-open"; q init dd
 for k in 1 2 3 5; do q add "DD-$k"; q set "DD-$k" state=done "result.pr=91$k"; done
 q merged DD-2 2026-12-01T02:48:00Z --pr 912 --by "session orchestrator"
 q merged DD-3 2026-12-01T02:48:00Z --pr 913 --by "merge-driver acme__widgets"
@@ -1153,6 +1154,8 @@ check "DS-1216 and one whose later PR was merged by hand after a rework, seen on
 check "DS-1216 the merge driver's merge, which it already moved, is read Done: no move and no comment" 'grep -q "^get DD-3" "$T/dd-calls" && ! grep -qE "^(transitions|transition|comment|comments) DD-3" "$T/dd-calls" && echo "$out" | grep -qF "DD-3: PR #913 merged, already Done" && [ "$(field DD-3 tracker_done)" != "\"due\"" ]'
 check "DS-1216 a ticket with another PR open on its key is not moved, and stays due" '! grep -q "^transition DD-5" "$T/dd-calls" && echo "$out" | grep -qF "DD-5: PR #915 merged, left in In Progress: #925 still open on the key" && [ "$(field DD-5 tracker_done)" = "\"due\"" ]'
 check "DS-1216 a moved ticket's linked GitHub issues are closed as the driver closes them" 'echo "$out" | grep -q "^DD-1 linked-issues"'
+check "DS-1334 AC5 the five tickets' Done steps and the ticketless step share one open-PR list, with no search" \
+  '[ "$(wc -l < "$T/dd-open-lists" | tr -d " ")" = 1 ]'
 rm -f "$T/dd5-open"; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 once no other PR is open on its key, the next pass moves it" 'grep -qx "transition DD-5 31" "$T/dd-calls" && [ "$(field DD-5 tracker_done)" != "\"due\"" ]'
 check "DS-1216 and makes no Done step again for those already moved" '! grep -qE "^(transition|comment|transitions) DD-[12]" "$T/dd-calls" && [ "$(field DD-2 tracker_done)" != "\"due\"" ]'

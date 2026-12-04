@@ -52,6 +52,10 @@ export const CHECK_MAX = 15;
 export const OVERLAP_DAYS = 7;
 // Open PRs read a listing, to leave out the tickets someone else's names.
 const OPEN_MAX = 200;
+// Merged PRs read a listing: the newest MERGED_WINDOW for the PRs naming each candidate, and the newest
+// RECENT_MAX, with their files, for those merged in the last OVERLAP_DAYS.
+const MERGED_WINDOW = 1000;
+const RECENT_MAX = 100;
 export const CANDIDATES_EVERY_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GH_TIMEOUT_MS = 30 * 1000;
@@ -300,7 +304,12 @@ const ghJson = (args) => {
   try { const v = r.status === 0 ? JSON.parse(r.stdout) : null; return Array.isArray(v) ? v : null; } catch { return null; }
 };
 // The real reads, against `repo` (owner/name), the checkout at `root`, and its default branch `base`.
+// Merged PRs are listed by base and state and matched here, never by a GitHub search (--search), whose
+// limit is far tighter than ordinary reads. gh lists them newest-created first: the PRs naming a key are
+// looked for in the newest MERGED_WINDOW, read once, and the recently merged ones in the newest RECENT_MAX.
 export function defaultReads({ repo, root, base }) {
+  let merged;
+  const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
   return {
     search: (jql, max, fields) => jiraSearch({ partial: true }, jql, max, fields),
     description: (key) => {
@@ -308,7 +317,7 @@ export function defaultReads({ repo, root, base }) {
       if (r.status !== 0) return { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
       try { return { ok: true, text: String(JSON.parse(r.stdout)?.fields?.description ?? '') }; } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
     },
-    mergedPrs: (key) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--search', key, '--json', 'number,title,headRefName', '--limit', '20']),
+    mergedPrs: (key) => mergedList()?.filter(prNames(key)) ?? null,
     commits: (key) => {
       const r = spawnSync('git', ['-C', root, 'log', `origin/${base}`, '-F', '--grep', key, '--format=%h%x09%s', '-n', '20'], { encoding: 'utf8' });
       if (r.status !== 0) return null;
@@ -316,7 +325,8 @@ export function defaultReads({ repo, root, base }) {
     },
     // A list OPEN_MAX long may be cut short, so it reads as unread.
     openPrs: () => { const l = ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,title,headRefName,author', '--limit', String(OPEN_MAX)]); return l && l.length < OPEN_MAX ? l : null; },
-    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--search', `merged:>=${since.toISOString().slice(0, 10)}`, '--json', 'number,files', '--limit', '100']),
+    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,files,mergedAt', '--limit', String(RECENT_MAX)])
+      ?.filter((p) => Date.parse(p?.mergedAt) >= since.getTime()) ?? null,
     queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
     liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name)).map((b) => b.name)); } catch { return new Set(); } },
   };

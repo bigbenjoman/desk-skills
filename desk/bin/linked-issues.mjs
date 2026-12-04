@@ -27,6 +27,9 @@ export const linkedIssues = (links, repo) => [...new Set((Array.isArray(links) ?
 export const issueJql = (project, ticket, repo, n) =>
   `project = "${project}" AND key != ${ticket} AND (text ~ "\\"https://github.com/${repo}/issues/${n}\\"" OR text ~ "\\"#${n}\\"")`;
 export const SEARCH_MAX = 100;
+// How many of the newest merged PRs are read for the PRs naming each linking ticket: a PR opened before
+// them is not named.
+export const MERGED_WINDOW = 1000;
 
 // Runs a command -> {ok, out, err}; why() is its last line of error or output, parse() its JSON or
 // undefined. issue-close.mjs shares them.
@@ -97,9 +100,15 @@ export function closeLinkedIssues({ ticket, repo, project, doneState, perm, run 
     if (open.length) { lines.push(`${ref} left open: ${open.map((t) => `${t.key} is ${t.status}`).join(', ')}`); continue; }
     const notOpen = issueNotOpen(n, repo, run);
     if (notOpen) { lines.push(notOpen); continue; }
+    // The newest MERGED_WINDOW merged PRs, read once and matched to each key here, never by a GitHub
+    // search, whose limit is far tighter than ordinary reads. gh lists them newest-created first.
+    let merged;
     const named = linking.map((t) => t.key).sort().map((key) => {
-      const r = run('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--search', key, '--json', 'number,title,headRefName', '--limit', '30']);
-      const prs = (r.ok ? parse(r) : null);
+      if (merged === undefined) {
+        const r = run('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)]);
+        merged = r.ok ? parse(r) : null;
+      }
+      const prs = merged;
       if (!Array.isArray(prs)) return `${key} (merged PRs not read)`;
       const names = new RegExp(keyPattern(key));
       const ns = prs.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)).map((p) => p.number).sort((a, b) => a - b);

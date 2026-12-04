@@ -65,13 +65,14 @@ export function mergedNaming(key, prs) {
 }
 
 // The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null) whose branch names `key`,
-// or with `inTitle` its title too. `search` narrows the list by GitHub's text search first, which reads
-// titles and bodies but never a branch; without it every PR in that state is read, and a list `limit`
-// long may be cut short, so it throws.
-export function prsNaming(repo, state, key, { fields, inTitle = false, search = true, limit = 30, cwd } = {}) {
-  const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, ...(search ? ['--search', key] : []), '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) }) || '[]');
+// or with `inTitle` its title too. Every PR in that state is listed and the key matched here, never by a
+// GitHub search (--search), whose limit is far tighter than ordinary reads. An open list `limit` long may
+// be cut short, so it throws; a merged or closed one is the newest `limit` created (gh lists newest
+// first), so a PR older than those is not seen.
+export function prsNaming(repo, state, key, { fields, inTitle = false, limit = state === 'open' ? 500 : 1000, cwd } = {}) {
+  const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...(cwd ? { cwd } : {}) }) || '[]');
   const list = Array.isArray(prs) ? prs : [];
-  if (!search && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
+  if (state === 'open' && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
   const names = prNames(key);
   return list.filter((x) => Number.isFinite(Number(x?.number)) && names(inTitle ? x : { headRefName: x?.headRefName }));
 }
