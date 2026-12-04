@@ -122,11 +122,9 @@ shellcheck pass, and the scope names it as unclaimed. A change it cannot place r
 root file that is neither a document nor a script. `tests/related.sh`, which
 decides for the working tree, leaves out the files desk itself leaves untracked there (that module's
 list: a desk-ticket resume file, a desk-review run's scratch files). Every push to main runs every suite on Linux. Every 6 hours main's head runs every suite on
-macOS under `/bin/bash` 3.2 in four shards (the `macOS` workflow, not a required check). A pull request marked ready for review also
-runs, on macOS, only the suites `tests/related.sh` maps from its changed files, under the runner's
-own long `TMPDIR` (the `macOS PR` workflow, its check `macOS related suites`; a change only to files
-under `docs/` or ending in `.md` passes without running any, and a newer push cancels the older run). It is not a required check, but
-the merge driver waits for it where §4 Merge extra checks names it. Every run, pull requests included, uses
+macOS under `/bin/bash` 3.2 in four shards (the `macOS` workflow, not a required check). A pull request starts no macOS job: before
+pushing, a worker runs `tests/related.sh` on its own machine and the PR records what it ran and
+which suites it left to CI. Every run, pull requests included, uses
 Node 24, the version desk runs on. The `macOS` workflow's scheduled run skips the suite when main's
 head is the commit the lane last tested, green or red; a dispatch always runs it. While the Linux
 run is red, or the macOS lane is red, cancelled or over 36 hours old (a skip on the commit it last

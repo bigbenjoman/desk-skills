@@ -11,9 +11,6 @@ let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
 const W = join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
 const MAX = 40;
-// macos-pr.yml runs every suite in one unsharded 90 minute job. DS-1313 deletes it: drop this entry then.
-const EXEMPT = new Set(['macos-pr.yml']); // DS-1313
-
 // A key's text with the comment lines of a block scalar taken out.
 const text = (k) => [k?.value ?? '', ...(k?.block ?? []).map((l) => l.text)].join('\n').replace(/^\s*#.*$/gm, '');
 const runs = (job) => jobSteps(job).map((s) => text(s.run));
@@ -33,7 +30,6 @@ const sharded = (jobs, job) => {
 const files = readdirSync(W).filter((f) => /\.ya?ml$/.test(f)).sort();
 let full = 0;
 for (const f of files) {
-  if (EXEMPT.has(f)) continue;
   const { jobs } = parseWorkflow(readFileSync(join(W, f), 'utf8'));
   for (const job of jobs.filter(runsSuites)) {
     full++;
