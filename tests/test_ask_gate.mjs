@@ -1,7 +1,7 @@
 // suite: ask gate (a park is the person's by the capability it names and what it spends, read in shadow)
 // layer: L1
 // covers: desk/bin/ask-gate.mjs
-import { gateOf, parkFields, textGate, shadowLine, askGateMode, usdRow, LIMIT_DEFAULTS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
 let fails = 0;
@@ -102,11 +102,12 @@ t('AC1 a sub-cent call is named to the tenth of a cent', gateOf({ question: 'x',
 
 // AC1: the limits come from config rows, with these defaults when a repo leaves them unset.
 const row = (id) => ROWS.find((r) => r.id === id);
-t('AC1 the per-call limit is a §3b row, 0.10 unset', [row('test-call-limit')?.section, row('test-call-limit')?.default, LIMIT_DEFAULTS['test-call-limit']], ['3b', '0.10', 0.1]);
-t('AC1 the monthly budget is a §3b row, 0 unset', [row('test-spend-month')?.section, row('test-spend-month')?.default, LIMIT_DEFAULTS['test-spend-month']], ['3b', '0', 0]);
-t('AC1 a row\'s value is read as written', usdRow('0.25', 0.1), 0.25);
-t('AC1 an unset or TODO row is its default', [usdRow(null, 0.1), usdRow('TODO', 0.1), usdRow([], 0)], [0.1, 0.1, 0]);
-t('AC1 a row that is not a number is no allowance', usdRow('lots', 0.1), null);
+t('AC1 the limits are desk-spend\'s rows, not config rows', [row('test-call-limit'), row('test-spend-month')], [undefined, undefined]);
+{
+  const ev = [{ kind: 'reserve', id: 'a', repo: 'bigbenjoman__voicepa', ticket: 'X', cents: 150, at: new Date().toISOString() }, { kind: 'settle', id: 'a', cents: 150, at: new Date().toISOString() }];
+  t('AC1 limits and spend come from the spend rows and ledger, in USD', [limitsOf('bigbenjoman/voicepa', ev), limitsOf('desk-skills', [])],
+    [{ perCallUsd: 0.1, monthlyUsd: 20, spentUsd: 1.5 }, { perCallUsd: 0.1, monthlyUsd: 0, spentUsd: 0 }]);
+}
 t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), askGateMode('ON'), askGateMode(null), askGateMode('later'), row('ask-gate')?.default], ['off', 'on', 'shadow', 'shadow', 'shadow']);
 
 // AC2, AC4, AC5: the shadow line keeps both results, and says when the text was wrong or the fields missing.

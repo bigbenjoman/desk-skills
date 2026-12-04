@@ -14,6 +14,7 @@
 import { askCategoryIn, ASK_CATEGORIES } from './decisions.mjs';
 import { personOnlyStep } from './batch-state.mjs';
 import { revertFirstMode } from './revert-first.mjs';
+import { repoName, spendRow, totals } from './desk-spend.mjs';
 
 // The capabilities only the person exercises: the ask categories, and the steps only the user can take
 // (desk-ticket-routing.md "Steps only the user can take"). A closed list: anything else is unreadable.
@@ -27,13 +28,16 @@ export const NOT_BEN = 'not-ben';
 
 // §3b "Ask gate": off, shadow or on; unset or anything else is shadow, read as "Revert first" is.
 export const askGateMode = revertFirstMode;
-// The §3b test-spend rows: "Test call limit (USD)" (unset is 0.10) and "Test spend monthly budget
-// (USD)" (unset is 0). A value that is not a number is null, which gateOf reads as no allowance.
-export const LIMIT_DEFAULTS = Object.freeze({ 'test-call-limit': 0.1, 'test-spend-month': 0 });
-export function usdRow(raw, dflt) {
-  const v = String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim();
-  if (!v || /^todo\b/i.test(v)) return dflt;
-  return /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
+// A repo's limits for gateOf, from the one source of paid-test limits and spend, desk-spend.mjs: its
+// spend row (per-call limit and monthly budget) and what the ledger has recorded this UTC month. `events`
+// is readLedger()'s. Cents become USD.
+export function limitsOf(repo, events = [], now = Date.now()) {
+  const row = spendRow(repo);
+  const name = repoName(repo);
+  const month = Object.entries(totals(events, now).repos)
+    .filter(([r]) => repoName(r) === name)
+    .reduce((sum, [, t]) => sum + t.month, 0);
+  return { perCallUsd: row.perCall / 100, monthlyUsd: row.monthly / 100, spentUsd: month / 100 };
 }
 
 // The park's structured fields from its marker values (each the raw text, or null where the worker

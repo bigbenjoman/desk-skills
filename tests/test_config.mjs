@@ -927,8 +927,6 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
     'ask-gate|3b|Ask gate', // DS-1101
-    'test-call-limit|3b|Test call limit (USD)', // DS-1101
-    'test-spend-month|3b|Test spend monthly budget (USD)', // DS-1101
     'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
     'dependabot-merge|4|Dependabot merge', // DS-1155

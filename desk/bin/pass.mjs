@@ -7,13 +7,13 @@
 import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
-  LIMIT_DEFAULTS,
   askGateMode,
   gateOf,
+  limitsOf,
   parkFields,
   shadowLine,
-  usdRow,
 } from './ask-gate.mjs';
+import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import {
   ASK_BY_ENV,
   measure as measureAsks,
@@ -1982,13 +1982,11 @@ function shadowAskGate(t, question, log, recommended) {
     gate: afterLastPark(log, 'AUTOPILOT_PARK_GATE'),
     recommended,
   });
-  const result = gateOf({ question, fields }, {
-    perCallUsd: usdRow(E.configValue('test-call-limit'), LIMIT_DEFAULTS['test-call-limit']),
-    monthlyUsd: usdRow(E.configValue('test-spend-month'), LIMIT_DEFAULTS['test-spend-month']),
-    // No USD spend is recorded yet (the spend ledger is its own ticket), and the live-read log is in
-    // pounds, so the month's budget is read as unspent.
-    spentUsd: 0,
-  });
+  // The limits and the month's spend come from desk-spend.mjs, the same rows and ledger `desk-spend
+  // reserve` grants against.
+  let ledger = [];
+  try { ledger = readSpendLedger(); } catch (e) { report.inputs.push(`${t.key}: the spend ledger was not read (${String(e?.message ?? e).split('\n')[0]}), read as unspent`); }
+  const result = gateOf({ question, fields }, limitsOf(REPO_SLUG, ledger));
   for (const u of unreadable) report.inputs.push(`${t.key}: unreadable ask-gate field (${u}), read as none`);
   if (DRY) return;
   try {
