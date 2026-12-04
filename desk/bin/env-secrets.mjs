@@ -34,8 +34,9 @@ const SERVICE_ACCOUNT = /\\?"type\\?"\s*:\s*\\?"service_account/;
 const SECRET_ANYWHERE = new RegExp(`${PEM_PRIVATE.source}|${SERVICE_ACCOUNT.source}`);
 const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
 // Each webhook URL prefix, with what free text must hold after it for keyPrefixesIn to name it: a Slack
-// incoming, workflow, trigger or interaction URL's team, id and secret; a Discord webhook's id and token.
-const SLACK_BODY = /^(?:services|workflows|triggers|actions|app-actions)\/T[A-Z0-9]{8,}\/[A-Za-z0-9]+\/[A-Za-z0-9/]{20,}/;
+// URL's route (services, workflows, triggers, actions, app…), a Slack id (T…, A…), an id and a secret;
+// a Discord webhook's id and token.
+const SLACK_BODY = /^[a-z-]+\/[A-Z][A-Z0-9]{8,}\/[A-Za-z0-9]+\/[A-Za-z0-9/]{20,}/;
 const DISCORD_BODY = /^\d{17,}\/[\w-]{50,}/;
 const WEBHOOK_BODY = [['https://hooks.slack.com/', SLACK_BODY], ['https://discord.com/api/webhooks/', DISCORD_BODY],
   ['https://discordapp.com/api/webhooks/', DISCORD_BODY]];

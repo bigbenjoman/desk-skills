@@ -81,6 +81,8 @@ const real = [
   ['https://hooks.slack.com/', `https://hooks.slack.com/workflows/T0123ABCD/A0123ABCD/123456789012345678/${body}`],
   ['https://hooks.slack.com/', `https://hooks.slack.com/triggers/T0123ABCD/1234567890123/${body}`],
   ['https://hooks.slack.com/', `https://hooks.slack.com/actions/T0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/actions/A0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/app/T0123ABCD/1234567890123/${body}`],
   ['https://discord.com/api/webhooks/', `https://discord.com/api/webhooks/123456789012345678/${body}${body}${body}`],
   ['https://discordapp.com/api/webhooks/', `https://discordapp.com/api/webhooks/123456789012345678/${body}${body}${body}`],
   ['AKIA', `AKIA${body.toUpperCase().slice(0, 16)}`],
