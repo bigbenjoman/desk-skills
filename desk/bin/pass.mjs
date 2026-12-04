@@ -791,6 +791,7 @@ import {
   recordLine,
   unexplainedFinding,
   verdictOf,
+  verdictPushes,
   whyIdle,
 } from './pass/report.mjs';
 import {
@@ -1259,7 +1260,7 @@ function verdict(status, message, fields = {}) {
   }
   const code = CODES[status];
   if (AS_JSON) {
-    console.log(JSON.stringify({ status, code, message, waiting: [], parked: [], notify: code === EXIT.SHOW_PERSON, push: [], release_due: [], stuck: [], on_park: [], ...fields }));
+    console.log(JSON.stringify({ status, code, message, waiting: [], parked: [], notify: code === EXIT.SHOW_PERSON, push: [], push_keep: [], release_due: [], stuck: [], on_park: [], ...fields }));
   } else if (status === 'error') console.error(message);
   else console.log(message);
   return code;
@@ -2011,7 +2012,7 @@ function clearsWhenOf(t, log, question) {
 function stepLabelOf(t, question) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
-  const label = stepLabel(question, deskSteps(E.configValues, E.permission('merge-hold-routine')));
+  const label = stepLabel(question, deskSteps(E.configValues));
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
@@ -3506,6 +3507,9 @@ const statusPr = (t, here) => {
   if (s?.pr == null || foreign({ url: s.url }, here)) return null;
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
+// How many of the newest merged PRs shippedElsewhere reads, as many as the search it replaced returned: a
+// PR opened before them is not seen.
+const MERGED_WINDOW = 1000;
 function shippedElsewhere(t) {
   const recorded = [...(t.result?.pr != null ? [recordedPr(t, t.result.pr)] : []), ...mergedPrs(t)];
   let here, status, mine;
@@ -3517,10 +3521,10 @@ function shippedElsewhere(t) {
   judge(hereRepo());
   try {
     const since = Math.max(...[Date.parse(t.added_at), mine.size ? Date.parse(t.merged_at) : NaN].filter((n) => !Number.isNaN(n)), -Infinity);
-    const search = since === -Infinity ? t.key : `merged:>=${new Date(since).toISOString().slice(0, 10)}`;
-    // 1000 is the most a GitHub search returns.
-    const prs = cached(`merged:${search}`, () => JSON.parse(readOrThrow(`gh pr list --search ${search}`, 'gh',
-      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--search', search, '--limit', '1000', '--json', 'number,headRefName,mergedAt,url'])));
+    // The newest merged PRs, read once a pass for every ticket and matched here, never by a GitHub search,
+    // whose limit is far tighter than ordinary reads. gh lists them newest-created first.
+    const prs = cached('merged-prs', () => JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
+      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,headRefName,mergedAt,url'])));
     const list = Array.isArray(prs) ? prs : [];
     const seen = list.find((p) => p?.url)?.url;
     if (seen) judge(repoOfPr(seen));
@@ -3529,7 +3533,7 @@ function shippedElsewhere(t) {
     // A status read as MERGED was written for the ticket's own result.pr, its merge known before the spawn
     // cleared it. Its own PRs, however recorded, may have merged after merged_at (which keeps only the first
     // merge): they are not news, and neither is anything merged by the last of them. Each one's merge time
-    // is the status's for that PR, else the search's (a capped search may leave that PR out).
+    // is the status's for that PR, else the list's (a capped list may leave that PR out).
     if (status?.merged) mine.add(status.pr);
     let own = mine.size || status?.later ? at : NaN;
     for (const n of mine) {
@@ -10517,12 +10521,13 @@ const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
 const lines = [];
 const LINE_HANDLERS = { ...PHASE_HANDLERS, line: (a) => lines.push(a.line) };
 // What is pushed now, as against shown in the session: the check-in digest once a slot has passed (one
-// pass on the machine builds it), and a park reading production broken. Nothing else interrupts.
+// pass on the machine builds it), a park reading production broken, and a PR held for a person by a
+// merge hold going green (once per head, report.mjs heldGreenPushes). Nothing else interrupts.
 const SLUG = E.repoSlug();
 const push = [];
 runPhase({
   name: 'verdict',
-  snapshot: () => ({ ...verdictSnap, slug: SLUG }),
+  snapshot: () => ({ ...verdictSnap, slug: SLUG, isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
   decide: decideVerdict,
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,
@@ -10799,7 +10804,7 @@ if (late.length) {
 }
 // exitCode, not exit(): a long report to a pipe must flush before the process ends.
 process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : status, lines.join('\n'), {
-  waiting, parked, push, release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
+  waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
 });
 try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
