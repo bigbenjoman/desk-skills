@@ -134,6 +134,24 @@ r = batch(['discard', 'X-1']);
 t('AC9 a batch handed to the supervisor refuses the discard', r.code === 11 && r.out.includes('handed to the supervisor'), true);
 t('AC9 nothing was removed', existsSync(namedQ('X-1')) && existsSync(namedS('X-1')) && onOrigin('feat/x-1'), true);
 
+// DS-1342 AC2: a finished ticket (a base-red repair, done with its PR merged) blocks no discard; one
+// still in progress (done, its PR open) refuses it, named.
+const repaired = { key: 'base-red-x', state: 'done', spawned_at: '2026-12-03T00:00:00Z', result: { pr: 7 }, merged_at: '2026-12-03T01:00:00Z' };
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'base-red-x': repaired, 'X-6': { key: 'X-6', state: 'done', spawned_at: '2026-12-03T00:00:00Z', result: { pr: 8 } } } });
+r = batch(['discard', 'X-1']);
+t('DS-1342 AC2 a ticket still in progress refuses the discard, named alone', r.code === 11 && r.out.includes('has started tickets (X-6)'), true);
+// Merged once, then reworked: merged_at keeps the first merge, but its new PR is still open.
+const reworkedRow = { key: 'X-7', state: 'done', spawned_at: '2026-12-03T00:00:00Z', merged_at: '2026-12-02T00:00:00Z', result: { pr: 9 }, pr_status: { pr: 9, state: 'OPEN', at: '2026-12-03T02:00:00Z' } };
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'base-red-x': repaired, 'X-7': reworkedRow } });
+r = batch(['discard', 'X-1']);
+t('DS-1342 AC2 a reworked ticket whose new PR is open refuses the discard, named', r.code === 11 && r.out.includes('has started tickets (X-7)'), true);
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'X-7': { ...reworkedRow, pr_status: { pr: 8, state: 'MERGED' } } } });
+r = batch(['discard', 'X-1']);
+t('DS-1342 AC2 so does one whose status is still the earlier PR\'s', r.code === 11 && r.out.includes('has started tickets (X-7)'), true);
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'base-red-x': repaired } });
+r = batch(['discard', 'X-1'], { DESK_CONFIG: config('ask') });
+t('DS-1342 AC2 a batch holding only a finished base-red ticket is discarded', r.code === 0 && !existsSync(namedQ('X-1')), true);
+
 // The branch is kept where config §3 git-push is not yes.
 writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'X-5': { key: 'X-5', state: 'triaged' } } });
 r = batch(['discard', 'X-1'], { DESK_CONFIG: config('ask') });
