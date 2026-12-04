@@ -222,10 +222,15 @@ re-running a ticket from scratch.
   one, or one Claude Code names some other way. A headless worker ends its session at the limit.
   `pass.mjs` reads the limit from the worker's log (`usage-limit.mjs`), keeps the ticket running,
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
-  wedged or marks it failed. While a limit holds, the batch holds every spawn and resume, and each
-  pass makes one probe call (`usage-probe.mjs`), or, when another pass or desk-q started one on that
-  login under a minute ago, waits for that one's answer instead. Once the reset passes, or a probe succeeds (as it
-  does as soon as the person switches subscription), the paused worker is resumed in its own
+  wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
+  with a known reset time lifts at that time, and no probe is made of its login before then, by a
+  pass or by desk-q: when new work moves to the fallback login, the pass notes the default's limit
+  beside its probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
+  that names no reset, each pass makes one probe call (`usage-probe.mjs`), or, when another pass or
+  desk-q started one on that login under a minute ago, waits for that one's answer instead. A login
+  marked signed out (a probe refused with HTTP 401 or 403, or a sign-in check finding it signed out)
+  is not probed until a sign-in check finds it signed in again. Once the reset passes, or a probe of
+  a limit with no reset succeeds, the paused worker is resumed in its own
   session on its own model, and held tickets spawn as normal: never requeue one by hand. A worker
   whose session is still live and quiet half an hour after its reset falls back to the stall check.
   An `unrecognised usage-limit event` line means the log held a rate-limit event that was neither
@@ -238,8 +243,8 @@ re-running a ticket from scratch.
 - **A limit holds the repo's own work until its subscription's reset, and nothing moves.** Each repo
   runs on one subscription (`desk-env subscription`: `DESK_SUBSCRIPTION`, else config §3b
   Subscription, else this computer's default), and every new session starts there. When that
-  subscription is at its limit, the repo's spawns and preflights wait for its reset (or a probe call
-  that succeeds), and a paused worker resumes its own session on the login it started on: no work is
+  subscription is at its limit, the repo's spawns and preflights wait for its reset (or, for a limit
+  naming no reset, a probe call that succeeds), and a paused worker resumes its own session on the login it started on: no work is
   carried to another subscription, however much room another has. Repos and batches on other
   subscriptions carry on as normal, and a worker that started on another login before the repo's
   subscription changed waits only for that login's own limit, without holding the batch. To move a
@@ -253,10 +258,17 @@ re-running a ticket from scratch.
   the fallback there and then, and starts a refused new session on it in the same pass. The pass logs the
   switch and its reason under ADVANCED, records it on the queue (`login_fallback`) until that limit
   lifts, and logs the switch back once the default has room. A spawn line names the login
-  (`login=<name> (fallback)`), and desk-q's row says `on fallback <account>`. Running and resumed
-  workers stay on the login they started on, waiting for its reset, so a ticket never moves mid-session.
-  A repo pinned to an email never falls back, and with no fallback, or a fallback that is signed out,
-  signed in to the default's own account, or full too, the batch holds as above.
+  (`login=<name> (fallback)`), and desk-q's row says `on fallback <account>`. A worker paused at the
+  default's limit then has its work committed and is requeued as a fresh session on the fallback,
+  from its handoff stage, as `queue.mjs requeue` moves one; a red-main repair paused there starts a
+  new repair session on the fallback. An unfinished fix try moves too, its worktree left as its
+  worker left it for the same try's fresh worker, and so does a feature base's conflict, epic PR
+  review or promotion check try, ended spending no try and started again on the fallback. The
+  default's reset each moved worker was paused until is noted, so no probe of the default runs before
+  it. A running session is never switched to another login mid-session: it is moved only once it has
+  ended at the limit. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
+  signed out, signed in to the default's own account, or at its own limit too, the workers wait for
+  the reset as above.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.

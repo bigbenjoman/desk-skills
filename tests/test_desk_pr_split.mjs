@@ -7,7 +7,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSplit, checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
+import { checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -21,50 +21,12 @@ const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8
 const lines = (f) => read(f).split('\n');
 const before = readFileSync(join(root, 'tests/fixtures/desk-pr-before-split.md'), 'utf8');
 
-// AC1: the core is at most 20,480 bytes, the bound is a real one, and desk-pr is off the size
-// check's allow-list.
-checkSize({ t, root, name: 'desk-pr', core, before });
+// AC1: the core is at most 20,480 bytes (the static stage's check, tests/static_checks.mjs), the
+// bound is a real one, and desk-pr is off the size check's allow-list.
+checkSize({ t, name: 'desk-pr', before });
 
-// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word.
-const REWRITTEN = [
-  ['DS-368', 'only when round 3 of the self-review carried P2s', 1], // round 2 carries P2s too
-  ['DS-368', 'the P2s a third self-review round carried', 1],
-  // each §4 row a worker reads is named with its desk-env call
-  ['DS-405', 'below is the key matched by §4 Ticket key pattern', 1],
-  ['DS-405', 'DIFF REVIEW — <recorded', 1],
-  ['DS-405', '**§4 What review here consistently asks for.**', 1],
-  ['DS-405', 'Files that feed a docs generator', 1],
-  ['DS-405', '**Self-review has run.**', 1],
-  ['DS-405', '**Capturing.** Playwright at the chosen widths', 1],
-  ['DS-405', 'letting CI judge the body', 1],
-  ['DS-405', "Merging with `--squash` because it's the usual", 1],
-  ['DS-460', 'see "Editing the body later" in §4). Keep', 1], // names opening.md, the file holding it
-  ['DS-875', 'Read the `CONFIG` file. `EXISTS=no` means stop', 1], // read by section through desk-env show, never whole
-  ['DS-611', 'committed here. Say so, push as before, and offer', 1], // the items run under their locks instead
-  // the uploader takes only the cells' files, in batches, keeps a tags file and stops on a stall
-  ['DS-672', 'It uploads every png/jpg in the directory', 1],
-  ['DS-672', 'bad arguments, missing dir or no images, or an unexpected crash', 1],
-  ['DS-672', 'uploaded, but no `_drag <file>_` placeholder matched', 1],
-  ['DS-672', 'uploaded, but placeholders still left', 1],
-  ['DS-672', 'On 3 or 4 fix the body by hand', 1],
-  ['DS-672', '| 0 | every placeholder replaced |', 1],
-  ['DS-672', '| Re-running the upload after exit 3 or 4 | The assets exist', 1],
-  // a saved-canvas PR stitches each board's captures into one image per theme
-  ['DS-676', 'so it uploads with the rest', 1],
-  ['DS-676', '`built-<board>-<width>.png`, captured as below', 1],
-  ['DS-676', '`PASS` with what was compared', 1],
-  ['DS-676', 'One collapsed table per board the ticket uses', 1],
-  ['DS-676', 'canvas vs build at 6 widths', 1],
-  ['DS-676', '_drag canvas-order-summary-', 2],
-  // header and separator rows are never counted items, so these two only exempt the rows
-  ['DS-676', '| Width | Canvas | Built | Result |', 0],
-  ['DS-676', '| --- | --- | --- | --- |', 0],
-  ['DS-676', 'Leave a blank line after `<summary>` and before', 1],
-  ['DS-676', 'the exception: every breakpoint, collapsed', 1],
-  // a criterion typed (ops) or (person) is an unchecked item review leaves for after the merge
-  ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
-];
-checkSplit({ t, label: 'AC2', before, files, read, headings: 23, minRows: 35, rewritten: REWRITTEN });
+// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word:
+// the static stage's check (tests/split_cases.mjs).
 
 // AC3: the core's step table names, for each step, the sections it moved and the one file to read.
 const table = stepTable(core);
