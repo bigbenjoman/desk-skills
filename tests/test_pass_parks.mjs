@@ -85,20 +85,20 @@ const BASE_CONTAINS = 'base-contains';
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'locked\nqueue busy' } });
   t('a refused requeue leaves it parked', j([sets(refused), lines(refused)]), j([[], ['A: "PR #41 merged" holds, but the requeue was refused (queue busy): left parked']]));
 }
-// DS-1149 AC2: a park on its lock that clears is requeued at the front, marked as the same run's resume.
+// DS-1149 AC2: a park on its lock that clears is requeued (requeue puts it at the front), marked as the same run's resume.
 {
   const LOCK = { kind: 'lock', pool: 'test' };
   const s = clearsSnap(byKey(parked('A', LOCK, { park: { question: 'waiting for a test lock slot', clears_when: LOCK } })), { passAt: '2026-11-18T12:00:00.000Z' });
   const as = clears(s, { check: { holds: true, note: 'a slot was offered to its request' } });
-  t('DS-1149 AC2 a lock park whose slot is offered is requeued, marked lock_resume, and put at the front',
-    j([types(settles(as)), sets(as).filter((f) => f.startsWith('lock_resume=')), as.find((a) => a.type === 'front')?.key]),
-    j([['requeue', 'set', 'set', 'front'], ['lock_resume={"pool":"test","at":"2026-11-18T12:00:00.000Z"}'], 'A']));
+  t('DS-1149 AC2 a lock park whose slot is offered is requeued and marked lock_resume',
+    j([types(settles(as)), sets(as).filter((f) => f.startsWith('lock_resume='))]),
+    j([['requeue', 'set', 'set'], ['lock_resume={"pool":"test","at":"2026-11-18T12:00:00.000Z"}']]));
   const waiting = clears(s, { check: { holds: false, note: 'its request waits in the queue' } });
   t('DS-1149 one whose request still waits is left parked', j(settles(waiting)), '[]');
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'queue busy' } });
-  t('DS-1149 a refused requeue sets no lock_resume and moves nothing to the front', j(types(settles(refused))), j(['requeue']));
+  t('DS-1149 a refused requeue sets no lock_resume', j(types(settles(refused))), j(['requeue']));
   const other = clears(clearsSnap(byKey(parked('A', PR_MERGED))), { check: { holds: true } });
-  t('DS-1149 any other park that clears is not marked a lock resume', j([types(other).includes('front'), sets(other).some((f) => f.startsWith('lock_resume='))]), j([false, false]));
+  t('DS-1149 any other park that clears is not marked a lock resume', sets(other).some((f) => f.startsWith('lock_resume=')), false);
 }
 // issue-1724: a park the person answered since it parked is requeued though its check does not hold,
 // since the check usually measures what the answered worker does; with no answer it waits as before.

@@ -74,6 +74,9 @@ const QUOTED = '(?:"[^"]+"|\'[^\']+\'|`[^`]+`)';
 export const ISO_TIME = '\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:\\d\\d)';
 // ms, or NaN for a date no calendar has: Date.parse rolls 2026-02-30 over into March.
 const realTime = (iso) => (isRealDay(iso.slice(0, 10)) ? Date.parse(iso.toUpperCase()) : NaN);
+// A park on the test lock's slot (`lock <class> free`): pass/lock-requests.mjs keeps the ticket's request
+// in the queue while it is parked on this kind, and queue.mjs requeue counts it as no round.
+export const LOCK_KIND = 'lock';
 export function afterCond(raw) {
   const ms = realTime(raw);
   return Number.isNaN(ms) ? { why: `"${raw}" is not a real time` } : { kind: 'after', at: new Date(ms).toISOString() };
@@ -104,8 +107,7 @@ const FORMS = [
   }],
   [new RegExp(`^after\\s+(${ISO_TIME})$`, 'i'), (m) => afterCond(m[1])],
   [/^(?:config\s+)?(?:§3\s+)?row\s+`?([a-z][a-z0-9-]*)`?\s+(?:is\s+|reads\s+)?`?yes`?$/i, (m) => ({ kind: 'row-granted', row: m[1].toLowerCase() })],
-  // The kind is pass/lock-requests.mjs LOCK_PARK_KIND, which keeps a parked ticket's request in the queue.
-  [/^(?:the\s+)?(test|tsc|lint|light)\s+lock\s+(?:slot\s+)?(?:is\s+)?free$|^lock\s+(test|tsc|lint|light)\s+(?:is\s+)?free$/i, (m) => ({ kind: 'lock', pool: (m[1] ?? m[2]).toLowerCase() })],
+  [/^(?:the\s+)?(test|tsc|lint|light)\s+lock\s+(?:slot\s+)?(?:is\s+)?free$|^lock\s+(test|tsc|lint|light)\s+(?:is\s+)?free$/i, (m) => ({ kind: LOCK_KIND, pool: (m[1] ?? m[2]).toLowerCase() })],
   [/^none$/i, () => ({ kind: 'none' })],
 ];
 // Each form a pass reads, beside a line written in it: the one list of them. The table of forms in
@@ -536,7 +538,7 @@ export function describeCond(c) {
     case 'commit-on': return `commit ${c.sha} on origin/${c.branch}`;
     case 'after': return `${c.at} passed`;
     case 'row-granted': return `config §3 ${c.row} reads yes`;
-    case 'lock': return `a ${c.pool} lock slot free for its request`;
+    case LOCK_KIND: return `a ${c.pool} lock slot free for its request`;
     case UNREADABLE: return `"${c.text}", for the decider to restate as a form a pass reads`;
     case 'live-read': return `live read ${(c.reads ?? []).join(', ')} finished`;
     case 'host-action': return `host action ${c.handler} finished`;
@@ -637,7 +639,7 @@ export function checkCond(c, read) {
       }
       case 'links-made': return { holds: (c.links ?? []).length > 0 && c.links.every((l) => read.link(l) === true) };
       case 'row-granted': { const v = read.row(c.row); return v === 'yes' ? { holds: true } : { holds: false, note: `§3 ${c.row} is still ${v}` }; }
-      case 'lock': return read.lock(c.pool);
+      case LOCK_KIND: return read.lock(c.pool);
       default: return { holds: false };
     }
   } catch (e) { return { error: String(e?.message ?? e).trim().split('\n').pop() || 'the check failed' }; }

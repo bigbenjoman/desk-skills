@@ -1085,18 +1085,24 @@ check "and the worker contract's core sends the worker to that table, and to --c
 # DS-1149: the park with-lock.sh tells a worker to end on under lock-exit-resume.
 r=$(node --input-type=module -e "
 import { parseClearsWhen, checkCond, describeCond } from '$B/clears-when.mjs';
+import { lockFree } from '$B/pass/lock-requests.mjs';
 const c = (s) => JSON.stringify(parseClearsWhen(s).cond ?? null);
 const seen = [];
-const read = { lock: (pool) => { seen.push(pool); return { holds: pool === 'test' }; } };
+// The queue as the pass reads it: A's test request offered a slot, its light request still waiting.
+const rows = [
+  { repo: 'o__r', ticket: 'A', pool: 'slot:heavy', away: '2026-11-18T11:00:00.000Z', offered: '2026-11-18T11:55:00.000Z', passed: null, idle: null },
+  { repo: 'o__r', ticket: 'A', pool: 'slot:light', away: '2026-11-18T11:00:00.000Z', offered: null, passed: null, idle: null },
+];
+const read = { lock: (pool) => { seen.push(pool); return { holds: lockFree(rows, { repo: 'o__r', ticket: 'A', pool }).holds }; } };
 console.log([c('lock test free'), c('the light lock is free'), c('Lock TSC free'), c('lock browser free'),
   describeCond({ kind: 'lock', pool: 'test' }),
   JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, read)), JSON.stringify(checkCond({ kind: 'lock', pool: 'light' }, read)), seen.join(','),
-  JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, { lock: () => { throw new Error('the lease store could not be read'); } }))].join('|'));
+  JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, { lock: (pool) => lockFree(null, { repo: 'o__r', ticket: 'A', pool }) }))].join('|'));
 ")
 check "DS-1149 lock <class> free reads as a lock park on that pool, in either word order; a browser lock is no such form" \
   '[ "$(cut -d"|" -f1-4 <<< "$r")" = "{\"kind\":\"lock\",\"pool\":\"test\"}|{\"kind\":\"lock\",\"pool\":\"light\"}|{\"kind\":\"lock\",\"pool\":\"tsc\"}|null" ]'
 check "DS-1149 it is described as the slot its request waits for" '[ "$(cut -d"|" -f5 <<< "$r")" = "a test lock slot free for its request" ]'
-check "DS-1149 AC2 it holds as the pass reads the queue for that pool, and an unread queue is a failed check, not a clear" \
+check "DS-1149 AC2 it holds once the queue offers that pool's request a slot, not while it waits, and an unread queue is a failed check, not a clear" \
   '[ "$(cut -d"|" -f6- <<< "$r")" = "{\"holds\":true}|{\"holds\":false}|test,light|{\"error\":\"the lease store could not be read\"}" ]'
 
 echo "clears-when: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

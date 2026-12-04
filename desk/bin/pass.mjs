@@ -631,8 +631,12 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  LOCK_DURABLE_KEY,
+  LOCK_EXIT_KEY,
   PAUSED_LOGIN_MOVE_KEY,
   SPEND_CEILING_KEY,
+  lockDurableOn,
+  lockExitMode,
   overrideWhy,
   pausedLoginMoveOn,
   setSizingRows,
@@ -3677,10 +3681,20 @@ const lockRequestRows = (() => {
     return rows;
   };
 })();
+// Whether lock-exit-resume acts (slot-lease.mjs exitMode's `on`): the lever on, with the slot kind on and
+// durable requests on. Once it does not, a resume would not take its request back and would queue behind
+// the slot held for it, so a lock park clears with the ticket's requests dropped (a dry run drops none).
+const lockExitActs = () => {
+  try { return lockExitMode(E.machineValue(LOCK_EXIT_KEY)) === 'on' && kindMode('slot', E).mode === 'on' && lockDurableOn(E.machineValue(LOCK_DURABLE_KEY)); } catch { return false; }
+};
+const lockParkFree = (ticket, pool) => {
+  const repo = E.repoSlug();
+  if (lockExitActs()) return lockFree(lockRequestRows(), { repo, ticket, pool });
+  if (!DRY) dropRequests([{ repo, ticket, why: 'lock-exit-resume no longer acts, so its resume queues afresh' }]);
+  return { holds: true, note: `lock-exit-resume no longer acts, so its lock requests were ${DRY ? 'not dropped (dry run)' : 'dropped'} and its resume queues afresh` };
+};
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
-  // A park cleared on its lock (pass/parks.mjs requeueCleared) goes first, as it holds a slot.
-  front: (a) => { q('front', a.key); },
   'merge-park': (a, s) => {
     const m = mergeParkOf(s.tickets[a.key], a.cond, { grantedOnly: true });
     return m?.call === 'done' ? { ...m, grant: E.mergeGrant(queue()).why } : m;
@@ -3688,7 +3702,7 @@ const CLEARS_HANDLERS = {
   check: (a, s) => {
     const t = s.tickets[a.key];
     return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
-      lock: (pool) => lockFree(lockRequestRows(), { repo: E.repoSlug(), ticket: t.key, pool }) });
+      lock: (pool) => lockParkFree(t.key, pool) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),

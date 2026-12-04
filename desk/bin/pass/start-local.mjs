@@ -187,6 +187,12 @@ const tailBrief = (t) => `## Your PR has merged: run only the steps after the me
 // its fixture out too).
 function clearedBrief(t, wt) {
   if (!t.cleared?.what) return '';
+  // A resume from a lock park (lock_resume) asked nothing, and keeps the park before it as prev_park
+  // (queue.mjs requeue): tell it what it left, as its slot is held for it only a few minutes.
+  if (t.lock_resume?.pool) {
+    return `## What cleared your last park\n\nYour last session ended waiting for the ${t.lock_resume.pool} lock, not on a question, and a slot is now held for its request for a few minutes. ` +
+      `Run that ${t.lock_resume.pool} command again as your next step, then carry on.\n`;
+  }
   const parked = t.prev_park?.question ? `The last round parked on: ${t.prev_park.question}\n` : '';
   const at = t.cleared.head ? worktreeHead(wt) : null;
   if (t.cleared.head && at !== t.cleared.head) {
