@@ -241,7 +241,7 @@ import {
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
-  holdNeedsPerson,
+  holdConfigGap,
   parseStateChecks,
   requiredPasses,
   since,
@@ -823,22 +823,22 @@ const tryOf = (t, ctx) => (budgetOn(t, ctx.levers) ? `try ${budgetTries(t.fix_tr
 // unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
 // names, which needs-you words for the person (prWhy).
 // A merge_blocked note the merge driver wrote for a §4 Merge hold, or null: { text (after the prefix),
-// why, where, routine (the command it names, or null), off (why it was not run, or null), failed
-// ({ sha, exit, step }, or null), more (how many other holds with no routine the PR touches, which the
-// note counts after the first: ` (and <n> more merge hold(s))`) }.
+// why, where, handler (the hold check it names, or null), off (why it was not run, or null), failed
+// ({ sha, step }, or null), more (how many other holds with no check the PR touches, which the note
+// counts after the first: ` (and <n> more merge hold(s))`) }.
 export function parseHoldNote(note) {
   const m = /^merge hold:\s*(.*)$/s.exec(String(note ?? ''));
   if (!m) return null;
   const text = m[1];
-  const r = /; routine `([^`]+)` (?:not run: (.*)|failed at (\S+) \(exit (-?\d+)\): (.*))$/s.exec(text);
+  const r = /; check `([^`]+)` (?:not run: (.*)|failed at (\S+): (.*))$/s.exec(text);
   let head = r ? text.slice(0, r.index) : text;
   const extra = r ? null : / \(and (\d+) more merge hold\(s\)\)$/.exec(head);
   if (extra) head = head.slice(0, extra.index);
   const i = head.indexOf(' — ');
   return {
     text, why: (i < 0 ? head : head.slice(0, i)).trim(), where: i < 0 ? '' : head.slice(i + 3).trim(),
-    routine: r?.[1] ?? null, off: r?.[2] ?? null,
-    failed: r && r[3] ? { sha: r[3], exit: Number(r[4]), step: r[5] } : null,
+    handler: r?.[1] ?? null, off: r?.[2] ?? null,
+    failed: r && r[3] ? { sha: r[3], step: r[4] } : null,
     more: extra ? Number(extra[1]) : 0,
   };
 }
@@ -864,12 +864,12 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
   if (ps.isDraft === true) return draftNeed(q, t, needs, merging, now, ctx);
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
-  // <glob>, …`, then `; routine `<command>` not run: …` or `… failed at <sha> (exit <n>): <step>` where
-  // the hold names one) and leaves it for a person, so the item says the hold's step.
+  // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names
+  // one) and leaves it for a person, so the item says the hold's step.
   const hold = parseHoldNote(t.merge_blocked);
-  if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold routine failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
-  if (hold && !hold.routine && !holdNeedsPerson(hold.why)) return needs({ code: 'hold', ...hold }, [`merge hold with no routine for its check: ${hold.why}`, WARN], [' · give the hold a routine (/desk-update)', null]);
-  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [hold.routine ? ` · run ${hold.routine}, then merge it` : ' · take that step, then merge it', null]);
+  if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold check failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
+  if (holdConfigGap(hold)) return needs({ code: 'hold', ...hold }, [`merge hold with no check desk runs: ${hold.why}`, WARN], [' · give the hold a check (/desk-update)', null]);
+  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
   const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the

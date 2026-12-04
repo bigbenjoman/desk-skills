@@ -65,8 +65,8 @@ const types = (as) => as.map((a) => a.type);
 const listIs = (a) => (a.list === 'waiting' || a.list === 'waits' ? listOf(a.cause) : a.list);
 const lines = (as, list) => as.filter((a) => a.type === 'report' && (!list || listIs(a) === list)).map((a) => a.line);
 const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields);
-// What moves a ticket on: anything but a read, or the liveness count (log_bytes, idle_passes).
-const LIVENESS = /^(log_bytes|idle_passes|suite_wait_since)=/;
+// What moves a ticket on: anything but a read, or the liveness count (log_bytes, idle_passes, output_at).
+const LIVENESS = /^(log_bytes|idle_passes|suite_wait_since|output_at)=/;
 const moves = (as) => as.filter((a) => !Object.hasOwn(READS, a.type) && !(a.type === 'set' && a.fields.every((f) => LIVENESS.test(f))));
 // What marks a ticket finished, or starts it again.
 const FINISHES = new Set(['done', 'fail', 'park', 'handoff', 'kill', 'worker-head', 'park-links']);
@@ -370,7 +370,17 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
 
   const s3 = waiting('L-3', [beat(30), call('x1', 'git diff'), said('editing')]);
   const real = advance(s3, { 'suite-wait': () => { throw new Error('read for real output'); } });
-  t('DS-1091 AC3 real output reads no suite wait and is as today', j([sets(real).filter((f) => LIVENESS.test(f)), flagged(s3, real)]), j([[`log_bytes=${s3.log.size}`, 'idle_passes=0'], true]));
+  t('DS-1091 AC3 real output reads no suite wait and is as today, its output time kept (DS-1105)', j([sets(real).filter((f) => LIVENESS.test(f)), flagged(s3, real)]),
+    j([[`log_bytes=${s3.log.size}`, 'idle_passes=0', `output_at=${new Date(NOW).toISOString()}`], true]));
+  // DS-1105: the restart check reads output_at, the last pass a worker wrote anything but waiting.
+  const outAt = (as) => sets(as).filter((f) => /^output_at=/.test(f));
+  t('DS-1105 AC5 real output moves its output time on', j(outAt(real)), j([`output_at=${new Date(NOW).toISOString()}`]));
+  t('DS-1105 AC1 heartbeats alone do not', j(outAt(advance(waiting('L-8', [beat(30), beat(60)]), { 'suite-wait': null }))), '[]');
+  t('DS-1105 AC1 nor waiting on its suite, the lever on or off', j([outAt(advance(waiting('L-9', [beat(30)]), { 'suite-wait': 'suite' })),
+    outAt(advance(waiting('L-9b', [beat(30)], { lockAware: false }), { 'suite-wait': 'suite' }))]), j([[], []]));
+  t('DS-1105 AC1 nor a hung call past its ceiling', j(outAt(advance(waiting('L-10', [beat(1830)]), { 'suite-wait': 'suite' }))), '[]');
+  t('DS-1105 AC5 with the registry unread, real output still moves it on', j(outAt(advance({ ...waiting('L-11', [beat(30), call('x5', 'git diff')]), registry: registryView({ why: 'claude agents failed' }) }))),
+    j([`output_at=${new Date(NOW).toISOString()}`]));
 
   const s4 = waiting('L-4', [beat(30), beat(60)], { stage: '5/9', mins: 91 });
   t('DS-1091 AC4 a Stage 5 worker only waiting for 90 minutes, with a test child alive, is not flagged', flagged(s4, advance(s4, { 'suite-wait': 'suite' })), false);

@@ -78,8 +78,17 @@ also needs `pr-merge-green`), and §4 Repo merge settings (`desk-env get repo-me
 Stage 4b post (the method is §4 Merge method, `desk-env get merge-method`):
 
 ```bash
-gh pr ready <n> && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
+gh pr ready <n> && node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
 ```
+
+**Never arm auto-merge while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a
+check.** GitHub's auto-merge waits only for the checks branch protection requires, so it merges past
+an extra check still queued. `gate.mjs may-arm` in the command above refuses then (exit 3, naming the
+check), after the undraft: never arm by another command. Say which extra check the merge waits
+for, and leave the merge to the merge driver; with no driver running, merge it yourself only once
+`node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` prints `.gate.state` `pass`, and quote its
+`.gate.reasons` while it does not. Its `autoMergeHold` field says the same: when it is not null, never
+arm.
 
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
 another session never race one PR and who merged it is on record. Before merging or arming:
@@ -123,7 +132,9 @@ another desk path already merged or armed. `desk-env lease mode merge` says how:
 
 Where the repo does not allow auto-merge, undrafting is the same and the merge is yours to make on
 green under `pr-merge-green`, always pinned: `gh pr merge <n> --<§4 Merge method>
---match-head-commit <the head SHA whose checks you read>`. **A PR that touches a glob in §4 Merge
+--match-head-commit <the head SHA whose checks you read>`. Green is what `gate.mjs pr <n>` says, not
+the required checks alone: it holds the merge while a §4 Merge extra check is unreported, queued,
+running or skipped on that head, and names the check in `gate.reasons`. **A PR that touches a glob in §4 Merge
 holds (`desk-env list merge-holds`) is never merged or armed by you**, whatever §3 grants: report it ready with the hold's reason
 (the manual step the repo needs first) and let the user merge it. Then **shepherd it until it merges** rather than handing back at
 "armed": the same rules the autopilot's merge driver follows, for one PR. If either row is `ask`,

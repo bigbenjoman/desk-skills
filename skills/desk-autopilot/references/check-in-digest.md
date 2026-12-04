@@ -200,6 +200,19 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   one, but never one this page listed first, and on neither between 22:00 and 08:00 (one handed on
   then is pushed once they end, unless this page lists it first). A production-broken park is pushed
   at any hour on every arm. Whichever way an ask is raised first, the ledger records its arm.
+- **Remembered keys (Stage 6b).** A pass's `push` entry is sent only when its `key` is not among the
+  keys you remember, and you then remember every key of that pass's `push`, sent or not. A key that
+  stays listed, such as `release-failed-<sha>` on every pass while main sits at that commit, is not
+  sent again when a digest or health push goes out between passes. A key that drops out and comes
+  back is sent again. If the notification fails, keep the keys from before so the next pass retries.
+  A pass that refused or failed checked nothing, so it adds its own key to the remembered keys rather
+  than replacing them. The supervisor follows the same rule.
+- **A held PR green for you.** A PR a §4 Merge hold keeps for the person that goes green at the head
+  the merge driver recorded is in `push` as `hold:<slug>:<id>:<head>`, or `urgent-hold:…` for a
+  base-red repair. Red or rerunning at that head, its key is in `push_keep` instead: never send one,
+  and keep it among the remembered keys only if it is there already, adding none that is not. So a
+  held PR pushed as green is not pushed again when it turns green at that head once more, and one
+  never pushed is pushed once it is.
 - **Applied by default, on `batched`.** Where a ticket's pin sets `question-handling` to `batched`, a
   park recommending a call desk may not take for its worker (`AUTOPILOT_PARK_RECOMMENDS`, a design
   or wording call without §3 `autopilot-judgement` `yes`) takes its recommendation once this page has

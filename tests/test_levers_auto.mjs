@@ -609,6 +609,17 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 pass rate below the baseline arm\'s: not passed', benchStanding(EP, [line({ pass_rate: 0.4, gbp_per_task: 1 })]).why, 'its pass rate, 40%, is below the baseline arm opus\'s 50%');
   t('DS-1038 a price not measured: not passed, naming the report\'s figure', benchStanding(EP, [line({ pass_rate: 0.6, gbp_per_task: null, per_task: 'not measured: no accepted run' })]).why, 'its £ per accepted task reads not measured: no accepted run');
   t('DS-1038 a report with no baseline arm: not passed, and why', benchStanding(EP, [line({ pass_rate: 0.6, gbp_per_task: 1 }, undefined, { baseline: null, baseline_why: 'it has no arm on Claude' })]).why, 'its bench report /bench/report.md has no baseline arm: it has no arm on Claude');
+  // A line written before several arms on Claude got a baseline: opus and pack-4b on Claude, go-kimi off it.
+  const kimi = { arm: 'go-kimi', model: EP, vendor: 'opencode-go', ran: ['t2', 't1'], pass_rate: 0.6, gbp_per_task: 1.5 };
+  const onClaude = (arm, x) => ({ arm, model: 'opus', vendor: 'claude', ran: ['t1', 't2'], ...x });
+  const twoClaude = (x = {}) => ({ at: daysAgo(1), report: '/bench/report.md', plans: PLANS, baseline: null, baseline_why: 'it has 2 arms on Claude (opus, pack-4b), so no one baseline arm',
+    arms: [onClaude('opus', { pass_rate: 0.5, gbp_per_task: 2 }), onClaude('pack-4b', { pass_rate: 0.9, gbp_per_task: 1 }), kimi], ...x });
+  const old = benchStanding(EP, [twoClaude()]);
+  t('DS-1343 a line with two arms on Claude and no baseline: judged against opus, and passed', [old.base?.arm, old.passed].join(' | '), 'opus | true');
+  t('DS-1343 a line naming its baseline among two arms on Claude: judged against that arm', benchStanding(EP, [twoClaude({ baseline: 'pack-4b', baseline_why: 'named by --baseline-arm' })]).why,
+    'its £ per accepted task, £1.50, is more than the baseline arm pack-4b\'s £1.00');
+  t('DS-1343 a line with no arm on Claude and no baseline: still not passed, and why', benchStanding(EP, [twoClaude({ baseline_why: undefined, arms: [kimi] })]).why,
+    'its bench report /bench/report.md has no baseline arm: it has no arm on Claude');
   t('DS-1038 no worse on £ and pass rate: passed', benchStanding(EP, passing).passed, true);
   t('DS-1038 not the same tasks as the baseline arm: not passed', benchStanding(EP, [line({ pass_rate: 1, gbp_per_task: 1, ran: ['t1'] })]).why, 'it and the baseline arm opus did not run the same tasks in /bench/report.md');
   t('DS-1038 the newest report that ran it stands: a later fail undoes an earlier pass', benchStanding(EP, [...passing, { ...line({ pass_rate: 0.1, gbp_per_task: 1 }), at: daysAgo(0) }]).passed, false);

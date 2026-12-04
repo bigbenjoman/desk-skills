@@ -57,6 +57,9 @@
 //            each workflow whose name or file     (`health:<slug>:deploy:<workflow id>:<sha>`) carrying the
 //            says deploy                          follow-up ticket's draft, queued for filing: its summary,
 //                                                 priority (filingPriority), workflow and run. Holds nothing
+//   mirror   the GitHub mirror's last cycle        while its daemon runs and is on: a note naming the App token
+//            (mirror/store.mjs app.json)          as unavailable, or each repo read on the gh login and why
+//                                                 (mirrorAppNotes). Holds nothing
 //
 // A check that does not answer within 20 seconds has failed, "timed out". A remote check that times
 // out or cannot reach its host is a network failure: it is run once more, 5 seconds later, before it
@@ -96,6 +99,7 @@ import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { daemonRunning, mirrorRoot, readApp, readMirror } from './mirror/store.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -614,6 +618,19 @@ function nextStreak(prev, units) {
   return Object.fromEntries(units.map(({ key, kind }) => [key, { kind, n: was[key]?.kind === kind ? was[key].n + 1 : 1 }]));
 }
 
+// The GitHub mirror's notes for the health line, read from its last cycle (mirror/mirror.mjs): the App
+// token unavailable, so every mirror read spends the gh login's bucket, or each repo read on the gh login
+// and why. None while no mirror daemon runs, or it is off. They hold nothing.
+export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false) return [];
+  const a = readApp(root);
+  if (!a) return [];
+  if (!a.available) return [`GitHub mirror: the App token is unavailable (${a.why ?? 'not yet read'}), so every mirror read uses the gh login`];
+  const login = Object.entries(a.repos ?? {}).filter(([, r]) => r?.via === 'login');
+  return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
+}
+
 // Run the checks, or reuse the last run's results while they all passed under 15 minutes ago, and
 // say what a pass does with them: `failing` holds spawns, `line` is the report's one health line,
 // `stalls` the lines naming each failure told to the person and its fix, `push` one entry for each,
@@ -816,6 +833,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const why = r?.ok === null ? r.why : r?.unread;
     if (why) notes.push(`${what} check could not read the repo's Actions (${why})${r.unread ? '; keeping its last result' : ''}`);
   }
+  notes.push(...mirrorAppNotes({ now }));
   const line = !failing.length ? `health: all checks pass (${notes.join('; ')})`
     : `health: ${failing.length} check(s) failing — ${failing.join(', ')}${network ? ', every remote check: the network' : ''} — ${holding.length ? 'holding new spawns' : 'not holding spawns'} (${notes.join('; ')})`;
   const shown = units.filter(told);
