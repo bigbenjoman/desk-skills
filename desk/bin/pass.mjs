@@ -213,11 +213,12 @@ import {
   commitOnBranch,
   condPath,
   describeCond,
+  githubWait,
   ownDraftWhy,
   parseClearsWhen,
   queuedIn,
   recorded,
-  transientClear,
+  transientTimer,
   withQuestion,
 } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -531,9 +532,11 @@ import {
 } from './harvest.mjs';
 import {
   MISMATCH_WORDS,
+  SERVER_BACKOFF_STEPS,
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
+  serverDelay,
 } from './health.mjs';
 import {
   REGISTRY as HOST_REGISTRY,
@@ -659,7 +662,6 @@ import { childRenames } from './migration-renames.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
-  heldPutOff,
   keptBySession,
   outAt,
   pushClaim,
@@ -739,6 +741,7 @@ import {
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideBaseRelease,
+  decideConflictReads,
   decideFixTries,
   decideOutage,
   decideRefunds,
@@ -1298,9 +1301,9 @@ let MAIN; let WORKTREES;
 // Before anything reads the default branch: a batch base (queue.mjs set-batch base=…) becomes
 // DESK_DEFAULT_BRANCH here, and setup-worktree, spawn-worker and the worker all inherit it.
 try { E.applyBatchBase(); MAIN = E.repoRoot(); WORKTREES = E.worktreesDir(); } catch (e) { refuse(e.message); }
-// Every gh this pass and what it starts (workers, the merge driver) run goes through the GitHub call
-// log's wrapper, unless the machine profile turns it off (gh-calls.mjs).
-process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+// Every gh this pass and what it starts (workers, the merge driver) run goes through desk's gh wrapper,
+// which logs it where the machine profile turns the GitHub call log on (gh-calls.mjs).
+process.env.PATH = ghCallPath(process.env.PATH);
 // Scripts this pass starts come from its own release; commands it shows a person name the live bin.
 const BIN = E.runBin();
 const SHOWN_BIN = E.binDir();
@@ -1977,9 +1980,13 @@ function againstRegister(t, question, log, cond) {
 // A file is read against the park's question (withQuestion): one whose path the question contradicts
 // is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
 // from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
-// or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
+// or a CI run (transientTimer) is recorded as that timer, so a pass settles it rather than the person or
 // the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
-// the last park already cleared on: its worker parked on it again, so it is theirs.
+// the last park already cleared on: its worker parked on it again, so it is theirs. A GitHub limit gh
+// gives no reset ahead for, or a GitHub server error, backs off along health.mjs serverDelay (5, 15
+// and 45 minutes). A GitHub timer records which one in a row it is (github_wait), so the next park
+// steps from the one its last timer cleared; once those are spent, a GitHub timer of either kind is
+// the person's, so a limit that never lifts cannot loop.
 // A checks-pass is read against the PR's checks and §4 Pre-merge steps (checksWhy): one naming a pre-merge
 // step is recorded none, for the person, naming its host action, and one naming a check the PR does not
 // have is kept as unreadable, naming the PR's checks. A commit-on on the ticket's own branch, or a
@@ -2031,10 +2038,17 @@ function clearsWhenOf(t, log, question) {
     if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
-  const timer = transientClear(question, now, { ghReset: () => ghLimitResetNow() });
   const prev = t.prev_park?.clears_when;
-  if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
-    report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
+  const step = prev?.kind === 'after' && Number(prev.github_wait) > 0 ? Number(prev.github_wait) + 1 : 1;
+  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step) });
+  const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
+  const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
+  if (onGitHub && step > SERVER_BACKOFF_STEPS) {
+    report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it is the person's`);
+    return { kind: 'none' };
+  } else if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
+    const backoff = wait.why ? `; no reset used (${wait.why}), so it backs off ${serverDelay(step) / 60000} minutes, step ${step} of ${SERVER_BACKOFF_STEPS}` : '';
+    report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it${backoff}`);
     return timer;
   }
   if (p.ok) return p.cond;
@@ -3436,7 +3450,7 @@ for (const t of Object.values(queue().tickets)) {
       spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
   }
   const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, ...paid });
+    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);
@@ -3455,6 +3469,14 @@ for (const t of Object.values(queue().tickets)) {
 // holds (pass/parks.mjs decideClears). The reads its checks make, cached for the pass:
 const clearsCache = new Map();
 const cached = memo(clearsCache);
+// A red check is read against the default branch before a fix try is spent on it, with the
+// failure-class lever on or off (fix-tries.mjs againstBase), through base-reads.mjs, as the merge driver
+// reads it (stale-base.mjs): each read once per pass, cached with the pass's other reads. A conflict
+// try reads where its head stands through it too.
+const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached });
+const { baseAtOf } = BASE_READS;
+// A branch fetched from origin into the main checkout, once per pass; throws where the fetch fails.
+const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
 const clearsRead = {
   pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt']))),
   // The latest run of each check, as the gate reads them (gate.mjs latestPerCheck).
@@ -3470,7 +3492,7 @@ const clearsRead = {
   }),
   // From origin as fetched now. A commit not here after the fetch is on no branch this clone has.
   commitOn: (sha, branch) => {
-    cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
+    fetchBranch(branch);
     // READ_BRANCH is the default branch with the schema's `main` when the row is unset; DEFAULT_BRANCH
     // also honours DESK_DEFAULT_BRANCH and a batch's base.
     const merges = [READ_BRANCH, DEFAULT_BRANCH, E.batchBase()].includes(branch);
@@ -4718,6 +4740,28 @@ runSteps({
   report,
 });
 
+// ---- a conflict try saved without where its head stood --------------------------
+// Its base reads are filled before any step judges the PR's conflict tries (pass/fix-tries.mjs
+// decideConflictReads): the merge base by the try's own head, the base's tip from origin as fetched now.
+// A done ticket is read too, as its open PR is the one the fix-try steps judge; one whose PR has
+// merged or closed is not.
+runSteps({
+  name: 'conflict try reads',
+  snapshot: () => ({ tickets: Object.values(queue().tickets).filter((t) => !(t.state === 'done' && ['MERGED', 'CLOSED'].includes(t.pr_status?.state))), dry: DRY }),
+  decide: decideConflictReads,
+  report,
+  handlers: {
+    ...PHASE_HANDLERS,
+    'merge-base': (a) => baseAtOf(a.head)?.merge_base ?? null,
+    'base-tip': (a) => {
+      try { fetchBranch(DEFAULT_BRANCH); } catch { return null; }
+      const r = mainGit(['rev-list', '-1', '--first-parent', `--before=${a.at}`, `origin/${DEFAULT_BRANCH}`]);
+      return r.ok ? r.out.trim() : null;
+    },
+    fill: (a) => q('set', a.key, `fix_tries=${JSON.stringify(a.tries)}`),
+  },
+});
+
 // ---- a Stage 7 resume whose PR is in conflict (issue-1669) -----------------------
 // A requeued ticket about to resume at Stage 7, or one its Stage 7 session finished with its PR in
 // conflict (pass/advance.mjs), goes to a conflict fix try, or is parked naming the conflict
@@ -4747,6 +4791,7 @@ runSteps({
       ...PHASE_HANDLERS,
       'human-seen': (a) => humanSeen(a.pr),
       'conflict-files': (a) => conflictFiles(a.branch),
+      'base-at': (a) => baseAtOf(a.head),
       // Its handoff stage is kept, so a requeue once the person has resolved it resumes at Stage 7, as
       // spawnHandoff's parks keep it.
       park: (a) => { q('set', a.key, 'handoff=null'); q('park', a.key, a.question); },
@@ -8053,11 +8098,15 @@ const intakeAdmit = (key, extra = []) => {
 // A held ticket's open blocker in no batch is worked by nobody, so in a batch the supervisor runs the
 // pass admits it (intake.mjs admit, /desk-admit's checks) into this batch: a named one by --into, the
 // standing one where intake places it. Once here it is an ordinary hold (outside holds, below). Left
-// out: a person's step (personStep), a ticket outside §4 Jira project, and every blocker of a ticket
-// whose held item the person put off with not-now, as needs-you judges it (heldPutOff), so one a moved
-// blocker brought back is admitted. Each is tried once per held ticket (outside_admit_tried), so a
-// refusal costs one triage and stays in needs-you to admit by hand; at most MAX_TRIAGE are tried a
-// pass, as intake triages at most that many a run.
+// out: a person's step (personStep) and a ticket outside §4 Jira project. A held ticket the person put
+// off with not-now still has its blockers admitted: the put-off hides its question, and the blocker is
+// work nobody else will pick up. Each is tried once per held ticket at the blocker's Jira `updated` time
+// (outside_admit_tried, {key: updated}, from ticket-facts.mjs's read of the blocker), so a refusal costs
+// one triage and stays in needs-you to admit by hand until the blocker changes in Jira, when it is tried
+// again; at most MAX_TRIAGE are tried a pass, as intake triages at most that many a run.
+// A pipe-list value holds keys with no time: each reads as tried at an unknown time, so the first read
+// of the blocker that carries its time re-arms it once.
+const triedAt = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : Object.fromEntries(keysOf(v).map((k) => [k, null])));
 {
   const qA = queue();
   const project = String(E.configValue('jira-project') ?? '').trim();
@@ -8070,11 +8119,14 @@ const intakeAdmit = (key, extra = []) => {
   for (const t of held) {
     if (budget <= 0) break;
     const rec = triageRec(t.key);
-    const before = keysOf(t.outside_admit_tried);
-    const stepOf = (k) => personStep((Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k), rec, stepLabels, inputLabels);
+    const before = triedAt(t.outside_admit_tried);
+    const blockerOf = (k) => (Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k);
+    const updatedOf = (k) => (typeof blockerOf(k)?.updated === 'string' ? blockerOf(k).updated : null);
+    const stepOf = (k) => personStep(blockerOf(k), rec, stepLabels, inputLabels);
+    const spentAt = (k) => k in before && before[k] === updatedOf(k);
     const due = (t.outside_blockers ?? []).map((b) => b?.key).filter((k) => k && keysOf(t.held_outside).includes(k) && blockersOf(t).includes(k)
-      && !qA.tickets[k] && !before.includes(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
-    if (!due.length || heldPutOff({ slug: REPO_SLUG, stateDir: STATE, q: qA }, t, readRegister(STATE, { write: !DRY }))) continue;
+      && !qA.tickets[k] && !spentAt(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
+    if (!due.length) continue;
     const now = due.slice(0, budget);
     budget -= now.length;
     now.forEach((k) => tried.add(k));
@@ -8090,7 +8142,7 @@ const intakeAdmit = (key, extra = []) => {
           : `outside blockers: ${k}, holding ${t.key}, not admitted to this batch (${why}): admit it with /desk-admit ${k}`);
     }
     const inQueue = queue().tickets;
-    if (spent.length) q('set', t.key, `outside_admit_tried=${[...before, ...spent].join('|')}`);
+    if (spent.length) q('set', t.key, `outside_admit_tried=${JSON.stringify({ ...before, ...Object.fromEntries(spent.map((k) => [k, updatedOf(k)])) })}`);
     if (now.some((k) => inQueue[k])) q('set', t.key, `outside_blockers=${JSON.stringify((t.outside_blockers ?? []).filter((b) => !inQueue[b?.key]))}`);
   }
 }
@@ -8811,11 +8863,6 @@ const faultOf = (f) => {
 };
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
-// A red check is read against the default branch before a fix try is spent on it, with the
-// failure-class lever on or off (fix-tries.mjs againstBase), through base-reads.mjs, as the merge driver
-// reads it (stale-base.mjs): each read once per pass, cached with the pass's other reads.
-const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached });
-const { baseAtOf } = BASE_READS;
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
 // Whether a person put a draft back: { hold } as personHold gives it, or { unread } with why the PR's events could not say.
 const draftHold = (t, n) => {

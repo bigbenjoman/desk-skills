@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -735,6 +735,47 @@ const five = ['a', 'b', 'c', 'd', 'e'].map((h, i) => repair(h, String(i + 1), St
 const c8 = fixCall(tk({ fix_tries: five }), dirtyAt('f'), ctx({ baseAt: baseNow('9', '8'), conflictFiles: () => ['src/a.ts', 'src/b.ts'] }));
 t('AC8 five repairs of any outcome: no worker, and the reason names the files', `${c8?.call} | ${c8?.why}`, 'stuck | still in conflict with main after 5 repairs, the most one PR gets: src/a.ts, src/b.ts');
 t('AC8 the same for a draft', conflictFix(tk({ fix_tries: five }), { pr: 702, head: sha('f'), base: 'main', files: ['src/a.ts'], baseAt: { base_sha: sha('9'), merge_base: sha('8') } })?.why, 'still in conflict with main after 5 repairs, the most one PR gets: src/a.ts');
+
+// ---- DS-1354: a conflict try saved without its base reads is judged on the PR's head now, and a repair
+// that worked, by a worker or by anyone, starts the count again.
+{
+  const at = (h) => `2026-12-03T${h}:00:00.000Z`;
+  // DS-1228's fix_tries: try 1 with its reads, try 2 without.
+  const ds1228 = [repair('5', '1', '0', { at: at('10') }), { try: 2, head: sha('6'), kind: 'conflict', what: 'conflicts with main', at: at('12'), finished: at('18') }];
+  const moved = { head: sha('7'), base_sha: sha('3'), merge_base: sha('2'), merge_base_at: at('20') };
+  t('DS-1354 AC5 DS-1228\'s tries, try 2 without reads, with the head and merge base moved on since: none counts', conflictTriesMade(ds1228, moved), 0);
+  t('DS-1354 AC5 and it is not spent', conflictSpent(ds1228, moved.head, moved), false);
+  const a5 = fixCall(tk({ fix_tries: ds1228 }), dirtyAt('7'), ctx({ baseAt: () => ({ base_sha: sha('3'), merge_base: sha('2'), merge_base_at: at('20') }) }));
+  t('DS-1354 AC5 the next call is a requeue, try 1, carrying where the head stands', `${a5?.call} ${a5?.fix?.try} ${a5?.fix?.base_sha === sha('3')} ${a5?.fix?.merge_base === sha('2')}`, 'requeue 1 true true');
+  const ds1151 = [{ try: 1, head: sha('8'), kind: 'rereview', at: at('00') }, { try: 2, head: sha('9'), kind: 'conflict', what: 'conflicts with main', at: at('01') }];
+  t('DS-1354 AC5 DS-1151\'s try without reads, the head moved on since: not spent', conflictSpent(ds1151, moved.head, moved), false);
+  const still = { ...moved, head: sha('6') };
+  t('DS-1354 AC6 at try 2\'s own head it still counts', conflictTriesMade(ds1228, still) >= 1, true);
+  t('DS-1354 AC6 and is spent at that head', conflictSpent(ds1228, still.head, still), true);
+  t('DS-1354 AC3 a merge base no newer than try 2 leaves it counting, and try 1, judged on now past its missing reads, does not', conflictTriesMade(ds1228, { ...moved, merge_base_at: at('11') }), 1);
+  t('DS-1354 AC3 a read of now with no merge base time leaves try 2 counting', conflictTriesMade(ds1228, { ...moved, merge_base_at: undefined }), 1);
+  const unreadThenRead = [{ try: 1, head: sha('a'), kind: 'conflict', at: at('09') }, repair('b', '1', '0', { try: 2, at: at('10') })];
+  t('DS-1354 a try without reads then one with them, now past both: neither counts', conflictTriesMade(unreadThenRead, moved), 0);
+  // AC4: try 1 did not work (try 2 found the same merge base), try 2 did, then the PR conflicted again.
+  const outside = [repair('a', '1', '0'), repair('b', '1', '0', { try: 2 })];
+  t('DS-1354 AC4 a head moved by anyone to a newer base starts the count again', conflictTriesMade(outside, { head: sha('c'), base_sha: sha('3'), merge_base: sha('2') }), 0);
+  t('DS-1354 AC4 at a head that did not move, both still count', conflictTriesMade(outside, { head: sha('b'), base_sha: sha('3'), merge_base: sha('0') }), 2);
+  const six = ['a', 'b', 'c', 'd', 'e', 'f'].map((h, i) => repair(h, String(i + 1), String(i)));
+  t('DS-1354 AC4 six repairs that all worked are still stopped at the overall limit', fixCall(tk({ fix_tries: six }), dirtyAt('9'), ctx({ baseAt: baseNow('9', '8') }))?.why, 'still in conflict with main after 5 repairs, the most one PR gets: src/a.ts');
+  // AC1: a Stage 7 resume reads where its head stands and judges the earlier tries on it.
+  const seven = tk({ state: 'triaged', handoff: 'pending', handoff_stage: 7, fix_tries: [repair('a', '1', '0')] });
+  const s7 = { pr: 704, state: 'OPEN', isDraft: false, mergeable: 'CONFLICTING', mergeState: 'DIRTY', head: sha('b') };
+  const r7 = resumeConflict(seven, s7, { base: 'main', files: ['src/a.ts'], notes: [], baseAt: { base_sha: sha('3'), merge_base: sha('2') } });
+  t('DS-1354 AC1 a Stage 7 resume whose last try worked: a requeue at try 1, carrying where its head stands', `${r7?.call} ${r7?.fix?.try} ${r7?.fix?.base_sha === sha('3')} ${r7?.fix?.merge_base === sha('2')}`, 'requeue 1 true true');
+  const n7 = resumeConflict(seven, s7, { base: 'main', files: ['src/a.ts'], notes: [] });
+  t('DS-1354 AC1 with its base unread it carries no reads, and counts the try as before', `${n7?.fix?.try} ${'base_sha' in (n7?.fix ?? {})}`, '2 false');
+  // A try fixCall made while its base read failed has no reads; once the pass fills them it is judged with them.
+  const unread = fixCall(tk(), dirtyAt('a'), ctx({ baseAt: () => null }));
+  t('DS-1354 fixCall with its base unread makes a try with no reads', `${unread?.call} ${'base_sha' in (unread?.fix ?? {})} ${'merge_base' in (unread?.fix ?? {})}`, 'requeue false false');
+  const kept = { try: 1, head: sha('a'), kind: 'conflict', ...fixTryQuote(unread.fix), at: at('10') };
+  t('DS-1354 and a try kept so, with a merge base no newer, counts', conflictTriesMade([kept], { ...moved, merge_base_at: at('09') }), 1);
+  t('DS-1354 once its reads are filled, it is judged with them', conflictTriesMade([{ ...kept, base_sha: sha('1'), merge_base: sha('0') }], { ...moved, merge_base_at: at('09') }), 0);
+}
 
 // ---- DS-435: a conflict has its own tries, whatever kind the PR's other tries were.
 const gate435 = [{ try: 1, head: HEAD, kind: 'checks', what: 'red: 🔐 Review gate' }, { try: 2, head: HEAD, kind: 'checks', what: 'red: 🔐 Review gate' }];

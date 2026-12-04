@@ -2870,12 +2870,6 @@ function judged(r, x, register, reads = null) {
   return { item: shown === item ? counted : shown, l: { status: 'changed', entry: l.entry, line: changedLine(l.entry, [`actions ${was ? was.join(', ') : '(not recorded)'} → ${now.join(', ')}`]) } };
 }
 
-// Whether ticket `t`, held by open tickets outside its batch (desk-q's stuck), is put off with not-now
-// as this list judges it: one a moved blocker or a new action has brought back is not, and one listed
-// only because enough tickets wait behind it still is. `r` needs only the batch's slug, state directory
-// and queue (`q`), as pass.mjs has them.
-export const heldPutOff = (r, t, register = readRegister(r.stateDir)) => ['put_off', 'holding'].includes(judged(r, { t, k: 'stuck' }, register).l.status);
-
 // Records on a ticket's put-off entry the actions its item offers now, so one it gains later brings it
 // back (judged). answer.mjs and not-now.mjs add call it once they have put a question off, as this
 // file's not-now does: neither knows an item's actions. The batch is the one whose state directory is
