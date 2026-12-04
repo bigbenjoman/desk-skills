@@ -17,9 +17,9 @@ unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_
 # The check-in digest already sent, in the default digest directory, so no pass builds one when a run
 # crosses a check-in time: its output would then turn on the wall clock, and compare_pass would read
 # that as a difference between head and base. A suite that tests the digest points DESK_DIGEST_DIR
-# elsewhere.
-mkdir -p "$HOME/.desk-autopilot/digest"
-echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$HOME/.desk-autopilot/digest/last.json"
+# elsewhere, and calls digest_sent on that directory once its digest checks are done.
+digest_sent(){ mkdir -p "$1"; echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$1/last.json"; }
+digest_sent "$HOME/.desk-autopilot/digest"
 # As tests/run.sh does, so a suite run on its own reads no real test lock queue; DS-662's checks turn it on.
 export AUTOPILOT_LOCK_QUEUE=off
 # Every real stand-in worker's session id ends in this, unique to the run: queue.mjs stop finds a worker
@@ -179,8 +179,7 @@ export JIRA_CALLS="$T/jira-calls"; : > "$JIRA_CALLS"
 # check-in digest already sent, so no pass builds one.
 pick_up(){
   tracker_on
-  export DESK_DIGEST_DIR="$T/digest" AUTOPILOT_PORT_FLOOR=47701; mkdir -p "$T/digest"
-  echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$T/digest/last.json"
+  export DESK_DIGEST_DIR="$T/digest" AUTOPILOT_PORT_FLOOR=47701; digest_sent "$T/digest"
 }
 
 # A repo config whose §3 lets a worker resolve an unreviewed conflict and whose §4 names a check
