@@ -53,15 +53,22 @@ const missingFile = (root) => join(root, 'budget-missing.json');
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readBudget = (root = mirrorRoot()) => readJson(budgetFile(root)) ?? {};
 
+const logSize = (file) => { try { return statSync(file).size; } catch { return 0; } };
 // Adds a line to budget.log, first moving the file to budget.log.1 once it passes LOG_MAX_BYTES (a rename,
-// so a line another process appends meanwhile lands in one file or the other). Never throws.
+// so a line another process appends meanwhile lands in one file or the other). The move is made by one
+// process at a time, which reads the size again once it holds the lock: two processes that both saw a
+// full log would otherwise move it twice, the second over the first's budget.log.1. One that finds the
+// lock held leaves the move to its holder. Never throws.
 export function logLine(line, { root = mirrorRoot(), now = Date.now() } = {}) {
   try {
     mkdirSync(root, { recursive: true });
     const file = budgetLog(root);
-    let size = 0;
-    try { size = statSync(file).size; } catch { /* new */ }
-    if (size > LOG_MAX_BYTES) try { renameSync(file, `${file}.1`); } catch { /* another process moved it */ }
+    if (logSize(file) > LOG_MAX_BYTES) {
+      const dir = lockDir(root, 'log');
+      if (tryLock(dir, { maxAgeMs: 10 * 1000 }) === true) {
+        try { if (logSize(file) > LOG_MAX_BYTES) renameSync(file, `${file}.1`); } catch { /* left for the next line */ } finally { unlock(dir); }
+      }
+    }
     appendFileSync(file, `${new Date(now).toISOString()} ${line}\n`);
     return true;
   } catch { return false; }

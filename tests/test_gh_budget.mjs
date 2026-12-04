@@ -133,6 +133,13 @@ const rateCalls = () => { try { return readFileSync(join(T, 'rate-calls'), 'utf8
   unlock(logging);
   t('AC4 and logs once it is done', B.noteMissing(ID, 'test', { root, now: T0 + 200 * 1000 }), true);
   writeFileSync(B.budgetLog(root), 'x'.repeat(1024 * 1024 + 1));
+  const moving = join(root, 'budget-log.lock');
+  tryLock(moving);
+  B.logLine('while another moves it', { root, now: T0 });
+  unlock(moving);
+  t('AC4 while another process holds the log\'s move, a full log is left to it and the line still lands',
+    [existsSync(`${B.budgetLog(root)}.1`), logText(root).trim().endsWith('while another moves it')], [false, true]);
+  writeFileSync(B.budgetLog(root), 'x'.repeat(1024 * 1024 + 1));
   B.logLine('after the move', { root, now: T0 });
   t('AC4 a full budget log moves whole to budget.log.1, and the next line starts a new one',
     [readFileSync(`${B.budgetLog(root)}.1`, 'utf8').length, logText(root).trim().endsWith('after the move'), logText(root).length < 100], [1024 * 1024 + 1, true, true]);
@@ -224,7 +231,7 @@ echo "stub: $*"; exit 3
   const cli = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'gh-budget.mjs'), 'report', '--no-refresh'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_DIR: root } });
   t('AC3 `gh-budget.mjs report` prints it', [cli.status, cli.stdout.includes('GitHub budget on this computer'), cli.stdout.includes(ID), cli.stdout.includes('no mirror daemon is running')], [0, true, true, true]);
   const bad = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'gh-budget.mjs'), 'nope'], { encoding: 'utf8' });
-  t('AC3 an unknown command prints the usage', [bad.status, bad.stderr.trim()], [2, 'usage: gh-budget.mjs report [--no-refresh]']);
+  t('AC3 an unknown command prints the usage', [bad.status, bad.stderr.trim()], [2, 'usage: gh-budget.mjs report [--no-refresh] | refresh <resource>']);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

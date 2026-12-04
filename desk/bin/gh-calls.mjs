@@ -255,7 +255,15 @@ function budgetCheck(args, env) {
   return (async () => {
     const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
     const clean = { ...env, PATH: shimmedPath(env.PATH, false) };
-    const background = (res) => spawn(process.execPath, [BUDGET, 'refresh', res], { env: clean, stdio: 'ignore', detached: true }).unref();
+    // A refresh that cannot start (an `error` event, or a spawn that throws) is let go: with no listener
+    // its error would end this process, and the gh call it rode along with, as an uncaught exception.
+    const background = (res) => {
+      try {
+        const c = spawn(process.execPath, [BUDGET, 'refresh', res], { env: clean, stdio: 'ignore', detached: true });
+        c.on('error', () => {});
+        c.unref();
+      } catch { /* the figure stays stale until the next call */ }
+    };
     return B.ensure({ identity: identityOf(env), resource, root: S.mirrorRoot(env), env: clean, gh: realGh(env), background });
   })().catch(() => null);
 }
