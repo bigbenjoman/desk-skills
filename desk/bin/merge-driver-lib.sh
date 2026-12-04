@@ -1,7 +1,20 @@
 # shellcheck shell=bash
 # Sourced by merge-driver.sh, before it reads its arguments, so a batch's driver and the repo's one
-# driver (merge-driver-repo.sh) share their lock, their waits and their reading of a signed-out gh.
-# The caller defines log, stop_if_asked and pause (which ends in pause_for), and keeps SLEEP_PID.
+# driver (merge-driver-repo.sh) share their lock, their waits, their reading of a signed-out gh and
+# their author filter. The caller defines log, stop_if_asked and pause (which ends in pause_for), and
+# keeps SLEEP_PID.
+
+# by_author <login> [<limit>] < PR list JSON (with author) -> the PRs that login opened, case aside, or
+# all with no login. Fails on input that is not a list, and on a list at least <limit> long (when given
+# and above 0), which may have left the author's out. A driver lists by base and state and filters the
+# author here, never with gh's --author: that is a GitHub search, which fails while searches are refused
+# though ordinary reads still work.
+by_author(){
+  jq -ce --arg a "$1" --argjson lim "${2:-0}" '
+    if type != "array" then error("not a PR list")
+    elif $lim > 0 and length >= $lim then error("the PR list reached its limit of \($lim), so it may have left PRs out")
+    else [.[] | select($a == "" or ((.author.login // "") | ascii_downcase) == ($a | ascii_downcase))] end'
+}
 
 # lock_take <dir> [point]: makes the lock <dir> holding this shell's pid. A dead holder's lock is taken
 # over; a lock with no pid yet is a driver starting up, waited on for up to a minute, or with point
