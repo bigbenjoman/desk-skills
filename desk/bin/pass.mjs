@@ -663,7 +663,6 @@ import { childRenames } from './migration-renames.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
-  heldPutOff,
   keptBySession,
   outAt,
   pushClaim,
@@ -8133,11 +8132,15 @@ const intakeAdmit = (key, extra = []) => {
 // A held ticket's open blocker in no batch is worked by nobody, so in a batch the supervisor runs the
 // pass admits it (intake.mjs admit, /desk-admit's checks) into this batch: a named one by --into, the
 // standing one where intake places it. Once here it is an ordinary hold (outside holds, below). Left
-// out: a person's step (personStep), a ticket outside §4 Jira project, and every blocker of a ticket
-// whose held item the person put off with not-now, as needs-you judges it (heldPutOff), so one a moved
-// blocker brought back is admitted. Each is tried once per held ticket (outside_admit_tried), so a
-// refusal costs one triage and stays in needs-you to admit by hand; at most MAX_TRIAGE are tried a
-// pass, as intake triages at most that many a run.
+// out: a person's step (personStep) and a ticket outside §4 Jira project. A held ticket the person put
+// off with not-now still has its blockers admitted: the put-off hides its question, and the blocker is
+// work nobody else will pick up. Each is tried once per held ticket at the blocker's Jira `updated` time
+// (outside_admit_tried, {key: updated}, from ticket-facts.mjs's read of the blocker), so a refusal costs
+// one triage and stays in needs-you to admit by hand until the blocker changes in Jira, when it is tried
+// again; at most MAX_TRIAGE are tried a pass, as intake triages at most that many a run.
+// A pipe-list value holds keys with no time: each reads as tried at an unknown time, so the first read
+// of the blocker that carries its time re-arms it once.
+const triedAt = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : Object.fromEntries(keysOf(v).map((k) => [k, null])));
 {
   const qA = queue();
   const project = String(E.configValue('jira-project') ?? '').trim();
@@ -8150,11 +8153,14 @@ const intakeAdmit = (key, extra = []) => {
   for (const t of held) {
     if (budget <= 0) break;
     const rec = triageRec(t.key);
-    const before = keysOf(t.outside_admit_tried);
-    const stepOf = (k) => personStep((Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k), rec, stepLabels, inputLabels);
+    const before = triedAt(t.outside_admit_tried);
+    const blockerOf = (k) => (Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k);
+    const updatedOf = (k) => (typeof blockerOf(k)?.updated === 'string' ? blockerOf(k).updated : null);
+    const stepOf = (k) => personStep(blockerOf(k), rec, stepLabels, inputLabels);
+    const spentAt = (k) => k in before && before[k] === updatedOf(k);
     const due = (t.outside_blockers ?? []).map((b) => b?.key).filter((k) => k && keysOf(t.held_outside).includes(k) && blockersOf(t).includes(k)
-      && !qA.tickets[k] && !before.includes(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
-    if (!due.length || heldPutOff({ slug: REPO_SLUG, stateDir: STATE, q: qA }, t, readRegister(STATE, { write: !DRY }))) continue;
+      && !qA.tickets[k] && !spentAt(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
+    if (!due.length) continue;
     const now = due.slice(0, budget);
     budget -= now.length;
     now.forEach((k) => tried.add(k));
@@ -8170,7 +8176,7 @@ const intakeAdmit = (key, extra = []) => {
           : `outside blockers: ${k}, holding ${t.key}, not admitted to this batch (${why}): admit it with /desk-admit ${k}`);
     }
     const inQueue = queue().tickets;
-    if (spent.length) q('set', t.key, `outside_admit_tried=${[...before, ...spent].join('|')}`);
+    if (spent.length) q('set', t.key, `outside_admit_tried=${JSON.stringify({ ...before, ...Object.fromEntries(spent.map((k) => [k, updatedOf(k)])) })}`);
     if (now.some((k) => inQueue[k])) q('set', t.key, `outside_blockers=${JSON.stringify((t.outside_blockers ?? []).filter((b) => !inQueue[b?.key]))}`);
   }
 }

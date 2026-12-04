@@ -68,6 +68,8 @@ function lintItems() {
 // pre-push hook's rule for which items take the lock), run as it is or as the one argument of
 // `bash -c` / `sh -c`, which is how the pre-push hook and the baseline runner run each item.
 export function isLint(words) {
+  // A run with-lock.sh wraps in local-gate.mjs (the local gate attestation) is the command after its `--`.
+  if (basename(words[1] ?? '') === 'local-gate.mjs' && words[2] === 'run' && words.includes('--')) return isLint(words.slice(words.indexOf('--') + 1));
   const shell = words.length === 3 && words[1] === '-c' && /^(?:ba)?sh$/.test(basename(words[0]));
   const line = shell ? words[2].trim() : words.join(' ');
   if (LINTERS.has(basename(shell ? line.split(/\s+/)[0] : words[0] ?? ''))) return true;

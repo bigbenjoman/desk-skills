@@ -172,7 +172,13 @@ if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] || [ "${DESK_NO_KEYS:-}" = 1 ]; then
   export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
     CLOUDSDK_CONFIG=/dev/null AZURE_CONFIG_DIR=/dev/null KUBECONFIG=/dev/null
 fi
-[ -n "$lock" ] || exec "$@"
+# A command equal to an item of config §4 "Local gate attestation" (none in most repos) runs under
+# local-gate.mjs, which records it passed on the worktree's tree when it exits 0 with the tree
+# unchanged, so the push can attest it. Matched on the words as given, before any bound is added; a run
+# that gives up on the lock below exits before it starts, so it is never recorded.
+gate=""
+case "$name" in test|tsc|light|nolock) gate="$(node "$here/local-gate.mjs" match -- "$@" 2>/dev/null </dev/null)" || gate="" ;; esac
+[ -n "$lock" ] || { [ -n "$gate" ] && exec node "$here/local-gate.mjs" run --key "$gate" -- "$@"; exec "$@"; }
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added
 # (locked-run.mjs bound), unless it sets its own. A node that fails leaves the command as given.
 case "$name" in test|tsc|light)
@@ -182,6 +188,11 @@ case "$name" in test|tsc|light)
 esac
 # The command as the run's record names it (test-runs.mjs).
 run_words="$*"
+# A gated run (above) runs under local-gate.mjs. Its record (test-runs.mjs) names the command itself
+# when the run queued on the lock files: the queued note (slot-lease.mjs note, below) carries run_words,
+# and running() keeps a queued record's command. Otherwise (the lease path, or a run that never
+# queued) the record names the local-gate.mjs wrapper, as do its release event and its slot lease's label.
+[ -z "$gate" ] || set -- node "$here/local-gate.mjs" run --key "$gate" -- "$@"
 # A test, tsc or light run's command runs as locked-run.mjs's child, which keeps the run's record
 # (test-runs.mjs) as running and then closed with its exit status. On WSL a test or tsc run is also
 # measured: locked-run.mjs logs the guest's memory peak once it exits (DESK_RUN_PEAK=on or off
@@ -199,11 +210,14 @@ case "$name" in test|tsc|light)
 esac
 # The record is this wrapper's, named by its pid, whichever process ends up running the command.
 export DESK_RUN_RECORD="$$"
-# A measured run's locked-run.mjs hands fd 9 on to the command only when this shell holds it (flock).
+# A measured run's locked-run.mjs, and a gated run's local-gate.mjs, hand fd 9 on to the command only
+# when this shell holds it (flock), so the command keeps the lock if its wrapper is killed.
 # A run outside its class's slots (the express lane, or a job token) says so for its record.
 unset DESK_RUN_POOL
 run_cmd() {
-  if [ -n "${measure[*]+x}" ] && { : >&9; } 2>/dev/null; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  fd9=; { : >&9; } 2>/dev/null && fd9=1
+  if [ -n "${measure[*]+x}" ] && [ -n "$fd9" ]; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  if [ -n "$gate" ] && [ -n "$fd9" ]; then export DESK_GATE_FD9=1; else unset DESK_GATE_FD9; fi
   [ -z "${lane:-}" ] || export DESK_RUN_POOL="$lane"
   exec ${measure[@]+"${measure[@]}"} "$@"
 }
@@ -259,6 +273,11 @@ unset DESK_LIGHT_SMALL
 # failing broker) falls back to the light slot below, so a run is never left with neither.
 # The script a command runs: its first word past an `env`, VAR=value words and a shell's options.
 script_of() {
+  # A gated run's local-gate.mjs wrapper (above) is seen through to the command it runs.
+  if [ "${1##*/}" = node ] && [ "${2##*/}" = local-gate.mjs ]; then
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+    [ "$#" -gt 0 ] && shift
+  fi
   [ "${1##*/}" = env ] && shift
   while [ "$#" -gt 0 ]; do case "$1" in [A-Za-z_]*=*) shift ;; *) break ;; esac; done
   case "${1##*/}" in
