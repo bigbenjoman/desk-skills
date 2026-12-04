@@ -1,17 +1,19 @@
 // The bench report: each arm's quality and cost over one bench run, beside the Phase 0 baseline.
 //
-//   node bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]
+//   node bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]
 //
 // <out> is bench.mjs's output folder (bench-out beside the task set by default). Its run.json says
 // which runs each arm made, and each run's result.json holds its status, tokens and quota points. The
 // report goes to <out>/report.md, and each arm's figures to one line of the machine's
 // bench-results.jsonl in the desk usage dir (resultsLine), which the levers gate reads. <blind> (default <out>/blind) is bench-blind.mjs's folder: its
-// joined.json holds the blind scores, and until it exists every score reads "not scored".
+// joined.json holds the blind scores, and until it exists every score reads "not scored". Its
+// judge.json, which `bench-blind.mjs judge` writes, names the judge in the row under the scores.
 // <baseline> (default <out>/phase0-baseline.txt) is phase0-report.mjs's output saved to a file: its
 // total section gives the baseline column, which reads "no baseline" when there is none. <plans>
 // (default <out>/plans.json) is the plan table, written by hand from each provider's own page: it
 // prices each arm's £ per accepted task and accepted tasks per 5-hour window, and an arm it does not
-// price reads "not priced".
+// price reads "not priced". <arm> (--baseline-arm) names the arm on Claude that the levers gate judges
+// endpoint models against; without it, the results line picks one (chooseBaseline).
 //
 // A failed run counts in no figure but its own row. A task the run left out before any arm (run.json's
 // left_out, such as arm 1's tasks with no packet) is listed with why. A task a run left unstarted is listed as not
@@ -32,14 +34,14 @@ import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 import { usdAt } from './cache-report.mjs';
 import { usageDir } from './usage-pace.mjs';
 
-const USAGE = 'usage: bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]';
+const USAGE = 'usage: bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]';
 export const NOT_SCORED = 'not scored';
 export const NO_BASELINE = 'no baseline';
 const PRODUCE = (path) => `node ~/.claude/desk/bin/phase0-report.mjs --days 7 > ${path}`;
 
-// argv -> { tasks, out, blind, baseline, plans }. Throws, naming the flag, on anything missing.
+// argv -> { tasks, out, blind, baseline, plans, baselineArm? }. Throws, naming the flag, on anything missing.
 export function parseArgs(argv) {
-  const names = { '--tasks': 'tasks', '--out': 'out', '--blind': 'blind', '--baseline': 'baseline', '--plans': 'plans' };
+  const names = { '--tasks': 'tasks', '--out': 'out', '--blind': 'blind', '--baseline': 'baseline', '--plans': 'plans', '--baseline-arm': 'baselineArm' };
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const key = names[argv[i]];
@@ -162,6 +164,10 @@ export function inputEquivalent(t, model) {
 export const meanScore = (list) => (list.length ? { mean: list.reduce((s, x) => s + x.score, 0) / list.length, n: list.length } : null);
 // <blind>/joined.json, or null before the join has run.
 export const readJoined = (blind) => { const file = join(blind, 'joined.json'); return existsSync(file) ? readJson(file, 'the joined scores') : null; };
+// <blind>/judge.json, or null when no judge command scored the sheets.
+export const readJudge = (blind) => { const file = join(blind, 'judge.json'); return existsSync(file) ? readJson(file, 'the judge record') : null; };
+// Who scored the sheets, as the report names them: "scored blind by ChatGPT (codex 0.98.0)".
+export const judgedBy = (j) => `scored blind by ${j.judge} (${j.tool} ${j.version})`;
 
 // The plan table: what each plan costs a month and how big its windows are.
 //   { rates: [{ currency, toGBP, read }],
@@ -372,7 +378,7 @@ export function checksCell({ checks: c }) {
 }
 
 // The table's rows: [label, baseline cell, (figures) -> arm cell].
-function rows(baseline) {
+function rows(baseline, judge) {
   const b = baseline.ok ? baseline.b : null;
   const none = NO_BASELINE;
   const perTicket = (k) => (!b ? none : b.perTicket ? `${num(b.perTicket[k])} (mean over ${b.perTicket.over} ticket(s))` : b.perTicketWhy);
@@ -383,6 +389,7 @@ function rows(baseline) {
     ['Checks the PR added or changed, passed', b ? '—' : none, checksCell],
     ['Runs failed (not counted)', b ? '—' : none, (f) => String(f.failed)],
     ['Mean blind score (1 to 5)', b ? '—' : none, (f) => (f.score ? `${f.score.mean.toFixed(2)} (${f.score.n} scored)` : NOT_SCORED)],
+    ...(judge ? [['Blind score judge', b ? '—' : none, () => judgedBy(judge)]] : []),
     ['£ per accepted task', b ? '—' : none, (f) => f.value.perTask],
     ['Accepted tasks per 5-hour window', b ? '—' : none, (f) => f.value.perWindow],
     ...TOKEN_KINDS.map(([k, label]) => [`Median ${label} tokens per accepted task`, k === 'output' ? perTicket('output') : b ? '—' : none, tok(k)]),
@@ -405,14 +412,14 @@ function rows(baseline) {
   ];
 }
 
-function table(figures, baseline) {
+function table(figures, baseline, judge) {
   const out = [`| Figure | Phase 0 baseline | ${figures.map((f) => cell(f.arm)).join(' | ')} |`, `|---|---|${figures.map(() => '---|').join('')}`];
-  for (const [label, base, armCell] of rows(baseline)) out.push(`| ${label} | ${cell(base)} | ${figures.map((f) => cell(armCell(f))).join(' | ')} |`);
+  for (const [label, base, armCell] of rows(baseline, judge)) out.push(`| ${label} | ${cell(base)} | ${figures.map((f) => cell(armCell(f))).join(' | ')} |`);
   return out;
 }
 
 // The markdown report. -> { text, compared, figures }
-export function renderReport({ out, run, joined, baseline, plans = { ok: false, path: null, why: 'no plan table was given' }, now = Date.now() }) {
+export function renderReport({ out, run, joined, judge = null, baseline, plans = { ok: false, path: null, why: 'no plan table was given' }, now = Date.now() }) {
   const figures = run.arms.map((a) => armFigures(run.tasks, a, joined?.arms && Object.hasOwn(joined.arms, a) ? joined.arms[a] : null));
   for (const f of figures) f.value = armValue(f, plans, now);
   const same = figures.every((f) => f.ran.join('\n') === figures[0].ran.join('\n'));
@@ -421,7 +428,7 @@ export function renderReport({ out, run, joined, baseline, plans = { ok: false, 
   text.push(baseline.ok
     ? `Phase 0 baseline: the ${baseline.b.days} day(s) to ${baseline.b.date}, from ${baseline.path}. Its token figures are means per accepted ticket over real tickets; an arm's are medians per accepted task.`
     : `Phase 0 baseline: ${NO_BASELINE}: ${baseline.why}. Produce one in the repo the tasks came from with \`${PRODUCE(baseline.path)}\`, then write this report again.`, '');
-  if (!joined) text.push(`Blind scores: ${NOT_SCORED}. Score the sheets \`bench-blind.mjs export\` wrote, then run \`bench-blind.mjs join\`.`, '');
+  if (!joined) text.push(`Blind scores: ${NOT_SCORED}. Score the sheets \`bench-blind.mjs export\` wrote with \`bench-blind.mjs judge\`, then run \`bench-blind.mjs join\`.`, '');
   else if (joined.left_out?.length) text.push(`Blind scores: ${joined.left_out.length} sheet(s) left out, none of their scores counted: ${joined.left_out.map((l) => `${l.task} (${l.why})`).join('; ')}.`, '');
   text.push('## Tasks', '', `| Task | ${run.arms.map(cell).join(' | ')} |`, `|---|${run.arms.map(() => '---|').join('')}`);
   const taskCell = (r) => (!r ? '—' : typeof r.checks?.passed === 'number' ? `${r.status} (${r.checks.passed} of ${r.checks.of} added checks)` : r.status);
@@ -444,10 +451,10 @@ export function renderReport({ out, run, joined, baseline, plans = { ok: false, 
     text.push('');
   }
   text.push('## Arms', '');
-  if (same) text.push(...table(figures, baseline));
+  if (same) text.push(...table(figures, baseline, judge));
   else {
     text.push(`No comparison between arms: they did not run the same tasks (${figures.map((f) => `${f.arm} ran ${f.ran.length}`).join(', ')}). Each arm stands beside the baseline on its own.`);
-    for (const f of figures) text.push('', `### ${f.arm}`, '', ...table([f], baseline));
+    for (const f of figures) text.push('', `### ${f.arm}`, '', ...table([f], baseline, judge));
   }
   text.push('', ...pricesSection(figures, figures.map((f) => f.value), plans));
   text.push('A failed run is in neither tasks accepted nor tasks run. Quota points are the rise in the account\'s weekly use during a run, other work on that account included.');
@@ -458,12 +465,28 @@ export function renderReport({ out, run, joined, baseline, plans = { ok: false, 
 // (bench-gate.mjs) to tell whether an endpoint model has passed the bench.
 export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
 
-// One report's results line: where the report and its plan table are, its baseline arm (its one arm
-// on Claude, or null with why), and each arm's figures and the tasks it ran, a missing one null.
-export function resultsLine({ report, plans, figures, at = new Date().toISOString() }) {
-  const claude = figures.filter((f) => f.vendor === 'claude');
-  const baseline = claude.length === 1 ? claude[0].arm : null;
-  const baselineWhy = baseline ? null : claude.length ? `it has ${claude.length} arms on Claude (${claude.map((f) => f.arm).join(', ')}), so no one baseline arm` : 'it has no arm on Claude';
+// The arm a report's endpoint models are judged against, from its arms ({ arm, vendor }) in arm order:
+// `named` where given, which must be one of its arms on Claude; else its one arm on Claude; else, of
+// several, the one named DEFAULT_BASELINE_ARM, or the first. -> { baseline: <arm> | null, why }
+const DEFAULT_BASELINE_ARM = 'opus';
+export function chooseBaseline(arms, named = null) {
+  const claude = arms.filter((a) => a.vendor === 'claude');
+  const names = claude.map((a) => a.arm).join(', ');
+  if (named) {
+    if (!claude.some((a) => a.arm === named)) throw new Error(`--baseline-arm ${named} is not an arm on Claude in this report (its arms on Claude: ${names || 'none'})`);
+    return { baseline: named, why: 'named by --baseline-arm' };
+  }
+  if (!claude.length) return { baseline: null, why: 'it has no arm on Claude' };
+  if (claude.length === 1) return { baseline: claude[0].arm, why: 'its one arm on Claude' };
+  const byName = claude.find((a) => a.arm === DEFAULT_BASELINE_ARM);
+  return { baseline: (byName ?? claude[0]).arm,
+    why: `it has ${claude.length} arms on Claude (${names}) and no --baseline-arm, so ${byName ? `the one named ${DEFAULT_BASELINE_ARM}` : 'the first in arm order'}` };
+}
+
+// One report's results line: where the report and its plan table are, its baseline arm (chooseBaseline,
+// with why), and each arm's figures and the tasks it ran, a missing one null.
+export function resultsLine({ report, plans, figures, baselineArm = null, at = new Date().toISOString() }) {
+  const { baseline, why: baselineWhy } = chooseBaseline(figures, baselineArm);
   const arms = figures.map((f) => {
     // A failed run, a timeout included, counts against the pass rate.
     const scored = f.accepted + f.rejected + f.failed;
@@ -471,7 +494,7 @@ export function resultsLine({ report, plans, figures, at = new Date().toISOStrin
       pass_rate: scored ? f.accepted / scored : null, gbp_per_task: f.value?.gbpPerTask ?? null, per_task: f.value?.perTask ?? null,
       score: f.score?.mean ?? null, score_n: f.score?.n ?? 0 };
   });
-  return { at, report, plans, baseline, ...(baselineWhy ? { baseline_why: baselineWhy } : {}), arms };
+  return { at, report, plans, baseline, baseline_why: baselineWhy, arms };
 }
 
 // Reads the run, the scores and the baseline, writes <out>/report.md and appends its results line
@@ -480,11 +503,12 @@ export function writeReport(o, { results = resultsPath() } = {}) {
   const run = loadRun(o.out, loadAddedChecks(o.tasks));
   const joined = readJoined(o.blind);
   const plans = loadPlans(o.plans);
-  const r = renderReport({ out: o.out, run, joined, baseline: loadBaseline(o.baseline), plans });
+  const r = renderReport({ out: o.out, run, joined, judge: readJudge(o.blind), baseline: loadBaseline(o.baseline), plans });
   const path = join(o.out, 'report.md');
+  const line = resultsLine({ report: path, plans: plans.path, figures: r.figures, baselineArm: o.baselineArm ?? null });
   writeFileSync(path, r.text);
   mkdirSync(dirname(results), { recursive: true });
-  appendFileSync(results, `${JSON.stringify(resultsLine({ report: path, plans: plans.path, figures: r.figures }))}\n`);
+  appendFileSync(results, `${JSON.stringify(line)}\n`);
   return { path, ...r };
 }
 

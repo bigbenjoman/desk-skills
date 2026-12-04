@@ -121,6 +121,49 @@ How to turn what you find into rows:
   Tokens: https://id.atlassian.com/manage-profile/security/api-tokens. The **Jira site** is asked
   (or taken from the start-point repo) before `whoami` can run: `desk-jira` reads it from the
   config, so write §4 Jira site first, then re-run `desk-jira where`.
+- **Sentry.** Ask once: does this repo report its production errors to Sentry? If not, write `none`
+  in the four §4 Sentry rows, write `no` for `sentry-read` and `investigator-run`, and skip round 9c
+  of the interview. If it does, run this scan, which reads the org, project and environment the
+  repo's own Sentry config names, never a DSN or token:
+
+  ```bash
+  git ls-files | grep -iE '(^|/)(\.sentryclirc|sentry\.properties|sentry\.[a-z]+\.config\.[cm]?[jt]s|instrumentation[a-z-]*\.[jt]s|next\.config\.[cm]?[jt]s)$'
+  git grep -nE '(^|[^a-z_])(defaults\.)?(org|project|environment)[[:space:]]*[:=]|withSentryConfig|SENTRY_(ORG|PROJECT|ENVIRONMENT)' \
+    -- '*.sentryclirc' '*sentry.properties' '*sentry.*.config.*' '*instrumentation*' 'next.config.*' '.github/workflows/*' \
+    | grep -viE 'dsn|token|auth' | head -20
+  ```
+
+  Propose each row from it and name the file it came from:
+  **Sentry org** and **Sentry projects** from a `.sentryclirc` or `sentry.properties` (`org`,
+  `project`, `defaults.org`, `defaults.project`), the `org` and `project` passed to
+  `withSentryConfig`, or a workflow's `SENTRY_ORG` / `SENTRY_PROJECT` (one backtick span per
+  project); **Sentry environment** from the `environment` the Sentry init passes for production,
+  else `production`. Ask for any the scan did not find; never guess a slug. **Sentry token file** is
+  `<CREDS>/sentry-token`. The token is the user's to write, as the Jira token is: tell them to create
+  a token with the `event:read` scope alone (a personal token, Sentry: User settings → Personal
+  Tokens), then write it **in their own terminal, never as a `!` line here**: a `!` command and its
+  output join this conversation and its transcript, token included. Give them this, which reads the
+  token at a hidden prompt and creates the file at mode 600, and wait:
+
+  ```
+  (umask 077; mkdir -p <CREDS>; IFS= read -rs t; rm -f <CREDS>/sentry-token; printf %s "$t" > <CREDS>/sentry-token)
+  ```
+
+  Once the config is written (step 5), run `desk-env sentry` and show its `SENTRY=` line. Each line
+  it prints on stderr is a reason Sentry is off (the file missing, empty, not theirs, or readable by
+  others); say it, have the user fix it (`chmod 600` for a mode), and run it again. Never read, print
+  or copy the token yourself.
+
+  The three §3b Sentry rows: with §4 Sentry org `none`, write `none` for the Sentry anomaly rule and
+  investigator labels and `0` for investigations per day, unasked, and say so. Otherwise ask them as
+  the template has them; for the anomaly rule, offer the template's example
+  (`is:unresolved level:error; events >= 20; users >= 3`) beside `none`, and say an issue must reach
+  both counts before an investigator starts.
+
+  On a re-run, a `MISSING` §4 Sentry row is asked as a new setup asks it, by this paragraph. Unless
+  the org is then `none`, also ask `sentry-read` and `investigator-run` (round 9c of
+  `permission-rows.md`) and the three §3b Sentry rows, whatever they hold: an update fills those five
+  in as `no`, `none` and `0` before you run, so `drift` does not name them as `MISSING`.
 - **How list rows are written.** Every row that holds a list (checks, env files, commands,
   database variables, patterns, holds, staging and Vercel apps) gets **one backtick span per item**:
   `` `Lint, Type Check & Build` `Verify script sign-off` ``. The scripts never split on commas, so a
@@ -262,6 +305,12 @@ How to turn what you find into rows:
   §4 Main deploys production. Say that the merge driver merges a green, clean-reviewed desk PR no
   ticket owns into the default branch only at `no`; at `yes`, or unset, it raises one needs-you item
   for each such PR and leaves the merge to the user.
+- **Dependabot merge.** Where `.github/dependabot.yml` exists, ask which Dependabot PRs the merge
+  driver may merge once green and clean-reviewed at their head, outside §4 Merge holds: `patch`,
+  `minor` (patch and minor), or `none`, the default; write the answer to §4 Dependabot merge. With no
+  Dependabot config, write `none` without asking. Say that the bump is read from the PR's title, so a
+  major bump or a grouped update is never merged, and that where §4 Main deploys production is not
+  `no` each such PR still waits on the user's one merge-or-leave tap in needs-you.
 - **Evidence workflow.** Look in the workflows for one that takes a PR's screenshots and writes them
   into its body (a `workflow_dispatch` with a `pr` input that replaces `_drag <file>_` cells, e.g.
   `pr-evidence.yml`). Where there is one, propose it for §4 Evidence workflow as `` `<file>.yml` ``;
@@ -282,7 +331,7 @@ How to turn what you find into rows:
   each as `` `<glob>: <why>` ``, e.g. `` `backend/**: build and push Lambda images first` ``; the
   user confirms or writes `none`. **The row must be set**: `none` is a fine answer, but while it is
   unset the merge driver refuses to start and clearance parks every PR. Say that clearance never merges a held PR, and
-  autopilot merges one only when `merge-hold-routine` is `yes` and the hold's routine passed at that head;
+  autopilot merges one only when `merge-hold-routine` is `yes` and the hold's check passed at that head;
   otherwise they report it with the reason and a person merges.
 
   **Only a step a person must take stays a person's hold.** Sort each proposed item with the same
@@ -295,27 +344,27 @@ How to turn what you find into rows:
   - **`person`**: its reason names one of the five ask classes (money or billing, legal or
     compliance, production or staging and their data, credentials, cost-bearing customer copy, a fact
     only the user holds), an approval or sign-off, a deploy, publish or migration, or a change to the
-    checks. Propose it as it is, with no routine. The classifier reads words, so a step that is
+    checks. Propose it as it is, with no check. The classifier reads words, so a step that is
     plainly a read or check an agent can run, in none of the ask classes, can print `person` on an
     incidental word ("read the dry-run comment listing the pages it would publish"): treat that one as
-    `agent` below. Once it names a routine, `hold-kind` prints `routine` whatever its wording.
+    `agent` below. Once it names a hold check desk ships, `hold-kind` prints `check` whatever its wording.
   - **`agent`**: a read or check an agent can run ("skim the Confluence Sync dry-run comment before
-    merging a PR that touches an e2e spec"). Do not propose it with no routine: every PR it holds
-    would go to the user. Write it a routine and propose the item as
-    `` `<glob>: <why>; desk runs: <command>` `` with §3 `merge-hold-routine` `yes`, or, where no
-    command can perform the check, leave the hold out and say why. The routine is a script in this
-    repo's config directory (`desk-env where` prints it as `CREDS`), `routines/<name>.sh`, run as
-    `bash <its absolute path>`: **read-only**, it reads the PR from `DESK_PR`, `DESK_HEAD_SHA` and
-    `DESK_REPO`, prints the step it is on, and exits 0 only when the check passes. Before proposing it,
-    run it against a recent PR the hold covers, plus a negative control for each way the check can
-    fail (the comment missing, the comment reporting a problem), and show each exit code.
-  - **`routine`**: it already names one; propose it as it is.
+    merging a PR that touches an e2e spec"). Where a hold check desk ships performs it
+    (`desk/bin/host-actions.mjs`, a handler marked `hold`), propose the item as
+    `` `<glob>: <why>; desk checks: <handler id>` `` with §3 `merge-hold-routine` `yes`. Where none
+    does, say so: the user keeps it as their hold or leaves it out. Never write command text into the
+    item (`; desk runs: <command>`): desk refuses it when config is read, and `hold-kind` prints
+    `refused`.
+  - **`check`**: it already names a hold check desk ships; propose it as it is.
+  - **`refused`**: it carries command text or names an id desk does not ship. Propose the rewrite
+    above where a shipped hold check performs the step; otherwise drop the `; desk …` part and keep it
+    as the user's hold.
 
   The user can force a hold to be a person's whatever its wording: `person only` anywhere in the
   reason makes `hold-kind` print `person`. The classifier reads words, so where an item `hold-kind`
   prints as `agent` is in one of the ask classes all the same (a fact only the user holds, copy
   whose length costs money), or the user says the step is theirs, add `; person only` to its reason
-  and propose it with no routine: never write a routine for it, and never leave it out.
+  and propose it with no check: never name a check for it, and never leave it out.
 
   **Then propose the holds on how CI checks things**, so a PR that changes the checks is never
   merged without a person. These are defaults the user confirms or declines one by one; a

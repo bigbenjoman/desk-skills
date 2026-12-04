@@ -23,6 +23,7 @@
 //   { type: 'transition', key, id }          → { ok, out }
 import { set, say, waitOn, sameState as same } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
+import { moveToReview } from './review-move.mjs';
 
 export const cloudMark = (key) => `(${key}/desk-autopilot cloud PR)`;
 
@@ -41,20 +42,12 @@ export function* decideTrackerSteps(s) {
       else if (r.posted) did.push(`commented the link to PR #${pr}`);
     }
     if (!failed && s.review && !isNone(s.review)) {
-      if (s.move !== 'yes') asks.push(`config §3 ${s.moveRow} is "${s.move}": move it to ${s.review} with desk-jira transition ${t.key} <the transition to ${s.review}> (desk-jira transitions ${t.key} lists them)`);
-      else {
-        const st = yield { type: 'status', key: t.key };
-        if (!st?.ok || !st.status) failed = `its status could not be read (${st?.out})`;
-        else if (!same(st.status, s.review) && !same(st.status, s.done)) {
-          const list = yield { type: 'transitions', key: t.key };
-          const to = list?.ok ? list.list.find((x) => same(x.to, s.review)) : null;
-          if (!list?.ok) failed = `its transitions could not be read (${list?.out})`;
-          else if (!to) asks.push(`no transition from ${st.status} leads to ${s.review}: move it by hand (desk-jira transitions ${t.key} lists what it can do)`);
-          else {
-            const r = yield { type: 'transition', key: t.key, id: to.id };
-            if (r?.ok) did.push(`moved it from ${st.status} to ${s.review}`); else failed = `the move to ${s.review} was refused (${r?.out})`;
-          }
-        }
+      // With the row not yes the move is the person's whatever the status, so it is not read first.
+      const st = s.move === 'yes' ? yield { type: 'status', key: t.key } : { ok: true, status: null };
+      if (!st?.ok || (s.move === 'yes' && !st.status)) failed = `its status could not be read (${st?.out})`;
+      else if (s.move !== 'yes' || (!same(st.status, s.review) && !same(st.status, s.done))) {
+        const m = yield* moveToReview({ key: t.key, from: st.status, review: s.review, move: s.move, moveRow: s.moveRow });
+        if (m.did) did.push(m.did); else if (m.ask) asks.push(m.ask); else if (m.failed) failed = m.failed;
       }
     }
     if (failed) { yield say(t.key, 'failed', `${t.key}: cloud PR #${pr}'s tracker steps not all made, ${failed}: tried again next pass`); continue; }

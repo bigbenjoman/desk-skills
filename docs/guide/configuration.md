@@ -86,7 +86,7 @@ Setup writes these for you; this is what to know when you read or edit the file 
 | `none` means the repo does not have that thing; the step is skipped and said so | `` | Staging | `none` | `` |
 | `TODO` means not answered yet; a skill stops and asks rather than guess. In §3 it means `no` | `` | Designer | `TODO` | `` |
 | §3 permissions are `yes` (standing), `ask` (ask each time) or `no` | `` | `pr-merge-green` | … | `ask` | `` |
-| A merge hold is `<glob>: <why>`, or `<glob>#<key>: <why>` to hold a JSON file only when that key changes; a PR into the default branch touching it is left for you to merge, unless the hold names its routine (`<why>; desk runs: <command>`) and §3 `merge-hold-routine` is `yes`, when the merge driver runs it and merges | `` | Merge holds | `backend/**: build and push the Lambda images first` | `` |
+| A merge hold is `<glob>: <why>`, or `<glob>#<key>: <why>` to hold a JSON file only when that key changes; a PR into the default branch touching it is left for you to merge, unless the hold names a hold check desk ships (`<why>; desk checks: <handler id>`) and §3 `merge-hold-routine` is `yes`, when the merge driver runs it and merges; an item carrying command text (`; desk runs: <command>`) is refused and stays held for you | `` | Merge holds | `backend/**: build and push the Lambda images first` | `` |
 
 "Green" means one thing everywhere: every required check succeeded on the exact commit (skipped
 does not count), nothing else failed or is still running unless it is listed as advisory, and at
@@ -103,6 +103,7 @@ The point of per-repo config, with examples of what setup found in real repos:
 | §4 Required checks | `Verify script sign-off` `Lint, Type Check & Build` | `web-test` | `none` |
 | §4 Advisory checks | `none` | `none` | `Lint code` `Run e2e tests` (red on every PR) |
 | §4 Merge holds | `backend/**: build and push the Lambda images first` | `none` | `none` |
+| §4 Dependabot merge | `patch` (Main deploys production `yes`: each one waits on your tap) | `none` | `minor` |
 | §4 Unit tests | `pnpm turbo run test` | `apps/api: uv run pytest` `pnpm turbo run test` | `apps/api: uv run pytest` |
 | §4 Local database | `none` (hosted Neon: workers get no database) | `none` (`apps/api/.env` points at production: blanked for workers) | `postgres container supastarter-postgres` |
 | §5 AI attribution | `allowed` (commits carry Co-Authored-By) | `allowed` | `allowed` |

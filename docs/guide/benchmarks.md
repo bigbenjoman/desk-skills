@@ -152,19 +152,31 @@ ticket text, the rubric (`desk/bin/bench-rubric.md`, or `--rubric <file>`) and e
 under a letter drawn at random per task, with an arm that made no diff, or whose run failed, shown
 as "no change produced". Names of models, arms and efforts in a diff (a co-author trailer, a comment, a branch
 name) become `[redacted]`. It also writes `scores.csv`, a `task,letter,score` template with the
-scores blank, and `key.json`, which maps each letter to its arm and is named by no sheet. Fill in
-each score from 1 to 5, then `join` attaches them to the arms through the key and writes
-`joined.json`. A sheet with a missing, out-of-range or unknown score is listed and none of its
-scores count:
+scores blank, and `key.json`, which maps each letter to its arm and is named by no sheet.
+
+`judge` fills in the scores, and ChatGPT is always the judge, never Claude: a Claude judge favours
+Claude's work (on the ds-535 bench, opus judges put the Claude arms above Kimi and a ChatGPT judge
+on the same sheets put them below). Each sheet goes alone, copied into an empty folder, to its own
+`codex exec --sandbox read-only` session, which never sees `key.json`, and its reply fills that
+sheet's rows of `scores.csv`. A reply that is not one `task,letter,score` line per letter is asked
+again once, then that sheet's rows are left blank and named; the judge never makes up or copies a
+score. Before any sheet it runs `codex --version` and one test call, and exits 3 naming what is
+missing, with nothing written, when codex is not installed or not signed in. It writes
+`judge.json`, so the report names the judge and its codex version. Do not score sheets with a
+Claude subagent.
+
+`join` then attaches the scores to the arms through the key and writes `joined.json`. A sheet with
+a missing, out-of-range or unknown score is listed and none of its scores count:
 
 ```
 node ~/.claude/desk/bin/bench-blind.mjs export --tasks <tasks.json> [--out <dir>] [--dest <dir>] [--rubric <file>]
+node ~/.claude/desk/bin/bench-blind.mjs judge --tasks <tasks.json> [--out <dir>] [--dest <dir>]
 node ~/.claude/desk/bin/bench-blind.mjs join --tasks <tasks.json> [--out <dir>] [--dest <dir>]
 ```
 
 **`bench-report.mjs`** writes one report per bench run to `<out>/report.md`, with each arm beside the
 Phase 0 baseline. For each arm it shows the tasks accepted out of the tasks run, the mean blind score
-from `joined.json`, and the runs that failed, which count in no other figure. Per accepted task, it
+from `joined.json` with the judge `judge.json` names under it, and the runs that failed, which count in no other figure. Per accepted task, it
 gives the median uncached input, cache-write, cache-read and output tokens, and the median quota
 points per account. Over every scored run, accepted or rejected, it gives the median cache-write
 tokens and the median input-equivalent tokens: each kind of token at its list price for the arm's
@@ -193,7 +205,7 @@ verdict:
 
 ```
 node ~/.claude/desk/bin/phase0-report.mjs --days 7 > <out>/phase0-baseline.txt
-node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]
+node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]
 ```
 
 Each report written also appends one line to `bench-results.jsonl` in the desk usage dir, beside
@@ -202,8 +214,10 @@ accepted, rejected and failed, pass rate, £ per accepted task and blind score. 
 accepted of every run accepted, rejected or failed, so a run that timed out counts against it. An
 OpenCode Go arm's £ per accepted task measures each `usd` window on its plan row by the dollars each
 accepted run counted against the allowance, so the model's monthly limit binds where it is the
-tightest. Its baseline arm is the report's one arm on Claude; an arm stopped before any run has no
-model and is not counted as one. With none, or more than one, the line says so. A worker model
+tightest. Its baseline arm is the arm on Claude that `--baseline-arm` names; without it, the report's
+one arm on Claude, or of several the one named `opus`, else the first in arm order. An arm stopped
+before any run has no model and is not counted as one. The line records the baseline arm and why,
+and with no arm on Claude it has none and says so. A worker model
 lever's value that names an endpoint model (`<provider>/<model>`) is drawn on live tickets only once
 its newest line passes; the worker-model lever's first is `opencode-go/kimi-k3.1-pro`. A line passes
 when the model ran the same tasks as the baseline arm, its £ per accepted task is no more than the
