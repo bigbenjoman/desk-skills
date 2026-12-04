@@ -282,9 +282,13 @@ check "DS-1360 AC1/AC2 a push plans no bash 3.2 shards: the tests job passes on 
 out=$(cd "$RT/job" && PLAN=success BASH32=failure SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=skipped BASH32_MATRIX='' EVENT=push bash -e -c "$tests_body" 2>&1); trc=$?
 check "DS-1360 AC4 on a push, a failed bash 3.2 static scan still fails the tests job" \
   '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 check: failure"'
-# Whatever a push's scope plans (DS-1364 scopes a feature base push by its change), only a pull request plans bash 3.2 shards.
-check "DS-1360 AC1/AC2 the bash 3.2 shard plan runs only on a pull request" \
-  'grep -A2 -x "      - name: Plan the bash 3.2 shards" "$W" | grep -qxF "        if: github.event_name == '"'"'pull_request'"'"' && steps.scope.outputs.bash32 != '"''"'"'
+# The plan's bash 3.2 step, given a shell suite: a push writes no matrix, a pull request does.
+plan32_body=$(step_body "Plan the bash 3.2 shards")
+plan32(){ : > "$T/plan32.out"; ( cd "$S/.." && GITHUB_OUTPUT="$T/plan32.out" RUNNER_TEMP="$T/plan32" SUITES=test_lint.sh EVENT=$1 bash -e -c "$plan32_body" ) >/dev/null 2>&1; prc=$?; }
+plan32 push
+check "DS-1360 AC1/AC2 on a push the bash 3.2 plan step writes no matrix, whatever the scope lists" '[ $prc -eq 0 ] && [ ! -s "$T/plan32.out" ]'
+plan32 pull_request
+check "DS-1360 AC3 on a pull request the bash 3.2 plan step plans the scope's shell suites" '[ $prc -eq 0 ] && grep -q "^matrix=.*test_lint\.sh" "$T/plan32.out"'
 # AC7: the same under bash 3.2.
 case "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" in
   3) [ "$(/bin/bash -c 'echo "$BASH_VERSION"')" = "$BASH_VERSION" ] || checks /bin/bash ;;

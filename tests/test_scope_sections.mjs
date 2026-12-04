@@ -143,11 +143,10 @@ t('DS-1312 AC2 a change with no shell script plans no bash 3.2 suite, at any sco
 t('DS-1312 a change to the bash 3.2 lane wiring alone runs the bash 3.2 suites', [decide(M('.github/actions/bash32/action.yml'), map).bash32, decide(M('.github/workflows/tests.yml'), map).bash32, decide(M('.github/workflows/nightly-macos.yml'), map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh'], []]);
 t('DS-1312 a full scope with a shell change runs every shell suite; a deleted script counts', [decide(M('tests/run.sh'), map).bash32, decide([{ status: 'D', path: 'desk/bin/gone.sh' }], map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
 {
-  // AC3: a pull request's bash 3.2 lane leaves the suites too slow under bash 3.2 to the push to main.
+  // AC3: a pull request's bash 3.2 lane leaves the suites too slow under bash 3.2 to the macOS lane.
   const stree = { ...tree, 'tests/test_pass_spawns.sh': '# suite: pass: spawns\n"$SRC/desk/bin/drive.sh"' };
   const smap = buildMap(Object.keys(stree), (p) => stree[p]);
   t('DS-1312 AC3 a pull request plans no BASH32_PR_SLOW suite under bash 3.2', [[...BASH32_PR_SLOW], decide(M('desk/bin/drive.sh'), smap).suites.includes('test_pass_spawns.sh'), decide(M('desk/bin/drive.sh'), smap).bash32, decide(M('tests/run.sh'), smap).bash32], [['test_pass_spawns.sh'], true, ['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
-  // DS-1360: a push (--full) plans every suite on Linux, no bash 3.2 suite, and still scans every shell script.
   const push = fullScope(smap, '--full');
   t('DS-1360 AC1 a push plans every suite, no bash 3.2 suite, and every shell script for the bash 3.2 scan', [push.suites.includes('test_pass_spawns.sh'), push.bash32, push.shells.length > 0 && push.shells.length === smap.shells.size], [true, [], true]);
 }

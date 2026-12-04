@@ -91,10 +91,14 @@ jobs:
       # base-tests.yml) plans none: the macOS lane (nightly-macos.yml) is main's bash 3.2 run.
       - name: Plan the bash 3.2 shards
         id: bash32
-        if: github.event_name == 'pull_request' && steps.scope.outputs.bash32 != ''
+        if: steps.scope.outputs.bash32 != ''
         env:
           SUITES: ${{ steps.scope.outputs.bash32 }}
-        run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
+          EVENT: ${{ github.event_name }}
+        # Checked here as well as by the scope, so a push plans none whatever its scope lists.
+        run: |
+          [ "$EVENT" = pull_request ] || exit 0
+          node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
 
   # The stock macOS bash (3.2.57) in Docker: `bash -n`, and a scan for bash 4+ features that parse
   # in 3.2 but fail when run, over the changed shell scripts and those the chosen suites run.
