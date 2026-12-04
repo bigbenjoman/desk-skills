@@ -420,10 +420,11 @@ function classify(p, byHead, { AUTHOR, required, advisory, extra = [], mergeBar,
   const contextsTruncated = !!rollup?.contexts?.pageInfo?.hasNextPage
   // desk-config.md's one definition of green, evaluated by gate.mjs exactly as merge-driver.sh does:
   // every required check succeeded or was skipped (as branch protection counts it), nothing else failed or is still running
-  // unless §4 Advisory checks names it, every §4 Merge extra check succeeded (skipped, a draft's run,
-  // does not pass), and at least one check succeeded. A head with no checks at all is ABSENT - an empty
-  // set is never vacuously green.
-  // Each run keeps its workflow's name, so two workflows reporting one check name stay two checks.
+  // unless §4 Advisory checks names it or its workflow, every §4 Merge extra check succeeded (skipped, a
+  // draft's run, does not pass), and at least one check succeeded. A head with no checks at all is ABSENT
+  // - an empty set is never vacuously green.
+  // Each run keeps its workflow's name, so two workflows reporting one check name stay two checks, and an
+  // advisory entry naming the workflow covers it.
   const checks = G.normaliseRollup(ctx.map((c) => ({ ...c, workflowName: c.checkSuite?.workflowRun?.workflow?.name })))
   const names = required.names
   const runs = [...(runsByHead[head.oid] || []), ...(runsByHead['*'] || [])]
@@ -431,7 +432,7 @@ function classify(p, byHead, { AUTHOR, required, advisory, extra = [], mergeBar,
   const gates = Object.fromEntries(names.map((n) => [n, checkState(checks, n)]))
   const gate = GATE_WORD[green.state]
   const advisoryFailing = checks
-    .filter((c) => advisory.includes(c.name) && c.status === 'completed' && !['success', 'skipped', 'neutral'].includes(c.conclusion))
+    .filter((c) => G.isAdvisory(c, new Set(advisory)) && c.status === 'completed' && !['success', 'skipped', 'neutral'].includes(c.conclusion))
     .map((c) => `${c.name}:${c.conclusion}`)
 
   const baseIsDefault = p.baseRefName === base
