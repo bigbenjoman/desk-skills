@@ -583,6 +583,72 @@ try {
       t(`#1458 AC1 ${label}: with available memory under the spawn gate's start, the row at 2 admits one`, await three(at('2', '2')), [1, 75]);
     }
   }
+
+  // ---- DS-1149: lock-exit-resume: a worker whose suite finds the lock busy exits for its resume ----
+  {
+    const prof = (exit, rows = {}) => machine({ 'lease-kinds': 'slot=on', 'test-lock-slots': '1', 'lock-durable-requests': 'on', 'lock-exit-resume': exit, ...rows });
+    // A holder outside any worker, and a worker run for DS-1 in acme/web, on the same lease and lock dirs.
+    const envs = (profile) => {
+      const leases = fresh('l'), locks = fresh('k');
+      const base = caseEnv({ leases, locks, profile, extra: { DESK_REPO_OVERRIDE: 'acme/web', DESK_CACHE_DIR: fresh('c') } });
+      delete base.DESK_LOCK_HELD; delete base.DESK_AUTOPILOT_WORKER; delete base.DESK_EXIT_KEY;
+      return { leases, holder: base, worker: { ...base, DESK_AUTOPILOT_WORKER: '1', DESK_EXIT_KEY: 'DS-1' } };
+    };
+    const requests = (env) => spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { resumableRequests } from '${join(root, 'desk', 'bin', 'leases.mjs')}'; console.log(JSON.stringify(resumableRequests().map((q) => [q.pool, q.repo, q.ticket, q.away != null])));`],
+    { env, encoding: 'utf8' }).stdout.trim();
+    const modeOf = (env, cls = 'test') => spawnSync(process.execPath, [join(root, 'desk', 'bin', 'slot-lease.mjs'), 'exit-mode', cls], { env, encoding: 'utf8' }).stdout.trim();
+    // A worker run that waits: resolves once it says it is waiting, then once the holder lets go.
+    const waits = async (e, h) => {
+      const ran = join(S, `ran-${n++}`);
+      const c = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > '${ran}'`], { env: e.worker, stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = ''; c.stderr.on('data', (d) => { err += d; });
+      const done = new Promise((r) => c.on('exit', (code) => r(code)));
+      const waited = await until(() => err.includes('waiting'));
+      const logged = await until(() => leaseLog(e.leases).some((l) => l.event === 'would-queue'));
+      h.release(); await h.done;
+      return { waited, logged, code: await done, ran: existsSync(ran), err, lines: leaseLog(e.leases).filter((l) => l.event === 'would-queue') };
+    };
+
+    // AC1: on, with the pool full, the run stores a resumable request and exits 76 naming the park.
+    {
+      const e = envs(prof('on'));
+      t('DS-1149 a worker test run in a repo reads on, naming its ticket', modeOf(e.worker), 'on acme__web:DS-1');
+      const h = await hold(e.holder, ['test']);
+      const ran = join(S, `ran-${n++}`);
+      const r = wl(e.worker, ['test', '--', 'sh', '-c', `: > '${ran}'`]);
+      t('DS-1149 AC1 a worker that finds the lock busy exits 76 having run nothing', [r.status, existsSync(ran)], [76, false]);
+      t('DS-1149 AC1 its resumable request is stored, away, for the ticket\'s resume', requests(e.holder), JSON.stringify([['slot:heavy', 'acme__web', 'DS-1', true]]));
+      t('DS-1149 AC1 it tells the worker to end parked with clears-when lock test free, indented so it is not read as its own marker',
+        [r.stderr.includes('\n    AUTOPILOT_PARK_CLEARS_WHEN: lock test free\n'), r.stderr.includes('\n    AUTOPILOT_PARK: waiting for a test lock slot.'), /^AUTOPILOT_/m.test(r.stderr)], [true, true, false]);
+      const free = wl(e.worker, ['light', '--', 'true']);
+      t('DS-1149 a run whose pool has room runs at once', free.status, 0);
+      const bounded = wl(e.worker, ['test', '--timeout', '1', '--', 'true']);
+      t('DS-1149 a run bounded by --timeout (the pre-push hook) gives up as before, not for a resume', bounded.status, 75);
+      h.release(); await h.done;
+      t('DS-1149 a run outside a worker, or of another class, reads off',
+        [modeOf(e.holder), modeOf(e.worker, 'browser'), modeOf({ ...e.worker, DESK_EXIT_KEY: '' })], ['off', 'off', 'off']);
+    }
+    // on reads as shadow without a queue that keeps the request.
+    t('DS-1149 on with the slot kind in shadow, or lock-durable-requests off, reads shadow',
+      [modeOf(envs(prof('on', { 'lease-kinds': 'slot=shadow' })).worker), modeOf(envs(prof('on', { 'lock-durable-requests': 'off' })).worker)],
+      ['shadow acme__web:DS-1', 'shadow acme__web:DS-1']);
+    t('DS-1149 an unset or unknown row reads off', [modeOf(envs(machine({ 'lease-kinds': 'slot=on' })).worker), modeOf(envs(prof('yes')).worker)], ['off', 'off']);
+    // AC4: shadow waits as today and logs would-queue, on the lease and on the lock files.
+    {
+      const e = envs(prof('shadow'));
+      const got = await waits(e, await hold(e.holder, ['test']));
+      t('DS-1149 AC4 in shadow a worker that finds the lock busy waits as today, and runs once it frees', [got.waited, got.code, got.ran], [true, 0, true]);
+      t('DS-1149 AC4 and the log records one would-queue line naming its ticket', got.lines.map((l) => [l.key, l.resumable?.repo, l.resumable?.ticket]), [['test', 'acme__web', 'DS-1']]);
+      t('DS-1149 AC4 shadow keeps no request', requests(e.holder), '[]');
+    }
+    {
+      const e = envs(prof('on', { 'lease-kinds': 'slot=off' }));
+      const got = await waits(e, await hold(e.holder, ['test']));
+      t('DS-1149 AC4 on without the lease queue waits on the lock files as in shadow, logging would-queue',
+        [got.waited, got.code, got.ran, got.lines.map((l) => l.resumable?.ticket)], [true, 0, true, ['DS-1']]);
+    }
+  }
 } finally {
   for (const h of held) { h.release(); if (h.c.exitCode === null) h.c.kill(); }
   rmSync(S, { recursive: true, force: true });

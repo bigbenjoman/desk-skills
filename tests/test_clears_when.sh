@@ -1082,4 +1082,21 @@ check "DS-1094 a ? inside a quoted test name, or a which or whether that asks no
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
 
+# DS-1149: the park with-lock.sh tells a worker to end on under lock-exit-resume.
+r=$(node --input-type=module -e "
+import { parseClearsWhen, checkCond, describeCond } from '$B/clears-when.mjs';
+const c = (s) => JSON.stringify(parseClearsWhen(s).cond ?? null);
+const seen = [];
+const read = { lock: (pool) => { seen.push(pool); return { holds: pool === 'test' }; } };
+console.log([c('lock test free'), c('the light lock is free'), c('Lock TSC free'), c('lock browser free'),
+  describeCond({ kind: 'lock', pool: 'test' }),
+  JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, read)), JSON.stringify(checkCond({ kind: 'lock', pool: 'light' }, read)), seen.join(','),
+  JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, { lock: () => { throw new Error('the lease store could not be read'); } }))].join('|'));
+")
+check "DS-1149 lock <class> free reads as a lock park on that pool, in either word order; a browser lock is no such form" \
+  '[ "$(cut -d"|" -f1-4 <<< "$r")" = "{\"kind\":\"lock\",\"pool\":\"test\"}|{\"kind\":\"lock\",\"pool\":\"light\"}|{\"kind\":\"lock\",\"pool\":\"tsc\"}|null" ]'
+check "DS-1149 it is described as the slot its request waits for" '[ "$(cut -d"|" -f5 <<< "$r")" = "a test lock slot free for its request" ]'
+check "DS-1149 AC2 it holds as the pass reads the queue for that pool, and an unread queue is a failed check, not a clear" \
+  '[ "$(cut -d"|" -f6- <<< "$r")" = "{\"holds\":true}|{\"holds\":false}|test,light|{\"error\":\"the lease store could not be read\"}" ]'
+
 echo "clears-when: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

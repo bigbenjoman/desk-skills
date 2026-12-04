@@ -1070,6 +1070,26 @@ try {
         t('DS-1178 slot-lease take --resumable: a run that gives up leaves its place for the ticket\'s resume', [take('acme__web:DS-7').status, resumableRequests({ dir: d }).map((q) => [q.repo, q.ticket, q.away != null])], [75, [['acme__web', 'DS-7', true]]]);
         t('DS-1178 a --resumable that is not <repo>:<ticket> is a usage error', take('DS-7').status, 2);
       }
+      // DS-1149 AC1: lock-exit-resume's take tries once (--timeout 0) and leaves a resumable request away.
+      {
+        const d = fresh(); const locks = fresh(); mkdirSync(locks, { recursive: true });
+        holdD(d); const r = owner();
+        const prof = machineWith({ 'lease-kinds': 'slot=on', 'lock-durable-requests': 'on' });
+        const run = (args) => spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), ...args],
+          { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, DESK_MACHINE: prof, DESK_LOCK_DIR: locks }) });
+        const t0 = Date.now();
+        const g = run(['take', 'light', '--pid', String(r.pid), '--timeout', '0', '--resumable', 'acme__web:DS-9', '--', 'true']);
+        t('DS-1149 AC1 a take with --timeout 0 --resumable on a full pool gives up at once, its request kept away for the resume',
+          [g.status, Date.now() - t0 < 5000, resumableRequests({ dir: d }).map((q) => [q.repo, q.ticket, q.away != null, q.idle])], [75, true, [['acme__web', 'DS-9', true, null]]]);
+        const w = owner();
+        const wq = run(['take', 'light', '--pid', String(w.pid), '--timeout', '1', '--would-queue', 'acme__web:DS-10', '--', 'true']);
+        t('DS-1149 AC4 a take --would-queue that waits logs a would-queue line naming its ticket, and keeps no request',
+          [wq.status, events(d, 'would-queue').map((e) => [e.key, e.resumable.ticket]), resumableRequests({ dir: d }).map((q) => q.ticket)], [75, [['light', 'DS-10']], ['DS-9']]);
+        t('DS-1149 a --would-queue that is not <repo>:<ticket> is a usage error', run(['take', 'light', '--pid', String(w.pid), '--would-queue', 'DS-10', '--', 'true']).status, 2);
+        const n = run(['note', 'would-queue', 'test', '--pid', String(w.pid), '--waited', '0', '--resumable', 'acme__web:DS-11']);
+        t('DS-1149 AC4 note would-queue logs the line for a run on the lock files', [n.status, events(d, 'would-queue').map((e) => e.resumable.ticket)], [0, ['DS-10', 'DS-11']]);
+        t('DS-1149 note takes --resumable only on would-queue', run(['note', 'queued', 'test', '--pid', String(w.pid), '--waited', '0', '--resumable', 'acme__web:DS-11']).status, 2);
+      }
     }
     // A store whose wants do not read is unreadable, so a lock run falls back to its lock files.
     {
