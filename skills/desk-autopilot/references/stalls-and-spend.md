@@ -137,6 +137,14 @@ once `model-router.json` has an `observe` block naming its activation and retent
 start gets a skip, and so does every start while it is off, before its activation or past its window.
 `--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
 init confirmed one.
+`node ~/.claude/desk/bin/model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]`
+prints that join as evidence: Jev and control agreement, each recommendation against the drawn and,
+separately, the effective route (one the start did not run is unobserved), counts by workload tier and
+assessment status, and each ticket's historical merge apart from sandbox acceptance (a ticket still in
+flight is unknown). With a frozen plan
+and its paired results (the format is at the top of `desk/bin/model-router-report.mjs`) it adds case
+counts by tier, cost per acceptance with its coverage, paired differences with a seeded bootstrap
+interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`, never a go.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
