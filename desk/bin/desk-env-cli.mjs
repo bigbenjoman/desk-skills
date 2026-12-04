@@ -243,7 +243,7 @@ import {
   harmRecord, harmSample, harmStep, harmThresholds, heavyProcesses, leverOn, leverStates, leverValue, levers, leversFrozen, lightLockSlots,
   lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
-  readHarmRecord, readStops, reclaimLogFile, repoBudgetDrift, reclaimSettings, releaseChannel, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
+  readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
   repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
