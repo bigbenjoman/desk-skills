@@ -214,7 +214,9 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
   return { batches: out, unread };
 }
 function onDisk(repo, batch, stateDir, q) {
-  const reg = readRegister(stateDir);
+  // Read only, like the rest of the graph: never write a migration into any batch's register, even
+  // the pass's own, which a dry run must leave untouched. The entries still come back migrated.
+  const reg = readRegister(stateDir, { write: false });
   const recs = new Map();
   const triage = (key) => {
     if (!recs.has(key)) {

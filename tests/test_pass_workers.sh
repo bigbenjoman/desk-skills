@@ -579,6 +579,18 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC6 the same question with unchanged inputs is not asked again" '[ "$(field N-1 state)" = "\"parked\"" ] && ! echo "$out" | grep -q "^NOTIFY: .*N-1" && echo "$out" | grep -q "^  N-1: $NQ (put off on 20"'
 check "DS-1110 AC6 the next pass does not say it again" '! echo "$out" | grep -qF "N-9: Which tier for N-9?"'
 check "DS-1110 AC4 nor report the migration again" '! echo "$out" | grep -qF "keyed by question alone moved"'
+# DS-1110: a dry-run pass may read the register but never writes it, the wait graph's read of every batch's
+# register included. Real legacy lines (tests/fixtures/not-now-legacy-real.jsonl, scrubbed) are appended
+# unmigrated; the dry pass must leave the register, its legacy copy and the state folder's listing as they were.
+cp "$reg" "$reg.before-dry"
+cat "$SRC/tests/fixtures/not-now-legacy-real.jsonl" >> "$reg"
+cp "$reg" "$reg.dry-expect"
+legacy="$T/state-d/not-now.legacy.json"; legacy_was=$(cat "$legacy" 2>/dev/null || echo none)
+ls_was=$(ls -a "$T/state-d")
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
+check "DS-1110 a dry-run pass says what it would migrate" 'echo "$out" | grep -qF "not-now register (dry run): would move"'
+check "DS-1110 a dry-run pass leaves a legacy register byte for byte as it was, its legacy copy and the folder too" 'cmp -s "$reg" "$reg.dry-expect" && [ "$(cat "$legacy" 2>/dev/null || echo none)" = "$legacy_was" ] && [ "$(ls -a "$T/state-d")" = "$ls_was" ]'
+mv "$reg.before-dry" "$reg"; rm -f "$reg.dry-expect"
 cp "$reg" "$reg.ok"; printf '{"key": "torn\n' >> "$reg"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC8 an unreadable register is reported, and the put-off question asked as usual" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -q "not-now register: unreadable" && echo "$out" | grep -q "^NOTIFY: .*N-1"'

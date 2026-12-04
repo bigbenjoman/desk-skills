@@ -3,8 +3,9 @@
 // covers: desk/bin/wait-graph.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 const T = scratch('wait-graph-');
@@ -196,6 +197,14 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     j(g.roots.map(rootLine).sort()), j(['API-9 1 person dead:put off', 'KAN-1 3 Dana Ops']));
   const own = loadBatches({ slugs: ['acme__api', 'acme__web'], own: { repo: 'acme__web', stateDir: web.state, q: queue({ 'WEB-1': { state: 'running' } }) } });
   t('the pass\'s own queue replaces its file', j(buildGraph(own.batches).roots.map(rootLine).sort()), j(['API-9 1 person dead:put off', 'KAN-1 2 unknown']));
+  // DS-1110: the graph is read only. A register still holding legacy lines (real ones, scrubbed) is
+  // read migrated in memory, yet left byte for byte as it was, with no legacy copy written beside it.
+  const legacyText = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'not-now-legacy-real.jsonl'), 'utf8');
+  const epicReg = join(epic.state, 'not-now.jsonl');
+  writeFileSync(epicReg, legacyText);
+  const ro = loadBatches({ slugs: ['acme__web'] });
+  t('DS-1110 loadBatches reads a legacy register migrated in memory', (ro.batches.find((b) => b.batch === 'EP-1')?.register.size ?? 0) > 0, true);
+  t('DS-1110 loadBatches writes no migration into any batch\'s register', `${readFileSync(epicReg, 'utf8') === legacyText} ${existsSync(join(epic.state, 'not-now.legacy.json'))}`, 'true false');
   writeFileSync(api.queue, '{not json');
   const bad = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('a queue that does not read is left out and named', `${bad.batches.length} ${bad.unread.length} ${bad.unread[0]?.startsWith(api.queue)}`, '2 1 true');
