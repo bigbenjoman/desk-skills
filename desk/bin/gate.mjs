@@ -8,7 +8,8 @@
 //      (neutral or absent does not count);
 //   2. no other check failed, errored, timed out, was cancelled, or is still queued or running,
 //      unless §4 Advisory checks names it or its workflow (isAdvisory); and no workflow run for that
-//      commit is still in flight, but one a newer completed run of its workflow for the same event superseded (supersededRun),
+//      commit is still in flight, but one a newer completed run of its workflow for the same event
+//      superseded (supersededRun),
 //      or a newer passing run of another trigger event left with no job to report (staleCrossEvent);
 //   3. at least one check completed with success.
 // The merge is then pinned to that commit with `--match-head-commit <sha>`. Every desk merge path (the
@@ -456,9 +457,12 @@ export function readWorkflows({ repo, ref, run, cache = null, commit = (r) => re
 // it, so it is not in `running`, nor is its workflow run pending on its own. repairState is the state
 // with them left out, the one a red base's repair merges on.
 // jobsOf: staleCrossEvent's, for the runs still in flight; by default none is read and each holds.
-// An advisory entry names a check or its workflow, as it names a run: listing a workflow covers
-// every check that workflow reports.
-export const isAdvisory = (c, adv) => adv.has(c.name) || (!!c.workflow && adv.has(c.workflow));
+// An advisory entry names a check or a run, or its workflow: listing a workflow covers every check
+// it reports. `c` is a normalised check (`workflow`) or a run (`workflowName`); `adv` a Set.
+export const isAdvisory = (c, adv) => {
+  const wf = c.workflow ?? c.workflowName;
+  return adv.has(c.name) || (!!wf && adv.has(wf));
+};
 export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], jobsOf = () => null } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
@@ -514,7 +518,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
   }
   for (const r of runs) {
     if (offRuns.has(String(r.databaseId ?? ''))) continue;
-    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !adv.has(r.name) && !adv.has(r.workflowName) && !staleCrossEvent(r, runs, jobsOf)) {
+    if (lc(r.status) !== 'completed' && !supersededRun(r, runs) && !isAdvisory(r, adv) &&!staleCrossEvent(r, runs, jobsOf)) {
       pending.push(`run ${r.name || r.workflowName || r.databaseId}`);
       running.push({ name: `run ${r.name || r.workflowName || r.databaseId}`, runId: r.databaseId ?? null });
       reasons.push(`workflow run "${r.name || r.workflowName || r.databaseId}" is ${lc(r.status)}`);
@@ -1096,7 +1100,7 @@ if (isMain) {
         // Only the latest run of each workflow: rerunning a superseded one replays its old payload.
         const latest = new Map();
         for (const r of runs) { const k = r.workflowName || r.name; if (!latest.has(k) || Number(r.databaseId) > Number(latest.get(k).databaseId)) latest.set(k, r); }
-        for (const r of latest.values()) if (lc(r.status) === 'completed' && FAILED.has(lc(r.conclusion)) && !advisory.includes(r.name) && !advisory.includes(r.workflowName)) ids.add(String(r.databaseId));
+        for (const r of latest.values()) if (lc(r.status) === 'completed' && FAILED.has(lc(r.conclusion)) && !isAdvisory(r, new Set(advisory))) ids.add(String(r.databaseId));
         // A run whose only failures are state checks stays out.
         for (const s of state) if (s.runId && !toRerun.some((f) => f.runId === s.runId)) ids.delete(String(s.runId));
         for (const r of byJob) ids.delete(r);
