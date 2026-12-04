@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { capacities, claudeAncestor, kindMode, leaseCli, listRow, poolOf, release, releasePreviews, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
+import { advanceRequests, capacities, claudeAncestor, dropRequests, kindMode, leaseCli, listRow, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import { latestPerCheck, normaliseRollup } from '../desk/bin/gate.mjs';
 import { previewLabel, psRows } from '../desk/bin/desk-env.mjs';
@@ -968,6 +968,108 @@ try {
       t('DS-998 AC4 outside a release folder: the installed commit', recordedCommit(home, join(root, 'desk', 'bin')), 'fedcba987');
       writeFileSync(join(rel, 'release.json'), '{not json');
       t('DS-998 AC5 a release record that does not read: none', [recordedCommit(home, join(rel, 'bin')), recordedCommit(fresh(), join(root, 'desk', 'bin'))], [null, null]);
+    }
+    // With lock-durable-requests on, a request marked resumable keeps its place when its owner leaves, and
+    // a slot that frees for it waits lock-handoff-min (10 minutes here) for its resume.
+    {
+      const denv = (rows = {}) => ({ machineValue: (k) => ({ 'lease-kinds': 'slot=on', 'lock-durable-requests': 'on', ...rows })[k] ?? null, testLockSlots: () => 1, psRows });
+      const askD = (d, o, { wt = '/w/a', final = false, now = Date.now, resume = null, rows = {} } = {}) =>
+        tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final, waited: final ? 60 : 0,
+          queue: { worktree: wt, cmd: 'c1', express: false, ...(resume ? { resumable: { repo: 'acme__web', ticket: resume } } : {}) } }, { env: denv(rows), dir: d, caps: caps1, now });
+      const holdD = (d, now = Date.now) => { const h = owner(); return { h, lease: askD(d, h, { wt: '/w/h', now }).lease }; };
+      const freeD = (d, x, now = Date.now) => release(x.lease.id, x.h.pid, { env: denv(), dir: d, now });
+      const events = (d, e) => log(d).filter((x) => x.event === e);
+      // AC1, AC2, AC3: two waiters exit; the resumable one keeps its place, across a fresh read of the store.
+      {
+        const d = fresh(); const x = holdD(d); const r = owner(); const p = owner(); const b = owner();
+        askD(d, r, { resume: 'DS-1' }); askD(d, p, { wt: '/w/p' });
+        r.kill(); p.kill(); await exited(r); await exited(p);
+        t('DS-1178 AC1 a resumable request whose owner exits keeps its place: B joins behind it', askD(d, b, { wt: '/w/b' }).at, { position: 2, waiting: 2, held: 1, capacity: 1 });
+        t('DS-1178 AC1 the kept place is logged', events(d, 'keep').map((e) => [e.owner.pid, e.resumable.ticket]), [[r.pid, 'DS-1']]);
+        t('DS-1178 AC2 the request not marked resumable is dropped as today', events(d, 'drop').map((e) => [e.owner.pid, e.why]), [[p.pid, 'owner exited']]);
+        const d2 = fresh(); mkdirSync(d2, { recursive: true }); writeFileSync(join(d2, 'leases.json'), readFileSync(join(d, 'leases.json')));
+        t('DS-1178 AC3 a broker reading the store afresh serves the same order', [askD(d2, b, { wt: '/w/b' }).at.position, resumableRequests({ dir: d2 }).map((q) => q.ticket)], [2, ['DS-1']]);
+        freeD(d, x);
+        t('DS-1178 the slot that frees is held for the resume: B is refused', askD(d, b, { wt: '/w/b' }).at?.position, 2);
+        const r2 = owner();
+        const back = askD(d, r2, { wt: '/w/resume', resume: 'DS-1' });
+        t('DS-1178 the resume takes its place back and is granted the held slot', [!!back.lease, events(d, 'resume').map((e) => [e.was.pid, e.owner.pid])], [true, [[r.pid, r2.pid]]]);
+      }
+      {
+        const d = fresh(); holdD(d); const r = owner(); const b = owner();
+        askD(d, r, { resume: 'DS-1', rows: { 'lock-durable-requests': 'off' } }); r.kill(); await exited(r);
+        t('DS-1178 with the lever off a resumable request is dropped as today', [askD(d, b, { wt: '/w/b', rows: { 'lock-durable-requests': 'off' } }).at.position, events(d, 'drop').map((e) => e.why)], [1, ['owner exited']]);
+      }
+      {
+        const d = fresh(); holdD(d); const r = owner();
+        const g = askD(d, r, { resume: 'DS-6', final: true });
+        t('DS-1178 a resumable request that gives up keeps its place, away', [g.at.position, store(d).wants.map((w) => [w.away != null, w.left ?? null])], [1, [[true, null]]]);
+        t('DS-1178 and is still first past the 120 s a given-up place has', askD(d, owner(), { wt: '/w/z', now: () => Date.now() + 200_000 }).at.position, 2);
+      }
+      // AC5, AC6: the resume never comes. Each slot that frees is offered, missed, then passed on; after two misses it goes to the back.
+      {
+        const d = fresh(); const T = Date.now(); const at = (m) => () => T + m * 60_000;
+        const x = holdD(d, at(0)); const r = owner(); const b = owner(); const c = owner(); const e = owner(); const z = owner();
+        askD(d, r, { resume: 'DS-2', now: at(0) }); r.kill(); await exited(r);
+        askD(d, b, { wt: '/w/b', now: at(0) }); askD(d, c, { wt: '/w/c', now: at(0) });
+        freeD(d, x, at(1));
+        t('DS-1178 AC5 the slot that frees is offered to the away request, and the next request waits', [askD(d, b, { wt: '/w/b', now: at(2) }).at?.position, events(d, 'offer').length], [2, 1]);
+        const gb = askD(d, b, { wt: '/w/b', now: at(13) });
+        t('DS-1178 AC5 its resume has not started within the handoff limit: the slot goes to the next request', [!!gb.lease, events(d, 'miss').map((m) => m.misses)], [true, [1]]);
+        t('DS-1178 AC5 and the first request keeps its place at the front: C, which arrived after it, is behind it', askD(d, c, { wt: '/w/c', now: at(14) }).at, { position: 2, waiting: 2, held: 1, capacity: 1 });
+        freeD(d, { h: b, lease: gb.lease }, at(15));
+        t('DS-1178 AC5 the next slot that frees is offered to it again', [askD(d, c, { wt: '/w/c', now: at(16) }).lease, events(d, 'offer').length], [undefined, 2]);
+        const gc = askD(d, c, { wt: '/w/c', now: at(27) });
+        t('DS-1178 AC6 it misses a second time, and the slot goes on', [!!gc.lease, events(d, 'miss').map((m) => m.misses)], [true, [1, 2]]);
+        askD(d, e, { wt: '/w/e', now: at(28) });
+        freeD(d, { h: c, lease: gc.lease }, at(29));
+        const ge = askD(d, e, { wt: '/w/e', now: at(30) });
+        t('DS-1178 AC6 when the next slot frees it goes to the back of the queue, one line is logged, and the request behind it is served',
+          [events(d, 'requeue').map((q) => q.owner.pid), !!ge.lease, store(d).wants.map((w) => w.owner.pid)], [[r.pid], true, [r.pid]]);
+        freeD(d, { h: e, lease: ge.lease }, at(31));
+        askD(d, z, { wt: '/w/z', now: at(32) });
+        const gz = askD(d, z, { wt: '/w/z', now: at(43) });
+        t('DS-1178 a request that misses again after going to the back keeps its place, idle, and the slot goes on',
+          [!!gz.lease, resumableRequests({ dir: d }).map((q) => [q.ticket, q.misses]), events(d, 'idle').map((q) => [q.owner.pid, q.why])],
+          [true, [['DS-2', 3]], [[r.pid, 'its resume missed the handoff again after going to the back of the queue, 3 misses in all, so it keeps its place but is offered no more slots']]]);
+        freeD(d, { h: z, lease: gz.lease }, at(44));
+        t('DS-1178 an idle request is offered no more slots, so it cannot hold them for ever: the next run is granted at once',
+          [!!askD(d, owner(), { wt: '/w/y', now: at(45) }).lease, events(d, 'offer').length], [true, 3]);
+        const r3 = owner();
+        t('DS-1178 its resume still takes its place back', [!!askD(d, r3, { wt: '/w/resume', resume: 'DS-2', now: at(46) }).at, events(d, 'resume').map((q) => q.owner.pid)], [true, [r3.pid]]);
+      }
+      // A resumable run that takes back a plain given-up place from its worktree and command is resumable.
+      {
+        const d = fresh(); holdD(d); const q = owner(); const q2 = owner();
+        askD(d, q, { wt: '/w/q', final: true });
+        askD(d, q2, { wt: '/w/q', resume: 'DS-8' });
+        t('DS-1178 a resumable run rejoining a given-up place marks it resumable', [events(d, 'rejoin').length, resumableRequests({ dir: d }).map((w) => w.ticket)], [1, ['DS-8']]);
+      }
+      // With nobody polling, the pass's move-on offers a slot that freed when its holder exited.
+      {
+        const d = fresh(); const x = holdD(d); const r = owner();
+        askD(d, r, { resume: 'DS-3' }); r.kill(); await exited(r);
+        x.h.kill(); await exited(x.h);
+        t('DS-1178 advanceRequests offers a lapsed slot to the away request', advanceRequests({ env: denv(), dir: d }).map((q) => [q.ticket, q.away != null, q.offered != null]), [['DS-3', true, true]]);
+      }
+      // AC4: the pass drops the away request of an ended ticket; one whose run is live stays.
+      {
+        const d = fresh(); holdD(d); const r = owner(); const l = owner();
+        askD(d, r, { resume: 'DS-4' }); askD(d, l, { wt: '/w/l', resume: 'DS-5' });
+        r.kill(); await exited(r); advanceRequests({ env: denv(), dir: d });
+        const gone = dropRequests([{ repo: 'acme__web', ticket: 'DS-4', why: 'DS-4 is done' }, { repo: 'acme__web', ticket: 'DS-5', why: 'DS-5 is done' }], { dir: d });
+        t('DS-1178 AC4 the away request of an ended ticket is dropped with why; a live run\'s is kept', [gone, resumableRequests({ dir: d }).map((q) => q.ticket), events(d, 'drop').map((q) => q.why)], [1, ['DS-5'], ['DS-4 is done']]);
+      }
+      // slot-lease.mjs take --resumable marks the run's request.
+      {
+        const d = fresh(); const locks = fresh(); mkdirSync(locks, { recursive: true });
+        holdD(d); const r = owner();
+        const prof = machineWith({ 'lease-kinds': 'slot=on', 'lock-durable-requests': 'on' });
+        const take = (resume) => spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'take', 'light', '--pid', String(r.pid), '--timeout', '1', '--resumable', resume, '--', 'true'],
+          { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, DESK_MACHINE: prof, DESK_LOCK_DIR: locks }) });
+        t('DS-1178 slot-lease take --resumable: a run that gives up leaves its place for the ticket\'s resume', [take('acme__web:DS-7').status, resumableRequests({ dir: d }).map((q) => [q.repo, q.ticket, q.away != null])], [75, [['acme__web', 'DS-7', true]]]);
+        t('DS-1178 a --resumable that is not <repo>:<ticket> is a usage error', take('DS-7').status, 2);
+      }
     }
     // A store whose wants do not read is unreadable, so a lock run falls back to its lock files.
     {

@@ -98,6 +98,10 @@ export const SPLITS = [
       ['DS-1103', 'and no spec under the acceptance directory is still marked expected-fail or skipped)', 1], // a pass also needs the promotion PR's required checks green, its review gates aside while a draft
       ['DS-1216', 'merge driver moves a ticket whose last open PR it merged, under §3', 1], // the pass moves one merged outside the driver
       ['#1938', 'then borrows what is left after each other live batch below its own', 1], // a borrowing batch borrows nothing while another live batch's first claim is open
+      ['DS-1110', 'whatever the question names. A question in the register', 1], // a put-off belongs to one ticket, cause and subject, and lasts until a deadline
+      ['DS-1110', 'none is `{}`, which matches on the question\'s text alone)', 1], // it matches on the ticket too
+      ['DS-1110', 'not-now.mjs check "<question>" --inputs', 1], // check and clear take the ticket
+      ['DS-1110', 'it never expires by age.', 1], // a put-off lapses at its deadline, and an old register is migrated
       ['DS-1164', 'the repo\'s own promotion steps are then the person\'s, since skills never', 1], // the standing promotion item runs a promotion itself
       ['DS-1157', 'the previous pass\'s `push` did not already list', 2], // a pass's push is checked against the remembered keys, and `push_keep` keeps a held PR's key
       ['DS-1157', '*The weekly maintenance window*). Empty otherwise', 1], // a held PR green at its recorded head is pushed
