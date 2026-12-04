@@ -28,6 +28,9 @@ export AUTOPILOT_PERSON_USE=off
 # And its worker-cap reading (worker-cap.mjs), which reads this machine's real memory and rewrites the
 # machine profile: test_worker_cap.mjs tests it on fixtures.
 export AUTOPILOT_WORKER_CAP=off
+# And a base that is only behind main syncs on every pass, as the suites' passes move main between
+# them: tests/test_pass_batch_base.mjs tests the sync interval on its decision.
+export AUTOPILOT_BASE_SYNC_HOURS=0
 # Every bash suite runs under the bash running the caller, so `/bin/bash tests/run.sh` tests 3.2.
 # shellcheck disable=SC2034  # read by the caller
 SH="${BASH:-bash}"

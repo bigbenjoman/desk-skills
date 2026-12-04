@@ -54,12 +54,14 @@ check "run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
 check "the suite sees CI's two DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
 
-# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off.
-AP_ENV="AUTOPILOT_LOCK_QUEUE=off
+# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off, and its
+# every-pass base sync.
+AP_ENV="AUTOPILOT_BASE_SYNC_HOURS=0
+AUTOPILOT_LOCK_QUEUE=off
 AUTOPILOT_PERSON_USE=off
 AUTOPILOT_WORKER_CAP=off"
 out=$(cat "$PROBE_AP")
-check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's three AUTOPILOT_* switches, off" '[ "$out" = "$AP_ENV" ]'
+check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's AUTOPILOT_* switches" '[ "$out" = "$AP_ENV" ]'
 
 # An autopilot worker's run (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches
 # though it set neither, so test_lint.sh, test_stitch.mjs and test_design.mjs fail without shellcheck or
