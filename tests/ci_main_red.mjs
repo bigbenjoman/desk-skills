@@ -24,7 +24,8 @@
 //     prints due=true unless <sha>, main's head, is the commit the macOS lane last tested, green or
 //     red; --github-output appends it to $GITHUB_OUTPUT.
 //   node tests/ci_main_red.mjs suites <dir>
-//     reads a tests push run's shard result files (<dir>/shard-<n>.txt) and opens or comments one
+//     reads a tests push run's shard result files (<dir>/shard-<n>.txt, and
+//     the bash 3.2 shards' <dir>/bash32-<n>.txt) and opens or comments one
 //     issue labelled ci-slow naming each suite over its CPU budget, and one labelled ci-flaky naming
 //     each that failed then passed its retry, each assigned to OWNER as the red-main issue is. Neither
 //     turns main red, so neither is ever ci-main-red's. RUN_URL and RUN_SHA name the run.
@@ -160,7 +161,7 @@ const openIssue = (label, color, description) => {
 const createIssue = (label, title, body) => gh(['issue', 'create', '--label', label, '--title', title, '--body', body]).trim().replace(/^.*\//, '');
 
 function suites(dir, env) {
-  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^shard-\d+\.txt$/.test(f)) : [];
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^(shard|bash32)-\d+\.txt$/.test(f)) : [];
   const found = shardFindings(files.map((f) => readFileSync(join(dir, f), 'utf8')));
   for (const kind of Object.keys(SUITE_ISSUES)) {
     const { label, color, description, title } = SUITE_ISSUES[kind];
