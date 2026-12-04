@@ -400,6 +400,17 @@ t('every registered trip has a detector, or names the module that applies it', O
   const p0 = applyTrips({ slug: HD, name: 'held', trips: [{ ...x, trip: 'audit-p0', file: join(stateOf(HD), 'audit.jsonl'), line: 1, defect: 'a.mjs:1: x' }], now: NOW + 2 * HOUR });
   t('DS-1327 AC3 a confirmed P0 still reverts at once', [p0.map((e) => e.kind), stateIn(HD, 'codex')], [['trip', 'needs_you'], 'reverted']);
 }
+// A rate trip cites its window's newest call: one more call over the limit asks nothing new.
+{
+  const { applyTrips } = await import('../desk/bin/levers-trips.mjs');
+  const RT = 'acme__ratehold';
+  repo(RT);
+  append(RT, { kind: 'override', lever: 'codex', from: 'off', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'trial codex', at: at(-300) });
+  const x = { lever: 'codex', trip: 'codex-dead-seats', ticket: 'K-4', from: 'trial', file: '/x/worker.log', line: 10, why: '3 of its last 10 codex calls died' };
+  const first = applyTrips({ slug: RT, name: 'ratehold', trips: [x], now: NOW });
+  const second = applyTrips({ slug: RT, name: 'ratehold', trips: [{ ...x, line: 11 }], now: NOW + HOUR });
+  t('DS-1327 AC2 a rate trip held asks once while a newer call keeps it over the limit', [first.length, second.length, eventsOf(RT, 'needs_you').filter((e) => e.reason_code === 'trip_held').length], [1, 0, 1]);
+}
 t('a trip event missing its record\'s line is refused', (() => { try { append(A9, { kind: 'trip', lever: 'memory', from: 'trial', to: 'reverted', actor: 'trip', reason_code: 'post_merge_revert', reason: 'x', ticket: 'M-9', evidence_file: 'f' }); return 'appended'; } catch (e) { return /evidence_line/.test(e.message); } })(), true);
 
 console.log(fails ? `${fails} failed` : 'all passed');

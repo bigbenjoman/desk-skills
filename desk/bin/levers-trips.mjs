@@ -418,6 +418,9 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // on one event. Any other single trip holds the lever and asks Ben, once for each record it cites.
   if (x.trip !== AUDIT_P0.id) {
     if (events.some((y) => heldCites(y, x.lever, x.file, x.line))) return [];
+    // A rate trip cites the newest call in its window, so each new call would ask again: one ask for each
+    // run of the state it was read in.
+    if (RATE_DETECTORS[x.trip] && events.some((y) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === x.lever && y.trip === x.trip && (y.from_id ?? null) === (x.from_id ?? null))) return [];
     return [{
       kind: 'needs_you', lever: x.lever, actor: ACTOR, reason_code: 'trip_held', at, ticket: x.ticket, trip: x.trip, from_id: x.from_id ?? null,
       evidence_file: x.file, evidence_line: x.line, ...(x.error ? { error: x.error } : {}),

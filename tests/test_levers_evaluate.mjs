@@ -113,6 +113,17 @@ t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever
 run([repo(A1, a1rows)]);
 t('a second evaluation the same day writes nothing more', evalsOf(A1).length, a1all.length);
 
+// ---- DS-1327: a trip held for Ben's call keeps a trial that would adopt where it is ----------------------------
+{
+  const TH = 'acme__tripheld';
+  const thRepo = repo(TH, arms(TH, initial(TH), 30, better.on, better.off));
+  append(TH, { kind: 'needs_you', lever: 'wrappers', actor: 'levers-auto', reason_code: 'trip_held', at: at(-1), ticket: 'K-1', trip: 'codex-dead-seats', from_id: null, evidence_file: '/x/worker.log', evidence_line: 1, reason: 'held for your call' });
+  run([thRepo]);
+  const th = wrappersRow(TH);
+  t('DS-1327 AC2 evidence that would adopt holds while a held trip is open, and the ask stays unspent',
+    [th.decision, th.reason_code, th.state, transitionOf(TH).length, eventsOf(TH, 'needs_you').filter((x) => x.reason_code === 'trip_held').length], ['hold', 'trip_held', 'trial', 0, 1]);
+}
+
 // ---- AC2: a guardrail breach reverts before the minimum sample ---------------------------------------------------
 const A2 = 'acme__breach';
 run([repo(A2, arms(A2, initial(A2), 12, (i) => ({ ...better.on(i), parks: 4, parks_by_class: { 'agent mistake': 3 + (i % 3) } }), (i) => ({ denials: 1, parks: 1, parks_by_class: { 'agent mistake': i % 3 } })))]);
