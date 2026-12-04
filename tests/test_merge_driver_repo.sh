@@ -250,6 +250,11 @@ check "DS-1154: the light loop's merges are logged under its base, so the standi
 check "DS-1154: the light loop keeps its records apart from the standing batch's" '[ "$(jq -r .branch "$SS/merge-driver/bases/feat~z/base-green.json")" = feat/z ] && [ "$(jq -r .branch "$SS/base-green.json" 2>/dev/null)" != feat/z ]'
 check "DS-1154: the sweep keeps the bases its light loops wait on, for the supervisor to start it after a reboot" '[ "$(cat "$SS/merge-driver/light-bases")" = feat/z ]'
 check "DS-1154: the light loop runs under the standing batch's lock, which the sweep lets go" '[ "$(locks)" = "- - - -" ]'
+# Every author's PRs fill an open list at its limit, so the author's older PRs, and their bases, may be
+# past its end: the bases recorded last sweep are kept, beside those the list still shows.
+printf 'feat/z\nfeat/q' > "$SS/merge-driver/light-bases"
+: > "$T/gh.log"; rm -f "$T/sleeps"; out=$(DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_LIST_LIMIT=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1)
+check "DS-1332: an open list at its limit keeps the light loops' bases last recorded" 'grep -qx feat/q "$SS/merge-driver/light-bases" && grep -qx feat/z "$SS/merge-driver/light-bases" && echo "$out" | grep -q "bases last recorded are kept"'
 # With no batch handed over, the PRs are still read, and a base no live batch owns still gets its loop;
 # a batch with tickets keeps its own base, handed over or not, so its PRs are never a light loop's.
 SHA9=9999999999999999999999999999999999999999
