@@ -41,7 +41,7 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
 // does: HTTP 200, the alias null, a NOT_FOUND error. `refused(token)` answers 401 for a read made with
 // that GH_TOKEN; `tokens` keeps each read's GH_TOKEN and DESK_GH_IDENTITY (null for the gh login).
 function github(prs, { threadsFail = false, closed = [], refused = () => false } = {}) {
-  const w = { prs, closed, version: 1, calls: [], tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
+  const w = { prs, closed, version: 1, calls: [], pages: [], snapshotFails: null, tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
   const answer = (status, resource, body, extra = []) => {
     const b = w.buckets[resource];
     b.remaining = Math.max(0, b.remaining - (status === 304 ? 0 : 1));
@@ -83,10 +83,15 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false }
       return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: rest } } } } });
     }
     const from = after ? Number(after.slice(1)) : 0;
+    const size = Number(/pullRequests\(states: OPEN, first: (\d+)/.exec(query)?.[1]);
     w.calls.push({ kind: 'snapshot', after });
-    const page = w.prs.slice(from, from + 100);
-    const more = from + 100 < w.prs.length;
-    return answer(200, 'graphql', { data: { rateLimit: { cost: 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + 100}` : null }, nodes: page } } } });
+    w.pages.push(size);
+    // `snapshotFails(size)` gives the status GitHub answers a snapshot page of that size, or null for 200.
+    const fails = w.snapshotFails?.(size);
+    if (fails) return answer(fails, 'graphql', { message: 'Bad Gateway' });
+    const page = w.prs.slice(from, from + size);
+    const more = from + size < w.prs.length;
+    return answer(200, 'graphql', { data: { rateLimit: { cost: 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + size}` : null }, nodes: page } } } });
   };
   return w;
 }
@@ -696,7 +701,7 @@ const SLUG = 'acme__widgets';
   const up = S.status({ root, now: at(3) + 5000 });
   t('status up: heartbeat, mode, and each repo\'s last sync and sequence number',
     [up.running, up.mode, up.heartbeat_at, up.repos],
-    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0 }]]);
+    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null }]]);
   daemonAt(root, T0, false, at(3));
   t('status up but off on this computer', S.status({ root, now: at(3) }).mode, 'off');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
@@ -788,6 +793,96 @@ const SLUG = 'acme__widgets';
   await M.daemon({ root, run: w.run, auth, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
     sleep: async (ms) => { naps.push(ms); } });
   t('DS-1255 with a request waiting on an empty installation bucket, the daemon wakes when it reopens', naps, [20000]);
+}
+
+// ---- DS-1348: a failing snapshot backs off, asks for smaller pages, and is told once it lasts -------------
+{
+  const root = join(T, 'backoff');
+  const w = github([node(1), node(2), node(3)]);
+  w.snapshotFails = () => 502;
+  const tried = [], calls = {};
+  logs = [];
+  for (let m = 0; m < 5; m++) {
+    const r = cycleAt(root, w, m);
+    if (r.snapshots.length) { tried.push(m); calls[m] = r.snapshots[0].calls; }
+  }
+  t('DS-1348 AC1 five cycles a minute apart try the snapshot once, then again only after its back-off', tried, [0, 2]);
+  t('DS-1348 AC2 a failing page is asked again smaller, down to 10', w.pages.slice(0, 5), [100, 50, 25, 12, 10]);
+  t('DS-1348 AC4 the cycle records every call the failed snapshot made', calls[0], 5);
+  const r1 = S.readRepo(SLUG, root);
+  t('DS-1348 AC1 repo.json holds the failure count, last error and next try',
+    [r1.snapshot_failures, r1.snapshot_failed_since, /^HTTP 502/.test(r1.snapshot_error), r1.snapshot_retry_at], [2, iso(at(0)), true, iso(at(6))]);
+  t('DS-1348 AC1 the failure is logged with when it is tried again', logs.some((l) => l.includes(`not tried again until ${iso(at(2))}`)), true);
+  for (let m = 5; m < 120; m++) {
+    const before = w.calls.length;
+    const r = cycleAt(root, w, m);
+    if (r.snapshots.length) tried.push(m);
+    if (m === 60) w.calls.splice(0, before);
+  }
+  t('DS-1348 AC1 the back-off doubles from 2 minutes up to 30', tried, [0, 2, 6, 14, 30, 60, 90]);
+  const hour = w.calls;
+  t('DS-1348 AC6 an hour of failing spends about 10 counted calls: every list read a 304, two snapshot tries',
+    [hour.filter((c) => c.kind === 'list').every((c) => c.status === 304), hour.filter((c) => c.kind !== 'list').length <= 10], [true, true]);
+
+  daemonAt(root, T0, true, at(20));
+  t('DS-1348 AC5 under 30 minutes of failing, neither status nor health names it',
+    [S.snapshotFailing(S.readRepo(SLUG, root), at(20)), H.mirrorSnapshotItem(SLUG, { root, now: at(20) })], [null, null]);
+  daemonAt(root, T0, true, at(119));
+  const st = S.status({ root, now: at(119) }).repos[0].snapshot_failing;
+  t('DS-1348 AC5 after 30 minutes, mirror.mjs status names the repo\'s last error, failure count and next try',
+    [/^HTTP 502/.test(st.error), st.failures, st.since, st.next_try_at], [true, 7, iso(at(0)), iso(at(120))]);
+  const item = H.mirrorSnapshotItem(SLUG, { root, now: at(119) });
+  t('DS-1348 AC5 and a health item names the repo, last error, count and next try',
+    [item.push.key, ['acme/widgets', 'HTTP 502', '7 times', iso(at(120))].every((s) => item.push.text.includes(s)), item.stall.startsWith('health: ')], [`health:${SLUG}:mirror-snapshot`, true, true]);
+  const read = S.repoStale(SLUG, { root, now: at(119) });
+  t('DS-1348 a read of a repo never snapshotted says its snapshot is failing', /has not reconciled this repo since it started: its snapshot is failing \(HTTP 502/.test(read), true);
+
+  w.snapshotFails = null;
+  cycleAt(root, w, 120);
+  const ok = S.readRepo(SLUG, root);
+  daemonAt(root, T0, true, at(120));
+  t('DS-1348 AC1 the first snapshot that answers resets the back-off',
+    [ok.snapshot_failures, ok.snapshot_retry_at, ok.snapshot_error, ok.snapshot_failed_since, Object.keys(S.readPrs(SLUG, root).prs).length], [undefined, undefined, undefined, undefined, 3]);
+  t('DS-1348 AC5 and clears the status entry and the health item',
+    [S.status({ root, now: at(120) }).repos[0].snapshot_failing, H.mirrorSnapshotItem(SLUG, { root, now: at(120) })], [null, null]);
+}
+
+{
+  // A page of 100 that GitHub fails, answered at 50: every PR is stored, every call counted, and the
+  // next snapshot starts at the size that answered.
+  const root = join(T, 'pages');
+  const w = github(Array.from({ length: 83 }, (_, i) => node(i + 1)));
+  w.snapshotFails = (size) => (size > 50 ? 502 : null);
+  const r = cycleAt(root, w, 0);
+  t('DS-1348 AC2 a page failing at 100 and answering at 50 stores every open PR', [w.pages, Object.keys(S.readPrs(SLUG, root).prs).length], [[100, 50, 50], 83]);
+  t('DS-1348 AC4 the cycle records every call, the failed page included', [r.snapshots[0].calls, r.snapshots[0].error], [3, null]);
+  t('DS-1348 AC2 no failure is kept once the snapshot answered', S.readRepo(SLUG, root).snapshot_failures, undefined);
+  w.pages.length = 0;
+  cycleAt(root, w, 5);
+  t('DS-1348 AC2 the next snapshot asks for the size that answered', w.pages, [50, 50]);
+}
+
+{
+  // A list that changed while the snapshot fails: its ETag is kept, so the next read is a 304, which
+  // neither makes the snapshot due inside the back-off nor counts the stored PRs as fetched.
+  const root = join(T, 'etag');
+  const w = github([node(1), node(2)]);
+  daemonAt(root, T0, true, at(0));
+  cycleAt(root, w, 0);
+  w.snapshotFails = () => 502;
+  w.change((prs) => prs.push(node(3)));
+  cycleAt(root, w, 1);
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  t('DS-1348 AC3 in back-off, the second list read sends the ETag kept from the first and costs a 304, with no snapshot', w.calls, [{ kind: 'list', status: 304 }]);
+  daemonAt(root, T0, true, at(2));
+  const p = S.readPr(SLUG, 1, { root, now: at(4) });
+  t('DS-1348 AC3 the 304 does not count the stored PRs as fetched while a changed list waits for a snapshot', [p.fetched_at, p.source], [iso(at(0)), 'snapshot']);
+  t('DS-1348 a stale read says the repo\'s snapshot is failing', /over 180s: its snapshot is failing \(HTTP 502.*1 try since/.test(p.why), true);
+  w.snapshotFails = null;
+  w.calls.length = 0;
+  cycleAt(root, w, 3);
+  t('DS-1348 AC3 once the back-off ends the snapshot runs, though the list read was a 304', [w.calls.map((c) => c.kind + (c.status ? `:${c.status}` : '')), !!S.readPrs(SLUG, root).prs['3'], S.readRepo(SLUG, root).list_pending], [['list:304', 'snapshot'], true, undefined]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

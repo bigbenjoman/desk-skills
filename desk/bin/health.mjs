@@ -59,7 +59,11 @@
 //                                                 priority (filingPriority), workflow and run. Holds nothing
 //   mirror   the GitHub mirror's last cycle        while its daemon runs and is on: a note naming the App token
 //            (mirror/store.mjs app.json)          as unavailable, or each repo read on the gh login and why
-//                                                 (mirrorAppNotes). Holds nothing
+//                                                 (mirrorAppNotes); and this repo's snapshot failing
+//            (mirror/store.mjs <slug>/repo.json)  30 minutes or more in a row: one item
+//                                                 (`health:<slug>:mirror-snapshot`, mirrorSnapshotItem)
+//                                                 naming the repo, its last error, failure count and next
+//                                                 try, cleared by the first snapshot that answers. Holds nothing
 //
 // A check that does not answer within 20 seconds has failed, "timed out". A remote check that times
 // out or cannot reach its host is a network failure: it is run once more, 5 seconds later, before it
@@ -99,7 +103,7 @@ import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { daemonRunning, mirrorRoot, readApp, readMirror } from './mirror/store.mjs';
+import { daemonRunning, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -605,6 +609,22 @@ export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
   return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
 }
 
+// The GitHub mirror's item for this repo while its snapshot has failed for SNAPSHOT_FAILING_TELL_MS or
+// more in a row (mirror/store.mjs snapshotFailing): { stall, push }, or null. None while no mirror
+// daemon runs, or it is off; it clears on the first snapshot that answers. It holds nothing.
+export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false) return null;
+  const r = readRepo(slug, root);
+  const f = snapshotFailing(r, now);
+  if (!f) return null;
+  const what = `the GitHub mirror's snapshot of ${r.repo ?? slug} has failed ${f.failures} time${f.failures === 1 ? '' : 's'} in a row since ${f.since} (last: ${f.error}); it is tried again at ${f.next_try_at}, backing off up to 30 minutes`;
+  return {
+    stall: `health: ${what} — reads of its PRs from the mirror stay stale until one answers; nothing is held`,
+    push: { key: `health:${slug}:mirror-snapshot`, text: `desk ${slug}: ${what}. Reads of its PRs from the mirror stay stale until a snapshot answers; nothing is held` },
+  };
+}
+
 // Run the checks, or reuse the last run's results while they all passed under 15 minutes ago, and
 // say what a pass does with them: `failing` holds spawns, `line` is the report's one health line,
 // `stalls` the lines naming each failure told to the person and its fix, `push` one entry for each,
@@ -865,6 +885,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const ticket = `"${draft.summary}"${draft.priority ? ` at ${draft.priority}` : ''}, naming the workflow and run`;
     stalls.push(`health: ${what} — a follow-up ticket is queued for filing: ${ticket}`);
     push.push({ key: `health:${slug}:deploy:${d.id}:${d.sha}`, text: `desk ${slug}: ${what}. Follow-up ticket to file: ${ticket}`, draft });
+  }
+  const mirrorItem = mirrorSnapshotItem(slug, { now });
+  if (mirrorItem) {
+    stalls.push(mirrorItem.stall);
+    push.push(mirrorItem.push);
   }
   return { off: false, reused, at, results, failing, holding, recovered, unconfirmed, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
 }
