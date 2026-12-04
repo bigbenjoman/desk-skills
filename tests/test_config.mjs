@@ -267,6 +267,53 @@ t('DS-1135 AC3 drift --rows lists every §3 row with its expected asks after the
 t('DS-1135 AC3 the listing is not drift: it exits 0', d.code, 0);
 t('DS-1135 AC3 without --rows there is no listing', drift(conf({ perms: { 'batch-base-push': 'ask' } })).out, 'no drift');
 
+// DS-1176 AC8 the doctor warns where a repo's gateway test key has no provider-side budget, or one that
+// would allow more than the repo's monthly budget in a month. The budget listing is stubbed.
+{
+  const { gatewayBudgetDrift, budgetLine, parseBudgetList, listGatewayBudgets, repoBudgetDrift } = await import('../desk/bin/desk-env.mjs');
+  const j = JSON.stringify;
+  const src = { keyFile: '~/k', apiKeyId: 'api_key_id_abc', teamId: 'team_1', tokenSecret: 'desk/vercel-token' };
+  const budget = (o) => ({ scopeType: 'api-key', scopeId: 'abc', limitAmount: 5, refreshPeriod: 'monthly', active: true, archived: false, ...o });
+  const lines = async (budgets, monthlyCents = 500, source = src) => (await gatewayBudgetDrift({ repo: 'ai-agents', source, monthlyCents, list: async () => budgets })).map(budgetLine).join('\n') || 'none';
+  t('DS-1176 AC8 a key with no budget is warned of', await lines([budget({ scopeId: 'other' })]),
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most $5.00 a month");
+  t('DS-1176 AC8 an inactive or archived budget is no budget', (await lines([budget({ active: false }), budget({ archived: true })])).includes('has no provider-side budget'), true);
+  t('DS-1176 AC8 a monthly budget within the repo\'s monthly budget is no finding', await lines([budget()]), 'none');
+  t('DS-1176 AC8 a daily budget that allows more in a month is warned of', await lines([budget({ limitAmount: 1, refreshPeriod: 'daily' })]),
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has a daily budget of $1.00, which allows up to $31.00 in a month, over its monthly budget of $5.00: lower it");
+  t('DS-1176 AC8 a weekly budget counts the six weeks a month can touch', (await lines([budget({ limitAmount: 1, refreshPeriod: 'weekly' })], 500)).includes('up to $6.00 in a month'), true);
+  t('DS-1176 AC8 with several budgets on the key, the tightest one counts', await lines([budget({ limitAmount: 1, refreshPeriod: 'daily' }), budget({ limitAmount: 2 })]), 'none');
+  t('DS-1176 AC8 a listing that fails leaves the budget unverified, naming why', (await gatewayBudgetDrift({ repo: 'ai-agents', source: src, monthlyCents: 500, list: async () => { throw new Error('the gateway budget list answered HTTP 403'); } })).map(budgetLine)[0],
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has an unverified provider-side budget: the gateway budget list answered HTTP 403");
+  t('DS-1176 AC8 a source naming no key id is unverified too', (await lines([], 500, { keyFile: '~/k' })).includes('names no apiKeyId'), true);
+  t('DS-1176 AC8 a repo with no gateway source is not checked', (await gatewayBudgetDrift({ repo: 'x', source: undefined, monthlyCents: 0, list: async () => { throw new Error('read'); } })).length, 0);
+
+  // The real listing: one GET per page, its token resolved as the check runs, its body checked field by field.
+  const calls = [];
+  const pages = [{ budgets: [budget({ limitAmount: '3' })], nextCursor: 'c2' }, { budgets: [budget({ scopeId: 'z' })], nextCursor: null }];
+  const fetch = async (url, init) => { calls.push([url, init.headers.Authorization]); return { ok: true, json: async () => pages[calls.length - 1] }; };
+  const got = await listGatewayBudgets(src, { fetch, resolveSecret: (id) => (id === 'desk/vercel-token' ? { value: 'tok' } : { error: 'nope' }) });
+  t('DS-1176 AC8 the listing reads every page of api-key budgets for the team, with the resolved token', j([got.map((b) => [b.scopeId, b.limitAmount]), calls.map(([u, a]) => [new URL(u).pathname, new URL(u).searchParams.get('scopeType'), new URL(u).searchParams.get('teamId'), new URL(u).searchParams.get('cursor'), a])]),
+    j([[['abc', 3], ['z', 5]], [['/ai-gateway/budgets/list', 'api-key', 'team_1', null, 'Bearer tok'], ['/ai-gateway/budgets/list', 'api-key', 'team_1', 'c2', 'Bearer tok']]]));
+  const err = async (p) => { try { await p; return 'no error'; } catch (e) { return e.message; } };
+  t('DS-1176 AC8 a token that does not resolve reads nothing', await err(listGatewayBudgets(src, { fetch, resolveSecret: () => ({ error: 'AccessDenied' }) })), 'the Vercel token desk/vercel-token could not be resolved: AccessDenied');
+  t('DS-1176 AC8 a source with no token secret reads nothing', (await err(listGatewayBudgets({ apiKeyId: 'x' }, { fetch }))).includes('names no tokenSecret'), true);
+  t('DS-1176 AC8 a malformed budget is an error, not no budget', (() => { try { parseBudgetList({ budgets: [budget({ refreshPeriod: 'hourly' })] }); return 'read'; } catch (e) { return e.message; } })(), 'unexpected gateway budget list: refreshPeriod "hourly"');
+
+  // drift itself: the repo's source is read from the spend sources on this computer.
+  const spend = join(T, 'spend-ac8');
+  mkdirSync(spend, { recursive: true });
+  writeFileSync(join(spend, 'sources.json'), JSON.stringify({ widgets: { gateway: { keyFile: '~/k' } } }));
+  const was = process.env.DESK_SPEND_DIR;
+  process.env.DESK_SPEND_DIR = spend;
+  const c = join(T, 'ac8.md');
+  writeFileSync(c, `${P0}${conf()}`);
+  try { t('DS-1176 AC8 drift checks the repo its config names, from its spend source', (await repoBudgetDrift(parseConfigFile(c))).map(budgetLine).join(), "BUDGET   widgets's gateway test key has an unverified provider-side budget: its gateway source names no apiKeyId"); }
+  finally { if (was == null) delete process.env.DESK_SPEND_DIR; else process.env.DESK_SPEND_DIR = was; }
+  const r = spawnSync(process.execPath, [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, DESK_SPEND_DIR: spend, PATH: '/usr/bin:/bin' }) });
+  t('DS-1176 AC8 desk-env drift prints the BUDGET line and exits 1', `${r.stdout.trim().split('\n').find((l) => l.startsWith('BUDGET')) ? 'BUDGET' : r.stdout + r.stderr} ${r.status}`, 'BUDGET 1');
+}
+
 // §4 Suite weight comes from the repo's committed settings (env.DESK_SUITE_WEIGHT in
 // .claude/settings.json) over the config's row, and drift names a row that disagrees.
 const settings = join(repoDir, '.claude', 'settings.json');
@@ -944,6 +991,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'promotion-standing-item|4|Promotion: standing item', // DS-1164
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
     'stall-restart|3b|Restart a hung worker', // DS-1105
+    'smoke-tier|4|Smoke tier', // DS-1176
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run']; // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
   const sorted = (a) => [...a].sort().join('\n');
@@ -999,10 +1047,12 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
-    ['merge-hold', 'package.json#scripts: changes CI; desk runs: ./ci.sh', '', false],
+    ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
   ];
-  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').value),
-    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', routine: './ci.sh' }));
+  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
+    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));
+  t('DS-1157 AC2 a merge-hold item carrying command text is refused when config is read, naming it and the handler-id form',
+    /^`package\.json#scripts: changes CI; desk runs: \.\/ci\.sh` carries command text.*desk checks: <handler id>/.test(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').error ?? ''), true);
   t('DS-869 the Merge holds row declares the merge-hold type', ROWS.find((e) => e.id === 'merge-holds').type, 'merge-hold');
   t('DS-868 every type has a parse case', Object.keys(TYPES).filter((n) => !CASES.some(([c]) => c === n)).join(' '), '');
   for (const [name, good, badItem, fatal] of CASES) {

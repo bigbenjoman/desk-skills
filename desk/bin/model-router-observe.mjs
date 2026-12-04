@@ -209,6 +209,7 @@ export function auditJoin(state = stateDir(), { dir = usageDir(), slug = repoSlu
       routes: { configured: s.configured, drawn: s.drawn, preflight: s.preflight, effective: s.init === 'confirmed' ? s.effective : 'unobserved' },
       launch_fallback: s.fallback,
       projection: completeness(s.pilot),
+      tier: completeness(s.pilot).known ? s.pilot.projection.size_band : 'unknown',
       observation: !o ? 'none' : o.dry_run ? 'dry_run' : o.status,
       skip: o?.skip ?? null,
       assessment: o?.assessment ? { status: o.assessment.status, ...(o.assessment.reason ? { reason: o.assessment.reason } : {}), ...(o.assessment.cached !== undefined ? { cached: o.assessment.cached } : {}) } : null,
