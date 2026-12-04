@@ -293,11 +293,15 @@ export function nextWaits(t, at, heldBy = null, collision = null, { requeue = fa
 }
 
 // The red base under a batch (pass/base-gate.mjs decideBaseRed) is a wait of the batch's, kept as the
-// queue's `base_red`, with its deadline BASE_RED_MS after it began. -> { rec, line }: past its deadline
+// queue's `base_red`, with its deadline BASE_RED_MS after it began, or BASE_RED_REPAIR_MS while a live
+// repair holds it (a repair admitted, being worked or followed, not stalled with nothing replacing it,
+// pass.mjs baseRedLive), so the person hears of a base under repair only once the repair has had its
+// time. -> { rec, line }: past its deadline
 // it is escalated to the person once (`escalated`, kept on the record), and its WAITING ON YOU line is
 // said while it stays red, as a ticket's escalated wait's is, led by the branch and its class so the
 // decider keys it as one item while its minutes grow (decider.mjs waitKey). Before it, line is null.
 export const BASE_RED_MS = 60 * MIN;
+export const BASE_RED_REPAIR_MS = 180 * MIN;
 // A batch wait's record past its deadline, escalated once: { rec, line }, `line` from lineOf(rec, mins
 // it has lasted, its deadline's minutes), or null before the deadline.
 function batchWait(rec, at, lineOf) {
