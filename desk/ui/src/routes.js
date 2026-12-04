@@ -4,12 +4,22 @@
 import { Inbox } from './inbox.jsx';
 import { Settings } from './settings.jsx';
 import { TicketPage } from './ticket.jsx';
+import { ReposRoute } from './repos.jsx';
 import { Usage } from './usage.jsx';
 import { Workers } from './workers.jsx';
 
+// The name a Queue id reads as: `owner__desk-skills` is desk-skills, `owner__desk-skills:DS-631` desk-skills:DS-631.
+export const queueName = (id) => {
+  let s = id;
+  try { s = decodeURIComponent(id); } catch { /* keep it as it came */ }
+  return s.includes('__') ? s.slice(s.indexOf('__') + 2) : s;
+};
+
 export const SCREENS = [
   { id: 'inbox', path: '/inbox', label: 'Inbox', key: '1', icon: 'inbox' },
-  { id: 'repos', path: '/repos', label: 'Repos', key: '2', icon: 'folder-git-2' },
+  // /repos is the Repos table; /repos/<id> one repo's or batch's Queue, titled by its name.
+  { id: 'repos', path: '/repos', label: 'Repos', key: '2', icon: 'folder-git-2',
+    title: (path) => (path === '/repos' ? 'Repos' : `${queueName(path.slice('/repos/'.length))} · Queue`) },
   { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
   { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4' },
   { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5' },
@@ -24,9 +34,9 @@ export const PAGES = [
   { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => ticketAt(path)?.key ?? 'Ticket' },
 ];
 
-// The ticket page is read when a screen draws, not as this module loads: it imports the frame, which
-// imports this.
-export const ROUTES = { inbox: Inbox, workers: Workers, usage: Usage, settings: Settings, get ticket() { return TicketPage; } };
+// The ticket page and Repos are read when a screen draws, not as this module loads: they import the
+// frame, which imports this.
+export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, settings: Settings, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>

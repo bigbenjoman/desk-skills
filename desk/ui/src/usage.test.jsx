@@ -57,7 +57,10 @@ async function open(subs = subscriptions()) {
 }
 const cmd = (key) => act(() => { fireEvent.keyDown(window, { key, metaKey: true }); });
 const banner = (id) => document.querySelector(`[data-banner="${id}"]`);
-const draw = (subs) => render(<Usage snapshot={snapshotOf(subs)} path="/usage" />);
+const noWrite = () => Promise.reject(new Error('no write in these tests'));
+const draw = (subs) => render(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
+// A repo row's "Runs on" cell as it reads, without the subscription menu laid over it.
+const runsOnText = (row) => { const c = row.children[1].cloneNode(true); c.querySelectorAll('select, [aria-hidden]').forEach((n) => n.remove()); return c.textContent; };
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -90,7 +93,7 @@ describe('Usage & costs', () => {
     const card = screen.getByRole('article', { name: 'ops@studia.example' });
     expect(within(card).getByText('Pinned · 2 repos')).toBeTruthy();
     expect(within(card).getByText('Pinned by studia-web and ai-agents')).toBeTruthy();
-    const runs = (name) => document.querySelector(`[data-repo="${name}"]`).children[1].textContent;
+    const runs = (name) => runsOnText(document.querySelector(`[data-repo="${name}"]`));
     expect([runs('studia-web'), runs('ai-agents'), runs('desk-skills')]).toEqual(['ops@studia.example', 'ops@studia.example', 'Default (ben@studia.example)']);
   });
 
@@ -110,8 +113,7 @@ describe('Usage & costs', () => {
   it('AC5 a repo pinned to an account no subscription here is signed in to cannot start work', () => {
     draw(subscriptions());
     expect(document.querySelector('[data-unknown="studia-reports"]').textContent)
-      .toBe("✕ No subscription on this computer is signed in to old@studia.example, so studia-reports can't start work. Pick another subscription for it, or add one signed in to that account.");
-    expect(screen.queryByRole('button', { name: /Add subscription/ })).toBe(null);
+      .toBe("✕ No subscription on this computer is signed in to old@studia.example, so studia-reports can't start work. Pick another subscription for it, or add one signed in to that account.Add subscription");
   });
 
   it('a repo pinned to an account only a subscription set off is signed in to says to turn it back on', () => {
@@ -127,7 +129,7 @@ describe('Usage & costs', () => {
     subs.repos.push(repo('studia-new', null, { source: null, known: false, unread: true, off: null }));
     draw(subs);
     const row = document.querySelector('[data-repo="studia-new"]');
-    expect(row.children[1].textContent).toBe('—');
+    expect(runsOnText(row)).toBe('—');
     expect(row.children[3].textContent).toBe('nothing running');
     expect(document.querySelector('[data-unknown="studia-new"]')).toBe(null);
     expect(document.body.textContent).not.toMatch(/null/);
@@ -162,10 +164,12 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
   });
 
-  it('draws no subscription write: no add, default, off or remove control', () => {
+  it('draws the Usage and Bills tabs, Usage the current one at /usage', () => {
     draw(subscriptions());
-    // The only buttons are the Usage and Bills tabs.
-    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Usage', 'Bills']);
+    const nav = within(screen.getByRole('navigation', { name: 'Usage & costs' }));
+    expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Usage', 'Bills']);
+    expect(nav.getByRole('button', { name: 'Usage' }).getAttribute('aria-current')).toBe('page');
+    expect(nav.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe(null);
   });
 
   it('a reading that rounds to 100% with no limit holding reads Tight, never Limit reached', () => {
@@ -198,7 +202,7 @@ describe('Usage & costs', () => {
     const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
     expect(within(defCard).getByText("Full: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it has room.")).toBeTruthy();
     const row = document.querySelector('[data-repo="desk-skills"]');
-    expect(row.children[1].textContent).toBe('Fallback (spare@studia.example) for new local work');
+    expect(runsOnText(row)).toBe('Fallback (spare@studia.example) for new local work');
     expect(row.children[2].textContent).toBe('20%');
     expect(document.querySelector('[data-wait="desk-skills"]')).toBe(null);
     expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. Until Tue 08:00, new local work of repos that follow the default starts on spare@studia.example, the fallback.');
@@ -208,7 +212,7 @@ describe('Usage & costs', () => {
 
   it('a fallback the pass did not move work to (held: signed out, say) leaves the repos waiting for the default', () => {
     draw(subscriptions({ d7: 100, limited: true, fallback: true, moved: false }));
-    expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
+    expect(runsOnText(document.querySelector('[data-repo="desk-skills"]'))).toBe('Default (ben@studia.example)');
     expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
     expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
@@ -258,7 +262,7 @@ describe('Usage & costs', () => {
     draw(subscriptions({ fallback: true }));
     const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
     expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full, when desk can use it.")).toBeTruthy();
-    expect(document.querySelector('[data-repo="desk-skills"]').children[1].textContent).toBe('Default (ben@studia.example)');
+    expect(runsOnText(document.querySelector('[data-repo="desk-skills"]'))).toBe('Default (ben@studia.example)');
     expect(document.querySelector('[data-fallback]')).toBe(null);
     expect(screen.getByRole('heading', { name: 'Subscriptions' }).nextElementSibling.textContent)
       .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on spare@studia.example, the fallback, when desk can use it.");

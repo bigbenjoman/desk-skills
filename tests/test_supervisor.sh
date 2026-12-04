@@ -390,6 +390,19 @@ verdict "$NOTHING"; out=$(tick)
 verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$URG]}"
 out=$(tick)
 check "a push that went away and came back notifies again" '[ "$(count "$T/notify.calls")" = 3 ]'
+# A held PR's green push, kept while it is red at that head, is not sent again once it is green there.
+HG='{"key":"hold:acme__widgets:H:abc","text":"H: PR #4 is green at abc"}'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$HG]}"; out=$(tick)
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[],\"push_keep\":[\"hold:acme__widgets:H:abc\"]}"; out=$(tick)
+check "DS-1157 AC4: a kept push sends nothing, and its key stays among those sent" '[ "$(count "$T/notify.calls")" = 4 ] && grep -q "hold:acme__widgets:H:abc" "$T/state/supervisor.json"'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$HG]}"; out=$(tick)
+check "DS-1157 AC4: green again at that head, it is not pushed a second time" '[ "$(count "$T/notify.calls")" = 4 ]'
+HG2='{"key":"hold:acme__widgets:J:def","text":"J: PR #5 is green at def"}'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[],\"push_keep\":[\"hold:acme__widgets:J:def\"]}"; out=$(tick)
+check "DS-1157 AC4: a kept push never sent is not sent, nor recorded as sent" '[ "$(count "$T/notify.calls")" = 4 ] && ! grep -q "hold:acme__widgets:J:def" "$T/state/supervisor.json"'
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$HG2]}"; out=$(tick)
+check "DS-1157 AC4: so green at that head is its one push" '[ "$(count "$T/notify.calls")" = 5 ] && tail -1 "$T/notify.calls" | grep -q "J: PR #5 is green at def"'
+verdict "$NOTHING"; out=$(tick)
 
 # ---- DS-736: Desk.app shows them while it runs, and Settings · Notifications -------------------
 # The heartbeat names this shell ($$), which is alive; Desk's preferences sit where Electron keeps them.
@@ -652,6 +665,25 @@ out=$(tick); backdate 600
 out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-836 the same settled batch with no PR recorded runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
 
+# ---- DS-1164: with the standing promotion item on, the idle standing batch rechecks on the timer ----
+# Only a pass refreshes the item, and a merge or a check finishing on main changes nothing the
+# fingerprint reads, so the same settled batch runs a pass once the interval has passed.
+SECTION4=$'| Promotion ref | `origin/production` |\n| Promotion: standing item | `on` |'; config yes yes
+tl_queue b1164 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1164 the idle standing batch with the item on runs no pass before the recheck interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1164 once the interval has passed, it runs a pass, which refreshes the standing promotion item" '[ "$(count "$T/pass.calls")" = 2 ]'
+SECTION4=$'| Promotion ref | `origin/production` |\n| Promotion: standing item | `off` |'; config yes yes
+tl_queue b1164b ''
+: > "$T/pass.calls"
+out=$(tick); backdate 600
+out=$(DESK_IDLE_RECHECK_MS=300000 tick)
+check "DS-1164 with the item off, the same settled batch runs no pass on the interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+SECTION4=""; config yes yes
+
 # ---- the free-slot rows end the standing batch's idle, and with Propose on it rechecks ------
 # Every ticket done and nothing parked, so only the rows can make it pass. The candidates' interval is
 # 30 minutes, so each case backdates the idle 1900 seconds. The pass pushes one item each time.
@@ -696,6 +728,24 @@ sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
 out=$(tick)
 check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
 config yes yes
+
+# ---- DS-1228: an empty standing queue still starts the merge driver, on a tick that runs no pass too --
+# The fake driver exits at once, so each tick finds none holding the lock, as after a reboot.
+SETTLED='{}'
+n=$(started); : > "$T/pass.calls"; tl_queue b1228 '"ticketless_prs":[{"pr":14,"title":"t","branch":"fix/v","since":null}],'
+out=$(tick); waitlines "$T/driver.calls" "$(started)"; out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1228 AC2 an empty standing queue recording a fenced PR no ticket owns starts the merge driver, on the idle tick too" \
+  '[ "$(started)" = $((n + 2)) ] && [ "$(count "$T/pass.calls")" = 1 ]'
+n=$(started); tl_queue b1228b ''
+out=$(tick); out=$(tick)
+check "DS-1228 an empty standing queue with nothing to merge and §4 Dependabot merge unset starts none" '[ "$(started)" = "$n" ]'
+SECTION4='| Dependabot merge | `patch` |'; config yes yes
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1228 AC1 with §4 Dependabot merge admitting a bump, an empty standing queue starts the merge driver" '[ "$(started)" = $((n + 1)) ]'
+n=$(started); config yes ask; out=$(tick)
+check "DS-1228 nor does it under only a batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
+SECTION4=""; config yes yes
+SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
 queue true '{}' "$DONE" b836b
 
 # ---- DS-1216: an idle batch with a ticket still owed its tracker Done step rechecks on the timer -----
@@ -771,6 +821,13 @@ check "DS-276 AC3: a refused pass is still notified" '[ "$(count "$T/notify.call
 verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$REL]}"
 out=$(tick)
 check "DS-276 AC3: the next pass does not push a key sent before the refused one again" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -q "notification: not sent, the last one already named release-failed-abc" "$LOG"'
+# DS-1126 AC4: main's failed release is sent once ever. A pass whose pushes drop it (main moved to a head
+# still pending) and a later one that brings it back (that head failed too) do not send it again.
+verdict '{"status":"show_person","code":11,"message":"x","waiting":[],"parked":[],"notify":true,"push":[]}'
+out=$(tick)
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$REL]}"
+out=$(tick)
+check "DS-1126 AC4: a not-installed push sent once is not sent again when it drops out and comes back" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -rqF "release-failed-abc" --include=once-pushed.json "$T"'
 
 # ---- DS-224: the agent's version, --reload, and what runs old code ------------------------------
 mkdir -p "$DESK_HOME"; printf '{"commit":"new1"}\n' > "$DESK_HOME/installed.json"

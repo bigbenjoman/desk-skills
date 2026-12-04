@@ -53,6 +53,20 @@
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
+// Subscription writes (Usage & costs, screen-spec §11.4) run desk-env, one at a time across the machine;
+// desk-env's refusal (exit 1 or 4, nothing changed) is 409 with its text as written. One that took tells
+// the change stream at once.
+//   POST /api/repos/<slug>/subscription {to}      desk-env subscription set <slug> <default|email>; the body
+//                                 adds next_pass_at, the repo's next pass (when its new workers move)
+//   POST /api/logins {op, tool, name, rule?}       desk-env logins set <tool> <name> <unused|off>,
+//                                 logins default <tool> <name> or logins remove <tool> <name>
+//   POST /api/logins {op: 'add', tool: 'claude'}   opens Terminal on the next login folder's sign-in
+//                                 command (logins.mjs signInParts), through osascript with the command as its
+//                                 one argument: { name, folder, command, then, opened, wait_ms }
+//   POST /api/logins {op: 'check', name}           desk-env logins check --json: { state: waiting | signed-in
+//                                 | failed }; signed in, the folder is added as unused (logins pin claude
+//                                 <name> where the file pins accounts, else logins set … unused); failed after
+//                                 ADD_WAIT_MS, on the same account as another login, or with desk's output
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
 // and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
 // must list for the repo; for answer it is a ticket key.
@@ -68,6 +82,11 @@
 //
 // Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra }: the token log's window
 // (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
+//
+// The Repos screen: GET /api/repos is { repos, no_batch, not_set_up }: desk-q's home view's rows with
+// --all, the repos set up with no batch, and each folder under the config root's repos/ with no config.md
+// ([{ slug, name }]). GET /api/repos/<id> is one repo's Queue (desk-q-model.mjs queuePageJson), <id> the
+// snapshot's repos[].id or a named batch's <slug>:<batch>; an id no repo or batch has is a 404.
 //
 // The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
 // `grants` ({ <batch as needs-you names it>: { merge: 'config' | 'batch' | 'ask' | 'off' } }: whether its
@@ -240,7 +259,21 @@ function mergeGrantState(r) {
 const typedRefusal = (confirm, repo, what) => (confirm === repo ? null
   : { refuse: [400, 'confirm', `${what} in ${repo}'s batch, so it needs ${repo} typed exactly to confirm. Nothing ran.`] });
 const STATUS = { 0: 200, 10: 202, 11: 409 };
-const binDir = () => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
+// desk-env's subscription writes refuse with exit 1 or 4 (a DeskConfigError) and leave every file as it
+// was, so those are 409, shown as written; a usage error (2) or anything else is 500.
+const SUB_STATUS = { 0: 200, 1: 409, 4: 409 };
+const SUB_FIELDS = new Set(['to']);
+const LOGIN_FIELDS = new Set(['op', 'tool', 'name', 'rule']);
+// The rules Desk sets: off, and unused to turn one back on. The default has its own op.
+const LOGIN_RULES = new Set(['unused', 'off']);
+const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
+// Every subscription write runs in this one lane: a pin and a turn off of the same subscription must not
+// pass each other, as desk refuses one against the other.
+const SUBS_LANE = ':subscriptions';
+// How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
+export const ADD_WAIT_MS = 10 * 60 * 1000;
+const binDir =() => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 const auditFile = () => join(logDir(), 'audit.jsonl');
 
 // A desk command at `file`, through no shell: { exit, stdout, stderr }, exit null when it did not exit with a code.
@@ -318,6 +351,14 @@ function gitRepos(root = join(E.HOME, 'studia')) {
 // The repos the first run offers, and the only folders /api/terminal opens: none once desk is missing
 // or any repo is configured.
 const firstRun = (installed = deskInstalled(), repos = E.configuredRepos().length) => (installed && !repos ? gitRepos() : []);
+// The folders under the config root's repos/ with no config.md: a setup begun and never finished.
+// -> [{ slug, name }], `name` the repo's part of its slug.
+function notSetUp() {
+  let slugs = [];
+  try { slugs = readdirSync(join(E.deskConfigRoot(), 'repos'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { return []; }
+  return slugs.filter((s) => E.SAFE_ID.test(s) && !existsSync(join(E.deskConfigRoot(), 'repos', s, 'config.md')))
+    .map((slug) => ({ slug, name: E.shortName(slug) }));
+}
 function setup() {
   const installed = deskInstalled();
   const from = readInstalled()?.from;
@@ -333,9 +374,16 @@ export const terminalArgs = (dir) => [
     'do script "cd " & quoted form of (item 1 of argv) & " && claude /desk-setup"', 'end tell', 'end run'].flatMap((l) => ['-e', l]),
   dir];
 // -> its exit code, null when it did not exit with one.
-const openTerminal = (dir) => new Promise((resolve) => {
-  execFile('osascript', terminalArgs(dir), { shell: false, timeout: 30_000 }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
+const osascript = (args) => new Promise((resolve) => {
+  execFile('osascript', args, { shell: false, timeout: 30_000 }, (err) => resolve(err ? (Number.isInteger(err.code) ? err.code : null) : 0));
 });
+const openTerminal = (dir) => osascript(terminalArgs(dir));
+// Terminal running a new subscription's sign-in command, which the server built (logins.mjs signInParts)
+// from the folder it chose: the command is osascript's one argument, never part of the script.
+export const signInArgs = (command) => [
+  ...['on run argv', 'tell application "Terminal"', 'activate', 'do script (item 1 of argv)', 'end tell', 'end run'].flatMap((l) => ['-e', l]),
+  command];
+const openSignIn = (command) => osascript(signInArgs(command));
 
 // ---- conversations ---------------------------------------------------------------------------
 
@@ -447,7 +495,8 @@ const openFile = (file) => new Promise((resolve) => {
 });
 
 // `events` passes options to the change stream's feed (makeFeed): the tests' clock and intervals.
-// `terminal(dir)` opens Terminal for /api/terminal (openTerminal), and `github()` checks GitHub before
+// `terminal(dir)` opens Terminal for /api/terminal (openTerminal), `signin(command)` for an added
+// subscription's sign-in (openSignIn), and `github()` checks GitHub before
 // the Inbox settles (probeGitHub); the tests pass stubs. `settings` holds Settings' stand-ins:
 // `check(src, sha)` for main's tests check (releaseCheck), `updates()` for the skill and plugin count
 // (readUpdates), `open(file)` for the install log (openFile), `appEveryMs` for the app build's watch and
@@ -457,7 +506,7 @@ const openFile = (file) => new Promise((resolve) => {
 // the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
 // `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -550,10 +599,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return run;
   }
 
-  async function loadAll() {
+  async function loadAll(now = Date.now()) {
     const Q = await import('./desk-q-model.mjs');
     E.forgetReads();
-    return { Q, all: Q.loadRepos(Date.now()) };
+    return { Q, all: Q.loadRepos(now) };
   }
 
   // What a write runs, from desk's state read in its turn: { args, shown, at } or { refuse }.
@@ -693,6 +742,113 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     });
   }
 
+  // ---- subscription writes (screen-spec §11.4, desktop-architecture §4.3) ----
+  // One desk-env command in the subscriptions lane. A refusal (SUB_STATUS) is desk's own text, sent as
+  // written; a write that took tells the change stream at once, so every screen shows it within a second.
+  const deskEnvWrite = (path, args) => inLane(SUBS_LANE, async () => {
+    const r = await run(join(binDir(), 'desk-env.mjs'), args, { env: E.otherRepoEnv() });
+    audit(path, ['desk-env.mjs', ...args], r.exit);
+    if (r.exit === 0) feed.changed();
+    return r;
+  });
+  async function runDeskEnv(res, path, args, more = {}) {
+    let ran;
+    try { ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    return send(res, SUB_STATUS[ran.exit] ?? 500, { ...ran, ...more });
+  }
+
+  // POST /api/repos/<slug>/subscription {to}: desk-env subscription set <slug> <default|email>. The
+  // answer carries the repo's next pass, which is when its new workers start on the subscription.
+  async function setSubscription(req, res, path, slugPart, query) {
+    const body = await jsonOnly(req, res, query, SUB_FIELDS);
+    if (!body) return;
+    let slug;
+    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
+    const { to } = body;
+    if (typeof to !== 'string' || !(to === 'default' || SUB_EMAIL.test(to))) return refuse(res, 400, 'to', "to is default or a subscription's email.");
+    let next;
+    try {
+      const { all } = await loadAll();
+      const own = all.filter((r) => r.slug === slug);
+      if (!own.length) return refuse(res, 400, 'repo', 'That is not a configured repo.');
+      next = nextPassAt(own, clock());
+    } catch (e) { console.error(`desk-ui: subscription: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    return runDeskEnv(res, path, ['subscription', 'set', slug, to], { next_pass_at: next });
+  }
+
+  // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove claude <name> [rule];
+  // {op: 'add', tool: 'claude'} opens Terminal on a new folder's sign-in, and {op: 'check', name} reads
+  // whether it has signed in, adding it as unused once it has.
+  async function loginWrite(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, LOGIN_FIELDS);
+    if (!body) return;
+    const { op, tool, name, rule } = body;
+    if (op === 'add') return addLogin(res, path, body);
+    if (op === 'check') return checkAdded(res, path, body);
+    if (!['set', 'default', 'remove'].includes(op)) return refuse(res, 400, 'op', 'op is set, default, remove, add or check.');
+    if (tool !== 'claude') return refuse(res, 400, 'tool', 'Desk changes Claude subscriptions. Change a Codex one in desk-q view 6 (Usage).');
+    if (typeof name !== 'string' || !LOGIN_NAME.test(name)) return refuse(res, 400, 'name', "name is a subscription's name, as Usage & costs lists it.");
+    if (op === 'set' ? !(typeof rule === 'string' && LOGIN_RULES.has(rule)) : rule !== undefined) {
+      return refuse(res, 400, 'rule', op === 'set' ? 'rule is unused or off.' : `Only set takes a rule, not ${op}.`);
+    }
+    return runDeskEnv(res, path, ['logins', op, tool, name, ...(op === 'set' ? [rule] : [])]);
+  }
+
+  // The sign-in being added, by its folder's name: { dir, folder, at }. One at a time: a new add replaces it.
+  let adding = null;
+  async function addLogin(res, path, { tool, name, rule }) {
+    if (tool !== 'claude') return refuse(res, 400, 'tool', 'Desk adds Claude subscriptions. Add a Codex one in desk-q view 6 (Usage).');
+    if (name !== undefined || rule !== undefined) return refuse(res, 400, 'body', 'Send {op: "add", tool: "claude"} and nothing else: desk names the new folder.');
+    const L = await import('./logins.mjs');
+    let subs;
+    try { subs = L.readSubscriptions(E.subscriptionsPath()); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
+    if (subs.errors.length) return refuse(res, 409, 'subscriptions', `desk can't read ${L.tilde(E.subscriptionsPath())}: ${subs.errors.join('; ')} Fix those rows first.`);
+    // The folder desk-q's add would take (desk-q.mjs startAdding), which the sign-in makes.
+    const f = L.nextLoginFolder('claude', subs, L.toolLogins('claude', subs).length);
+    const login = L.login({ tool: 'claude', name: f.name, folder: f.dir, rule: L.STORED_RULES.unused, source: 'found' });
+    const parts = L.signInParts(login);
+    const exit = await signin(parts.shell);
+    audit(path, ['osascript', '<sign-in>', login.folder], exit);
+    adding = { name: f.name, dir: f.dir, folder: login.folder, at: clock() };
+    return send(res, 200, { name: f.name, folder: login.folder, command: parts.shell, then: parts.then, opened: exit === 0, wait_ms: ADD_WAIT_MS });
+  }
+
+  // { state: 'waiting' | 'signed-in' | 'failed', … }. Waiting until the folder is signed in, for at most
+  // ADD_WAIT_MS; signed in, it is added as unused: pinned to its account where the file pins accounts
+  // (logins pin, as desk-q does), else given the unused rule unless a found folder has it already.
+  async function checkAdded(res, path, { name, tool, rule }) {
+    if (tool !== undefined || rule !== undefined) return refuse(res, 400, 'body', 'Send {op: "check", name} and nothing else.');
+    const a = adding;
+    if (!a || name !== a.name) return refuse(res, 400, 'name', 'No sign-in is being added under that name. Press Add subscription again.');
+    // Only this attempt is ended: an add made while its check ran has replaced it, and stays.
+    const end = () => { if (adding === a) adding = null; };
+    const base = { name: a.name, folder: a.folder };
+    // --folder lists the new folder whatever its check found, so a check that errors is shown, not waited on.
+    const checked = await run(join(binDir(), 'desk-env.mjs'), ['logins', 'check', '--json', '--folder', a.name], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let list = null;
+    try { list = JSON.parse(checked.stdout).logins; } catch { /* not JSON */ }
+    if (checked.exit !== 0 || !Array.isArray(list)) {
+      end();
+      return send(res, 200, { ...base, state: 'failed', why: 'check', exit: checked.exit, stdout: checked.stdout, stderr: checked.stderr });
+    }
+    const l = list.find((x) => x.tool === 'claude' && x.configDir === a.dir);
+    const signedIn = l && (l.state === 'signed in' || (l.state === 'not set up' && l.liveEmail));
+    if (!signedIn) {
+      if (l?.state === 'error') { end(); return send(res, 200, { ...base, state: 'failed', why: 'error', stderr: l.why ?? '' }); }
+      if (clock() - a.at >= ADD_WAIT_MS) { end(); return send(res, 200, { ...base, state: 'failed', why: 'timeout' }); }
+      return send(res, 200, { ...base, state: 'waiting', since: a.at });
+    }
+    if (l.sameAs) { end(); return send(res, 200, { ...base, state: 'failed', why: 'same', email: l.liveEmail ?? l.email, same_as: l.sameAs }); }
+    const write = l.pinnable ? ['logins', 'pin', 'claude', l.name] : l.rule === 'standby' ? null : ['logins', 'set', 'claude', l.name, 'unused'];
+    end();
+    const done = { ...base, email: l.liveEmail ?? l.email, plan: l.plan ?? null, ran: write ? ['desk-env', ...write].join(' ') : null };
+    if (!write) { feed.changed(); return send(res, 200, { ...done, state: 'signed-in' }); }
+    let ran;
+    try { ran = await deskEnvWrite(path, write); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    if (ran.exit !== 0) return send(res, 200, { ...done, state: 'failed', why: 'write', exit: ran.exit, stdout: ran.stdout, stderr: ran.stderr });
+    return send(res, 200, { ...done, state: 'signed-in' });
+  }
+
   // POST …/tickets/<KEY>/stop {}: queue.mjs stop <KEY> on the batch holding it, only while that batch
   // records it running; anything else runs nothing. The ticket's state is read in its turn before the
   // command and again after it, so the window tells a refusal from a stop that ended its worker but not
@@ -758,6 +914,34 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const out = sub === 'jira' ? await jiras.read(t, repo)
       : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
     return send(res, out.status, out.body);
+  }
+
+  // The Repos screen: every repo as home lists it with --all, the repos set up with no batch yet, and the
+  // folders under the config root's repos/ that hold no config.md, whose setup was never finished.
+  async function reposRead(res) {
+    try {
+      const { Q, all } = await loadAll();
+      const home = Q.homeJson(all, { all: true, now: clock() });
+      return send(res, 200, { repos: home.repos, no_batch: home.no_batch, not_set_up: notSetUp() });
+    } catch (e) { console.error(`desk-ui: repos: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+  // One repo's or named batch's Queue (desk-q-model.mjs queuePageJson): <id> is the snapshot's repos[].id
+  // or one of its batches[].id (<slug>:<batch>).
+  async function queueRead(res, idPart) {
+    let id;
+    try { id = decodeURIComponent(idPart); } catch { return refuse(res, 400, 'repo', 'That is not a repo.'); }
+    // Only ever compared with the loaded repos' and batches' ids, which desk made (a remote-less repo's
+    // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
+    if (!id || id.length > 300) return refuse(res, 400, 'repo', 'That is not a repo.');
+    try {
+      // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
+      // (queuePageJson) judge "today" at the same instant.
+      const now = clock();
+      const { Q, all } = await loadAll(now);
+      const r = Q.repoPlace(all, id);
+      if (!r) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
+      return send(res, 200, Q.queuePageJson(r, { now }));
+    } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
   // Terminal for one folder setup lists as found, sent as {folder: <its name>} and nothing else.
@@ -1233,6 +1417,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (st) return method === 'POST' ? stopWorker(req, res, path, st[1], st[2], query) : refuse(res, 405, 'method', 'POST only.');
       const g = path.match(/^\/api\/repos\/([^/]+)\/batch\/approve$/);
       if (g) return method === 'POST' ? grantBatch(req, res, path, g[1], query) : refuse(res, 405, 'method', 'POST only.');
+      const sb = path.match(/^\/api\/repos\/([^/]+)\/subscription$/);
+      if (sb) return method === 'POST' ? setSubscription(req, res, path, sb[1], query) : refuse(res, 405, 'method', 'POST only.');
+      if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
@@ -1253,6 +1440,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
+      if (path === '/api/repos') return reposRead(res);
+      const qu = path.match(/^\/api\/repos\/([^/]+)$/);
+      if (qu) return queueRead(res, qu[1]);
       if (path === '/api/workers') return workersList(res);
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }

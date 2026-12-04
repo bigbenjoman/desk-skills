@@ -10,7 +10,7 @@
 //                                        statusCategory key (new, indeterminate, done; null unread)
 //   { type: 'transitions', key }      → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }   → { ok, out }
-import { sameState as same } from './shared.mjs';
+import { sameState as same, transitionTo } from './shared.mjs';
 import { isNone } from '../desk-env.mjs';
 
 // desk-jira get --json's output → { status, category }, each null where it is not there.
@@ -35,7 +35,7 @@ export function* moveToReview({ key, from, review, move, moveRow }) {
   if (move !== 'yes') return { ask: `config §3 ${moveRow} is "${move ?? 'unset'}": ${byHand(key, review)}` };
   const list = yield { type: 'transitions', key };
   if (!list?.ok) return { failed: `its transitions could not be read (${list?.out})` };
-  const to = list.list.find((x) => same(x.to, review));
+  const to = transitionTo(list.list, review);
   if (!to) return { ask: `no transition from ${from} leads to ${review}: move it by hand (desk-jira transitions ${key} lists what it can do)` };
   const r = yield { type: 'transition', key, id: to.id };
   return r?.ok ? { did: `moved it from ${from} to ${review}` } : { failed: `the move to ${review} was refused (${r?.out})` };

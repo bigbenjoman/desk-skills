@@ -340,7 +340,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 600 "*) echo '{"state":"OPEN","url":"https://github.com/acme/widgets/pull/600","isDraft":true,"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
-  *"--search X-7 "*) cat "$T/prs-x7.json" ;;
+  # DS-1332: a blocker's PRs are read by state, with no search, and matched to its key in intake.mjs.
+  "pr list "*"--json number,title,headRefName,state,author,baseRefName"*) cat "$T/prs-x7.json" 2>/dev/null || echo '[]' ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac
@@ -911,7 +912,7 @@ held_on J-72 J-73 new; touch "$T/refuse-J-73"
 # blockers were settled: its blocker's Jira status since moving in flight leaves it put off. J-80's was
 # put off while another blocker held it, so the blocker that holds it now has brought it back.
 held_on J-80 J-81 new
-node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t,
+node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t, cause: "held", subject: "",
   inputs: { ticket: t, need: `held by ${b} (${cat}, in no batch), outside this batch`, blockers: `${b}:${cat === "to do" ? "new" : "indeterminate"}@none` } })));
   off("J-70", "J-71", "to do"); off("J-80", "J-82", "in progress"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
@@ -1102,7 +1103,7 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 91"[0-9]" "*) n=\$(echo "\$*" | cut -d' ' -f3); echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/'"\$n"'","mergedAt":"2026-12-01T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
-  "pr list "*"--state open --search DD-5 "*) if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
+  "pr list "*"--state open --limit 500 --json number,headRefName,title") if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac

@@ -235,6 +235,10 @@ t('fallback the switch is recorded and the default\'s hold no longer holds the b
 rmSync(LIMITED);
 // As a pass minutes later: the last probe of b is not one started under a minute ago, so it is not shared.
 rmSync(join(process.env.DESK_USAGE_DIR, 'probe.b.at'), { force: true });
+// And after b's reset: the switch's limit, the one the pass noted for b (noteLimit) and the one b's last
+// probe was rejected at have all passed, so b is probed again (no probe is made before a known reset).
+for (const f of ['probe.b.until', 'probe.b.log']) rmSync(join(process.env.DESK_USAGE_DIR, f), { force: true });
+{ const qd = JSON.parse(readFileSync(QF, 'utf8')); qd.login_fallback.resets_at = Math.round(Date.now() / 1000) - 60; writeFileSync(QF, JSON.stringify(qd)); }
 addTicket('Y-3');
 out = pass(env);
 t('fallback AC2 once the default has room the next worker starts on it', `${row('Y-3').state} ${on('Y-3')} ${loginArg(calls('Y-3').at(-1))}`, `running b ${dirOf('b')}`);
@@ -298,6 +302,10 @@ out = pass(env);
 t('issue-1894 AC1 a cloud ticket starts its session under the fallback login', `${row('CL-1').state} ${row('CL-1').stage} ${cloudCalls().join(' ')}`, `running cloud ${dirOf('c')}`);
 t('issue-1894 AC1 the spawn line names the fallback login', out.includes('CL-1 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/'), true);
 t('issue-1894 AC1 the ticket keeps the fallback login it started on', `${row('CL-1').cloud.login.name} ${row('CL-1').cloud.login.fallback}`, 'c true');
+// With new work on the fallback no worker keeps desk-q from probing the default, so the pass notes the
+// default's known reset beside its probe stamp, where usage-probe.mjs's hold reads it.
+const until = join(process.env.DESK_USAGE_DIR, 'probe.b.until');
+t('DS-1127 AC1 a pass on the fallback notes the default\'s limit and reset for its probe', existsSync(until) ? JSON.stringify(JSON.parse(readFileSync(until, 'utf8'))) : null, JSON.stringify({ type: 'five_hour', resetsAt: RESET }));
 // AC2: c has not trusted the checkout, so no cloud session starts, on c or on b: the ticket goes to a
 // local worker on c, and one line says why.
 env = cloudWorld({ 'CL-2': CLOUD('CL-2') }, { trusted: ['b'] });
@@ -547,6 +555,14 @@ got = calling(env);
 t('issue-1961 AC1 while a pass has moved new work to the fallback, triage and the decider run there', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
 preset(SWITCH(Math.round(Date.now() / 1000) - 60));
 t('issue-1961 a switch whose limit has reset moves nothing', calling(env).triage, dirOf('b'));
+// The fallback is judged afresh under a recorded switch, as the pass judges it: one now itself past the
+// switch share takes no new work, so the calls (and the model router's reading) stay on the default.
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
+trustC();
+preset(SWITCH());
+t('a recorded switch to a fallback now itself past the share moves no call', calling(env).triage, dirOf('b'));
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
+preset(SWITCH(Math.round(Date.now() / 1000) - 60));
 // DS-1209 AC1/AC4: a pacing switch (resets_at null) left on an idle batch, the workers back on the
 // default: triage, the decider and epic planning run on the default, as the workers do.
 const PACED = { login_fallback: { since: new Date().toISOString(), login: 'c', why: 'past the usage pacing headroom', type: 'pace', resets_at: null } };
