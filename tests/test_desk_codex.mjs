@@ -245,19 +245,25 @@ t('DS-1279 a Claude reviewer\'s call: claude -p, JSON out, read-only tools only,
   [c.code, c.message, lines('fake-claude'), readFileSync(join(T, 'fake-claude-cwd'), 'utf8')],
   [0, 'FINDINGS', ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff'], realpathSync(repo)]);
 const fakeNode = recorder('fake-node');
-c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+const keyDeny = ['Read(//keys/go7.key)', 'Read(//keys/go7.key/**)'];
+c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', deny: keyDeny, timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
 const goArgv = lines('fake-node');
 const after = (flag) => goArgv[goArgv.indexOf(flag) + 1];
 t('DS-1279 a Go reviewer\'s call runs claude through worker-endpoint.mjs on the subscription\'s key and model',
   [c.code, c.message, goArgv[0].endsWith('desk/bin/worker-endpoint.mjs'), goArgv[1], after('--ticket'), after('--key-file'), after('--model'), goArgv[goArgv.indexOf('--') + 1]],
   [0, 'FINDINGS', true, 'run', 'review', '/keys/go7.key', 'opencode-go/kimi-k3.1-pro', 'claude']);
+// (worker-endpoint's own --model keeps the full id: it picks the provider by its prefix.)
 const goClaude = goArgv.slice(goArgv.indexOf('--') + 2);
-t('DS-1279 and claude there is read-only, at the subscription\'s model with no effort, the prompt last',
+t('DS-1279 and claude there is read-only, at the model after opencode-go/ as a Go worker is, with no effort, the prompt last',
   [goClaude[goClaude.indexOf('--tools') + 1], goClaude[goClaude.indexOf('--model') + 1], goClaude.includes('--effort'), goClaude.slice(-2)],
-  ['Read,Grep,Glob', 'opencode-go/kimi-k3.1-pro', false, ['--', 'Refute: a.ts:1']]);
+  ['Read,Grep,Glob', 'kimi-k3.1-pro', false, ['--', 'Refute: a.ts:1']]);
+t('DS-1279 and its only settings deny the key file to its tools', JSON.parse(goClaude[goClaude.indexOf('--settings') + 1]), { permissions: { deny: keyDeny } });
 writeFileSync(fakeNode, '#!/usr/bin/env bash\necho "worker-endpoint: refusing to start review on opencode-go/kimi-k3.1-pro: #7 Go is at its 5-hour limit" >&2\nexit 1\n');
 c = await claudeReviewCall({ prompt: 'x', timeout: 5, node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
 t('DS-1279 AC3 an endpoint that refuses the subscription is named as a call that could not start', [c.code, c.refused], [1, 'refusing to start review on opencode-go/kimi-k3.1-pro: #7 Go is at its 5-hour limit']);
+writeFileSync(fakeNode, '#!/usr/bin/env bash\necho "could not run claude: spawn claude ENOENT" >&2\nexit 127\n');
+c = await claudeReviewCall({ prompt: 'x', timeout: 5, node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+t('DS-1279 AC3 so is a proxy that could not run claude', [c.code, c.refused], [127, 'could not run claude: spawn claude ENOENT']);
 writeFileSync(fakeClaude, '#!/usr/bin/env bash\necho \'{"type":"result","is_error":true,"api_error_status":429,"result":"limit reached"}\'\nexit 1\n');
 c = await claudeReviewCall({ prompt: 'x', timeout: 5, bin: fakeClaude });
 t('DS-1279 AC3 an account answering 429 is a limit, with no answer read', [c.limit, c.message], [true, '']);

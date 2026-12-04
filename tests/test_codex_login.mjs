@@ -55,7 +55,9 @@ const env = () => {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k) || ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY'].includes(k)) delete e[k];
   return { ...e, HOME: H, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: CFG, DESK_AUTOPILOT_STATE: join(T, 'state'),
-    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets' };
+    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets',
+    // As in a worker coding on an OpenCode Go subscription: its proxy, which a Claude reviewer must not use.
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'proxy-token' };
 };
 const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : null);
 const count = (f) => (read(f) ?? '').split('\n').filter(Boolean).length;
@@ -172,6 +174,7 @@ writeFileSync(join(CL, '.claude.json'), JSON.stringify({ oauthAccount: { emailAd
 writeFileSync(join(T, 'bin', 'claude'), `#!/usr/bin/env bash
 if [ "$1" = auth ]; then [ -e "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/signed-out" ] && { echo '{"loggedIn":false}'; exit 1; }; echo '{"loggedIn":true}'; exit 0; fi
 printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${T}/claude-dir"
+printf '%s' "\${ANTHROPIC_BASE_URL-unset} \${ANTHROPIC_AUTH_TOKEN-unset}" > "${T}/claude-reach"
 printf '%s\\n' "$@" > "${T}/claude-argv"
 echo x >> "${T}/claude-calls"
 if [ -e "\${CLAUDE_CONFIG_DIR}/at-limit" ]; then echo '{"type":"result","is_error":true,"api_error_status":429,"result":"You have hit your limit"}'; exit 1; fi
@@ -195,7 +198,12 @@ const pairOf = (flag) => claudeArgv()[claudeArgv().indexOf(flag) + 1];
 t('DS-1279 AC1 the refuter runs read-only on claude, at opus and the refuter\'s effort, the prompt after --',
   [r.status, r.out, claudeArgv()[0], pairOf('--tools'), pairOf('--permission-mode'), pairOf('--model'), pairOf('--effort'), claudeArgv().slice(-2), read('claude-dir')],
   [0, 'CODEX_OK\n', '-p', 'Read,Grep,Glob', 'dontAsk', 'opus', 'low', ['--', 'Refute: a.ts:1'], CL]);
+t('DS-1279 AC1 it runs on that login alone: the caller\'s endpoint proxy and token are not passed on', read('claude-reach'), 'unset unset');
+t('DS-1279 AC1 its tools may not read the login\'s own credentials', JSON.parse(pairOf('--settings')).permissions.deny.includes(`Read(/${join(CL, '.credentials.json')})`), true);
 t('DS-1279 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
+r = codex('finder', '--base', 'HEAD', 'Find bugs');
+t('DS-1279 AC1 a finder there, with no shell, is given the diff from --base as a file to Read',
+  [r.status, /^You have no shell here, so you cannot run git\. The output of `git diff HEAD\.\.\.HEAD` is saved at \S+branch\.diff: Read it/m.test(claudeArgv().at(-1))], [0, true]);
 // DS-1279 AC3: the Claude reviewer cannot start: the review waits, and nothing runs on Codex.
 writeFileSync(join(CL, 'at-limit'), '');
 r = codex('refuter', 'x');

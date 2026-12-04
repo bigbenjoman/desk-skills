@@ -131,23 +131,26 @@ export async function readOnlyCall({ prompt, cd = null, model = null, effort, en
 export const CLAUDE_REVIEW_TOOLS = 'Read,Grep,Glob';
 // One read-only review call's claude arguments: print mode, its answer as one JSON result, the
 // read-only tools alone, no settings or MCP servers from any folder, and no session kept. With no
-// effort, none is passed (an OpenCode Go model takes none).
-export function claudeArgs({ prompt, model = null, effort = null }) {
+// effort, none is passed (an OpenCode Go model takes none). `deny`: permission rules loaded as the
+// call's only settings, which keep the reviewer from reading a credential (desk-codex.mjs).
+export function claudeArgs({ prompt, model = null, effort = null, deny = [] }) {
   return ['-p', '--output-format', 'json', '--tools', CLAUDE_REVIEW_TOOLS, '--allowedTools', CLAUDE_REVIEW_TOOLS,
     '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
+    ...(deny.length ? ['--settings', JSON.stringify({ permissions: { deny } })] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--', prompt];
 }
 
 // One read-only review call on claude, in `cd`: on a Claude login (its environment, `env`), or, with
 // `go` ({ keyFile, model }), through worker-endpoint.mjs on that OpenCode Go subscription's key and
-// model, its spend on that subscription's ledger lines. `message` is the result's text; `limit` is
-// true where the account answered HTTP 429, and `refused` names why worker-endpoint started nothing.
+// model (claude is given the model after its `opencode-go/`, as a Go worker is), its spend on that
+// subscription's ledger lines. `message` is the result's text; `limit` is true where the account
+// answered HTTP 429, and `refused` names why worker-endpoint or its proxy started nothing.
 //   -> Promise<{ code, timedOut, message, tail, error, limit, refused }>
 const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url));
-const REFUSED = /worker-endpoint: (refusing to start [^\n]*|could not start the endpoint proxy[^\n]*)/;
-export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
+const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
+export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
   const dir = go ? mkdtempSync(join(tmpdir(), 'review-go-')) : null;
-  const args = claudeArgs({ prompt, model: go ? go.model : model, effort: go ? null : effort });
+  const args = claudeArgs({ prompt, model: go ? go.model.slice(go.model.indexOf('/') + 1) : model, effort: go ? null : effort, deny });
   const call = go
     ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
     : { bin, args };

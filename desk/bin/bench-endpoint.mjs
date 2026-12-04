@@ -37,7 +37,7 @@ const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 export const providersPath = (dir = usageDir()) => join(dir, 'bench-providers.json');
 
 // What would send claude to a Claude login, or a model or endpoint other than the arm's.
-const CLAUDE_REACH = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)$|CLAUDE_CONFIG_DIR$)/;
+export const CLAUDE_REACH = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)$|CLAUDE_CONFIG_DIR$)/;
 const ANTHROPIC_HOST = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/i;
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])$/;
 const HEADER_NAME = /^[A-Za-z0-9-]+$/;

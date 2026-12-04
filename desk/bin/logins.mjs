@@ -1055,7 +1055,7 @@ export function setReviewsDefault(subs, s) {
 }
 // What a subscription is called where a worker's start is reported: its number, its kind and its plan,
 // e.g. `#6 Go Plus`, `#1 Claude Ultra`. A plan that already names the kind (`Go Plus`) is not repeated.
-const SHORT_KIND = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'Go' });
+export const SHORT_KIND = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'Go' });
 export const subTitle = (s) => {
   const kind = SHORT_KIND[s.tool];
   const plan = planOf(s);

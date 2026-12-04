@@ -32,20 +32,24 @@
 // A Claude login or an OpenCode Go subscription reviews too: each call is then `claude -p` with the
 // read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
 // the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
-// (worker-endpoint.mjs). Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
+// (worker-endpoint.mjs), its credential denied to those tools. Having no shell, a finder there is given
+// the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
 // review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call that cannot
 // start there (claude not found, the endpoint refusing the subscription, the account answering 429)
 // is a wait, exit 76, as a subscription at its limit is: the review never moves to Codex.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
 // 76 the review waits for its subscription · 2 usage · 3 lever off or §3 refuses.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
 import { GO } from './logins.mjs';
+import { secretDenies } from './bench.mjs';
+import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 
@@ -124,8 +128,25 @@ const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
 // What a role runs at on a Claude or Go reviewer: Claude at CLAUDE_REVIEW_MODEL and the role's effort;
 // Go at its subscription's model, named without its `opencode-go/`, with no effort of its own.
 const goModel = (s) => s.model.slice(s.model.indexOf('/') + 1);
+// Codex's `minimal` effort is not one of Claude's, whose lowest is `low`.
 const runAt = (at) => (pick.runner !== 'claude' ? at
-  : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' } : { ...at, model: CLAUDE_REVIEW_MODEL });
+  : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' }
+    : { ...at, model: CLAUDE_REVIEW_MODEL, effort: at.effort === 'minimal' ? 'low' : at.effort });
+// The credential a Claude or Go reviewer's tools may not read: the Go subscription's key file and its
+// folder, or the Claude login's own .credentials.json, so no prompt in a reviewed diff can have it
+// quoted into a finding.
+const credentialDenies = () => (pick.sub.tool === GO ? keyDenies(pick.sub.dir) : secretDenies([join(pick.login.dir, '.credentials.json')]));
+// A finder on claude has no shell, so it cannot run the git diff its brief names: the branch's diff
+// from `base` is saved for it to Read, and the prompt says where.   -> { prompt, dir }
+function withDiff(prompt, cd, base) {
+  const noGit = 'You have no shell here, so you cannot run git';
+  if (!base) return { prompt: `${prompt}\n\n${noGit}: read the changed files themselves.`, dir: null };
+  const dir = mkdtempSync(join(tmpdir(), 'review-diff-'));
+  const file = join(dir, 'branch.diff');
+  try { writeFileSync(file, execFileSync('git', ['diff', `${base}...HEAD`], { cwd: cd ?? undefined, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })); }
+  catch (e) { rmSync(dir, { recursive: true, force: true }); say(`the diff from ${base} could not be saved for the finder: ${e.message.split('\n')[0]}`); return { prompt: `${prompt}\n\n${noGit}: read the changed files themselves.`, dir: null }; }
+  return { prompt: `${prompt}\n\n${noGit}. The output of \`git diff ${base}...HEAD\` is saved at ${file}: Read it in place of any git diff the brief names, then Read or Grep the files themselves.`, dir };
+}
 
 // The last probe result, per repo, in the state directory a worker is granted, and the Codex login it
 // ran on when there is a choice. Any answered call counts as a pass and any failed one as a failure, so
@@ -139,15 +160,16 @@ const writeRecord = (ok) => {
   try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
 };
 
-function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role]) {
+function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], base = null) {
   const { model, effort } = runAt(at);
   if (onLogin() && pick.runner === 'codex') say(`on Codex login ${onLogin()}`);
   if (pick.label) say(`on subscription ${pick.label}`);
   if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
+  const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout })
-    : claudeReviewCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
-  call.then((r) => {
+    : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
+  call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
     // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
     if (pick.runner === 'claude' && (r.error || r.refused || r.limit)) {
       writeRecord(false);
@@ -188,7 +210,7 @@ if (role === 'settings') {
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
   choose(role);
-  run(role, prompt, cd, at);
+  run(role, prompt, cd, at, base);
 } else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
   cdDir = cd;
