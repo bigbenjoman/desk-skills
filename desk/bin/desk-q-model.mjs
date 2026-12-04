@@ -352,7 +352,10 @@ import {
   readPostMerge,
 } from './post-merge.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
-import { blockersOf } from './queue-states.mjs';
+import {
+  FINISHED,
+  blockersOf,
+} from './queue-states.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -1200,6 +1203,8 @@ export function triageOf(at, key) {
 }
 // A ticket's lane: the queue's, else its triage record's `tr`.
 const laneOf = (t, tr) => (t.lane && t.lane !== '?' ? t.lane : tr?.lane ?? '?');
+// A ticket row's lane in the JSON views (repoJson's tickets, queuePageJson's rows): laneOf's, null where none is known.
+const rowLane = (b, t) => { const l = laneOf(t, triageOf(b, t.key)); return l === '?' ? null : l; };
 
 // A running ticket's stage: its worker's last marker, so it is never behind the worker, else the last
 // pass's reading of the queue. `log` says which; `at` is when the worker said it, or the last pass.
@@ -1362,9 +1367,15 @@ function lightBatch(c, repoName, batch, limits) {
 // work finished. A ticket stays counted until the day ends; one with no time recorded counts, as nothing
 // says it finished another day.
 export function doneToday(q, now = Date.now()) {
+  return doneTodayEntries(q, now).length;
+}
+
+// The [key, ticket] pairs doneToday counts, so the Queue's Done rows (queuePageJson) list exactly the
+// tickets its header's done figure counts.
+export function doneTodayEntries(q, now = Date.now()) {
   const day = new Date(now).toDateString();
   const today = (t) => { const at = Date.parse(t.merged_at ?? t.updated_at ?? ''); return !Number.isFinite(at) || new Date(at).toDateString() === day; };
-  return Object.values(everyTicket(q)).filter((t) => t?.state === 'done' && !prRow(t) && today(t)).length;
+  return Object.entries(everyTicket(q)).filter(([, t]) => t?.state === 'done' && !prRow(t) && today(t));
 }
 
 function loadBatch(c, repoName, batch, limits, now) {
@@ -4589,16 +4600,24 @@ const holderHolds = (r, w, held) => {
 // whose places the holders that still hold fill, as budgetHolds counts them, with those holders. A file
 // one of them has since left has a free place, so it holds nothing. A pass line that recorded no files
 // says only that the ticket shares them, while any of its holders still holds.
-function heldWords(r, key) {
+// The holders that still hold ticket `key` back, each as recorded, with the files they fill (null for a
+// pass line that recorded none).
+function holding(r, key) {
   const rec = r.passHolds?.[key];
   if (rec?.holds?.length) {
     const files = rec.holds.map((h) => ({ ...h, with: h.with.filter((w) => holderHolds(r, w, key)) })).filter((h) => h.with.length >= h.k);
-    if (!files.length) return null;
-    const who = [...new Set(files.flatMap((h) => h.with))];
-    return `waits for ${who.join(', ')} (collides on ${files.map((h) => `${h.file}, ${h.with.length} of ${h.k} place${h.k === 1 ? '' : 's'} taken`).join('; ')})`;
+    return { who: [...new Set(files.flatMap((h) => h.with))], files };
   }
-  const clash = (rec?.with ?? []).filter((w) => holderHolds(r, w, key));
-  return clash.length ? `waits for ${clash.join(', ')} (shared files)` : null;
+  return { who: (rec?.with ?? []).filter((w) => holderHolds(r, w, key)), files: null };
+}
+// The tickets that still hold ticket `t` back on a shared file's budget, by key: another batch's holder
+// is recorded as "key in batch x", whose key alone names its ticket.
+const holdersOf = (r, t) => [...new Set(holding(r, t.key).who.map((w) => String(w).split(' in ')[0]))];
+function heldWords(r, key) {
+  const { who, files } = holding(r, key);
+  if (!who.length) return null;
+  if (!files) return `waits for ${who.join(', ')} (shared files)`;
+  return `waits for ${who.join(', ')} (collides on ${files.map((h) => `${h.file}, ${h.with.length} of ${h.k} place${h.k === 1 ? '' : 's'} taken`).join('; ')})`;
 }
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0.
@@ -4848,6 +4867,9 @@ const placedMoved = (x) => {
 // A sweep with no PR yet (pass.mjs sweep, spawn-order.mjs isSweep): it holds no other ticket, and waits
 // for its files to be quiet before it starts.
 const sweepRow = (x) => !x.pr && !!x.t.sweep;
+// An unfinished expedited ticket (config §3b Expedite label, queue-writer.mjs toExpedited): first in the
+// spawn order, and it may take one slot above the batch's own number.
+const expeditedRow = (x) => !!x.t.expedited && !FINISHED.includes(x.t.state);
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
@@ -4913,6 +4935,13 @@ function afterPrs(r, x) {
   const open = x.k === 'waiting' ? unmergedBlockers(r.q, x.t) : [];
   return open.length && open.every((b) => prOf(r, b)) ? `after ${open.map((b) => prOf(r, b)).join(', ')}` : null;
 }
+// STARTS and SHIPS for row `x` of batch `b` under its forecast `F`: a ticket with a PR open has started
+// and has no ship date of its own. `max` cuts an "after #…" start to the column, where there is one.
+const startsText = (b, F, x, now, max = null) => {
+  const a = afterPrs(b, x);
+  return x.pr ? 'started' : a ? (max ? cut(a, max) : a) : startsCell(F, x, now);
+};
+const shipsText = (F, x, now) => (x.pr ? '—' : shipsCell(F, x, now));
 
 // Coloured runs cut to `max` columns as `cut` would.
 function cutSegs(segs, max) {
@@ -5002,10 +5031,14 @@ const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 // it names none. TICKET is the ticket the item is about (itemKey), the key a drop of a put-off item takes.
 // How long an item has waited, for WAITING, or ''.
 const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - item.since)) : '');
-const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
+// An item's WHAT IT NEEDS (`need`) and TITLE (`what`), for desk-q's row and the app's alike.
+const itemTexts = (r, { r: b, item }) => {
   const checks = followCheckText(item);
-  const shown = item.claim ? `checking (${item.claim.session}) · ${checks}` : checks;
-  const what = `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}`;
+  return { need: item.claim ? `checking (${item.claim.session}) · ${checks}` : checks,
+    what: `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
+};
+const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
+  const { need: shown, what } = itemTexts(r, { r: b, item });
   // Selectable, so n resolves it: `item` is its needs-you key and `word` the batch it is listed under.
   const row = segRow(`item ${t.key}`, cutRuns([
     [[`  ${rpad('-', 4)}  ${cutPad(itemKey(t, item), kw)}`, null]], [[pad(LABEL[k], STATE_W), STATE_SGR[k]]],
@@ -5018,6 +5051,12 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
 const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
+// needsCount's rows (and stepRows, held by a person's step) are those not put off: the rest of Needs
+// you is Put off. `gk` is the state key a row draws as, PUT_OFF for a put-off Needs you row.
+function needsGroups(r) {
+  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
+  return { nc, gk: (x) => (groupOf(x.k) === 'needs' && !asked.has(x) ? PUT_OFF : x.k) };
+}
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
 // to that epic's tickets, each keeping its place in the whole queue. A group's heading is a row with
@@ -5139,10 +5178,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  // needsCount's rows (and stepRows, held by a person's step) are those not put off: the rest of
-  // Needs you is Put off.
-  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
-  const gk = (x) => (groupOf(x.k) === 'needs' && !asked.has(x) ? PUT_OFF : x.k);
+  const { nc, gk } = needsGroups(r);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
@@ -5152,9 +5188,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   // amber or red by that age.
   const wait = (x) => { const g = ageOf(x, now); return g == null ? '' : span(g); };
   const its = [...items, ...after, ...offItems];
-  // A ticket with a PR open has started and has no ship date of its own.
-  const starts = (x) => { const a = afterPrs(of(x), x); return x.pr ? 'started' : a ? cut(a, 12) : startsCell(Fof(x), x, now); };
-  const ships = (x) => (x.pr ? '—' : shipsCell(Fof(x), x, now));
+  const starts = (x) => startsText(of(x), Fof(x), x, now, 12);
+  const ships = (x) => shipsText(Fof(x), x, now);
   const dash = its.length ? ['—'] : [];
   const w = queueWidths(width, [...list.map((x) => x.t.key), ...its.map(({ t, item }) => itemKey(t, item))], [...list.map(wait), ...its.map(({ item }) => itemWait(item, now))],
     { starts: [...list.map(starts), ...dash], ships: [...list.map(ships), ...dash] });
@@ -5169,8 +5204,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
-    // A sweep says so first, where a long reason cannot cut it.
-    fitSegs((sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    // A sweep says so first, where a long reason cannot cut it, and so does an expedited ticket.
+    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -5186,6 +5221,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
+  if (list.some(expeditedRow)) foot.push('', 'expedited: carries the expedite label, so it starts first and may take one slot above the batch\'s own number (§3b Expedite label)');
   if (list.some(sweepRow)) foot.push('', 'sweep: a change across many files; it holds no other ticket and starts once its files are quiet (§3b Sweep: files in scope)');
   if (list.some(resortedWhy)) foot.push('', '^ moved up by the pass\'s re-sort, so the whole queue finishes soonest');
   if (list.some(placedMoved)) foot.push('', '~ placed by you, then moved by the pass from the place you gave it to this one, so the whole queue finishes that much sooner (§3b Queue order: placed tickets is move-and-say)');
@@ -6013,10 +6049,10 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
 /**
  * @typedef {RepoIdentity & { error: null, live: boolean, last_pass_at: string | null, last_pass: string,
  *   running: number, ready: number, merging: number, waiting: number, needs_you: number, put_off: number, for_session: number, done: number,
- *   workers: { running: number, allowed: number | null, cap: number, cap_now: number, cap_why: string | null, ready_no_slot: number },
+ *   workers: { running: number, allowed: number | null, cap: number, cap_now: number, cap_why: string | null, ready_no_slot: number, ready_no_place: number },
  *   all_done_by: string, wait_cause: string | null,
  *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
- *   jira_browse: string | null }} RepoFigures
+ *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number, state: string | null }[] }} RepoFigures
  */
 /** @typedef {RepoIdentity & { error: string }} RepoFault */
 /**
@@ -6107,11 +6143,32 @@ function repoFigures(r, needs, now, checkin) {
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
     needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
+    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)),
+      ready_no_place: placeless(r) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null,
     batches: (r.batches ?? []).filter((b) => b.batch).map((b) => ({ id: b.id, name: b.word, running: count(b, 'running'), needs_you: needsCount(b).shown })),
     production_broken: needs.rows.filter((x) => PRODUCTION_BROKEN.test(x.t.park?.question ?? '')).map((x) => x.t.key),
-    jira_browse: jiraBrowseOf(r.slug) };
+    jira_browse: jiraBrowseOf(r.slug),
+    supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
+}
+// The ready tickets the app's "ready, no free slot" callout counts (workers.ready_no_place): those a
+// worker or machine slot holds (unslotted) and those a shared file's budget holds, whose holders
+// slotHolders names in its hover card. workers.ready_no_slot, which scripts read, and desk-q's own
+// "ready with no free slot" stay unslotted's, slot holds alone.
+/** @param {any} r a repo row (Batch) or one of its loaded batches, whose `rows` Batch does not type @returns {number} */
+const placeless = (r) => (r.batches ? r.batches.reduce((a, b) => a + placeless(b), 0)
+  : (r.rows ?? []).filter((x) => x.k === 'ready' && ['slot', 'files'].includes(startHold(r, x.t)?.kind ?? '')).length);
+// The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
+// repo: each holder's key, how many ready tickets it holds, most first, and its state key in the repo's
+// Queue (running, a handoff's waiting, …), null for a holder no batch of the repo lists (another batch's).
+/** @param {Batch} r @returns {{ key: string, ready: number, state: string | null }[]} */
+function slotHolders(r) {
+  const held = new Map(), state = new Map();
+  for (const b of /** @type {any[]} */ (r.batches ?? [r])) {
+    for (const x of [...(b.rows ?? []), ...(b.prs ?? [])]) state.set(x.t.key, x.k);
+    for (const x of b.rows ?? []) if (x.k === 'ready') for (const k of holdersOf(b, x.t)) held.set(k, (held.get(k) ?? 0) + 1);
+  }
+  return [...held].map(([key, ready]) => ({ key, ready, state: state.get(key) ?? null })).sort((a, c) => c.ready - a.ready || a.key.localeCompare(c.key));
 }
 // Where a repo's ticket pages live on its §4 Jira site, `https://<site>/browse/`, the key to append;
 // null where it has no site.
@@ -6191,10 +6248,56 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
     if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
     const x = all.find((y) => y.t.key === row.id);
     const pr = x ? prLinkOf(r, x.t) : null;
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x?.t.lane ?? null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
+    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
+}
+
+// What the desk app's Queue reads (desk-ui GET /api/repos/<id>): the repo's or batch's home figures, who
+// runs its passes, and every row desk-q's Queue draws, under the group the app shows it in (desk-q's
+// state keys): ticket rows in queue order, then each counted item that is not a ticket row (a step, an
+// ask, a sign-in, …; `kind` says which) as desk-q adds them, so a count never names more than the rows
+// show: needs, follow (For a session), putoff (put off with not-now, which no count includes), the
+// rest, and done (what the header's done figure counts: done today, archived ones included), newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
+// and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
+// unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask
+// gives it a home row.
+export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
+  // `unreadable`: each batch of a merged row whose queue cannot be read, said as desk-q's Queue head says it.
+  const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug),
+    unreadable: (r.unreadable ?? []).map(unreadableText) };
+  if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
+  const { nc, gk } = needsGroups(r);
+  // A row put off reads as put off, as desk-q labels it (LABEL[gk(x)]).
+  const item = (k) => (it) => {
+    const { need, what } = itemTexts(r, it);
+    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER || k === PUT_OFF ? k : 'needs', pos: null, need,
+      holders: [], behind: [], starts: '—', ships: '—', title: what || null, lane: null, size: null };
+  };
+  const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...nc.offItems.map(item(PUT_OFF))];
+  // A repo with no batch but a session's ask has home's row for it (hasBatch), so its header counts what its rows show.
+  // A merged row's lead may have no queue while another of its batches has one, so every batch is asked.
+  if (!(r.batches ?? [r]).some((b) => b.q)) return { ...id, error: null, figures: r.asks?.length ? repoFigures(r, nc, now, checkin) : null, passes: null, rows: items };
+  const bs = r.batches ?? [r];
+  const Fs = new Map(bs.map((b) => [b, forecastOf(b, { now, checkin })]));
+  const of = (x) => x.b ?? r;
+  const row = (x) => {
+    const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
+    return { key: t.key, group: groupOf(gk(x)), state: gk(x) === PUT_OFF ? PUT_OFF : x.k, pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
+      holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
+      starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
+      lane: rowLane(b, t), size: tr.size ?? null };
+  };
+  // The tickets the header's done figure counts (doneToday): done today, archived ones included.
+  const done = bs.flatMap((b) => (b.q ? doneTodayEntries(b.q, now) : []).map(([key, t]) => {
+    const tr = triageOf(b, key) ?? {};
+    return [String(isoOrNull(t.merged_at) ?? ''), { key, group: 'done', state: 'done', pos: null, need: '', holders: [], behind: [],
+      starts: '—', ships: '—', title: tr.summary ?? null, lane: rowLane(b, t), size: tr.size ?? null }];
+  })).sort(([a], [c]) => c.localeCompare(a)).map(([, x]) => x);
+  return { ...id, error: null, figures: repoFigures(r, nc, now, checkin),
+    passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), run_by: r.run?.by ?? null, supervisor_off: supervisorOff(r) },
+    rows: [...[...r.rows, ...r.prs].map(row), ...items, ...done] };
 }
 
 /** @returns {TicketView} */

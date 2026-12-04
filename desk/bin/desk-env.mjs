@@ -208,7 +208,8 @@
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
 //                                             and the usable ones (logins.mjs); then, per Claude login not off,
 //                                             the configured repos' checkouts it has not trusted, each with
-//                                             its one-time command (`untrusted` in --json)
+//                                             its one-time command (`untrusted` in --json); --folder <name>
+//                                             lists that unlisted folder whatever its check found
 //   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
 //                                             set one login unused or off, or Claude's one fallback (new work
 //                                             of the repos following the default starts there while the
@@ -4207,7 +4208,13 @@ if (isMain) {
           break;
         }
         if (sub === 'check') {
-          const r = L.checkLogins(subs);
+          const flag = rest.indexOf('--folder');
+          const folder = flag >= 0 ? rest[flag + 1] : null;
+          if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
+            console.error('desk-env logins check: --folder takes the name of a folder under a logins folder, e.g. login-3');
+            process.exit(2);
+          }
+          const r = L.checkLogins(subs, { keep: folder ? L.TOOLS.map((t) => join(L.loginsFolder(t), folder)) : [] });
           // Each Claude login desk may start work on, and the configured repos' checkouts it has a
           // first-run prompt still to answer for.
           const checkouts = repoCheckouts();
