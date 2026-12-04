@@ -535,6 +535,7 @@ import {
   markFailed as markHealthFailed,
 } from './health.mjs';
 import {
+  REGISTRY as HOST_REGISTRY,
   actionRecord,
   admitRequest,
   handleRequest,
@@ -542,6 +543,9 @@ import {
   hostActionPark,
   hostFixtureName,
   parseHostActions,
+  parseSmokeTier,
+  spendLedger,
+  ticketCallFacts,
 } from './host-actions.mjs';
 import { readInstalled } from './installed.mjs';
 import {
@@ -621,6 +625,7 @@ import {
 } from './logins.mjs';
 import {
   PAUSED_LOGIN_MOVE_KEY,
+  SPEND_CEILING_KEY,
   overrideWhy,
   pausedLoginMoveOn,
   setSizingRows,
@@ -1131,6 +1136,7 @@ import {
   fold as ledgerFold,
   verdictHeld,
 } from './ticket-ledger.mjs';
+import { criteria as ticketCriteria } from './ticket-refresh.mjs';
 import {
   settledLines as tmpfsSettled,
   tmpfsStep,
@@ -3380,10 +3386,25 @@ for (const t of Object.values(queue().tickets)) {
     report.parked.push(`${t.key}: ${why}`);
   };
   if (DRY) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
-  if (actionRecord(HOST_DIR, t.key, c.head, c.handler)) { toPerson(`host action ${c.handler} already ran at ${String(c.head).slice(0, 9)}`); continue; }
+  const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
+  if (done) {
+    // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
+    const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'put to you' : done.outcome}, without running,`;
+    toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
+    continue;
+  }
   if (hostRow.errors.length) { report.clears.push(`${t.key}: host action ${c.handler} waits for config §4 Host actions to parse: left parked`); continue; }
+  // A paid call (capability capped-call) is checked against its ticket's text and §4 Smoke tier, and
+  // reserves its cents in the spend ledger before its key is resolved (host-actions.mjs handleRequest).
+  let paid = {};
+  if (HOST_REGISTRY.get(c.handler)?.capability === 'capped-call') {
+    let text;
+    try { text = cloudTicketText(t.key); } catch (e) { toPerson(`host action ${c.handler} did not run: its ticket text could not be read (${e.message})`); continue; }
+    paid = { ticket: ticketCallFacts(text, ticketCriteria), smokeTier: parseSmokeTier(E.configValues('smoke-tier')),
+      spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
+  }
   const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}` });
+    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);
@@ -3506,6 +3527,9 @@ const statusPr = (t, here) => {
   if (s?.pr == null || foreign({ url: s.url }, here)) return null;
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
+// How many of the newest merged PRs shippedElsewhere reads, as many as the search it replaced returned: a
+// PR opened before them is not seen.
+const MERGED_WINDOW = 1000;
 function shippedElsewhere(t) {
   const recorded = [...(t.result?.pr != null ? [recordedPr(t, t.result.pr)] : []), ...mergedPrs(t)];
   let here, status, mine;
@@ -3517,10 +3541,10 @@ function shippedElsewhere(t) {
   judge(hereRepo());
   try {
     const since = Math.max(...[Date.parse(t.added_at), mine.size ? Date.parse(t.merged_at) : NaN].filter((n) => !Number.isNaN(n)), -Infinity);
-    const search = since === -Infinity ? t.key : `merged:>=${new Date(since).toISOString().slice(0, 10)}`;
-    // 1000 is the most a GitHub search returns.
-    const prs = cached(`merged:${search}`, () => JSON.parse(readOrThrow(`gh pr list --search ${search}`, 'gh',
-      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--search', search, '--limit', '1000', '--json', 'number,headRefName,mergedAt,url'])));
+    // The newest merged PRs, read once a pass for every ticket and matched here, never by a GitHub search,
+    // whose limit is far tighter than ordinary reads. gh lists them newest-created first.
+    const prs = cached('merged-prs', () => JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
+      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,headRefName,mergedAt,url'])));
     const list = Array.isArray(prs) ? prs : [];
     const seen = list.find((p) => p?.url)?.url;
     if (seen) judge(repoOfPr(seen));
@@ -3529,7 +3553,7 @@ function shippedElsewhere(t) {
     // A status read as MERGED was written for the ticket's own result.pr, its merge known before the spawn
     // cleared it. Its own PRs, however recorded, may have merged after merged_at (which keeps only the first
     // merge): they are not news, and neither is anything merged by the last of them. Each one's merge time
-    // is the status's for that PR, else the search's (a capped search may leave that PR out).
+    // is the status's for that PR, else the list's (a capped list may leave that PR out).
     if (status?.merged) mine.add(status.pr);
     let own = mine.size || status?.later ? at : NaN;
     for (const n of mine) {

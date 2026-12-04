@@ -1,10 +1,10 @@
 // suite: pass report causes: every waiting line names a cause from a closed list, which picks its list
 // layer: L1
-import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAUSES, causedReport, listOf, reportAction, yoursText, unknownFindings } from '../desk/bin/pass/causes.mjs';
 import { decideReportLines } from '../desk/bin/pass/report.mjs';
+import { passSource } from './static_checks.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -66,17 +66,10 @@ for (const c of PERSON_CAUSES) {
     j(['WAITING ON YOU:\n  G-1: config §3 pr-images is "ask" (yours: a config §3 row that is not yes)', 'waiting, nothing for you to do:\n  T-1: waits on its session']));
 }
 
-// ---- AC5: the pass's source puts no line on either list but through its cause
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-const files = ['pass.mjs', ...readdirSync(join(BIN, 'pass')).filter((f) => f.endsWith('.mjs')).map((f) => join('pass', f))];
-const src = Object.fromEntries(files.map((f) => [f, readFileSync(join(BIN, f), 'utf8')]));
-const hitsIn = (files, re) => Object.entries(files).flatMap(([f, s]) => s.split('\n').map((l, i) => [f, i + 1, l]).filter(([, , l]) => re.test(l)).map(([file, n]) => `${file}:${n}`));
-const hits = (re) => hitsIn(src, re);
-// A line put on either list other than by report.say: a push, by name or by a computed list, or the list
-// taken into a name of its own (an alias or a destructure) where a push would not read as report's.
-const BYPASS = /report\.(waiting|waits)\.(push|unshift|splice)\(|report\[[^\]]*'(waiting|waits)'[^\]]*\]\.(push|unshift|splice)\(|=\s*(?:s\.)?report\.(waiting|waits)\s*[;,)]|\{[^}]*\b(waiting|waits)\b[^}]*\}\s*=\s*(?:s\.)?report\b/;
-const bypasses = (files) => hitsIn(files, BYPASS).filter((h) => !h.startsWith('pass/causes.mjs'));
-t('DS-1192 AC5 nothing puts a line on report.waiting or report.waits but report.say', j(bypasses(src)), '[]');
+// ---- AC5: the pass's source puts no line on either list but through its cause. The scans of the
+// source for a line put on a list other than by report.say, and for a cause not on the list, are the
+// static stage's (tests/static_checks.mjs, its `causes` check).
+const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
 t('DS-1192 AC5 every phase\'s report action goes through the cause router', /report: reportAction\(report\)/.test(src['pass.mjs']), true);
 {
   const r = causedReport({ waiting: [], waits: [], done: [] });
@@ -87,13 +80,6 @@ t('DS-1192 AC5 every phase\'s report action goes through the cause router', /rep
   on({ type: 'report', list: 'done', line: 'A-4: done' });
   t('DS-1192 AC5 the router puts a waiting action where its cause says, whatever list it names; one with no cause is the person\'s and unknown; any other list as named',
     j([r.waiting, r.waits, r.done, r.unknownCauses.length]), j([['A-2: a grant named on the nobody list', 'A-3: no cause'], ['A-1: a timer named on the person list'], ['A-4: done'], 1]));
-}
-t('DS-1192 AC5 no phase says a waiting line through the list-only say()', j(hits(/\bsay\((?:[^,()]+, )?'(waiting|waits)'/)), '[]');
-t('DS-1192 AC5 every waiting action written out by hand names a cause', j(hits(/list: '(waiting|waits)'/).filter((h) => !/cause/.test(src[h.split(':')[0]].split('\n')[Number(h.split(':')[1]) - 1]))), '[]');
-{
-  const named = Object.values(src).flatMap((s) => [...s.matchAll(/\b(?:sayWait|waitOn)\((?:[\w.?]+, )?'([a-z-]+)'/g)].map((m) => m[1]));
-  t('DS-1192 AC5 the pass names causes where it says its waiting lines', named.length > 40, true);
-  t('DS-1192 AC5 every cause the pass names is on the list', j([...new Set(named)].filter((c) => !Object.hasOwn(CAUSES, c))), '[]');
 }
 // A failed read, copy or write that no pass retries is the person's step, not a re-run: the fixtures
 // copy happens only at spawn or resume, the Decisions check is not run again for the handed-off
@@ -131,19 +117,6 @@ t('DS-1192 AC5 every waiting action written out by hand names a cause', j(hits(/
   t('DS-1192 one that got no answer or a 5xx is a re-run, as the next pass pushes again; any other refusal is the person\'s step',
     /const pushCause = \(r\) => \(r\.unreached \|\| transientPush\(r\.out\) \? 'rerun' : 'step'\);/.test(src['pass.mjs']), true);
 }
-// A time-class line pushed onto the person list, each way round the router, is caught by the same scan.
-{
-  const planted = {
-    'pass/x.mjs': [
-      'if (x) report.waiting.push(`A-1: waits for the timer`);',
-      "report['waiting'].push(`A-2: waits for a slot`);",
-      'const w = report.waiting;',
-      'const { waiting } = s.report;',
-    ].join('\n'),
-  };
-  t('DS-1192 AC5 a planted push of a timer line onto the person list fails the source check, by name, computed, aliased or destructured',
-    j(bypasses(planted)), j(['pass/x.mjs:1', 'pass/x.mjs:2', 'pass/x.mjs:3', 'pass/x.mjs:4']));
-  t('DS-1192 AC5 and said through its cause, a timer line never reaches the person', listOf('timer'), 'waits');
-}
+t('DS-1192 AC5 said through its cause, a timer line never reaches the person', listOf('timer'), 'waits');
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

@@ -170,6 +170,7 @@ const lineOf = (U, attempt, slug = 'acme__widgets') => auditLines(slug, U).filte
   const j3 = auditJoin(S, { dir: U, slug: 'acme__widgets', key: 'OB-3' });
   t('AC3 a skipped start shows its skip in the join', j3.map((x) => x.skip), ['before_activation']);
   t('AC3 a start with no recorded projection reads as none of it known', j3.map((x) => x.projection), [{ known: 0, of: 5 }]);
+  t('AC3 the join names each start\'s workload tier, unknown with no projection', [ja.tier, j3[0].tier], ['M', 'unknown']);
   const cli = spawnSync(process.execPath, [CLI, '--audit', 'OB-1'], { env: { ...process.env, DESK_AUTOPILOT_STATE: S, DESK_USAGE_DIR: U }, encoding: 'utf8' });
   t('AC3 run by hand, --audit prints the join', [cli.status, Array.isArray(JSON.parse(cli.stdout || 'null'))], [0, true]);
   t('and refuses an argument that is not one', spawnSync(process.execPath, [CLI, '--audit', '../x'], { encoding: 'utf8' }).status, 2);
