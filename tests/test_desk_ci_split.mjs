@@ -7,7 +7,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSplit, checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
+import { checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -21,21 +21,12 @@ const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8
 const lines = (f) => read(f).split('\n');
 const before = readFileSync(join(root, 'tests/fixtures/desk-ci-before-split.md'), 'utf8');
 
-// AC1: the core is at most 20,480 bytes, the bound is a real one, and desk-ci is off the size
-// check's allow-list.
-checkSize({ t, root, name: 'desk-ci', core, before });
+// AC1: the core is at most 20,480 bytes (the static stage's check, tests/static_checks.mjs), the
+// bound is a real one, and desk-ci is off the size check's allow-list.
+checkSize({ t, name: 'desk-ci', before });
 
-// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word.
-// The fixture stays frozen, so a paragraph a later ticket rewrote is named by text only it holds
-// (`split_check.mjs`'s `rewritten`).
-const REWRITTEN = [
-  ['DS-259', '"Can resolve" means any value other than a GitHub-hosted image label', 1], // a repo's declared AWS runner labels resolve to its own cloud runner
-  ['DS-261', 'and the protection writes below, each shown first', 1], // `aws-fallback off` is a write too
-  ['DS-261', '--- name: desk-ci description: >-', 1], // the frontmatter names aws-fallback in its description and argument-hint
-  ['DS-263', 'summed over every attempt. Runs whose jobs were not read are scaled in per stratum', 1], // billed minutes count against the included minutes
-  ['DS-263', 'the same rounding with no multiplier and no cap', 1], // self-hosted minutes count to the second
-];
-checkSplit({ t, label: 'AC2', before, files, read, headings: 10, minRows: 26, rewritten: REWRITTEN });
+// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word:
+// the static stage's check (tests/split_cases.mjs).
 
 // AC3: the core's step table names, for each step, the sections it moved and the one file to read.
 const table = stepTable(core);
