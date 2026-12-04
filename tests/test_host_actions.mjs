@@ -340,6 +340,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('DS-1176 AC6 nor one that never makes a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then the suite never makes a live call.\n').live, false);
   t("DS-1176 AC6 nor one that doesn't make a live call", facts("h2. Acceptance criteria\n# AC1: The replay doesn't make any live call\n").live, false);
   t('DS-1176 a negated precondition with no comma does not hide a live criterion', facts('h2. Acceptance criteria\n# AC1: Given no fixture exists then one live call is made\n').live, true);
+  t('DS-1176 AC6 nor one whose negator follows "live" in its clause', facts('h2. Acceptance criteria\n# AC1: Given CI, then live calls are never made.\n').live, false);
+  t('DS-1176 AC6 nor "the live API is not called"', facts('h2. Acceptance criteria\n# AC1: Then the live API is not called\n').live, false);
   t('DS-1176 a live clause after a negated one still counts', facts('h2. Acceptance criteria\n# AC1: It does not replay the fixture but makes a live call\n').live, true);
   t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(facts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
     j({ model: 'anthropic/claude-haiku-5-5', live: true }));
