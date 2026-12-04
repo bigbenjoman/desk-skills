@@ -83,6 +83,12 @@ if (hook && fs.existsSync(hook)) {
 const prs = JSON.parse(fs.readFileSync(F, 'utf8'));
 const out = (x) => console.log(typeof x === 'string' ? x : JSON.stringify(x));
 if (a[0] === 'pr' && a[1] === 'list') {
+  // DS-1332: an --author search (but for Dependabot's) is refused, as GitHub refused searches for 40
+  // minutes while ordinary reads worked: a lane lists by base and state and filters locally. A --search
+  // is still answered: the calls left searching (linked-issues.mjs's merged PRs among them) are DS-1334's.
+  if (a.includes('--author') && at('--author') !== 'app/dependabot') {
+    console.error('GraphQL: API rate limit exceeded for search'); process.exit(1);
+  }
   const listed = Object.entries(prs).filter(([, p]) => p.state === at('--state') && (!a.includes('--base') || p.base === at('--base'))
       && (!a.includes('--head') || p.head === at('--head')) && (!a.includes('--author') || (p.author ?? 'tester') === at('--author')))
     .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN',
