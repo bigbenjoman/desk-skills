@@ -1217,6 +1217,10 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
   tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
   if (handOver) tq.supervised = true;
+  // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
+  // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
+  const epicRow = q.epic && q.epic !== key ? q.tickets[q.epic] : null;
+  if (planPark(epicRow)) epicRow.moved_out = [...(Array.isArray(epicRow.moved_out) ? epicRow.moved_out : []), { key, to: batchWord(dest), base: dest.base, at: tq.tickets[key].moved_from.at }];
   // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);

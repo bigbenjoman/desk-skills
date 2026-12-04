@@ -31,7 +31,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt } from './batch-state.mjs';
+import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
@@ -98,8 +98,9 @@ function start(epic, branch, { noEpic = false } = {}, slug = E.repoSlug()) {
   return [`batch ${epic} started on ${branch}: ${own.queue}. It is not handed to the supervisor until Stage 4 runs queue.mjs --batch ${epic} set-batch supervised=true`];
 }
 
-// A ticket some worker has begun: spawned, past triage, or with a PR.
-const startedTicket = (t) => t.spawned_at != null || ['running', 'done', 'failed'].includes(t.state) || t.result?.pr != null;
+// A ticket some worker has begun and not finished: spawned, past triage, or with a PR, and not done
+// with that PR merged or closed (a finished ticket, a base-red repair say, leaves nothing to lose).
+const startedTicket = (t) => !ticketFinished(t) && (t.spawned_at != null || ['running', 'done', 'failed'].includes(t.state) || t.result?.pr != null);
 
 // -> lines saying what was removed and what became of the branch. With `keepTriage`, the state folder's
 // triage/ records stay, so the epic's next start triages only the children that have none.
