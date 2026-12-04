@@ -557,7 +557,11 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
 
   const dear = await go({ args: { model: 'm-dear', maxTokens: 1000 } });
   t('DS-1162 a call whose worst case is over the cents reserved is not made, and settles at nothing',
-    `${dear.r.code} ${dear.calls.length} ${j(dear.settled)} ${/could cost up to [\d.]+ cents \(\d+ input characters and 1000 output tokens at m-dear's price\), over the 5 reserved, so it was not made: ask again reserving at least \d+ cents/.test(dear.r.err)}`, '1 1 [["sp-9",0]] true');
+    `${dear.r.code} ${dear.calls.length} ${j(dear.settled)} ${/could cost up to [\d.]+ cents \(\d+ input bytes and 1000 output tokens at m-dear's price\), over the 5 reserved, so it was not made: ask again reserving at least \d+ cents/.test(dear.r.err)}`, '1 1 [["sp-9",0]] true');
+  // 20,000 CJK characters are 60,000 UTF-8 bytes: 2 cents counted as characters, 6 as bytes, over the 5 reserved.
+  const wide = await go({ input: { messages: [{ role: 'user', content: '漢'.repeat(20000) }] } });
+  t('DS-1162 the worst case counts input bytes, not characters, so wide text cannot slip under the reservation',
+    `${wide.r.code} ${wide.calls.length} ${j(wide.settled)} ${/\(600\d\d input bytes and 100 output tokens/.test(wide.r.err)}`, '1 1 [["sp-9",0]] true');
   const unknown = await go({ args: { model: 'm-none' } });
   t('DS-1162 a model the gateway does not list is not called, and settles at nothing', `${unknown.r.code} ${unknown.calls.length} ${j(unknown.settled)} ${unknown.r.err.includes('lists no model m-none')}`, '1 1 [["sp-9",0]] true');
   const noUsage = await go({ gateway: { chat: { id: 'gen_02', choices: [] } } });
@@ -579,6 +583,14 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const cliSettle = stubSettle();
   const missing = await brokerMain(['--model', 'm-smoke', '--max-tokens', '10', '--cents', '1', '--input', '/nonexistent/in.json'], { DESK_SPEND_RESERVATION: 'sp-c', AI_GATEWAY_API_KEY: KEY }, { settle: cliSettle, fetch: stubGateway().fetch });
   t('DS-1162 the CLI given an input it cannot read makes no call and settles at nothing', `${missing.code} ${j(cliSettle.log)}`, '1 [["sp-c",0]]');
+  // A ledger that throws on settle (its lock timed out) still leaves the paid response printed.
+  const cliIn = join(scratch('broker-cli-'), 'in.json');
+  writeFileSync(cliIn, j(INPUT));
+  const throwing = () => { throw new Error('the spend ledger lock was held past 30s'); };
+  const kept = await brokerMain(['--model', 'm-smoke', '--max-tokens', '100', '--cents', '5', '--input', cliIn], { DESK_SPEND_RESERVATION: 'sp-t', AI_GATEWAY_API_KEY: KEY }, { settle: throwing, fetch: stubGateway().fetch });
+  t('DS-1162 a settle that throws after a paid call still prints its response, and says the reservation counts at its size',
+    `${kept.code} ${j(JSON.parse(kept.out).response)} ${kept.err.includes('its reservation could not be settled (the spend ledger lock was held past 30s), so it counts at its reserved size')}`,
+    `0 ${j(RESPONSE)} true`);
 
   // The shipped definition: its input is read from the repo's git objects at the head, never the worktree.
   const S = scratch('broker-def-');

@@ -12,7 +12,7 @@
 //        with why on stderr.
 //
 // Before the call the model's price is read from the gateway's public model list, and the call is
-// refused unless the reserved cents cover its worst case: every input character a token, and every
+// refused unless the reserved cents cover its worst case: every input byte a token, and every
 // max_tokens output token. After it the reservation is settled at the tokens the response reports at
 // that price, or at its full size where they cannot be read, so the ledger never counts less than was
 // spent. A call refused before it is made settles at nothing.
@@ -64,8 +64,10 @@ export function modelPrice(body, model) {
   return { input, output };
 }
 
-// The most a call can cost, in cents: every character of the request's input a token, and max_tokens out.
-export const worstCents = (price, inputChars, maxTokens) => upToUnit((inputChars * price.input + maxTokens * price.output) * 100);
+// The most a call can cost, in cents: every UTF-8 byte of the request's input a token (a byte-level
+// tokeniser emits no more tokens than bytes, where a CJK or emoji character can be several), and
+// max_tokens out.
+export const worstCents = (price, inputBytes, maxTokens) => upToUnit((inputBytes * price.input + maxTokens * price.output) * 100);
 
 // What a response's usage costs, in cents, or null where it reports no token counts.
 export function usageCents(body, price) {
@@ -100,8 +102,9 @@ export async function broker({ model, maxTokens, cents, input, inputText, key, r
   if (models.error) return fail(`${models.error}, so the call's price is unknown and it was not made`);
   const price = modelPrice(models.body, model);
   if (price.error) return fail(`${price.error}, so the call was not made`);
-  const worst = worstCents(price, inputText.length, maxTokens);
-  if (worst > cents) return fail(`the call could cost up to ${worst} cents (${inputText.length} input characters and ${maxTokens} output tokens at ${model}'s price), over the ${cents} reserved, so it was not made: ask again reserving at least ${Math.ceil(worst)} cents, or with fewer max_tokens`);
+  const inputBytes = Buffer.byteLength(inputText, 'utf8');
+  const worst = worstCents(price, inputBytes, maxTokens);
+  if (worst > cents) return fail(`the call could cost up to ${worst} cents (${inputBytes} input bytes and ${maxTokens} output tokens at ${model}'s price), over the ${cents} reserved, so it was not made: ask again reserving at least ${Math.ceil(worst)} cents, or with fewer max_tokens`);
   const call = await getJson(fetch, `${url}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
@@ -128,7 +131,10 @@ export async function main(argv, env = process.env, deps = {}) {
   const cents = whole(opt('--cents'));
   const file = opt('--input');
   const reservation = env.DESK_SPEND_RESERVATION;
-  const settle = deps.settle ?? ((id, c) => ledgerSettle({ id, cents: c }));
+  // A settle that throws (the ledger's lock timing out, a failed write) reads as one that returned an
+  // error, so a paid call's response is still printed and its reservation counts at its reserved size.
+  const settleOnce = deps.settle ?? ((id, c) => ledgerSettle({ id, cents: c }));
+  const settle = (id, c) => { try { return settleOnce(id, c); } catch (e) { return { error: e?.message ?? String(e) }; } };
   if (!model || !(maxTokens >= 1) || !(cents >= 1) || !file || !reservation) {
     return { code: 2, out: '', err: 'usage: gateway-broker.mjs --model <id> --max-tokens <n> --cents <n> --input <file>, with DESK_SPEND_RESERVATION set\n' };
   }
@@ -143,5 +149,8 @@ const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 if (isMain()) {
-  main(process.argv.slice(2)).then((r) => { process.stdout.write(r.out); process.stderr.write(r.err); process.exitCode = r.code; });
+  main(process.argv.slice(2)).then(
+    (r) => { process.stdout.write(r.out); process.stderr.write(r.err); process.exitCode = r.code; },
+    (e) => { process.stderr.write(`gateway-broker: ${e?.message ?? e}\n`); process.exitCode = 1; },
+  );
 }
