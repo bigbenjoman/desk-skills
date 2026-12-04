@@ -178,10 +178,11 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
   draft, open or red), and desk-q shows that state in place of a date: the user promotes the branch
   or starts the ticket without it. In a batch the
   supervisor runs, the pass also admits such a blocker into the batch (`intake.mjs admit`, `--into`
-  a named batch), once per held ticket (a triage a usage limit cut off does not count, and is tried
-  again once it lifts) and at most three a pass, unless it is the person's step, is outside §4 Jira
-  project, or the held item is put off with not-now as desk-needs-you judges it (one a moved blocker
-  brought back is not). A blocker intake refuses stays in desk-needs-you to admit by hand.
+  a named batch), once per held ticket at the blocker's Jira updated time (a triage a usage limit cut
+  off does not count, and is tried again once it lifts) and at most three a pass, unless it is the
+  person's step or is outside §4 Jira project. A held item put off with not-now still has its blocker
+  admitted. A blocker intake refuses stays in desk-needs-you to admit by hand, and is tried again once
+  it changes in Jira.
 
 **A `blocked-until-YYYY-MM-DD` label holds a ticket until that day**, read on this machine's local
 date from its triage record. The pass parks it `held by orchestrator: blocked until <date>`, shows
