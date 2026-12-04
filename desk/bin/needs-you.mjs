@@ -1699,10 +1699,12 @@ export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.
 // The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
 // `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
 // since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
-// pushList), the session being already on it.
-export const pushClaim = (r, q) => (key) => {
+// pushList), the session being already on it. `register` is the not-now register to read claims from: a
+// caller that must not write (a dry-run pass) hands its own read-only read, since parkClaim's default reads
+// with writes on and so would append a pending migration.
+export const pushClaim = (r, q, register = undefined) => (key) => {
   const t = q?.tickets?.[key];
-  return sessionClaim(t)?.session ?? parkClaim(r, t)?.session ?? null;
+  return sessionClaim(t)?.session ?? parkClaim(r, t, register)?.session ?? null;
 };
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
@@ -2504,6 +2506,8 @@ function ticketlessItems(batches) {
 // still answers, taking it off while the rest stay. A marked session is left out of the item while it
 // is listed for the same reason (keptOff).
 const CLOUD_ARCHIVE = 'cloud-archive';
+// A register entry for an archive item, whose sessions are kept off the list by their own marks, not by it.
+export const keptBySession = (entry) => String(entry?.ticket ?? '').startsWith(`${CLOUD_ARCHIVE}:`);
 function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
@@ -2797,26 +2801,29 @@ function itemOf(r, x, reads = null, finds = reads) {
 // of its running checks. An outside hold's need is keyed without its blockers' Jira statuses.
 // `legacy` reads an entry's inputs as recorded before blockers were settled, so an older entry stays
 // put off while what it keys to is unchanged.
+// Each is keyed (not-now.mjs) by the row's key as its ticket, a cause, and a subject: a park's cause is
+// `park` and its subject its question; anything else's cause is the word after its key in its question.
 const PARK_KINDS = ['parked', 'session', 'spine', 'plan'];
 const KEPT_ASKS = ['reviewer', 'drift', 'tmpfs'];
+const offAs = (t, cause, inputs, rest = {}) => ({ ticket: t.key, cause, subject: '', question: `${t.key} ${cause}`, inputs, ...rest });
 function putOffKey(r, t, item) {
-  if (PARK_KINDS.includes(item.kind)) return { question: t.park?.question ?? '', inputs: t.park?.inputs ?? {} };
+  if (PARK_KINDS.includes(item.kind)) return { ticket: t.key, cause: 'park', subject: t.park?.question ?? '', question: t.park?.question ?? '', inputs: t.park?.inputs ?? {} };
   // A step: what waits on it in every batch of the repo, not its need, which names only those passed.
-  if (item.kind === 'step') return { question: `${t.key} step`, inputs: { ticket: t.key, waiting: item.waiting.join(', ') } };
-  if (item.kind === 'follow') return { question: `${t.key} follow-on`, inputs: { ticket: item.ticket, steps: item.need } };
+  if (item.kind === 'step') return offAs(t, 'step', { ticket: t.key, waiting: item.waiting.join(', ') });
+  if (item.kind === 'follow') return offAs(t, 'follow-on', { ticket: item.ticket, steps: item.need });
   // A usage hold is the same hold while its limit and reset stand: a new one brings it back.
-  if (item.kind === 'usage') return { question: `${t.key} usage`, inputs: { ticket: t.key, limit: String(r.q?.usage_hold?.type ?? ''), resets: String(r.q?.usage_hold?.resets_at ?? '') } };
+  if (item.kind === 'usage') return offAs(t, 'usage', { ticket: t.key, limit: String(r.q?.usage_hold?.type ?? ''), resets: String(r.q?.usage_hold?.resets_at ?? '') });
   // A ticket newly held behind it brings it back.
-  if (item.finished) return { question: `${t.key} finished`, inputs: { blocker: item.finished, waiting: item.waiting.join(', ') } };
+  if (item.finished) return offAs(t, 'finished', { blocker: item.finished, waiting: item.waiting.join(', ') });
   if (item.planFirst) return planFirstPutOff(item.planFirst);
   // A blocker's open PR: another PR opened brings it back.
-  if (item.blocker) return { question: `${t.key} link`, inputs: { ticket: item.ticket, blocker: item.blocker, ...(item.openPr ? { prs: item.openPr } : {}) } };
+  if (item.blocker) return offAs(t, 'link', { ticket: item.ticket, blocker: item.blocker, ...(item.openPr ? { prs: item.openPr } : {}) });
   // A promotion PR opened, or one that changes state, brings it back.
-  if (item.unpromoted) return { question: `${t.key} unpromoted`, inputs: { ticket: item.ticket, blocker: item.waitsOn, branch: item.unpromoted.branch, pr: String(item.unpromoted.pr ?? 'none'), state: item.unpromoted.state } };
-  if (item.promotion != null) return { question: `${t.key} red`, inputs: { 'pr-head': item.head, checks: item.checks.join(', ') } };
-  if (item.promotionOwner != null) return { question: `${t.key} stale`, inputs: { 'pr-head': item.head, owner: item.owner, next: item.next } };
+  if (item.unpromoted) return offAs(t, 'unpromoted', { ticket: item.ticket, blocker: item.waitsOn, branch: item.unpromoted.branch, pr: String(item.unpromoted.pr ?? 'none'), state: item.unpromoted.state });
+  if (item.promotion != null) return offAs(t, 'red', { 'pr-head': item.head, checks: item.checks.join(', ') });
+  if (item.promotionOwner != null) return offAs(t, 'stale', { 'pr-head': item.head, owner: item.owner, next: item.next });
   // An ask desk keeps up to date itself is the same ask while its id stands: new wording brings nothing back.
-  if (item.kind === 'ask' && KEPT_ASKS.includes(item.settles)) return { question: `${t.key} ask`, inputs: { ticket: t.key }, legacy: ({ need, ...was }) => was };
+  if (item.kind === 'ask' && KEPT_ASKS.includes(item.settles)) return offAs(t, 'ask', { ticket: t.key }, { legacy: ({ need, ...was }) => was });
   const inputs = { ticket: t.key };
   if (item.kind === 'pr') inputs['pr-head'] = t.pr_status?.head ?? '';
   else inputs.need = item.putOffNeed ?? item.rawNeed ?? item.need;
@@ -2831,7 +2838,7 @@ function putOffKey(r, t, item) {
     if (item.putOffNeed && typeof out.need === 'string') out.need = out.need.replace(LEGACY_HOLD, '($1)');
     return out;
   };
-  return { question: `${t.key} ${item.kind}`, inputs, legacy };
+  return offAs(t, item.kind, inputs, { legacy });
 }
 // The ticket an item is about, as desk-q's TICKET column shows it: `item.ticket` where it has one, else
 // its key past a follow:, link:, unpromoted: or step: prefix.
@@ -2839,7 +2846,7 @@ export const itemKey = (t, item) => item.ticket ?? (/^(follow|link|unpromoted|st
 // lookup, with an entry recorded in an older form read through the key's `legacy`.
 function lookupItem(register, key) {
   const l = lookup(register, key);
-  if (l.status !== 'changed' || !key.legacy) return l;
+  if (l.status !== 'changed' || l.expired || !key.legacy) return l;
   const was = key.legacy(l.entry.inputs ?? {});
   return inputsHash(was) === inputsHash(key.inputs) ? { status: l.entry.dismissed ? 'dismissed' : 'put_off', entry: l.entry } : { ...l, line: changedLine(l.entry, changes(was, key.inputs)) };
 }
@@ -2888,7 +2895,7 @@ function judged(r, x, register, reads = null) {
 // as this list judges it: one a moved blocker or a new action has brought back is not, and one listed
 // only because enough tickets wait behind it still is. `r` needs only the batch's slug, state directory
 // and queue (`q`), as pass.mjs has them.
-export const heldPutOff = (r, t) => ['put_off', 'holding'].includes(judged(r, { t, k: 'stuck' }, readRegister(r.stateDir)).l.status);
+export const heldPutOff = (r, t, register = readRegister(r.stateDir)) => ['put_off', 'holding'].includes(judged(r, { t, k: 'stuck' }, register).l.status);
 
 // Records on a ticket's put-off entry the actions its item offers now, so one it gains later brings it
 // back (judged). answer.mjs and not-now.mjs add call it once they have put a question off, as this
@@ -3403,7 +3410,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
-  const putOff = () => addPutOff(putOffEntry({ ...putOffKey(r, x.t, item), ticket, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
+  const putOff = () => addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
   // The fix records its class first (failure-class.mjs); the person sent it, so a class that waits
@@ -3609,7 +3616,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     case 'not-now': {
       // A park is put off by answer.mjs, keyed to its inputs, and its entry then records the actions it
       // offers; anything else here, as putOffKey keys it.
-      if (dup && x !== dup) addPutOff(putOffEntry({ ...putOffKey(r, dup.t, dup.dup), ticket, at: new Date(now).toISOString(), actions: verbsOf(dup.dup) }), r.stateDir);
+      if (dup && x !== dup) addPutOff(putOffEntry({ ticket, ...putOffKey(r, dup.t, dup.dup), at: new Date(now).toISOString(), actions: verbsOf(dup.dup) }), r.stateDir);
       const still = stillListed(r, ticket);
       if (PARK_KINDS.includes(item.kind)) {
         const a = answer({ slug: r.slug, ticket, text: 'not now', list: digestList(r), via: 'needs-you', now: new Date(now) });
@@ -3706,7 +3713,8 @@ function putOffDoneRefusal(kind, verbs) {
 // Records put-off item `off` dismissed in its register: it leaves Put off until what it keys to changes. -> the register's path
 function dismissPutOff(off, now) {
   const dir = off.putOffDir ?? off.r.stateDir;
-  addPutOff({ ...putOffEntry({ question: off.putOffKey.question, ticket: off.t.key, inputs: off.putOffKey.inputs, at: new Date(now).toISOString() }), dismissed: true }, dir);
+  const { legacy, ...key } = off.putOffKey;
+  addPutOff({ ...putOffEntry({ ticket: off.t.key, ...key, at: new Date(now).toISOString() }), dismissed: true }, dir);
   return notNowPath(dir);
 }
 // A put-off item that is no ticket row has no batch to drop it from, so a drop records it dismissed:
@@ -3808,7 +3816,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     try { recordKept(i.r.stateDir, (i.asks ?? []).map((d) => ({ session: d.session, mark: 'not-now', why: d.why })), now); } catch (e) { return say(false, `recording it was refused (${one(e.message)}), so it stays on your list.`); }
   }
   if (verb === 'not-now') {
-    addPutOff(putOffEntry({ ...i.putOffKey, ticket, at: new Date(now).toISOString(), ...(i.kind === 'step' ? { actions: verbsOf(i) } : {}) }), i.putOffDir ?? i.r.stateDir);
+    addPutOff(putOffEntry({ ticket, ...i.putOffKey, at: new Date(now).toISOString(), ...(i.kind === 'step' ? { actions: verbsOf(i) } : {}) }), i.putOffDir ?? i.r.stateDir);
     return say(true, `put off (${notNowPath(i.putOffDir ?? i.r.stateDir)}).${i.planFirst ? stillWords(i.behind ?? 0) : ''}`);
   }
   // Done on a follow item records the steps it lists as settled (run, or closed on the PR's own evidence), each by its text and gate, under the queue
