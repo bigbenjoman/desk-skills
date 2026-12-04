@@ -1298,9 +1298,9 @@ let MAIN; let WORKTREES;
 // Before anything reads the default branch: a batch base (queue.mjs set-batch base=…) becomes
 // DESK_DEFAULT_BRANCH here, and setup-worktree, spawn-worker and the worker all inherit it.
 try { E.applyBatchBase(); MAIN = E.repoRoot(); WORKTREES = E.worktreesDir(); } catch (e) { refuse(e.message); }
-// Every gh this pass and what it starts (workers, the merge driver) run goes through the GitHub call
-// log's wrapper, unless the machine profile turns it off (gh-calls.mjs).
-process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+// Every gh this pass and what it starts (workers, the merge driver) run goes through desk's gh wrapper,
+// which logs it where the machine profile turns the GitHub call log on (gh-calls.mjs).
+process.env.PATH = ghCallPath(process.env.PATH);
 // Scripts this pass starts come from its own release; commands it shows a person name the live bin.
 const BIN = E.runBin();
 const SHOWN_BIN = E.binDir();

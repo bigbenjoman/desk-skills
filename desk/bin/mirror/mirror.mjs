@@ -429,7 +429,7 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
       const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
       try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
       if (live) {
-        process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+        process.env.PATH = ghCallPath(process.env.PATH);
         cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt });
       }
     } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS });
