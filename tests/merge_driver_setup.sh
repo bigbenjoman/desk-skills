@@ -208,6 +208,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
 } else if (a[0] === 'pr' && a[1] === 'ready') {
   prs[a[2]].draft = false;
   fs.writeFileSync(F, JSON.stringify(prs));
+} else if (a[0] === 'pr' && a[1] === 'merge' && a.includes('--disable-auto')) {
+  // "refuseDisarm": GitHub will not turn this PR's auto-merge off.
+  const p = prs[a[2]];
+  if (!p || p.refuseDisarm) { console.error('disarm refused'); process.exit(1); }
+  p.autoMerge = false;
+  fs.writeFileSync(F, JSON.stringify(prs));
 } else if (a[0] === 'pr' && a[1] === 'merge') {
   const p = prs[a[2]];
   // gh.hang: a merge call that does not return for the seconds it holds (30 when empty), merging nothing before then.
@@ -226,6 +232,17 @@ cat > "$T/stub/sleep" <<'EOF'
 echo "$*" >> "$FAKE_SLEEPS"
 kill -TERM "$PPID"
 EOF
+# This sleep, first on PATH, lets the driver loop on: after loop <n> it runs $T/between.<n> where there is
+# one, and it stops the driver after loop $FAKE_LOOPS.
+mkdir -p "$T/loopstub"
+cat > "$T/loopstub/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_SLEEPS"
+n=$(wc -l < "$FAKE_SLEEPS" | tr -d ' ')
+if [ -x "$FAKE_BETWEEN.$n" ]; then "$FAKE_BETWEEN.$n"; fi
+if [ "$n" -ge "$FAKE_LOOPS" ]; then kill -TERM "$PPID"; fi
+EOF
+chmod +x "$T/loopstub/sleep"
 # pass.mjs runs beside the driver: the fake registry has no live session.
 printf '#!/bin/sh\necho "[]"\n' > "$T/stub/claude"
 chmod +x "$T/stub/gh" "$T/stub/sleep" "$T/stub/claude"

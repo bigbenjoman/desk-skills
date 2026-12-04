@@ -1,9 +1,9 @@
-// suite: wait graph (roots across batches and repos, owners, dead roots, the pass's NOTIFY comparison)
+// suite: wait graph (roots across batches and repos, owners, dead roots, the pass's NOTIFY comparison, cycles reported once)
 // layer: L1
 // covers: desk/bin/wait-graph.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -12,7 +12,7 @@ const T = scratch('wait-graph-');
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { buildGraph, compareLine, loadBatches, queueGraph } = await import('../desk/bin/wait-graph.mjs');
+const { buildGraph, compareLine, loadBatches, queueGraph, reportCycles: reportCyclesOf } = await import('../desk/bin/wait-graph.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
 // Put-offs at fixed dates hide their park for ten years, so the 7-day deadline (DS-1110) never lapses mid-test.
 const LONG = 3650;
@@ -208,6 +208,73 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   writeFileSync(api.queue, '{not json');
   const bad = loadBatches({ slugs: ['acme__api', 'acme__web'] });
   t('a queue that does not read is left out and named', `${bad.batches.length} ${bad.unread.length} ${bad.unread[0]?.startsWith(api.queue)}`, '2 1 true');
+}
+
+// ---- cycles across batches, condition edges included, are reported once
+{
+  const dir = join(T, 'cycles');
+  // A pass that prints its verdict: its claims become reports made.
+  const reportCycles = (graph, opts) => { const r = reportCyclesOf(graph, opts); r.delivered(); return r.lines; };
+  const parkedOn = (cond) => ({ state: 'parked', park: { question: 'waits', clears_when: cond } });
+  // WEB-1 in one batch is held behind API-1 in another, which is parked until WEB-1 is done.
+  const crossing = () => buildGraph([
+    batch('acme__web', '/s/web', { 'WEB-1': held('API-1', { held_outside: 'API-1' }) }),
+    batch('acme__api', '/s/api', { 'API-1': parkedOn({ kind: 'ticket-done', ticket: 'WEB-1' }) }),
+  ]);
+  const g = crossing();
+  t('DS-1141 the cycle runs through a condition edge across two batches', j(g.cycles.map((c) => c.edges.map((e) => `${e.from}>${e.to}${e.cond ? ' cond' : ''}`))),
+    j([['/s/api\tAPI-1>/s/web\tWEB-1 cond', '/s/web\tWEB-1>/s/api\tAPI-1']]));
+  t('DS-1141 a condition edge leaves the roots alone: the parked ticket is still the root', j(g.roots.map(rootLine)), j(['API-1 1 desk']));
+  const first = reportCycles(g, { dir });
+  t('DS-1141 AC1 the cycle is reported once', first.length, 1);
+  t('DS-1141 AC1 the line names both tickets, their batches and the condition',
+    /^WAIT-GRAPH CYCLE \(report only\): 2 ticket\(s\) across 2 batch\(es\).*API-1 \(acme__api\) waits on WEB-1 \(acme__web\) \(condition: WEB-1 done\)/.test(first[0] ?? ''), true);
+  t('DS-1141 AC2 the same cycle on the next pass, another batch\'s included, is not reported again', reportCycles(crossing(), { dir }).length, 0);
+  const none = buildGraph([
+    batch('acme__web', '/s/web', { 'WEB-1': held('API-1', { held_outside: 'API-1' }) }),
+    batch('acme__api', '/s/api', { 'API-1': parkedOn({ kind: 'ticket-done', ticket: 'OPS-9' }) }),
+  ]);
+  t('DS-1141 AC3 with no cycle nothing is reported', j(reportCycles(none, { dir })), j([]));
+  t('DS-1141 once the cycle is gone and every queue read, it is reported again when it forms again', reportCycles(crossing(), { dir }).length, 1);
+  t('DS-1141 with a queue not read, a missing cycle keeps its record', `${reportCycles(none, { dir, complete: false }).length} ${reportCycles(crossing(), { dir }).length}`, '0 0');
+
+  // A pass that dies before its verdict leaves its claim undelivered: the cycle is reported again once
+  // the claim lapses, never while that pass may still be running.
+  const lapse = join(T, 'cycles-lapse');
+  const at = Date.parse('2026-12-01T10:00:00Z');
+  const min = 60 * 1000;
+  t('DS-1141 a pass that dies after claiming the cycle reports it', reportCyclesOf(crossing(), { dir: lapse, now: at }).lines.length, 1);
+  t('DS-1141 its undelivered claim holds the report back for 30 minutes', reportCycles(crossing(), { dir: lapse, now: at + 10 * min }).length, 0);
+  t('DS-1141 after that the cycle is reported again', reportCycles(crossing(), { dir: lapse, now: at + 31 * min }).length, 1);
+  t('DS-1141 a delivered report stands however old', reportCycles(crossing(), { dir: lapse, now: at + 600 * min }).length, 0);
+  t('DS-1141 every marker is written whole: no temporary or moved-aside file is left', j(readdirSync(lapse).filter((f) => !f.endsWith('.json'))), j([]));
+
+  // A pass that claims the cycle, then delivers after another pass dropped it as gone, records nothing.
+  const late = join(T, 'cycles-late');
+  const slow = reportCyclesOf(crossing(), { dir: late });
+  reportCycles(none, { dir: late });
+  slow.delivered();
+  t('DS-1141 a late delivery does not record a cycle another pass dropped', reportCycles(crossing(), { dir: late }).length, 1);
+
+  // A dry run lists the cycle and records nothing, so the next live pass still reports it.
+  const dryDir = join(T, 'cycles-dry');
+  t('DS-1141 a dry run lists the cycle and writes no marker', `${reportCycles(crossing(), { dir: dryDir, dry: true }).length} ${existsSync(dryDir)}`, '1 false');
+  t('DS-1141 the live pass after a dry run reports it', reportCycles(crossing(), { dir: dryDir }).length, 1);
+
+  // A PR condition reaches the ticket that owns the PR, in its repo; a merged one is no edge.
+  const viaPr = (st) => buildGraph([
+    batch('acme__web', '/s/web', { 'WEB-2': held('API-2', { held_outside: 'API-2' }) }),
+    batch('acme__api', '/s/api', { 'API-2': parkedOn({ kind: 'pr-merged', pr: 7, repo: 'acme/web' }) }),
+    batch('acme__web', '/s/web-ep', { 'WEB-3': { state: 'done', result: { pr: 7 }, ...st } }),
+  ]);
+  t('DS-1141 a PR condition is an edge to the ticket whose PR it is', j(viaPr({ pr_status: { pr: 7, state: 'OPEN' } }).nodes.get('/s/api\tAPI-2').conds), j(['/s/web-ep\tWEB-3']));
+  t('DS-1141 once that PR merged it is no edge', j(viaPr({ pr_status: { pr: 7, state: 'MERGED' } }).nodes.get('/s/api\tAPI-2').conds), j([]));
+
+  // Holds alone within one batch are plan-batch's cycle; across two batches they are reported here.
+  const inOne = buildGraph([batch('r', '/s/r', { A: held('B'), B: held('A') })]);
+  t('DS-1141 a hold cycle within one batch is left to plan-batch', inOne.cycles.length, 0);
+  const acrossTwo = buildGraph([batch('r', '/s/r1', { 'R-1': held('R-2', { held_outside: 'R-2' }) }), batch('r', '/s/r2', { 'R-2': held('R-1', { held_outside: 'R-1' }) })]);
+  t('DS-1141 a hold cycle across two batches is listed', j(acrossTwo.cycles.map((c) => c.ids)), j([['/s/r1\tR-1', '/s/r2\tR-2']]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

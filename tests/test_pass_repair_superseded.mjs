@@ -35,6 +35,10 @@ const draft = { key: 'base-red-main-20261123080000', state: 'done', result: { pr
   t('it is recorded done by that PR: done_by, its merge as merged_at, and its own PR off result.pr',
     j(['state=done', 'result.pr=null', 'merged_at=2026-11-23T09:00:00Z', 'done_by={"pr":3561,"why":"it fixed the red main this repair was for"}'].map((f) => fields.includes(f))), '[true,true,true,true]');
   t('a pending fix try, a park and a handoff are cleared, so no worker is spawned on it', ['fix=null', 'park=null', 'handoff=null', 'resume=null'].every((f) => fields.includes(f)), true);
+  t('with no base tip read, no closed_tip is kept', fields.some((f) => f.startsWith('closed_tip=')), false);
+  const tipped = of(drive(snap([draft]), { superseded: { ...FIXED, tip: 'c'.repeat(40) } }), 'write')[0]?.fields ?? [];
+  t('the base tip it was closed on is kept as closed_tip, so a red failing on its fix can be told from one carried from below it',
+    tipped.includes(`closed_tip=${'c'.repeat(40)}`), true);
   t('its worktree is removed and the line says so', `${of(as, 'drop-worktree').length} ${lines(as)[0]}`,
     '1 base-red-main-20261123080000: its changes are all on main already (PR #3561 fixed main): PR #3560 closed unmerged, recorded done by #3561, no worker spawned; its worktree was removed');
 }
