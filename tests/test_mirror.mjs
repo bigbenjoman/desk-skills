@@ -37,7 +37,7 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
 // `closed` are PRs outside the open set, read only by number. A number in neither answers as GitHub
-// does (recorded 2026-12-03 from bigbenjoman/desk-skills): HTTP 200, the alias null, a NOT_FOUND error.
+// does: HTTP 200, the alias null, a NOT_FOUND error.
 function github(prs, { threadsFail = false, closed = [] } = {}) {
   const w = { prs, closed, version: 1, calls: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
   const answer = (status, resource, body, extra = []) => {
@@ -394,6 +394,92 @@ const SLUG = 'acme__widgets';
   w.calls.length = 0;
   cycleAt(root, w, 2);
   t('refresh: ten notices before a cycle are one fetch in it', w.calls.filter((c) => c.kind === 'prs'), [{ kind: 'prs', numbers: [2] }]);
+}
+
+// ---- requests spread across one cycle: a PR is fetched on request once between cycles ----------------------
+{
+  const root = join(T, 'window');
+  const w = github([node(1)]);
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  cycleAt(root, w, 1);
+  w.calls.length = 0;
+  C.touch(SLUG, 1, { root, now: at(1.1) });
+  M.serve({ repos: [REPO], root, now: at(1.15), run: w.run, log, rand: () => 0.5, cycleAt: at(1) });
+  C.touch(SLUG, 1, { root, now: at(1.3) });
+  M.serve({ repos: [REPO], root, now: at(1.35), run: w.run, log, rand: () => 0.5, cycleAt: at(1) });
+  t('window: a second request in the same cycle is held for the next cycle', [w.calls.filter((c) => c.kind === 'prs').length, S.readRequest(SLUG, 1, root)?.at], [1, iso(at(1.3))]);
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  t('window: and the next cycle fetches it', [w.calls.filter((c) => c.kind === 'prs').length, S.readRequest(SLUG, 1, root), S.readPr(SLUG, 1, { root, now: at(2) }).source], [1, null, 'request']);
+}
+
+// ---- a read while a write notice waits waits for the fetch it asked for ------------------------------------
+{
+  const root = join(T, 'read-touch');
+  const w = github([node(1)]);
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  w.prs[0].reviewDecision = 'APPROVED';
+  const clock = ticking(at(1));
+  C.touch(SLUG, 1, { root, now: clock() });
+  w.calls.length = 0;
+  setTimeout(() => M.serve({ repos: [REPO], root, now: clock(), run: w.run, log, rand: () => 0.5 }), 150);
+  const r = await C.read(SLUG, 1, { root, clock, timeoutMs: 5000, poll: 50 });
+  t('read after touch: waits for the copy the notice asked for', [r.refreshed, r.value.review_decision, r.stale, w.calls], [true, 'APPROVED', false, [{ kind: 'prs', numbers: [1] }]]);
+}
+
+// ---- a timeout that is not a number of milliseconds is refused before anything is asked -------------------
+{
+  const root = join(T, 'timeout');
+  let threw = null;
+  try { C.refresh(SLUG, 1, { root, timeoutMs: NaN }); } catch (e) { threw = e.name; }
+  const rejected = await C.read(SLUG, 1, { root, timeoutMs: -1 }).then(() => null, (e) => e.name);
+  t('timeout: NaN or negative is a RangeError, and no request is written', [threw, rejected, S.readRequest(SLUG, 1, root)], ['RangeError', 'RangeError', null]);
+  const cli = spawnSync(process.execPath, [BIN, 'refresh', SLUG, '1', '--timeout', 'soon'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_DIR: root } });
+  t('timeout: mirror.mjs --timeout takes seconds, else a usage error', [cli.status, /--timeout takes a number of seconds/.test(cli.stderr)], [2, true]);
+}
+
+// ---- the request file: dropped only for a copy that answers it --------------------------------------------
+{
+  const root = join(T, 'drop');
+  S.writeRequest(SLUG, 1, { at: iso(at(3)), why: 'a write' }, root);
+  t('drop: a request newer than the copy fetched stays', [S.dropRequest(SLUG, 1, at(2), root), S.readRequest(SLUG, 1, root)?.at], [false, iso(at(3))]);
+  t('drop: one the copy answers goes', [S.dropRequest(SLUG, 1, at(3), root), S.readRequest(SLUG, 1, root)], [true, null]);
+}
+
+// ---- a reopened PR leaves closed.json -----------------------------------------------------------------------
+{
+  const root = join(T, 'reopen');
+  const w = github([node(1)], { closed: [node(40, { state: 'CLOSED' })] });
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  C.touch(SLUG, 40, { root, now: at(0.5) });
+  M.serve({ repos: [REPO], root, now: at(1), run: w.run, log, rand: () => 0.5 });
+  const kept = !!S.readClosed(SLUG, root).prs['40'];
+  w.change(() => { w.closed.length = 0; w.prs.push(node(40)); });
+  cycleAt(root, w, 2);
+  t('reopen: a closed PR back in the open set is read from it alone', [kept, !!S.readClosed(SLUG, root).prs['40'], S.readPr(SLUG, 40, { root, now: at(2) }).value.state], [true, false, 'OPEN']);
+}
+
+// ---- the daemon's nap: a request written while it was busy, and an empty bucket reopening ------------------
+{
+  const root = join(T, 'nap');
+  S.writeRequest(SLUG, 1, { at: new Date().toISOString(), why: 'a write' }, root);
+  const began = Date.now();
+  const woke = await S.napUntilAsked(5000, root, Date.now() - 1000);
+  t('nap: a request written since the cycle began wakes it, though no watch saw it', [woke, Date.now() - began < 3000], [true, true]);
+  t('nap: one written before that does not', await S.napUntilAsked(300, root, Date.now() + 60000), false);
+
+  const root2 = join(T, 'nap-bucket');
+  const w = github([node(1)]);
+  S.writeBuckets({ graphql: { limit: 5000, remaining: 0, reset: Math.floor(at(1) / 1000), at: iso(at(0)), resume_at: iso(at(1) + 20000) } }, root2);
+  C.touch(SLUG, 1, { root: root2, now: at(0.9) });
+  const naps = [];
+  let calls = 0;
+  await M.daemon({ root: root2, run: w.run, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
+    sleep: async (ms) => { naps.push(ms); } });
+  t('nap: with a request waiting on an empty bucket, the daemon wakes when it reopens', naps, [20000]);
 }
 
 // ---- a PR outside the open set is fetched on demand -------------------------------------------------------

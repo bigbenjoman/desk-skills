@@ -20,7 +20,7 @@
 // through a temporary file and a rename, so a reader never sees half of one, and a write that fails
 // leaves the file it would have replaced as it was.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, watch } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import * as E from '../desk-env.mjs';
 import { alive, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
@@ -68,11 +68,20 @@ export function readRequests(root = mirrorRoot()) {
   return names.filter((f) => f.endsWith('.json')).map((f) => readJson(join(requestsDir(root), f)))
     .filter((r) => r && r.slug && Number.isInteger(r.number) && Number.isFinite(Date.parse(r.at)));
 }
-// Removes a request a copy fetched at `servedAt` (ms) answers; one asked again since then stays.
+// Removes a request a copy fetched at `servedAt` (ms) answers; one asked again since then stays. The
+// file is moved aside before it is judged, so a request written meanwhile is never the one deleted: a
+// newer one moved aside goes back, unless a newer still has taken its place.
 export function dropRequest(slug, number, servedAt, root = mirrorRoot()) {
   const r = readRequest(slug, number, root);
   if (!r || Date.parse(r.at) > servedAt) return false;
-  try { unlinkSync(requestFile(slug, number, root)); return true; } catch { return false; }
+  const file = requestFile(slug, number, root), aside = `${file}.drop-${process.pid}`;
+  try { renameSync(file, aside); } catch { return false; }
+  const took = readJson(aside);
+  if (took && Date.parse(took.at) > servedAt) {
+    try { linkSync(aside, file); } catch { /* a newer request is already there */ }
+  }
+  try { unlinkSync(aside); } catch { /* already gone */ }
+  return !(took && Date.parse(took.at) > servedAt);
 }
 // Whether a request asks for a newer copy than `p` (a stored entry).
 export const asksPast = (r, p) => !!r && (!p || Date.parse(r.at) > Date.parse(p.fetched_at));
@@ -112,13 +121,23 @@ export function daemonRunning(m, { now = Date.now(), live = alive } = {}) {
   return now - Date.parse(m.cycle_at) <= HELD_MS;
 }
 
+// Why mirror.json's record `m` is no daemon serving now, or null when one is: none running, or one idle
+// because the machine profile has it off.
+export function daemonDown(m, { now = Date.now(), live = alive } = {}) {
+  if (!daemonRunning(m, { now, live })) return 'no mirror daemon is running';
+  if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
+  return null;
+}
+// When a buckets.json entry `b` that is empty lets requests through again (ms), or NaN while it is not empty.
+export const bucketResume = (b) => (b?.remaining === 0 ? (b.resume_at ? Date.parse(b.resume_at) : b.reset * 1000) : NaN);
+
 // Why the mirror's copy of a repo is not fresh, or null when it is: no daemon running, one idle
 // because the machine profile has it off, or one that has not snapshotted the repo since it started
 // (a daemon's first snapshot of each repo reconciles it).
 export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const m = readMirror(root), r = readRepo(slug, root);
-  if (!daemonRunning(m, { now, live })) return 'no mirror daemon is running';
-  if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
+  const down = daemonDown(m, { now, live });
+  if (down) return down;
   if (!r?.snapshot_at || Date.parse(r.snapshot_at) < Date.parse(m.started_at)) return 'the mirror has not reconciled this repo since it started';
   return null;
 }
@@ -158,9 +177,10 @@ export function status({ root = mirrorRoot(), now = Date.now(), live = alive } =
 }
 
 // The daemon's sleep between cycles: resolves true REQUEST_SETTLE_MS after a request arrives, so a
-// burst of them is served at once, or false when `ms` passes first.
+// burst of them is served at once, or false when `ms` passes first. With `since`, a request already
+// waiting that was written at or after it wakes the nap too.
 export const REQUEST_SETTLE_MS = 1000;
-export function napUntilAsked(ms, root = mirrorRoot()) {
+export function napUntilAsked(ms, root = mirrorRoot(), since = null) {
   return new Promise((resolve) => {
     let w = null, settle = null, end = null;
     const finish = (asked) => {
@@ -171,8 +191,11 @@ export function napUntilAsked(ms, root = mirrorRoot()) {
     end = setTimeout(() => finish(false), ms);
     try {
       mkdirSync(requestsDir(root), { recursive: true });
-      w = watch(requestsDir(root), () => { settle ??= setTimeout(() => finish(true), REQUEST_SETTLE_MS); });
+      const wake = () => { settle ??= setTimeout(() => finish(true), REQUEST_SETTLE_MS); };
+      w = watch(requestsDir(root), wake);
       w.on('error', () => {});
+      // A request written at or after `since` (ms) came while the daemon was busy, before this watch.
+      if (since != null && readRequests(root).some((q) => Date.parse(q.at) >= since)) wake();
     } catch { /* without a watch, requests wait for the next cycle */ }
   });
 }

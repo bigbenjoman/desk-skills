@@ -169,13 +169,20 @@ export function snapshot(owner, name, ctx) {
     nodes.push(...(conn.nodes ?? []));
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
   }
+  const done = withThreads(owner, name, nodes, ctx);
+  return { prs: done.prs, calls: calls + done.calls, cost };
+}
+
+// PR nodes as the store keeps them, each with the rest of its review threads read. -> { prs, calls }
+function withThreads(owner, name, nodes, ctx) {
+  let calls = 0;
   const prs = nodes.map((n) => {
     if (!n.reviewThreads?.pageInfo?.hasNextPage) return prOf(n);
     const more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
     calls += more.calls;
     return prOf(n, more);
   });
-  return { prs, calls, cost };
+  return { prs, calls };
 }
 
 // Named PRs of a repo, open or not, PAGE to a query, held to the graphql bucket.
@@ -198,13 +205,8 @@ export function fetchPrs(owner, name, numbers, ctx) {
       else ctx.log(`${owner}/${name}#${n} could not be read: ${e?.message ?? 'no answer'}`);
     }
   }
-  const prs = nodes.map((n) => {
-    if (!n.reviewThreads?.pageInfo?.hasNextPage) return prOf(n);
-    const more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
-    calls += more.calls;
-    return prOf(n, more);
-  });
-  return { prs, gone, calls };
+  const done = withThreads(owner, name, nodes, ctx);
+  return { prs: done.prs, gone, calls: calls + done.calls };
 }
 
 // A copy fetched on request is kept this long once its PR has left the open set.
@@ -214,14 +216,17 @@ const SHUT = new Set(['CLOSED', 'MERGED']);
 // Serves a repo's waiting requests (`asked`): drops each a stored copy already answers (a snapshot this
 // cycle), then fetches the rest in one query. An open PR's copy goes to the open set, a closed or
 // merged one's to closed.json; a change to either bumps the sequence number. A request whose PR could
-// not be read (an empty bucket, an error) waits for the next round.
+// not be read (an empty bucket, an error) waits for the next round. Between cycles (ctx.cycleAt set),
+// a PR already fetched on request since that cycle began waits for the next one: one fetch a cycle.
 function serveRequests({ slug, ghRepo }, asked, ctx) {
   const { root, now } = ctx;
   const at = new Date(now).toISOString();
   const open = S.readPrs(slug, root) ?? { at, prs: {} }, closed = S.readClosed(slug, root) ?? { prs: {} };
-  const answered = (q) => { const p = open.prs[q.number] ?? closed.prs[q.number]; return p && !S.asksPast(q, p); };
-  for (const q of asked.filter(answered)) S.dropRequest(slug, q.number, Date.parse((open.prs[q.number] ?? closed.prs[q.number]).fetched_at), root);
-  const due = asked.filter((q) => !answered(q)).map((q) => q.number);
+  const stored = (q) => open.prs[q.number] ?? closed.prs[q.number];
+  const answered = (q) => { const p = stored(q); return p && !S.asksPast(q, p); };
+  const fetchedThisCycle = (q) => { const p = stored(q); return ctx.cycleAt != null && p?.source === 'request' && Date.parse(p.fetched_at) >= ctx.cycleAt; };
+  for (const q of asked.filter(answered)) S.dropRequest(slug, q.number, Date.parse(stored(q).fetched_at), root);
+  const due = asked.filter((q) => !answered(q) && !fetchedThisCycle(q)).map((q) => q.number);
   if (!due.length || !bucketOpen(ctx, 'graphql')) return;
   const [owner, name] = ghRepo.split('/');
   const got = fetchPrs(owner, name, due, ctx);
@@ -276,6 +281,12 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       // early, and the next snapshot moves it again, so no change goes unannounced.
       if (contents(had) !== contents(next) && !store(ctx, () => S.bumpSeq(slug, root))) return;
       if (!store(ctx, () => S.writePrs(slug, next, root))) return;
+      // A PR back in the open set (reopened) leaves closed.json, or it would answer once the PR leaves again.
+      const closed = S.readClosed(slug, root);
+      if (Object.keys(closed?.prs ?? {}).some((n) => prs[n])) {
+        for (const n of Object.keys(prs)) delete closed.prs[n];
+        store(ctx, () => S.writeClosed(slug, closed, root));
+      }
       snapped = true;
       repo.snapshot_at = at;
       repo.synced_at = at;
@@ -301,8 +312,8 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   if (asked.length) serveRequests({ slug, ghRepo }, asked, ctx);
 }
 
-const context = ({ root, now, run, log, rand, startedAt }) => ({ root, now, run, log, rand, startedAt: startedAt ?? new Date(now).toISOString(),
-  buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) });
+const context = ({ root, now, run, log, rand, startedAt, cycleAt = null }) => ({ root, now, run, log, rand, startedAt: startedAt ?? new Date(now).toISOString(),
+  cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) });
 function finish(ctx) {
   if (ctx.bucketsDirty) store(ctx, () => S.writeBuckets(ctx.buckets, ctx.root));
   if (ctx.failed.length) ctx.log(`the mirror's store under ${ctx.root} could not be written (${ctx.failed.length} write${ctx.failed.length === 1 ? '' : 's'} this cycle): ${ctx.failed[0].message}`);
@@ -313,9 +324,10 @@ function dropStray(repos, ctx) {
   for (const q of ctx.requests) if (!repos.some((r) => r.slug === q.slug) && ctx.now - Date.parse(q.at) > S.HELD_MS) S.dropRequest(q.slug, q.number, ctx.now, ctx.root);
 }
 
-// Serves waiting requests between cycles, for `repos` at `now` (cycle's arguments). -> as cycle
-export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, log = say, rand = Math.random }) {
-  const ctx = context({ root, now, run, log, rand });
+// Serves waiting requests between cycles, for `repos` at `now` (cycle's arguments), the current cycle
+// having begun at `cycleAt` (ms; a PR fetched on request since then waits for the next). -> as cycle
+export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, log = say, rand = Math.random, cycleAt = null }) {
+  const ctx = context({ root, now, run, log, rand, cycleAt });
   for (const r of repos) {
     const asked = ctx.requests.filter((q) => q.slug === r.slug);
     if (asked.length) try { serveRequests(r, asked, ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
@@ -339,11 +351,12 @@ export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 }
 
 // The daemon: a cycle every CYCLE_MS over every configured repo while the machine profile's row is on,
-// read again each cycle. Between cycles it sleeps until a process asks for a fetch (napUntilAsked), and
-// serves the waiting requests then rather than at the next cycle. Exits 0 once desk's installed commit
-// moves (the service starts it again on the new code), and 1 when another daemon is already running.
-// `once` stops after one cycle (tests).
-export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, rand = Math.random, clock = Date.now, sleep = (ms) => S.napUntilAsked(ms, root),
+// read again each cycle. Between cycles it sleeps until a process asks for a fetch (napUntilAsked, which
+// also wakes for one asked while the daemon was busy), or until the graphql bucket reopens while a request
+// waits, and serves the waiting requests then rather than at the next cycle. Exits 0 once desk's
+// installed commit moves (the service starts it again on the new code), and 1 when another daemon is
+// already running. `once` stops after one cycle (tests).
+export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
   on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
@@ -365,9 +378,10 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, ra
         process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
         cycle({ repos: kept(), root, now, run, log, rand, startedAt });
       }
-    } else if (live) serve({ repos: kept(), root, now, run, log, rand });
+    } else if (live) serve({ repos: kept(), root, now, run, log, rand, cycleAt: next - S.CYCLE_MS });
     if (once) return 0;
-    await sleep(Math.max(1000, next - clock()));
+    const reopens = S.readRequests(root).length ? S.bucketResume(S.readBuckets(root).graphql) : NaN;
+    await sleep(Math.max(1000, (reopens > clock() && reopens < next ? reopens : next) - clock()), now);
   }
 }
 
@@ -380,16 +394,21 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flag = (f) => { const i = rest.indexOf(f); return i < 0 ? null : rest[i + 1]; };
+  // --timeout in seconds, 60 when absent; anything but a number of seconds is a usage error.
+  const timeoutMs = rest.includes('--timeout') && !/^\d+(\.\d+)?$/.test(flag('--timeout') ?? '') ? NaN : Number(flag('--timeout') ?? 60) * 1000;
   try {
     if (cmd === 'run') process.exitCode = await daemon();
-    else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.read(slugOf(rest[0]), Number(rest[1]), { timeoutMs: Number(flag('--timeout') ?? 60) * 1000 });
+    else if (Number.isNaN(timeoutMs)) {
+      console.error('mirror: --timeout takes a number of seconds');
+      process.exitCode = 2;
+    } else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
+      const r = await C.read(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.value ? 0 : 1;
     } else if (cmd === 'touch' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
       console.log(JSON.stringify(C.touch(slugOf(rest[0]), Number(rest[1]))));
     } else if (cmd === 'refresh' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.refresh(slugOf(rest[0]), Number(rest[1]), { timeoutMs: Number(flag('--timeout') ?? 60) * 1000 });
+      const r = await C.refresh(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.refreshed ? 0 : 1;
     } else if (cmd === 'status') {
@@ -397,8 +416,7 @@ if (isMain) {
       console.log(JSON.stringify(r));
       process.exitCode = r.running ? 0 : 1;
     } else if (cmd === 'wait' && rest[0] && /^\d+$/.test(flag('--since') ?? '')) {
-      const timeout = Number(flag('--timeout') ?? 60);
-      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs: timeout * 1000 });
+      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.changed ? 0 : 1;
     } else if (cmd === 'install') {

@@ -14,12 +14,10 @@ export const touch = (slug, number, { root = S.mirrorRoot(), now = Date.now(), w
 
 // Why the daemon cannot serve a request before `deadline` (ms), or null when it may.
 function unservable(slug, { root, now, deadline, live }) {
-  const m = S.readMirror(root);
-  if (!S.daemonRunning(m, { now, live })) return 'no mirror daemon is running';
-  if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
+  const down = S.daemonDown(S.readMirror(root), { now, live });
+  if (down) return down;
   if (!S.readRepo(slug, root)) return `the mirror does not keep ${slug}`;
-  const b = S.readBuckets(root).graphql;
-  const resume = b?.remaining === 0 ? (b.resume_at ? Date.parse(b.resume_at) : b.reset * 1000) : NaN;
+  const resume = S.bucketResume(S.readBuckets(root).graphql);
   if (resume > deadline) return `the graphql rate-limit bucket is empty until ${iso(resume)}, past this request's timeout`;
   return null;
 }
@@ -27,6 +25,10 @@ function unservable(slug, { root, now, deadline, live }) {
 // Waits, up to `timeoutMs`, for the daemon to store a copy of PR `number` fetched at or after `at`.
 // Never past the timeout: an empty rate-limit bucket holds the daemon, not the process asking.
 // -> readPr's answer plus { refreshed }, refreshed false with `why` when no such copy came in time.
+// A timeout that is not a number of milliseconds, 0 or more, would poll forever: refused before anything is asked.
+function checkTimeout(timeoutMs) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new RangeError(`timeoutMs must be a number of milliseconds, 0 or more: ${timeoutMs}`);
+}
 async function served(slug, number, at, { root, timeoutMs, clock, live, poll }) {
   const deadline = clock() + timeoutMs;
   for (;;) {
@@ -45,6 +47,7 @@ async function served(slug, number, at, { root, timeoutMs, clock, live, poll }) 
 
 // Asks the mirror for a copy of PR `number` fetched now or later, and waits for it (see served).
 export function refresh(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 1000, clock = Date.now, live = alive, poll = 250, why = 'a refresh' } = {}) {
+  checkTimeout(timeoutMs);
   const { at } = S.writeRequest(slug, number, { at: iso(clock()), why }, root);
   return served(slug, number, at, { root, timeoutMs, clock, live, poll });
 }
@@ -54,6 +57,7 @@ export function refresh(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 
 // and a write notice still waiting is waited for. Never empty: a PR it could not get reads value null
 // with `why`. -> readPr's answer, plus { refreshed } when it asked or waited.
 export async function read(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 1000, clock = Date.now, live = alive, poll = 250 } = {}) {
+  checkTimeout(timeoutMs);
   const now = clock(), got = S.storedPr(slug, number, root), asked = S.readRequest(slug, number, root);
   if (got && S.asksPast(asked, got.p)) return served(slug, number, asked.at, { root, timeoutMs, clock, live, poll });
   const settled = got && (got.open || got.p.value?.state === 'MERGED' || now - Date.parse(got.p.fetched_at) <= S.STALE_MS);
