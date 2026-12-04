@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
+import { personStep, personStepPark, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -233,7 +233,7 @@ const finishedBy = (q, open) => {
 export const finished = (q) => finishedBy(q, (t) => prOpen(t.result.pr));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
-export const finishedOnRecord = (q) => finishedBy(q, (t) => !t.merged_at && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state));
+export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
 
 // The repo's batches other than the one whose queue is `own` that are running: listed, readable and not
 // finished, as `isFinished` judges. `defaultBase()` names the base of a batch that sets none.

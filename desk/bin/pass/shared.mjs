@@ -103,11 +103,14 @@ export const sameLogin = (repoLogin, login) => !!repoLogin && !!login && login.d
 // How a limit lifted, once it has: its reset passed, else the probe call succeeded.
 export const liftedHow = (l, now = Date.now()) => (l.resetsAt != null && now >= l.resetsAt * 1000 ? `its reset at ${resetText(l.resetsAt)} passed` : 'a probe call succeeded');
 export const untilText = (l) => (l.resetsAt != null ? ` until ${resetText(l.resetsAt)}` : '');
+// When a paused worker resumes: at its limit's reset, which no probe is made before (pass.mjs lifted),
+// or, with no reset time known, once a probe call succeeds.
+export const resumeText = (l) => (l.resetsAt != null ? 'then it resumes' : 'then it resumes, or sooner once a probe call succeeds');
 // A worker waiting at a usage limit until it lifts (or the grace after its reset) is paused, not quiet.
 // The limit passed in is one the worker has not answered since (usageLimit's `resumed` is false).
 export const pausedOn = (limit, now = Date.now()) => !!limit && !limit.resumed && (limit.resetsAt == null || now < limit.resetsAt * 1000 + LIMIT_GRACE_MS);
 // The batch's usage hold `h` ({ type, resetsAt }), in a line.
-export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts or a probe call succeeds`;
+export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts${h.resetsAt != null ? '' : ' or a probe call succeeds'}`;
 
 // ---- base fix tries -----------------------------------------------------------
 // What a base_fix try is for: a conflict, a merge §4 Merged-tree check failed, the epic PR's review

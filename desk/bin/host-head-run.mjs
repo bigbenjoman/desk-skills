@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+// What desk's compare-pass, replay and cpu-profile host actions run (host-actions.mjs REGISTRY): a
+// worker's PR head, exported from the repo's git objects into the handler's fresh run folder and run
+// there under the box-wide test lock, never in the worker's worktree or the person's checkout.
+//
+//   host-head-run.mjs compare-pass --repo <checkout> --head <sha> --base <ref> --out <dir>
+//   host-head-run.mjs replay       ... --suite test_pass_<name>.sh
+//   host-head-run.mjs cpu-profile  ... --suite test_<name>.mjs
+//       [--lock-wait <seconds>] [--limit-ms <ms>]
+//
+// compare-pass and replay run the head tree's tests/compare_pass.sh with the merge base of <head> and
+// <base> as its base (replay for one pass suite); cpu-profile runs one node test suite of the head tree
+// with every node process it starts profiled (--cpu-prof), and summarises where the time went. The run
+// holds no key: with-lock.sh clears every one under DESK_NO_KEYS, which the handler sets.
+//
+// Prints one JSON object: { handler, head, base, suite?, code, verdict, output (its last lines), profile? }.
+// Exits 0 once the run gave a result (a comparison that differs is a result), 2 when it could not run:
+// the head or base did not export, the suite is not in the tree, the lock stayed busy or the run ran out
+// of time.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUTPUT_TAIL = 200 * 1024;
+const TOP = 30;
+export const SUITE = {
+  replay: /^test_pass[A-Za-z0-9_-]*\.sh$/,
+  'cpu-profile': /^test_[A-Za-z0-9_-]+\.mjs$/,
+};
+
+function fail(why) {
+  console.error(`host-head-run: ${why}`);
+  process.exit(2);
+}
+
+function args(argv) {
+  const [mode, ...rest] = argv;
+  const o = { mode };
+  for (let i = 0; i < rest.length; i += 2) {
+    const k = rest[i];
+    if (!/^--[a-z-]+$/.test(k) || rest[i + 1] == null) fail(`unknown or empty argument ${k}`);
+    o[k.slice(2)] = rest[i + 1];
+  }
+  return o;
+}
+
+const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1024 * 1024 });
+
+// Commit `sha` of `repo` as a plain tree in `to` (no .git), through git archive.
+function exportTree(repo, sha, to, scratch) {
+  mkdirSync(to, { recursive: true });
+  const tar = join(scratch, `${sha}.tar`);
+  const a = git(repo, 'archive', '--format=tar', '-o', tar, sha);
+  if (a.status !== 0) fail(`git archive of ${sha} failed: ${(a.stderr || '').trim()}`);
+  const x = spawnSync('tar', ['-xf', tar, '-C', to], { encoding: 'utf8' });
+  if (x.status !== 0) fail(`unpacking ${sha} failed: ${(x.stderr || '').trim()}`);
+}
+
+// The last OUTPUT_TAIL bytes of what a run printed, cut at a line.
+export function tail(text) {
+  const s = String(text ?? '');
+  if (Buffer.byteLength(s) <= OUTPUT_TAIL) return s;
+  const cut = Buffer.from(s).subarray(-OUTPUT_TAIL).toString('utf8');
+  return `[cut to its last ${OUTPUT_TAIL} bytes]\n${cut.slice(cut.indexOf('\n') + 1)}`;
+}
+
+// Where the time went in the .cpuprofile files under `dir`: each function's self time, summed across
+// every profiled process, the top `top` first. URLs under `root` are shown relative to it.
+export function profileSummary(dir, root, top = TOP) {
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.cpuprofile')) : [];
+  const self = new Map();
+  let totalUs = 0;
+  for (const f of files) {
+    let p;
+    try { p = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
+    totalUs += Math.max(0, (p.endTime ?? 0) - (p.startTime ?? 0));
+    const byId = new Map((p.nodes ?? []).map((n) => [n.id, n.callFrame ?? {}]));
+    (p.samples ?? []).forEach((id, i) => {
+      const cf = byId.get(id) ?? {};
+      const url = String(cf.url ?? '').replace(/^file:\/\//, '').replace(`${root}/`, '');
+      const key = `${cf.functionName || '(anonymous)'} ${url || '(native)'}${url ? `:${(cf.lineNumber ?? -1) + 1}` : ''}`;
+      self.set(key, (self.get(key) ?? 0) + Math.max(0, p.timeDeltas?.[i] ?? 0));
+    });
+  }
+  const functions = [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, top).map(([fn, us]) => ({ fn, self_ms: Math.round(us / 1000) }));
+  return { processes: files.length, total_ms: Math.round(totalUs / 1000), functions };
+}
+
+function main() {
+  const o = args(process.argv.slice(2));
+  if (!['compare-pass', 'replay', 'cpu-profile'].includes(o.mode)) fail(`no mode ${o.mode}`);
+  if (!/^[0-9a-f]{40}$/.test(String(o.head ?? ''))) fail('--head is not a full commit sha');
+  if (!o.repo || !o.base || !o.out) fail('--repo, --base and --out are all needed');
+  if (o.mode !== 'compare-pass' && !SUITE[o.mode].test(String(o.suite ?? ''))) fail(`--suite ${JSON.stringify(o.suite ?? '')} is not a ${o.mode === 'replay' ? 'tests/test_pass*.sh' : 'tests/test_*.mjs'} suite name`);
+  if (o.mode === 'compare-pass' && o.suite) fail('compare-pass takes no --suite: it runs every pass suite');
+  const lockWait = Number(o['lock-wait'] ?? 600);
+  const limitMs = Number(o['limit-ms'] ?? 20 * 60 * 1000);
+
+  if (git(o.repo, 'rev-parse', '--verify', '-q', `${o.head}^{commit}`).status !== 0) fail(`${o.repo} holds no commit ${o.head}`);
+  const headTree = join(o.out, 'head');
+  const scratch = join(o.out, 'scratch');
+  mkdirSync(scratch, { recursive: true });
+  exportTree(o.repo, o.head, headTree, scratch);
+
+  // The node running this script is desk's own, so it goes first on the run's PATH: the fixed system
+  // path the handler was given may not hold one.
+  const env = { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`, DESK_NO_KEYS: '1', TMPDIR: scratch };
+  const lock = [join(HERE, 'with-lock.sh'), 'test', '--timeout', String(lockWait), '--'];
+  let cmd;
+  let base = null;
+  let prof = null;
+  if (o.mode === 'cpu-profile') {
+    if (!existsSync(join(headTree, 'tests', o.suite))) fail(`the head has no tests/${o.suite}`);
+    prof = join(o.out, 'profiles');
+    // NODE_OPTIONS splits on spaces, so the folder named in it may hold none.
+    if (/\s/.test(prof)) fail(`the profile folder ${prof} holds a space, which NODE_OPTIONS cannot carry`);
+    mkdirSync(prof, { recursive: true });
+    // Set inside the lock, so only the suite and the node processes it starts are profiled.
+    cmd = [...lock, 'env', `NODE_OPTIONS=--cpu-prof --cpu-prof-dir=${prof}`, process.execPath, join('tests', o.suite)];
+  } else {
+    const mb = git(o.repo, 'merge-base', o.head, o.base);
+    base = mb.stdout.trim();
+    if (mb.status !== 0 || !/^[0-9a-f]{40}$/.test(base)) fail(`no merge base of ${o.head} and ${o.base} in ${o.repo}`);
+    const baseTree = join(o.out, 'base');
+    exportTree(o.repo, base, baseTree, scratch);
+    // compare_pass.sh replays the base's suites, so a suite the base lacks is a run that cannot start.
+    if (o.suite && !existsSync(join(baseTree, 'tests', o.suite))) fail(`the base ${base} has no tests/${o.suite}`);
+    cmd = [...lock, 'bash', join(headTree, 'tests', 'compare_pass.sh'), ...(o.suite ? ['--suite', o.suite] : []), baseTree, headTree];
+  }
+  const r = spawnSync('bash', cmd, { cwd: headTree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: lockWait * 1000 + limitMs, killSignal: 'SIGTERM', stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = tail(`${r.stdout ?? ''}${r.stderr ? `\n${r.stderr}` : ''}`);
+  if (r.error?.code === 'ETIMEDOUT') fail(`the run did not finish within ${Math.round((lockWait * 1000 + limitMs) / 1000)}s. Its last output:\n${output.slice(-2000)}`);
+  if (r.error) fail(`the run could not start: ${r.error.message}`);
+  if (r.status === 75) fail(`the test lock stayed busy for ${lockWait}s, so nothing ran`);
+  const code = r.status;
+  const verdict = o.mode === 'cpu-profile'
+    ? (code === 0 ? 'suite passed' : `suite exited ${code ?? r.signal}`)
+    : ({ 0: 'same', 1: 'differs', 2: 'not compared' }[code] ?? `compare_pass exited ${code ?? r.signal}`);
+  const out = { handler: o.mode, head: o.head, base, ...(o.suite ? { suite: o.suite } : {}), code, verdict, output,
+    ...(prof ? { profile: profileSummary(prof, headTree) } : {}) };
+  console.log(JSON.stringify(out, null, 2));
+}
+
+const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+if (process.argv[1] && real(fileURLToPath(import.meta.url)) === real(process.argv[1])) main();
