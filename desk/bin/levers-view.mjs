@@ -648,7 +648,8 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         const tripped = last?.kind === 'trip' && Date.parse(last.at) > Date.parse(e.at) ? last : null;
         const state = tripped ? tripped.to : e.state ?? null;
         // The time it went off is its latest change into an off state, never the evaluation that read it later.
-        const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? last.at : null;
+        // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
+        const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;
         return {
           repo: r.name, state, ...(offAt ? { turned_off_at: offAt } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
           arm_share_7d: e.arm_share_7d ?? null,

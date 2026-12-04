@@ -360,7 +360,9 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
       if (!detect || hit) continue;
       let r = null;
       try { r = detect({ state, tickets, trip, cache }); } catch { r = null; }
-      if (r && !cited.has(`${lever}|${r.file}|${r.line}`)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
+      // A rate already held for this run of the state is no hit: it would take the lever's one hit each pass
+      // and keep the per-ticket trips below from being read.
+      if (r && !cited.has(`${lever}|${r.file}|${r.line}`) && !rateAsked(events, lever, trip.id, s.id)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
     }
     for (const t of hit ? [] : tickets) {
       for (const trip of reg.trips) {
@@ -398,6 +400,9 @@ export function applyTrips({ slug, name = slug, repo = null, decisionsState = ba
   return written;
 }
 
+// A rate trip `trip` on `lever` already held for Ben's call in the run of its state with id `fromId`.
+const rateAsked = (events, lever, trip, fromId) => events.some((y) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && (y.from_id ?? null) === (fromId ?? null));
+
 const heldCites = (y, lever, file, line) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.evidence_file === file && y.evidence_line === line;
 
 // The events trip `x` writes on the lever log `events` (read under its lock): the trip, then its
@@ -420,7 +425,7 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
     if (events.some((y) => heldCites(y, x.lever, x.file, x.line))) return [];
     // A rate trip cites the newest call in its window, so each new call would ask again: one ask for each
     // run of the state it was read in.
-    if (RATE_DETECTORS[x.trip] && events.some((y) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === x.lever && y.trip === x.trip && (y.from_id ?? null) === (x.from_id ?? null))) return [];
+    if (RATE_DETECTORS[x.trip] && rateAsked(events, x.lever, x.trip, x.from_id)) return [];
     return [{
       kind: 'needs_you', lever: x.lever, actor: ACTOR, reason_code: 'trip_held', at, ticket: x.ticket, trip: x.trip, from_id: x.from_id ?? null,
       evidence_file: x.file, evidence_line: x.line, ...(x.error ? { error: x.error } : {}),

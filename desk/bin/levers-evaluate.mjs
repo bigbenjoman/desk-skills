@@ -844,6 +844,7 @@ export function evaluate({
       }
 
       let to = null;
+      let heldLate = false;
       if (d.to) {
         const holdback = d.to === 'adopted' ? { share: reg.ramp.holdback, until: day(holdbackEnd(now, reg.ramp.holdback_weeks)) } : undefined;
         const e = appendWith(r.slug, () => {
@@ -852,6 +853,8 @@ export function evaluate({
           const events = read(r.slug).events;
           const nowState = leverStatesIn(events, registry)[lever];
           if (nowState.state !== s.state || nowState.id !== s.id) return null;
+          // A trip held for Ben's call while this ran stops an adopt or a settle as one held before it does.
+          if (d.decision !== 'revert' && tripHeldFor(events, lever, s.id)) { heldLate = true; return null; }
           return {
             kind: 'transition', lever, from: s.state, to: d.to, ...(d.value && !OFF_STATES.includes(d.to) ? { value: d.value } : {}),
             actor: ACTOR, reason_code: d.reason_code, reason: d.reason, ...evidence, at: stampAfter(events, at),
@@ -877,7 +880,8 @@ export function evaluate({
       }
       lines.push({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, mechanism, cost, time, guardrails,
-        decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${d.reason}; not written, as the lever changed state while it was evaluated` : d.reason, next: d.next,
+        decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
+        reason: d.to && !to ? `${d.reason}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : d.reason, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
         ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),

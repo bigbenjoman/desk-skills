@@ -18,7 +18,7 @@ mkdirSync(join(T, 'home'), { recursive: true });
 const { evaluate, evaluateDue, decide, handoffReport } = await import('../desk/bin/levers-evaluate.mjs');
 const { append, read, logFile } = await import('../desk/bin/lever-log.mjs');
 const { assignPin } = await import('../desk/bin/levers-auto.mjs');
-const { reasonWording, DECISION_RULE } = await import('../desk/bin/lever-registry.mjs');
+const { reasonWording, DECISION_RULE, REGISTRY } = await import('../desk/bin/lever-registry.mjs');
 const { seededRandom } = await import('../desk/bin/seeded-random.mjs');
 const { LEVERS } = await import('../desk/bin/desk-env.mjs');
 const { tFit, costRatio } = await import('../desk/bin/lever-stats.mjs');
@@ -122,6 +122,23 @@ t('a second evaluation the same day writes nothing more', evalsOf(A1).length, a1
   const th = wrappersRow(TH);
   t('DS-1327 AC2 evidence that would adopt holds while a held trip is open, and the ask stays unspent',
     [th.decision, th.reason_code, th.state, transitionOf(TH).length, eventsOf(TH, 'needs_you').filter((x) => x.reason_code === 'trip_held').length], ['hold', 'trip_held', 'trial', 0, 1]);
+}
+
+{
+  // The held trip lands after evaluate read the log and before it writes the adopt (the holdback share is
+  // read just before that write): the write itself refuses, and Ben's ask stays open.
+  const TL = 'acme__triplate';
+  const tlRepo = repo(TL, arms(TL, initial(TL), 30, better.on, better.off));
+  const wrappers = REGISTRY.wrappers;
+  let landed = false;
+  const late = { ...wrappers, ramp: { ...wrappers.ramp, get holdback() {
+    if (!landed) { landed = true; append(TL, { kind: 'needs_you', lever: 'wrappers', actor: 'levers-auto', reason_code: 'trip_held', at: at(-0.5), ticket: 'K-2', trip: 'codex-dead-seats', from_id: null, evidence_file: '/x/late.log', evidence_line: 2, reason: 'held for your call' }); }
+    return wrappers.ramp.holdback;
+  } } };
+  evaluate({ repos: [tlRepo], now: NOW, tz: 'UTC', root: join(T, `pooled-${++seq}`), frozen: false, fingerprints: FP, registry: { ...REGISTRY, wrappers: late } });
+  const tl = wrappersRow(TL);
+  t('DS-1327 AC2 a trip held while an adopt is being written stops the adopt, and the ask stays unspent',
+    [landed, tl.decision, tl.reason_code, transitionOf(TL).length, eventsOf(TL, 'needs_you').filter((x) => x.reason_code === 'trip_held').length], [true, 'hold', 'trip_held', 0, 1]);
 }
 
 // ---- DS-1327 AC1: a breach with no upper bound holds a lever, and asks Ben once -------------------------------

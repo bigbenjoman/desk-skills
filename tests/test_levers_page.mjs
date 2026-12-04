@@ -462,6 +462,9 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   // memory's revert is on the log; preflight's is not recorded at all.
   w(join(m.root, DS, 'levers.jsonl'), jsonl([
     { v: 1, repo: DS, lever: 'memory', id: 'm1', at: '2026-11-23T09:00:00.000Z', kind: 'transition', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds' },
+    // Kept off by hand on the 28th, then that undone on the 30th: the undo restores the revert of the 23rd.
+    { v: 1, repo: DS, lever: 'memory', id: 'm2', at: '2026-11-28T09:00:00.000Z', kind: 'override', from: 'reverted', to: 'off', value: 'off', actor: 'ben', reason_code: 'ben_override' },
+    { v: 1, repo: DS, lever: 'memory', id: 'm3', at: '2026-11-30T09:00:00.000Z', kind: 'override', from: 'overridden', to: 'reverted', actor: 'ben', reason_code: 'ben_undo', restores: { id: 'm1', at: '2026-11-23T09:00:00.000Z' } },
   ]));
   const view = V.buildView({ ...m, now: NOW4, tz: 'UTC', generatedAt: NOW4 });
   const cell = (lever) => view.panels.board.levers.find((l) => l.lever === lever).cells.find((c) => c.repo === 'desk-skills');

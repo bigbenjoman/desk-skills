@@ -330,6 +330,13 @@ t('every registered trip has a detector, or names the module that applies it', O
   const trip = heldOf(C1);
   t('AC8 3 of the last 10 codex calls dead: codex is held in that repo', [stateIn(C1, 'codex'), trip.map((e) => [e.trip, e.reason_code])], ['trial', [['codex-dead-seats', 'codex_dead_seats']]]);
   t('AC8 the item cites the latest call and says the rate', [trip[0].ticket, trip[0].evidence_line, /3 of its last 10 codex calls died/.test(trip[0].reason), /codex/.test(r.line ?? '')], ['C-2', 11, true, true]);
+  // One more call, still over the limit and exiting with codex's own error: the rate asks nothing new, and
+  // does not keep that other trip from being read.
+  codexLog(c1, 'C-3', [1]);
+  const third = onTicket(C1, 'C-3', 'codex', {}, tr.id);
+  third.levers.at = at(-80);
+  run(C1, queueOf(...tickets, third));
+  t('DS-1327 AC2 a rate already held asks nothing new, and another codex trip is still read', heldOf(C1).map((e) => e.trip), ['codex-dead-seats', 'own-step-error']);
 
   const C2 = 'acme__codex_ok';
   const c2 = repo(C2);
