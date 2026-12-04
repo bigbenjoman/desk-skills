@@ -555,7 +555,7 @@ say "AUTOPILOT_PARK: GitHub returned HTTP 502 on gh pr edit; re-run it once GitH
 q set TW-10 'prev_park={"question":"GitHub returned HTTP 502 on gh pr edit","round":3,"clears_when":{"kind":"after","at":"2026-12-01T08:05:00.000Z","github_wait":1}}'
 say "AUTOPILOT_PARK: GitHub returned HTTP 503 on gh pr edit again. Not reached: the Jira comment" > "$T/state/logs/TW-10.log"
 q set TW-11 'prev_park={"question":"GitHub'"'"'s API rate limit blocked gh pr create","round":3,"clears_when":{"kind":"after","at":"2026-12-01T08:45:00.000Z","github_wait":3}}'
-say "AUTOPILOT_PARK: GitHub's API rate limit blocked gh pr create again. Not reached: the PR" > "$T/state/logs/TW-11.log"
+say "AUTOPILOT_PARK: GitHub's API rate limit blocked gh pr create again. Not reached: the PR" "AUTOPILOT_PARK_CLEARS_WHEN: when GitHub feels better" > "$T/state/logs/TW-11.log"
 q set TW-12 'prev_park={"question":"Codex usage limit; it resets at 2026-12-01 08:00 UTC","round":3,"clears_when":{"kind":"after","at":"2026-12-01T08:00:00.000Z"}}'
 say "AUTOPILOT_PARK: GitHub returned HTTP 502 on gh pr edit. Not reached: the Jira comment" > "$T/state/logs/TW-12.log"
 GH_RESET=$(( $(date +%s) + 7200 )); echo "$GH_RESET" > "$T/gh/rate-reset"
@@ -709,8 +709,8 @@ check "DS-1344 AC6 one more after a GitHub timer backs off the next step, 15 min
   '[ "$(mins TW-10 15)" = true ] && [ "$(field TW-10 park.clears_when.github_wait)" = 2 ] && grep -qF "it backs off 15 minutes, step 2 of 3" <<< "$(grep -F "TW-10: " <<< "$out")"'
 check "DS-1344 AC6 a GitHub park after another kind of timer starts the backoffs at the first step" \
   '[ "$(mins TW-12 5)" = true ] && [ "$(field TW-12 park.clears_when.github_wait)" = 1 ] && grep -qF "step 1 of 3" <<< "$(grep -F "TW-12: " <<< "$out")"'
-check "DS-1344 AC6 once the backoffs are spent it is the person's, and the report says so" \
-  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it is the person'"'"'s" <<< "$out"'
+check "DS-1344 AC6 once the backoffs are spent it is the person's, an unreadable clears-when too, and the report says so" \
+  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it is the person'"'"'s" <<< "$out" && ! grep -q "TW-11: unreadable clears-when" <<< "$out"'
 check "DS-1344 AC4 the timer parks settle by script, so none reaches NOTIFY, needs-you or the decider; the spent one does" \
   '[ "$(tail -1 <<< "$r")" = "true,true,true,false|TW-11" ] && ! grep -E "NOTIFY:.*TW-(8|9|10)\b" <<< "$out"'
 check "DS-496 AC2 the pass makes the push, requeues, and tells the next worker" \
@@ -1009,9 +1009,9 @@ console.log([at(\"GitHub's API rate limit blocked updating PR #4021. Should we s
   at('Claude rate limit blocked the review', gh(null)), at('The e2e job got HTTP 500 from the app on GitHub Actions', gh(null)),
   githubWait(sv4166), githubWait('GitHub returned HTTP 502'), githubWait('Codex usage limit; it resets at 2026-12-01 10:00 UTC'), reads].join('|'));
 console.log(['gh pr edit failed with HTTP 504', 'gh: HTTP 502 Bad Gateway', 'HTTP 503 from api.github.com on gh pr view 9',
-  'GitHub returned a server error on gh pr edit', 'the GraphQL API answered status 500'].map(githubWait).join(',') + '|' +
+  'GitHub returned a server error on gh pr edit', 'the GraphQL API answered status 500', 'gh pr ready failed (HTTP 500)'].map(githubWait).join(',') + '|' +
   ['GitHub PR is ready, but Jira returned HTTP 503 on the closing transition', 'gh run view 991 --log shows the smoke step getting HTTP 503 from staging',
-  'The e2e check on GitHub failed: the app answered HTTP 500', 'GitHub returned HTTP 501 on gh pr edit'].map(githubWait).join(',') + '|' +
+  'The e2e check on GitHub failed: the app answered HTTP 500', 'GitHub returned HTTP 501 on gh pr edit', 'HTTP 500 from GitHub Actions smoke tests'].map(githubWait).join(',') + '|' +
   (at('GitHub returned HTTP 503. Ben must merge the PR manually', gh(null)) ?? ''));
 ")
 check "DS-1344 AC1 a GitHub rate limit worded as blocking or stopping a call reads gh's reset" \
@@ -1023,7 +1023,7 @@ check "DS-1344 AC3 a GitHub server error backs off from now" \
 check "DS-1344 AC5 one that asks the person stays theirs; no backoff given, another vendor or an app's 500 on Actions is no GitHub timer" \
   '[ "$(sed -n 4p <<< "$r")" = "|||||true|true|false|0" ]'
 check "DS-1344 AC3 AC5 a 500, 502, 503 or 504 GitHub answered is a GitHub server error, another host's beside a GitHub mention is not, and a merge named for the person stays theirs" \
-  '[ "$(sed -n 5p <<< "$r")" = "true,true,true,true,true|false,false,false,false|" ]'
+  '[ "$(sed -n 5p <<< "$r")" = "true,true,true,true,true,true|false,false,false,false,false|" ]'
 r=$(node --input-type=module -e "
 import { transientTimer } from '$B/clears-when.mjs';
 const transientClear = (q, n, o) => transientTimer(q, n, o)?.cond ?? null;

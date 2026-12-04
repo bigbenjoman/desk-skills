@@ -157,13 +157,14 @@ const GH_RATE = new RegExp(String.raw`\bAPI rate limit (?:already )?exceeded for
 export const SERVER_ERROR = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:? 5\d\d\b/i;
 // A GitHub call that failed with a server error: GitHub (gh and its command, GraphQL, api.github.com)
 // is what answered it, straight before the error ("GitHub returned HTTP 502", "gh pr create failed:
-// 503 Service Unavailable", "a GitHub server error") or named after it ("HTTP 503 from GitHub"). Only
+// 503 Service Unavailable", "gh pr ready failed (HTTP 500)", "a GitHub server error") or named after it
+// ("HTTP 503 from GitHub"). Only
 // 500, 502, 503 and 504. Not GitHub Actions, and not a sentence that only mentions GitHub beside
 // another host's error ("GitHub PR is ready, but Jira returned HTTP 503", "gh run view shows HTTP 503
 // from staging").
 const GH_HOST = String.raw`(?:\bgh(?:\s+(?!(?:but|and|while|shows?|says?)\b)[a-z][\w-]*){0,2}(?:\s+#?\d+)?|\bGitHub(?!\s+Actions)(?:['’]s)?(?:\s+(?:REST|GraphQL))?(?:\s+API)?|\bGraphQL(?:\s+API)?|\bapi\.github\.com)`;
 const GH_ANSWERED = String.raw`\s+(?:again\s+)?(?:returned|answered|gave|sent|responded(?:\s+with)?|failed(?:\s+with)?|errored(?:\s+with)?|threw)`;
-const GH_5XX = new RegExp(String.raw`${GH_HOST}(?:${GH_ANSWERED})?\s*:?\s*(?:(?:an?|with)\s+)?(?:${SERVER_ERROR.source}|(?:internal\s+)?server\s+error\b)|${GH_HOST}${GH_ANSWERED}\s+(?:an?\s+)?50[0234]\b|(?:${SERVER_ERROR.source})\s+from\s+(?:the\s+)?(?:GitHub|gh|GraphQL|(?:https?://)?api\.github\.com)\b`, 'i');
+const GH_5XX = new RegExp(String.raw`${GH_HOST}(?:${GH_ANSWERED})?\s*:?\s*[([]?\s*(?:(?:an?|with)\s+)?(?:${SERVER_ERROR.source}|(?:internal\s+)?server\s+error\b)|${GH_HOST}${GH_ANSWERED}\s+[([]?(?:an?\s+)?50[0234]\b|(?:${SERVER_ERROR.source})\s+from\s+(?:the\s+)?(?:GitHub(?!\s+Actions)|gh|GraphQL|(?:https?://)?api\.github\.com)\b`, 'i');
 const ghServerError = (q) => {
   const m = GH_5XX.exec(q);
   return !!m && (!/\b5\d\d\b/.test(m[0]) || /\b50[0234]\b/.test(m[0]));
