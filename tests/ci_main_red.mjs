@@ -100,17 +100,18 @@ export function macosLane(runs, now, running = false, repo = '') {
 
 // What the alarm does with the open issue (null when none): { action: 'create' | 'comment' | 'assign' |
 // 'close' | 'none', body }. A run that passed while another lane stays red adds no comment, nor does
-// a scheduled check.
-export function decide({ lanes, issue, trigger }) {
+// a scheduled check, nor a `replaced` trigger (cancelled before any shard started, so it finished
+// nothing), though the body still names it: only the scheduled check has no trigger.
+export function decide({ lanes, issue, trigger, replaced = false }) {
   const red = lanes.filter((l) => l.red).map((l) => `- ${l.line}`);
-  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}** on main at ${String(trigger.headSha).slice(0, 7)}: ${trigger.url}` : 'The daily check of main';
+  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${String(trigger.headSha).slice(0, 7)}: ${trigger.url}` : 'The daily check of main';
   if (red.length) {
     const body = `${what}\n\nRed now:\n${red.join('\n')}\n`;
     if (issue == null) return { action: 'create', body: `${body}\nThis issue closes itself when the latest run of each lane is green and fresh again (.github/workflows/ci-main-red.yml).` };
-    return { action: trigger && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
+    return { action: trigger && !replaced && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
   }
   if (issue == null) return { action: 'none', body: 'main is green and no issue is open' };
-  return { action: 'close', body: `Green again: ${trigger ? `**${trigger.name}** passed at ${String(trigger.headSha).slice(0, 7)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
+  return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${String(trigger.headSha).slice(0, 7)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
 }
 
 // The commit the lane last tested, green or red, from its completed runs on main, newest first: a passed
@@ -152,10 +153,13 @@ export function suiteIssue(kind, items, issue, run) {
 
 const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 const assignTo = (n, owner) => { try { gh(['issue', 'edit', String(n), '--add-assignee', owner]); } catch { console.log(`could not assign issue #${n} to ${owner}`); } };
-// Makes the label where it is missing. -> the number of its open issue, or null when none is open.
+// Makes the label where it is missing. -> the number of its open issue (the oldest, where several are),
+// or null when none is open. Read through REST, not `gh issue list`: that answers from search, which
+// lags writes, so it can miss an issue opened seconds earlier.
 const openIssue = (label, color, description) => {
   try { gh(['label', 'create', label, '--color', color, '--description', description]); } catch { /* it exists */ }
-  return JSON.parse(gh(['issue', 'list', '--label', label, '--state', 'open', '--limit', '1', '--json', 'number']))[0]?.number ?? null;
+  const open = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=open&sort=created&direction=asc&per_page=100`]));
+  return open.find((i) => !i.pull_request)?.number ?? null;
 };
 // -> the new issue's number, read from the URL gh prints.
 const createIssue = (label, title, body) => gh(['issue', 'create', '--label', label, '--title', title, '--body', body]).trim().replace(/^.*\//, '');
@@ -220,13 +224,13 @@ function alarm(env, now) {
   // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it.
   const mac = trigger?.name === 'macOS' && trigger.conclusion === 'cancelled' ? trigger : null;
   if (mac && mac.skipped === undefined) passedOver(mac);
-  const said = mac?.skipped ? null : trigger;
+  const replaced = mac?.skipped === true;
   const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];
   for (const l of lanes) console.log(l.line);
   const issue = openIssue(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
-  const d = decide({ lanes, issue, trigger: said });
+  const d = decide({ lanes, issue, trigger, replaced });
   const assign = (n) => assignTo(n, env.OWNER);
   if (d.action === 'create') {
     const n = createIssue(LABEL, 'main is red: a CI lane on main is failing, cancelled or stale', d.body);
