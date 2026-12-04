@@ -70,6 +70,14 @@ function sameRoute(model, route, fallback) {
 }
 const completenessOf = (p) => (!p?.of || p.known === 0 ? 'none' : p.known < p.of ? 'partial' : 'complete');
 
+// How a start's two recommendations compare: null when it was not observed, else 'jev_skipped',
+// 'no_route', 'agree' or 'disagree'. Trial preparation selects the 'disagree' starts by this too.
+export function agreementOf(row) {
+  const rec = row.observation === 'observed' ? row.recommendations : null;
+  if (!rec) return null;
+  return rec.jev.status === 'skipped' ? 'jev_skipped' : !rec.control.route || !rec.jev.route ? 'no_route' : rec.control.route === rec.jev.route ? 'agree' : 'disagree';
+}
+
 // What the observed starts' recommendations were, set beside what ran.
 //   rows: auditJoin's; opts: selected (shadow attempt ids a plan selected), outcomes (ticket -> 'merged' |
 //   'not_merged'; a ticket absent is unknown)
@@ -88,15 +96,15 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
     tier.starts += 1;
     if (!r.projection?.of || r.projection.known < r.projection.of) tier.projection_incomplete += 1;
     if (r.launch_fallback) tier.launch_fallback += 1;
-    const rec = r.observation === 'observed' ? r.recommendations : null;
-    if (!rec) continue;
+    const cls = agreementOf(r);
+    if (!cls) continue;
+    const rec = r.recommendations;
     tier.observed += 1;
     const status = r.assessment?.status ?? 'absent';
     count(tier.assessment, status);
     if (r.assessment?.cached) tier.reused += 1;
     if (rec.jev.status === 'fallback') tier.policy_fallback += 1;
     if (rec.jev.reason === 'below_threshold') tier.low_confidence += 1;
-    const cls = rec.jev.status === 'skipped' ? 'jev_skipped' : !rec.control.route || !rec.jev.route ? 'no_route' : rec.control.route === rec.jev.route ? 'agree' : 'disagree';
     out.agreement[cls] += 1;
     for (const arm of ARMS) {
       const route = rec[arm].route;

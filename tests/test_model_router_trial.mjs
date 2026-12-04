@@ -92,7 +92,8 @@ t('AC1 approved disagreements are selected, an approved agreement is kept unsele
   plan.cases.map((c) => [c.id, c.eligible, c.selected]), [['case-a', true, true], ['case-b', true, true], ['case-c', true, true], ['case-d', false, false]]);
 t('AC1 exclusions are frozen with why: no record, not observed, no routes, and a disagreement nobody approved',
   plan.excluded.map((x) => [x.attempt, x.why]), [['sh-e', 'not_approved'], ['sh-f', 'not_observed'], ['sh-g', 'no_routes'], ['sh-z', 'no_shadow_record']]);
-t('AC1 held-out and tuning cases: the rounded share by the seeded draw', plan.cases.filter((c) => c.selected).map((c) => c.set).sort(), ['held_out', 'held_out', 'tuning']);
+t('AC1 held-out and tuning cases: the rounded share by the seeded draw', plan.cases.filter((c) => c.selected).map((c) => [c.id, c.set]),
+  [['case-a', 'held_out'], ['case-b', 'held_out'], ['case-c', 'tuning']]);
 const a = plan.cases[0];
 t('AC1 each case records its routes, base commit, staged tree, checks and source', [a.routes, a.base, a.tree === treeDigest(join(dir, 'trees', 'case-a')), a.checks.length, a.source],
   [{ control: OPUS, jev: SONNET }, BASE, true, 1, { attempt: 'sh-a', ticket: 'RS-sh-a', decision_id: 'd-sh-a' }]);
@@ -162,11 +163,12 @@ t('AC4 a substituted route and an unknown cost are recorded as such', [rec('case
 t('AC4 every record carries the plan digest and the input digest the plan froze', results.records.every((x) => x.plan_digest === plan.digest && x.input_digest === plan.cases.find((c) => c.id === x.case).inputs[x.arm]), true);
 const paired = pairedReport(plan, results);
 t('AC4 the report takes both attempts: no record invalid, repeated or off-plan', [paired.duplicates, paired.invalid, paired.why.some((w) => /invalid|digest|rubric|did not select/.test(w))], [0, {}, false]);
-const heldOut = plan.cases.filter((c) => c.selected && c.set === 'held_out').map((c) => c.id);
+// case-a and case-b are held out (above), so the report reads the failed attempt, the retry, the
+// substitution and the unknown cost; case-c, the tuning case, is left out of its figures.
 t('AC4 ... the failed attempt counts in its arm\'s cost, the unknown cost lowers coverage, the substitution and the unobserved route are named',
-  [paired.cost.control.incremental.total, paired.cost.jev.incremental.coverage < 1 || !heldOut.includes('case-b'),
-    paired.matched.substituted.every((id) => id === 'case-b'), paired.matched.route_unobserved.every((id) => id === 'case-a')],
-  [heldOut.reduce((s, id) => s + { 'case-a': 0.30000000000000004, 'case-b': 0.3, 'case-c': 0.1 }[id], 0), true, true, true]);
+  [Math.round(paired.cost.control.incremental.total * 100) / 100, paired.cost.control.incremental.coverage, paired.cost.jev.incremental.coverage,
+    paired.matched.substituted, paired.matched.route_unobserved],
+  [0.6, 1, 0.5, ['case-b'], ['case-a']]);
 t('AC3 the fixture trial made no network call', existsSync(netLog), false);
 r = cli('run', '--out', out, '--synthetic', endpoint);
 t('a trial runs once per plan', [r.status, /already holds this trial's outcomes/.test(r.stderr)], [2, true]);

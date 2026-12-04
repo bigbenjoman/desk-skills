@@ -26,8 +26,8 @@
 // already there is left alone when equal and refused when not, and so is any plan once results exist.
 //
 // run is a fixture trial: each selected case on both arms, in the bench's seeded arm order, each
-// attempt in its own throwaway workspace from the staged tree, with the same prompt, checks, time limit
-// and retries, a failed attempt retried up to the plan's retries. The synthetic endpoint answers each
+// attempt in its own throwaway workspace from the staged tree (the bench's runInWorkspace), with the
+// same prompt, checks, time limit and retries, a failed attempt retried up to the plan's retries. The synthetic endpoint answers each
 // attempt as its file says:
 //   {"cases": {"<case>": {"control" | "jev": [{"status": "completed" | "failed", "why", "write": {"<path>": "<text>"},
 //     "observed_route": <route id> | null, "elapsed_ms": <n>, "cost": {"incremental_usd", "subscription_usd"}}]}}}
@@ -42,18 +42,17 @@
 // whether the machine's bench results ledger was left byte-identical.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { armOrder } from './bench.mjs';
+import { armOrder, runInWorkspace } from './bench.mjs';
 import { exportBlind } from './bench-blind.mjs';
 import { resultsPath, writeReport } from './bench-report.mjs';
 import { stable } from './desk-ci.mjs';
 import { stateDir } from './desk-env.mjs';
 import { seedOf } from './lever-stats.mjs';
 import { MODEL, PROJECTION_VERSION, QUESTION_VERSION, plain } from './model-router-classify.mjs';
-import { ARMS, PLAN_VERSION, pairedReport, planDigest, planInvalid, readResults, renderPaired } from './model-router-report.mjs';
+import { ARMS, PLAN_VERSION, agreementOf, pairedReport, planDigest, planInvalid, readResults, renderPaired } from './model-router-report.mjs';
 import { AUDIT_VERSION, auditJoin } from './model-router-observe.mjs';
 import { parseRoute } from './model-router.mjs';
 import { FILE_SAFE, readTasks } from './skill-eval.mjs';
@@ -125,9 +124,10 @@ export function loadTrialTasks(file) {
   });
 }
 
+// An observed start's two recommended routes, where both were recommended and read as routes.
 const routesOf = (row) => {
   const r = row.recommendations;
-  return r && r.jev?.status !== 'skipped' && parseRoute(r.control?.route) && parseRoute(r.jev?.route) ? { control: r.control.route, jev: r.jev.route } : null;
+  return ['agree', 'disagree'].includes(agreementOf(row)) && parseRoute(r.control.route) && parseRoute(r.jev.route) ? { control: r.control.route, jev: r.jev.route } : null;
 };
 
 // The frozen plan, from the spec, the task set and the audit join's rows; nothing is written.
@@ -144,11 +144,12 @@ export function buildPlan(spec, tasks, rows) {
   for (const a of spec.cases) {
     const row = byAttempt.get(a.attempt);
     const task = byTask.get(a.task);
-    const routes = row && row.observation === 'observed' ? routesOf(row) : null;
-    const out = !row ? 'no_shadow_record' : row.observation !== 'observed' ? 'not_observed' : !routes ? 'no_routes' : !task ? 'no_task' : null;
+    const cls = row ? agreementOf(row) : null;
+    const routes = cls ? routesOf(row) : null;
+    const out = !row ? 'no_shadow_record' : !cls ? 'not_observed' : !routes ? 'no_routes' : !task ? 'no_task' : null;
     if (out) { excluded.push({ attempt: a.attempt, task: a.task, why: out }); continue; }
     if (!FILE_SAFE.test(task.id)) throw new Error(`task id ${task.id} cannot name a staged folder`);
-    const disagree = routes.control !== routes.jev;
+    const disagree = cls === 'disagree';
     const tree = treeDigest(task.tree);
     const requests = Object.fromEntries(ARMS.map((arm) => [arm, requestDigest(task.prompt, routes[arm])]));
     cases.push({
@@ -160,8 +161,7 @@ export function buildPlan(spec, tasks, rows) {
     });
   }
   for (const r of rows) {
-    const routes = r.observation === 'observed' ? routesOf(r) : null;
-    if (routes && routes.control !== routes.jev && !approved.has(r.attempt)) excluded.push({ attempt: r.attempt, task: null, why: 'not_approved' });
+    if (agreementOf(r) === 'disagree' && !approved.has(r.attempt)) excluded.push({ attempt: r.attempt, task: null, why: 'not_approved' });
   }
   const selected = cases.filter((c) => c.selected).sort((x, y) => seedOf(`${spec.seed}:tuning:${x.id}`) - seedOf(`${spec.seed}:tuning:${y.id}`) || (x.id < y.id ? -1 : 1));
   for (const c of selected.slice(0, Math.round(spec.tuning_fraction * selected.length))) c.set = 'tuning';
@@ -187,10 +187,10 @@ export const resultsFile = (out) => join(out, 'results.jsonl');
 export const trialDir = (out) => join(out, 'trial');
 
 // Freezes the plan in `out`.  -> { plan, path, unchanged }
-export function prepare({ spec, tasks, out, audit = null }, { rows = null } = {}) {
+export function prepare({ spec, tasks, out, audit = null }) {
   if (existsSync(resultsFile(out))) throw new Error(`refusing to prepare: ${resultsFile(out)} already holds outcomes, and a plan is frozen before any`);
   const list = loadTrialTasks(tasks);
-  const read = rows ?? (audit ? readJson(audit, 'the audit join') : auditJoin(stateDir(), { key: null }));
+  const read = audit ? readJson(audit, 'the audit join') : auditJoin(stateDir(), { key: null });
   if (!Array.isArray(read)) throw new Error('the audit join is not a list of starts');
   const { plan, staged } = buildPlan(readJson(spec, 'the spec'), list, read);
   const path = planPath(out);
@@ -233,59 +233,52 @@ export function syntheticRunner(endpoint, log = null) {
   };
 }
 
-// git for the attempt's diff, its repository kept beside the workspace so the workspace holds only the tree.
-const gitIn = (parent, wt, ...args) => spawnSync('git', ['-c', 'user.name=trial', '-c', 'user.email=trial@localhost', '-c', 'commit.gpgsign=false', ...args],
-  { cwd: wt, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: '1', GIT_DIR: join(parent, 'git'), GIT_WORK_TREE: wt } });
-
-// The case's checks in the workspace.  -> { finished, passed, log }
-function runChecks(checks, wt, timeoutS) {
+// The case's checks in the workspace, their output to check-output.log in `dir`.  -> { status, why? }
+function runChecks(checks, wt, timeoutS, dir) {
   const log = [];
-  let passed = true;
+  let failed = false;
   for (const c of checks) {
     const r = spawnSync('sh', ['-c', c.run], { cwd: wt, encoding: 'utf8', timeout: timeoutS * 1000, env: { PATH: process.env.PATH, HOME: wt } });
     log.push(`$ ${c.run}\n${r.stdout ?? ''}${r.stderr ?? ''}\nexit ${r.status ?? r.signal}\n`);
-    if (r.status === null) return { finished: false, passed: false, log: log.join('\n') };
-    if (r.status !== 0) passed = false;
+    writeFileSync(join(dir, 'check-output.log'), log.join('\n'));
+    if (r.status === null) return { status: 'failed', why: 'the checks did not finish' };
+    if (r.status !== 0) failed = true;
   }
-  return { finished: true, passed, log: log.join('\n') };
+  return failed ? { status: 'rejected', why: 'a check failed' } : { status: 'accepted', why: null };
 }
 
-// One attempt of one arm in a fresh workspace.  -> { record, result }
+// One attempt of one arm in a fresh workspace from the staged tree, through the bench's run lifecycle.
+// The workspace's git repository is kept beside it, so the workspace holds only the tree.
+//   -> { record, result, dir }
 function attemptOnce({ plan, c, task, arm, attempt, staged, out, runner }) {
   const route = c.routes[arm];
   const dir = join(trialDir(out), 'runs', `${c.id}.${arm}.a${attempt}`);
-  mkdirSync(dir, { recursive: true });
-  const parent = mkdtempSync(join(realpathSync(tmpdir()), 'desk-trial-'));
-  const wt = join(parent, 'workspace');
-  let r = { ok: false, why: null, cost: null, observed_route: null, elapsed_ms: null };
-  let checks = null;
+  const parts = parseRoute(route);
   let input = null;
-  try {
-    cpSync(staged, wt, { recursive: true });
-    input = inputDigest({ tree: treeDigest(wt), request: requestDigest(task.prompt, route), checks: c.checks, limits: plan.limits });
-    gitIn(parent, wt, 'init', '-q');
-    gitIn(parent, wt, 'add', '-A');
-    gitIn(parent, wt, 'commit', '-q', '--allow-empty', '-m', 'staged');
-    try { r = runner(task, { name: arm, route, attempt }, wt, null, { timeout: plan.limits.timeout_s }, dir); } catch (e) { r = { ...r, why: e.message }; }
-    if (r.ok) {
-      checks = runChecks(c.checks, wt, plan.limits.timeout_s);
-      writeFileSync(join(dir, 'check-output.log'), checks.log);
-    }
-    gitIn(parent, wt, 'add', '-A');
-    writeFileSync(join(dir, 'diff.patch'), gitIn(parent, wt, 'diff', '--cached', '--binary', 'HEAD').stdout ?? '');
-  } finally {
-    rmSync(parent, { recursive: true, force: true });
-  }
-  const completed = !!checks?.finished;
-  const why = !r.ok ? r.why ?? 'the attempt failed' : !completed ? 'the checks did not finish' : checks.passed ? null : 'a check failed';
+  let r = {};
+  const result = runInWorkspace({ dir, prefix: 'desk-trial-',
+    result: { task: c.id, arm, attempt, model: parts.model, effort: parts.effort, status: 'failed', why: null, cost: null, tokens: null, attempts: [], ran_at: null },
+    setup: (wt, parent) => {
+      cpSync(staged, wt, { recursive: true });
+      input = inputDigest({ tree: treeDigest(wt), request: requestDigest(task.prompt, route), checks: c.checks, limits: plan.limits });
+      const env = { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: '1', GIT_DIR: join(parent, 'git'), GIT_WORK_TREE: wt,
+        GIT_AUTHOR_NAME: 'trial', GIT_AUTHOR_EMAIL: 'trial@localhost', GIT_COMMITTER_NAME: 'trial', GIT_COMMITTER_EMAIL: 'trial@localhost' };
+      for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-q', '--allow-empty', '-m', 'staged']]) {
+        const g = spawnSync('git', args, { cwd: wt, encoding: 'utf8', env });
+        if (g.status !== 0) throw new Error(`git ${args[0]} failed: ${(g.stderr || '').trim()}`);
+      }
+      return { baseline: 'HEAD', env };
+    },
+    run: (wt) => {
+      r = runner(task, { name: arm, route, attempt }, wt, null, { timeout: plan.limits.timeout_s }, dir);
+      return { ok: r.ok, fields: { why: r.ok ? null : r.why ?? 'the attempt failed', cost: plain(r.cost) ? r.cost.incremental_usd ?? null : null } };
+    },
+    score: (wt) => runChecks(c.checks, wt, plan.limits.timeout_s, dir) });
+  const completed = result.status === 'accepted' || result.status === 'rejected';
   const record = { v: PLAN_VERSION, plan_digest: plan.digest, id: `${c.id}.${arm}.${attempt}.build`, case: c.id, arm, attempt, phase: 'build',
     requested_route: route, observed_route: r.observed_route ?? null, input_digest: input, status: completed ? 'completed' : 'failed',
-    accepted: completed ? checks.passed : null, rubric: plan.rubric, rework: null, elapsed_ms: r.elapsed_ms ?? null,
+    accepted: completed ? result.status === 'accepted' : null, rubric: plan.rubric, rework: null, elapsed_ms: r.elapsed_ms ?? null,
     cost: plain(r.cost) ? { incremental_usd: r.cost.incremental_usd ?? null, subscription_usd: r.cost.subscription_usd ?? null } : null };
-  const parts = parseRoute(route);
-  const result = { task: c.id, arm, attempt, model: parts.model, effort: parts.effort, status: completed ? (checks.passed ? 'accepted' : 'rejected') : 'failed',
-    why, cost: record.cost?.incremental_usd ?? null, tokens: null, attempts: [], ran_at: null };
-  writeFileSync(join(dir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
   return { record, result, dir };
 }
 
@@ -344,7 +337,8 @@ export function runTrial({ out, synthetic }, { runner = null } = {}) {
 const fileHash = (path) => (existsSync(path) ? sha(readFileSync(path)) : null);
 
 // The paired report and the bench report, both in the pilot folder.  -> { paired, lines, bench, ledger }
-export function reportTrial({ out }, { ledger = resultsPath() } = {}) {
+export function reportTrial({ out }) {
+  const ledger = resultsPath();
   const before = fileHash(ledger);
   const plan = readJson(planPath(out), 'the plan');
   const results = existsSync(resultsFile(out)) ? readResults(readFileSync(resultsFile(out), 'utf8')) : { records: [], unreadable: 0 };
