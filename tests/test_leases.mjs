@@ -862,33 +862,82 @@ try {
       t('DS-981 AC5 the slot goes to B, past the waiter whose owner exited', !!ask(d, b, { wt: '/w/b' }).lease, true);
       t('DS-981 AC5 whose place is dropped, with why', [wants(d), log(d).filter((e) => e.event === 'drop').map((e) => [e.owner.pid, e.why])], [[], [[a.pid, 'owner exited']]]);
     }
-    // A repair's run goes ahead of the standing ones with lock-priority-repair on, and only logs where it would in log.
+    // The lock-order row: a repair's run goes ahead of the standing ones within its bounds with
+    // fifo-repair-bounded, and shadow only logs what that would serve.
     {
-      const askR = (d, o, { wt, reorder }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
-        queue: { worktree: wt, cmd: 'c1', express: false, ...(reorder ? { priority: 'repair', reorder } : {}) } }, { env: qenv(), dir: d, caps: caps1 });
-      const caseOf = (reorder) => { const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner(); return { d, x, s1, s2, r, reorder }; };
+      const oenv = (rows) => ({ machineValue: (k) => (k === 'lease-kinds' ? 'slot=on' : rows[k] ?? null), testLockSlots: () => 1, psRows });
+      const askR = (d, o, { wt, repair = false, rows = {}, now = Date.now }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
+        queue: { worktree: wt, cmd: 'c1', express: false, ...(repair ? { priority: 'repair' } : {}) } }, { env: oenv(rows), dir: d, caps: caps1, now });
+      const done = (d, o, r) => release(r.lease.id, o.pid, { env: qenv(), dir: d });
+      const bounded = { 'lock-order': 'fifo-repair-bounded' };
       {
-        const { d, x, s1, s2, r } = caseOf('on');
-        askR(d, s1, { wt: '/w/s1' }); askR(d, s2, { wt: '/w/s2' });
-        const rr = askR(d, r, { wt: '/w/r', reorder: 'on' });
-        t('DS-1090 AC2 a repair arriving after two standing runs is first in the queue', rr.at, { position: 1, waiting: 3, held: 1, capacity: 1 });
-        t('DS-1090 AC2 a standing run is told it is behind the repair', askR(d, s1, { wt: '/w/s1' }).at.position, 2);
+        const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner();
+        askR(d, s1, { wt: '/w/s1', rows: bounded }); askR(d, s2, { wt: '/w/s2', rows: bounded });
         free(d, x);
-        t('DS-1090 AC2 the slot that frees goes to the repair, not to the older standing runs', [askR(d, s1, { wt: '/w/s1' }).lease, !!askR(d, r, { wt: '/w/r', reorder: 'on' }).lease], [undefined, true]);
+        t('DS-1150 AC1 standing runs only: the slot goes to them in arrival order', [askR(d, s2, { wt: '/w/s2', rows: bounded }).lease, !!askR(d, s1, { wt: '/w/s1', rows: bounded }).lease], [undefined, true]);
       }
       {
-        const { d, s1, s2, r } = caseOf('log');
-        askR(d, s1, { wt: '/w/s1' }); askR(d, s2, { wt: '/w/s2' });
-        const rr = askR(d, r, { wt: '/w/r', reorder: 'log' });
-        askR(d, r, { wt: '/w/r', reorder: 'log' });
-        t('DS-1090 AC4 in log the queue order is unchanged: the repair stays last', rr.at.position, 3);
-        t('DS-1090 AC4 and one would-reorder line records where it would go', log(d).filter((e) => e.event === 'would-reorder').map((e) => [e.owner.pid, e.position, e.would_position]), [[r.pid, 3, 1]]);
+        const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner();
+        askR(d, s1, { wt: '/w/s1', rows: bounded }); askR(d, s2, { wt: '/w/s2', rows: bounded });
+        const rr = askR(d, r, { wt: '/w/r', repair: true, rows: bounded });
+        t('DS-1150 AC2 a repair arriving after two standing runs is first in the queue', rr.at, { position: 1, waiting: 3, held: 1, capacity: 1 });
+        t('DS-1150 AC2 a standing run is told it is behind the repair', askR(d, s1, { wt: '/w/s1', rows: bounded }).at.position, 2);
+        free(d, x);
+        t('DS-1150 AC2 the slot that frees goes to the repair, not to the older standing runs', [askR(d, s1, { wt: '/w/s1', rows: bounded }).lease, !!askR(d, r, { wt: '/w/r', repair: true, rows: bounded }).lease], [undefined, true]);
+        t('DS-1150 AC2 each standing run it passed over is logged', log(d).filter((e) => e.event === 'pass-over').map((e) => [e.owner.pid, e.passed_over]), [[s1.pid, 1], [s2.pid, 1]]);
       }
       {
-        const { d, s1, r } = caseOf('off');
+        // A starvation fixture: repairs keep arriving behind a standing run.
+        const d = fresh(); const x = holdOne(d); const s = owner(); const r1 = owner(); const r2 = owner(); const r3 = owner();
+        askR(d, s, { wt: '/w/s', rows: bounded });
+        askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        free(d, x);
+        const g1 = askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        done(d, r1, g1);
+        const g2 = askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        t('DS-1150 AC3 two repairs in turn are served before the standing run', [!!g1.lease, !!g2.lease], [true, true]);
+        const r3at = askR(d, r3, { wt: '/w/r3', repair: true, rows: bounded });
+        t('DS-1150 AC3 once passed over twice, the standing run is ahead of the repair that arrives next', [askR(d, s, { wt: '/w/s', rows: bounded }).at.position, r3at.at.position], [1, 2]);
+        done(d, r2, g2);
+        t('DS-1150 AC3 and the slot that frees goes to it, not to the repair', [askR(d, r3, { wt: '/w/r3', repair: true, rows: bounded }).lease, !!askR(d, s, { wt: '/w/s', rows: bounded }).lease], [undefined, true]);
+      }
+      {
+        const d = fresh(); const x = holdOne(d); const s = owner(); const r = owner();
+        askR(d, s, { wt: '/w/s', rows: bounded });
+        askR(d, r, { wt: '/w/r', repair: true, rows: bounded });
+        const later = () => Date.now() + 121 * 60_000;
+        t('DS-1150 AC4 under the standing wait cap, the repair is first', askR(d, s, { wt: '/w/s', rows: bounded }).at.position, 2);
+        free(d, x);
+        t('DS-1150 AC4 a standing run past the 2 h cap is served before the repair', [askR(d, r, { wt: '/w/r', repair: true, rows: bounded, now: later }).lease, !!askR(d, s, { wt: '/w/s', rows: bounded, now: later }).lease], [undefined, true]);
+      }
+      {
+        const d = fresh(); holdOne(d); const s = owner(); const r = owner();
+        const capped = { ...bounded, 'lock-standing-wait-cap-min': '1' };
+        askR(d, s, { wt: '/w/s', rows: capped });
+        t('DS-1150 AC4 lock-standing-wait-cap-min sets the cap', askR(d, r, { wt: '/w/r', repair: true, rows: capped, now: () => Date.now() + 2 * 60_000 }).at.position, 2);
+      }
+      {
+        const shadow = { 'lock-order': 'shadow' };
+        const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner();
+        askR(d, s1, { wt: '/w/s1', rows: shadow }); askR(d, s2, { wt: '/w/s2', rows: shadow });
+        const rr = askR(d, r, { wt: '/w/r', repair: true, rows: shadow });
+        t('DS-1150 AC5 in shadow the queue order is unchanged: the repair stays last', rr.at.position, 3);
+        free(d, x);
+        const ws = askR(d, s1, { wt: '/w/s1', rows: shadow });
+        t('DS-1150 AC5 in shadow the slot that frees goes to the oldest run', [askR(d, r, { wt: '/w/r', repair: true, rows: shadow }).lease, !!ws.lease], [undefined, true]);
+        t('DS-1150 AC5 and a would-serve line records the order the bounded one would serve', log(d).filter((e) => e.event === 'would-serve').map((e) => [e.owner.pid, e.order.map((o) => [o.owner.pid, o.caller])]),
+          [[s1.pid, [[r.pid, 'repair'], [s1.pid, 'standing'], [s2.pid, 'standing']]]]);
+        t('DS-1150 AC5 nothing is passed over in shadow', log(d).filter((e) => e.event === 'pass-over').length, 0);
+      }
+      {
+        const d = fresh(); holdOne(d); const s1 = owner(); const r = owner();
         askR(d, s1, { wt: '/w/s1' });
-        t('DS-1090 with the lever off a repair queues like any run, and logs nothing', [askR(d, r, { wt: '/w/r' }).at.position, log(d).filter((e) => e.event === 'would-reorder').length], [2, 0]);
+        t('DS-1150 with lock-order unset a repair queues like any run, and logs nothing', [askR(d, r, { wt: '/w/r', repair: true }).at.position, log(d).filter((e) => ['would-serve', 'pass-over'].includes(e.event)).length], [2, 0]);
       }
+      t('DS-1150 a lock-order row the profile check does not know reads as fifo, and is named', profileProblems({ sizing: { 'lock-order': { value: 'bounded' } } }).join(' | '),
+        '`lock-order` is "bounded": want fifo, shadow, fifo-repair-bounded; the lock queue stays first in, first out');
+      t('DS-1150 each lock-order value passes the check', ['fifo', 'shadow', 'fifo-repair-bounded'].map((value) => profileProblems({ sizing: { 'lock-order': { value } } }).length), [0, 0, 0]);
     }
     // AC7: small runs take the express lane oldest first among them; a free pool slot goes to the oldest waiter.
     {
