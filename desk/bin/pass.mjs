@@ -4373,6 +4373,9 @@ const ghRun = (id, fields) => { const r = shOut('gh', ['run', 'view', String(id)
 // A repair is live (baseRedLive) where it names a key, needs nobody and has not stalled with nothing
 // replacing it: the red base's escalation then waits BASE_RED_REPAIR_MS (pass/deadlines.mjs).
 let baseRedRepair = null;
+// The repair cap's needs-you ask (capRepairs) says this; green finds the ask by it, as its marked row may be archived.
+const CAP_ASK_STOP = 'so desk starts no further repair';
+const isCapAsk = (text, branch) => text.startsWith(`${branch} is still red on `) && text.includes(`, ${CAP_ASK_STOP}: `);
 const baseRedLive = () => !!(baseRedRepair?.key && !baseRedRepair.needs && !baseRedRepair.off && !baseRedRepair.dead);
 // The repair key the live spell is on (base-red.mjs repairAfter), which may follow the spell's own.
 let baseRedRepairKey = null;
@@ -4462,9 +4465,6 @@ function redRunHolds(w) {
 // Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
 // still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
 // (cap_asked) so a later pass, or a done on it, does not raise it again. -> the batch line.
-const CAP_ASK_STOP = 'so desk starts no further repair';
-// Whether a needs-you ask's text is the cap's for `branch`: green finds it by this, as its marked row may be archived.
-const isCapAsk = (text, branch) => text.startsWith(`${branch} is still red on `) && text.includes(`, ${CAP_ASK_STOP}: `);
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');

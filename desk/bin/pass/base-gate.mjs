@@ -236,11 +236,14 @@ function* gate(s) {
 //   at, dry    the pass's time (ISO), and a dry run
 // Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), drop-cap-ask {key, id}
 // (once the base reads green, the repair-cap ask taken off needs-you and its mark cleared), and the shared report.
+// An ask with no row of this batch's marked with it is taken off only by a batch that recorded the red: the
+// asks are the repo's, and a batch that never saw the red may not have read the base yet.
 export function decideBaseRed(s) {
   const was = s.recorded ?? null;
   if (!s.red) {
     if (!s.known || s.dry) return [];
-    return [...(was ? [setBatch('base_red=null')] : []), ...(s.capAsks ?? []).map((a) => ({ type: 'drop-cap-ask', key: a.key, id: a.id }))];
+    const drops = (s.capAsks ?? []).filter((a) => a.key || was).map((a) => ({ type: 'drop-cap-ask', key: a.key, id: a.id }));
+    return [...(was ? [setBatch('base_red=null')] : []), ...drops];
   }
   const acts = [];
   const same = was?.branch === s.red.branch && was.since === s.red.since;
