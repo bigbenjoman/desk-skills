@@ -278,11 +278,11 @@ t('DS-1277 a Go subscription with no model is refused as the coding default', un
 t('DS-1275 AC7 a Codex subscription is refused as a coding pin', unchanged(sub(['set', 'studia-web', 'coding', '4']), '#4 codex cx1 is a Codex subscription, and desk cannot code on Codex yet') && readFileSync(S2, 'utf8') === snap, true);
 t('DS-1279 a Go subscription with no model is refused as a reviews pin', unchanged(sub(['set', 'ai-agents', 'reviews', '6']), '#6 opencode-go gmail codes with no model yet') && readFileSync(S2, 'utf8') === snap, true);
 const r2 = sub(['default', 'reviews', '2']);
-t('DS-1279 AC4 a Claude subscription is accepted as the reviews default', [r2.code, r2.out.split('\n').at(-1)], [0, 'reviews: #2 claude c2 is the default; #4 codex cx1 no longer is']);
+t('DS-1279 AC4 a Claude subscription is accepted as the reviews default', `${r2.code} ${r2.out.split('\n').at(-1)}`, '0 reviews: #2 claude c2 is the default; #4 codex cx1 no longer is');
 t('DS-1279 AC4 it reviews by default, and the Claude default still codes', listed().subscriptions.slice(0, 4).map((r) => `${r.coding ?? '-'}/${r.reviews ?? '-'}`).join(' '), 'default/- pinned/default -/- -/-');
 t('DS-1279 AC4 the file records it in its Reviews table', readFileSync(S2, 'utf8').includes('| Reviews default |\n|---|\n| `claude c2` |'), true);
 const rm2 = run(['logins', 'remove', 'claude', 'c2'], ENV);
-t('DS-1279 the Claude reviews default cannot be removed', [rm2.code !== 0, rm2.err.includes('is the reviews default')], [true, true]);
+t('DS-1279 the Claude reviews default cannot be removed', rm2.code !== 0 && rm2.err.includes('is the reviews default'), true);
 snap = readFileSync(S2, 'utf8');
 const d3 = sub(['default', 'coding', '3']);
 t('DS-1275 AC5 3 becomes the coding default and the previous default loses it', `${d3.code} ${d3.out.split('\n').at(-1)} ${listed().subscriptions.slice(0, 3).map((r) => r.coding ?? '-').join(',')}`,

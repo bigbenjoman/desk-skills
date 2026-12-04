@@ -349,7 +349,7 @@ want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ 
   t('DS-845 AC2 the example refutes each seat\'s finding by the other vendor',
     example.findings.map((x) => `${x.seat}:${x.refuted_by}`).join(), 'correctness:codex,codex:claude')
   t('DS-845 AC1 the field description names the vendor, not an agent',
-    /`refuted_by`: `claude` or `codex`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
+    /`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
 }
 want('refuses an UNREFUTED finding naming a refuter', base({ findings: [f({ result: 'UNREFUTED' })] }), 'has no refuted_by')
 want('refuses P3', base({ findings: [f({ severity: 'P3' })] }), 'severity must be')

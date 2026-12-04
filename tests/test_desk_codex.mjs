@@ -3,7 +3,7 @@
 // covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs
 // A fake codex on PATH records its argv and behaves as $T/mode says: answer (progress, then a final
 // message), hang, read stdin, or fail. Scratch config and state only.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -243,7 +243,7 @@ const fakeClaude = recorder('fake-claude');
 let c = await claudeReviewCall({ prompt: 'Find bugs in the diff', cd: repo, model: 'opus', effort: 'medium', timeout: 5, bin: fakeClaude });
 t('DS-1279 a Claude reviewer\'s call: claude -p, JSON out, read-only tools only, no settings or MCP, opus at the role\'s effort, the prompt after --, in --cd',
   [c.code, c.message, lines('fake-claude'), readFileSync(join(T, 'fake-claude-cwd'), 'utf8')],
-  [0, 'FINDINGS', ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff'], repo]);
+  [0, 'FINDINGS', ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff'], realpathSync(repo)]);
 const fakeNode = recorder('fake-node');
 c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
 const goArgv = lines('fake-node');

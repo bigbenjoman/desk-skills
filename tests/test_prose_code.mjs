@@ -149,7 +149,7 @@ writeFileSync(join(tmp, 'a.md'), edited);
 const before = factsCli(join(tmp, 'a.md'));
 const written = factsCli('--write', join(tmp, 'a.md'));
 t('DS-886 the command names the region, then --write restores it and touches nothing around it',
-  [before.status, written.status, readFileSync(join(tmp, 'a.md'), 'utf8') === edited.replace('`claude`, `codex` or `gemini`', '`claude` or `codex`')].join(' '), '1 0 true');
+  [before.status, written.status, readFileSync(join(tmp, 'a.md'), 'utf8') === edited.replace('`claude`, `codex` or `gemini`', '`claude`, `codex` or `opencode-go`')].join(' '), '1 0 true');
 
 // ---- DS-889: the push-nothing rule is fix-tries' text ----------------------------------------------
 const { pushNothing } = await import('../desk/bin/fix-tries.mjs');
