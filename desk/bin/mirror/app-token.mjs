@@ -15,8 +15,9 @@
 // review posts) never come here: they keep the identity they use today.
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createSign } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeJsonAtomic } from '../dir-lock.mjs';
 
 export const KEY_ITEM = 'desk-github-app-key';
 export const ID_ITEM = 'desk-github-app-id';
@@ -31,7 +32,9 @@ export const tokensFile = (root) => join(root, 'app-tokens.json');
 // One Keychain item's value: { value } or { value: null, why }. `run` stands in for spawnSync in tests.
 export function keychain(item, { platform = process.platform, run = spawnSync } = {}) {
   if (platform !== 'darwin') return { value: null, why: 'this computer has no macOS Keychain' };
-  const r = run('security', ['find-generic-password', '-s', item, '-w'], { encoding: 'utf8' });
+  // Bounded: a locked Keychain or an access prompt would otherwise hold the daemon's cycle for good.
+  const r = run('security', ['find-generic-password', '-s', item, '-w'], { encoding: 'utf8', timeout: HTTP_TIMEOUT_MS });
+  if (r.error?.code === 'ETIMEDOUT') return { value: null, why: `the Keychain did not answer for ${item} (locked, or waiting on an access prompt)` };
   if (r.error) return { value: null, why: `security could not run: ${r.error.message}` };
   if (r.status !== 0) return { value: null, why: `no ${item} item in the Keychain` };
   const value = String(r.stdout ?? '').trim();
@@ -46,7 +49,11 @@ export function appKey(read = keychain) {
   const k = read(KEY_ITEM);
   if (!k.value) return { why: k.why };
   const pem = k.value.startsWith('-----BEGIN') ? k.value : Buffer.from(k.value, 'base64').toString('utf8');
-  try { return { appId: id.value, key: createPrivateKey(pem) }; } catch (e) { return { why: `the Keychain item ${KEY_ITEM} is not a private key (${e.message})` }; }
+  let key;
+  try { key = createPrivateKey(pem); } catch (e) { return { why: `the Keychain item ${KEY_ITEM} is not a private key (${e.message})` }; }
+  // The JWT is RS256, which only an RSA key signs: any other kind would throw at every mint.
+  if (key.asymmetricKeyType !== 'rsa') return { why: `the Keychain item ${KEY_ITEM} is a ${key.asymmetricKeyType} key, not the App's RSA key` };
+  return { appId: id.value, key };
 }
 
 // The App's JWT, RS256, issued a minute back for clock drift and good for JWT_TTL_S from then.
@@ -89,16 +96,8 @@ export function tokenOf(json) {
 }
 
 const readTokens = (root) => { try { return JSON.parse(readFileSync(tokensFile(root), 'utf8')) ?? {}; } catch { return {}; } };
-// The tokens file, written whole through a temporary file created 0600, so it is never readable by
-// another user, not even for the moment before a rename.
-export function writeTokens(root, tokens) {
-  const file = tokensFile(root);
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(tokens, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+// The tokens file, written whole and 0600, so it is never readable by another user.
+export const writeTokens = (root, tokens) => writeJsonAtomic(tokensFile(root), tokens, { mode: 0o600 });
 
 const failed = (a) => `HTTP ${a.status ?? '?'}${a.json?.message ? ` ${a.json.message}` : a.error ? `: ${a.error}` : ''}`;
 

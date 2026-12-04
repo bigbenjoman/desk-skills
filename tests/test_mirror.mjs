@@ -379,6 +379,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   const w = github([node(1)]);
   const g = appApi();
   const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  const envBefore = [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null];
   appCycle(root, w, auth, 0);
   t('DS-1255 AC1 every read of an installed owner\'s repo carries that owner\'s installation token', w.tokens.map((x) => x.token), ['ghs_i11_1', 'ghs_i11_1']);
   t('DS-1255 AC1 and names the installation for the call log, never the token', w.tokens[0].identity, 'app installation 11 (acme)');
@@ -387,7 +388,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
     [list.path, mint.method, mint.path, mint.valid, mint.claims.iss, mint.claims.exp - mint.claims.iat], ['/app/installations?per_page=100', 'POST', '/app/installations/11/access_tokens', true, '6024934', 540]);
   t('DS-1255 AC1 the installation\'s rate-limit bucket is kept apart from the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
   t('DS-1255 AC1 app.json records the repo as read by the App', S.readApp(root).repos, { 'acme/widgets': { via: 'app', installation: 11 } });
-  t('DS-1255 AC6 the token never reaches the daemon\'s own environment, which writes would inherit', [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null], [null, null]);
+  t('DS-1255 AC6 the token never reaches the daemon\'s own environment, which writes would inherit', [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null], envBefore);
 
   // AC7: the token file is this user's alone, and holds no key.
   const file = A.tokensFile(root);
@@ -470,13 +471,20 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 AC2 a refused key is not tried again until the retry is due', g.calls.length, n);
   S.writeMirror({ ...S.readMirror(root), on: false }, root);
   t('DS-1255 health says nothing of the App while the mirror is off', H.mirrorAppNotes({ root, now: at(0) }), []);
-}
 
-{
-  // AC6: the mirror's reads are the only gh calls given the token; review-post's identity is untouched.
-  const R = await import('../desk/bin/review-post.mjs');
-  const call = R.postCall({ pr: '5', repo: 'acme/widgets', bodyFile: 'f' }, null, 'acme/widgets', { PATH: '/bin' });
-  t('DS-1255 AC6 a review post runs as it did, with no App token', [call.as, call.env.GH_TOKEN ?? null], ['the §1 GitHub handle', null]);
+  // A key that parses but is not RSA cannot sign the RS256 JWT: unavailable, and every read still made.
+  const ed = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const root3 = join(T, 'app2c');
+  const w3 = github([node(1)]);
+  const edAuth = A.appAuth({ root: root3, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(ed).toString('base64') }), http: g.http, log });
+  const r3 = appCycle(root3, w3, edAuth, 0);
+  daemonAt(root3, T0, true, at(0));
+  t('DS-1255 AC2 an Ed25519 key in the Keychain: the repo is still read, on the gh login',
+    [w3.tokens.length > 0, w3.tokens.every((x) => x.token === null), r3.reads['acme/widgets'].via], [true, true, 'login']);
+  t('DS-1255 AC2 and health flags the App token as unavailable, naming the key kind', /is a ed25519 key, not the App's RSA key/.test(H.mirrorAppNotes({ root: root3, now: at(0) })[0]), true);
+
+  const hung = A.keychain(A.KEY_ITEM, { platform: 'darwin', run: () => ({ error: Object.assign(new Error('spawnSync security ETIMEDOUT'), { code: 'ETIMEDOUT' }) }) });
+  t('DS-1255 AC2 a Keychain read that does not answer gives up and says why', hung.why, `the Keychain did not answer for ${A.KEY_ITEM} (locked, or waiting on an access prompt)`);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

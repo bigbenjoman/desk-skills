@@ -9,7 +9,7 @@
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const held = new Set();
@@ -121,13 +121,15 @@ export function unlockFile(file) {
 process.on('exit', () => unlockFile());
 
 // Writes `text` to `file` through a temporary file and a rename, so a reader that takes no lock always
-// sees one whole version.
-export function writeTextAtomic(file, text) {
+// sees one whole version. With `mode`, the temporary file has that mode before any text is in it (a
+// left-over one included), so the file is never readable more widely, not even before the rename.
+export function writeTextAtomic(file, text, { mode } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`;
+  if (mode != null) { writeFileSync(tmp, '', { mode }); chmodSync(tmp, mode); }
   writeFileSync(tmp, text);
   renameSync(tmp, file); // atomic within the same filesystem
 }
 
 // writeTextAtomic of `obj` as JSON.
-export const writeJsonAtomic = (file, obj) => writeTextAtomic(file, `${JSON.stringify(obj, null, 2)}\n`);
+export const writeJsonAtomic = (file, obj, opts) => writeTextAtomic(file, `${JSON.stringify(obj, null, 2)}\n`, opts);

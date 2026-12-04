@@ -108,7 +108,7 @@ export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.co
 
 // The bucket a resource's reads spend for the repo being read: the gh login's is the resource's own
 // name, an App installation's `<resource>@<owner>`, as each installation has its own.
-export const bucketKey = (ctx, resource) => (ctx.as?.app ? `${resource}@${String(ctx.as.owner).toLowerCase()}` : resource);
+const bucketKey = (ctx, resource) => (ctx.as?.app ? `${resource}@${String(ctx.as.owner).toLowerCase()}` : resource);
 // Records an answer's rate-limit headers as its bucket's figures.
 function noteRate(ctx, rate, resource) {
   if (!rate) return;
