@@ -44,16 +44,18 @@
 //     read once per commit where `cache` (workflowsCache(E.cacheDir)) is given
 //   refCommit(repo, ref) -> sha or null   a branch's tip on origin, by git ls-remote
 //   normaliseRollup(nodes)   statusCheckRollup / GraphQL context nodes -> checks
-//   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk runs: <command>]`
-//                            -> [{ glob, path, key, why, routine }]
+//   parseHolds(items)        §4 Merge holds items `<glob>[#<key>]: <why>[; desk checks: <handler id>]`
+//                            -> [{ glob, path, key, why, handler, refused }]
 //   holdNeedsPerson(why)     true where a hold's reason names a step only a person takes (an ask
 //                            class, an approval, a change to the checks, or `person only`)
-//   holdKind(hold)           'routine' (it names one), 'person', or 'agent' (a check with no routine)
+//   holdKind(hold)           'check' (it names a hold check desk ships), 'refused' (its check part is
+//                            command text or an id desk does not ship), 'person', or 'agent' (a check
+//                            with no handler)
 //   agentLast(holds)         the holds with every 'agent' one after the rest, the row's order otherwise
 //   readPrFiles({ repo, n, base, head, run, git, sleep }) -> the PR's files from gh, retried
 //                            after each FILES_RETRY_MS wait, else from git's diff since the merge base; throws
 //                            when neither reads
-//   matchHolds(files, holds, contents) -> [{ glob, why, routine, files }]
+//   matchHolds(files, holds, contents) -> [{ glob, why, handler, files }]
 //   personHolds(held, routinePerm) -> those holds that leave the merge to a person (§3 merge-hold-routine)
 //   readKeyedFiles({ repo, base, head, files, holds, run }) -> contents, for the `#<key>` holds
 //   codeOwnerHolds(held, { repo, base, merger, run }) -> { held, satisfied }: a code-owner hold whose
@@ -89,7 +91,7 @@
 //     also holds a failing state check, rerun by job instead, and stateFailing: the failing state checks,
 //     each { name, kind, listed?, runId, jobId, startedAt, why, rerunWith? } with why the first error its
 //     run annotated, or null),
-//     holds (each { glob, why, routine, files, count }), holdsMet (the code-owner holds `merger` alone
+//     holds (each { glob, why, handler, files, count }), holdsMet (the code-owner holds `merger` alone
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
 //     autoMergeHold (autoMergeHold's why, or null: a session arms no auto-merge and the driver disarms one),
@@ -129,7 +131,8 @@ import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
-import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, ROUTINE_MARK, NO_REASON } from './config-schema.mjs';
+import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON } from './config-schema.mjs';
+import { REGISTRY, holdCheckIds } from './host-actions.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -595,10 +598,9 @@ export function offlineRecord(seen, { at = new Date().toISOString() } = {}) {
   return runners.length ? { at, runners } : null;
 }
 
-
-// The §4 Merge holds grammar (parseHolds, ROUTINE_MARK, NO_REASON) is the config schema's
+// The §4 Merge holds grammar (parseHolds, CHECK_MARK, NO_REASON) is the config schema's
 // (config-schema.mjs).
-export { parseHolds, ROUTINE_MARK, NO_REASON };
+export { parseHolds, CHECK_MARK, NO_REASON };
 
 // A hold's step is a person's when its reason names one of the ask categories (decisions.mjs
 // ASK_TERMS: money, legal, production data and credentials, customer copy, a fact only the person
@@ -606,7 +608,7 @@ export { parseHolds, ROUTINE_MARK, NO_REASON };
 // or someone's review, a deploy or publish, or a change to what checks a merge (`changes …`, as
 // desk-setup words those holds). `person only` (or any `person`) in the reason forces it, and so does
 // the reason desk writes itself (NO_REASON).
-// Anything else is a check an agent can run, which a routine (`; desk runs: <command>`) clears.
+// Anything else is a check an agent can run, which a hold check (`; desk checks: <handler id>`) clears.
 const PERSON_STEP = new RegExp([
   String.raw`\bpersons?\b`, String.raw`\bpeople\b`, String.raw`\bhuman\b`, String.raw`\bmanual(ly)?\b`, String.raw`\bby hand\b`,
   String.raw`sign[- ]?off`, String.raw`\bsigns? off\b`, String.raw`approv`, String.raw`code[- ]?owner`,
@@ -623,9 +625,13 @@ export const holdNeedsPerson = (why) => {
   const s = String(why ?? '').trim();
   return s.startsWith(NO_REASON) || PERSON_STEP.test(s);
 };
-export const holdKind = (h) => (h.routine ? 'routine' : holdNeedsPerson(h.why) ? 'person' : 'agent');
-// The merge driver's note names the first hold with no routine, so a person's step goes before an
-// agent's check: the person is never told a routine alone would merge a PR their step still holds.
+export const holdKind = (h) => (h.handler ? 'check' : h.refused ? 'refused' : holdNeedsPerson(h.why) ? 'person' : 'agent');
+// A held PR's hold (desk-q parseHoldNote) that waits on a config change rather than the person's step:
+// it names no check, an agent could check its step, and desk ships a hold check the item could name.
+// While `registry` ships none, the step is the person's like any other's.
+export const holdConfigGap = (h, registry = REGISTRY) => !!h && !h.handler && !h.failed && !holdNeedsPerson(h.why) && holdCheckIds(registry).length > 0;
+// The merge driver's note names the first hold with no check, so a person's step goes before an
+// agent's check: the person is never told a check alone would merge a PR their step still holds.
 // Otherwise the row's order is kept.
 export const agentLast = (holds) => [...holds].sort((a, b) => (holdKind(a) === 'agent') - (holdKind(b) === 'agent'));
 
@@ -716,9 +722,9 @@ export function matchHolds(files, holds, contents) {
   }).filter((h) => h.files.length);
 }
 
-// matchHolds' holds that leave the merge to a person: all but one whose routine the merge driver runs
+// matchHolds' holds that leave the merge to a person: all but one whose check the merge driver runs
 // itself, which it does only where §3 merge-hold-routine is yes.
-export const personHolds = (held, routinePerm) => held.filter((h) => !(h.routine && routinePerm === 'yes'));
+export const personHolds = (held, routinePerm) => held.filter((h) => !(h.handler && routinePerm === 'yes'));
 
 // A hold whose reason is a code-owner approval stands for the approval GitHub asks of the paths' code
 // owners, which it reads from the base branch's CODEOWNERS, the first of these that exists.
@@ -915,7 +921,7 @@ function defaultOf(E) {
   const v = String(E.configValue('default-branch') ?? '').trim();
   return v && !/^(todo|none)\b/i.test(v) ? v : 'main';
 }
-// §3 merge-hold-routine, `no` with no config: the driver then runs no routine (personHolds).
+// §3 merge-hold-routine, `no` with no config: the driver then runs no hold check (personHolds).
 export function routinePerm(E) {
   try { return E.permission('merge-hold-routine'); } catch { return 'no'; }
 }
@@ -1129,7 +1135,7 @@ if (isMain) {
           mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision || 'NONE', autoMerge: !!pr.autoMergeRequest,
           gate: { ...gate, failedRuns: [...ids], failedJobs, stateFailing: state },
           externalReview: externalPassed(checks, stateChecks),
-          holds: held.map((h) => ({ glob: h.glob, why: h.why, routine: h.routine ?? null, files: h.files.slice(0, 5), count: h.files.length })),
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })),
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),
