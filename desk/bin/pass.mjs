@@ -906,6 +906,7 @@ import {
   reviewPick,
   reviewVars,
   signedOut,
+  taskPick,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -6999,7 +7000,7 @@ async function spawnBaseFix({ wt, fix: asked }) {
   if (takeLockRoom(['test', 'light'])) { out.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { out.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
-  const pick = repoLogin(CTX);
+  const pick = taskPick(CTX);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -7715,6 +7716,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
   const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  // Codex builds only a fresh start: a fix try or a round resumed at a later stage commits and pushes,
+  // which a Codex worker never does, so it runs on the pass's own login (start-login.mjs taskPick).
+  if (pick.codex && (resumed.stage || (t.fix && !t.fix.finished))) pick = reviewOf(CTX, pick);
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.

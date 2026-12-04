@@ -789,13 +789,15 @@ export function offSubscriptionLogin(subs, email) {
 // `pin`, in place of `value`, is a Repos table coding pin: a subscription by name, which resolves to a
 // listed Claude login or OpenCode Go row (an email pin resolves as `value` does); `pin` in the result
 // names it. A repo that codes on an OpenCode Go row, by its pin or as the coding default, has no login:
-// `go` is that row, and null otherwise.
+// `go` is that row, and null otherwise. One pinned to a Codex login has no Claude login either: `codex`
+// is that login (`off` too where it is set off), and null otherwise.
 //   -> { email, login, go, source: source | 'default' | 'unknown email', off, fallback }
 export function repoSubscription(subs, { value, source, pin = undefined }) {
   if (pin && !pin.email) {
     const s = pinTarget(subs, pin);
-    const named = { pin: pinWord(pin), fallback: null, go: null };
+    const named = { pin: pinWord(pin), fallback: null, go: null, codex: null };
     if (s?.tool === GO) return { ...named, email: s.account ?? null, login: null, go: s, source, off: null };
+    if (s?.tool === 'codex') return { ...named, email: accountOf(s), login: null, codex: s, source, off: s.rule === 'off' ? s : null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
     // A folder bound to an account takes the repo's work only while it is signed in to it, as an email pin.
     if (s.account && claudeAccount(s).email?.toLowerCase() !== s.account) return { ...named, email: s.account, login: null, source: 'unknown email', off: null };
