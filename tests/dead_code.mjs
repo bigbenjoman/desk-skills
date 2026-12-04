@@ -7,11 +7,13 @@
 //
 // The cases on main when the check landed are in tests/fixtures/dead_baseline.json, which only
 // shrinks: the static stage fails an entry that matches no case, and this guard fails a pull request
-// whose baseline holds an entry its base does not.
+// whose baseline holds an entry its base does not. A base with no baseline file passes: the pull
+// request adding it has nothing to grow from.
 //
 //   node tests/dead_code.mjs --base <ref>    the baseline at <ref> against the working tree's
 //
-// Exit 1 on growth, 2 on a usage error, 0 otherwise.
+// Exit 1 on growth, 2 on a usage error or a <ref> that is no commit, 0 otherwise.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +22,9 @@ import { baseArg, fileAtRef, grown } from './prose_baseline_guard.mjs';
 
 export const BASELINE_PATH = 'tests/fixtures/dead_baseline.json';
 const SUBJECT = /^(desk\/(bin|templates)|skills\/[^/]+\/bin)\/.+\.[cm]?js$/;
-const isSuite = (p) => /^tests\/test_/.test(p);
+// The suites, their scope lists (tests/*.covers) and their shared shell harness (tests/lib/). The
+// stage scripts beside them (prose_check.mjs, scope_sections.mjs) run in CI, so they are consumers.
+const isSuite = (p) => /^tests\/(test_|lib\/|[^/]+\.covers$)/.test(p);
 // Hidden directories bar .github, dependencies, design notes and test data name nothing that runs.
 const SKIP = /^(\.(?!github(\/|$))[^/]*|docs|tests\/fixtures)(\/|$)|(^|\/)node_modules(\/|$)/;
 
@@ -129,7 +133,20 @@ const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 if (isMain()) {
-  const base = JSON.parse(fileAtRef(baseArg(process.argv.slice(2), 'dead_code.mjs'), BASELINE_PATH) || '[]');
+  const ref = baseArg(process.argv.slice(2), 'dead_code.mjs');
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { stdio: 'ignore' });
+  } catch {
+    console.error(`dead_code.mjs: no commit ${ref} to compare the baseline with`);
+    process.exit(2);
+  }
+  const atBase = fileAtRef(ref, BASELINE_PATH);
+  // The pull request that adds the baseline has none at its base: nothing to compare.
+  if (!atBase) {
+    console.log(`no dead-code baseline at ${ref}: ${BASELINE_PATH} is new, so there is nothing for it to grow from`);
+    process.exit(0);
+  }
+  const base = JSON.parse(atBase);
   const head = readBaseline(BASELINE_PATH);
   const added = grown(base, head, key);
   for (const e of added) console.log(`${BASELINE_PATH} gains an entry: ${e.kind} ${e.file}${e.value ? ` ${e.value}` : ''}`);

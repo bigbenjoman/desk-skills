@@ -168,7 +168,12 @@ put(D, 'desk/bin/orphan.mjs', 'export function lonely() {}\n');
 t('AC1 a module nothing imports or runs fails, naming the module, and not each of its exports', deadCheck(D, { baseline: [] }).at(-1),
   'desk/bin/orphan.mjs: no file imports this module, and nothing outside the suites runs it by its path');
 put(D, 'tests/test_orphan.sh', 'node desk/bin/orphan.mjs\n');
-t('a suite running it by its path does not make it live', deadCheck(D, { baseline: [] }).length, 2);
+put(D, 'tests/lib/harness.sh', 'node desk/bin/orphan.mjs lonely\n');
+put(D, 'tests/orphan.covers', 'desk/bin/orphan.mjs\n');
+t('a suite, the suites\' harness or a scope list naming it by its path does not make it live', deadCheck(D, { baseline: [] }), [
+  'desk/bin/lib.mjs:6: export onlyTested is used by nothing outside the suites, its own module included',
+  'desk/bin/orphan.mjs: no file imports this module, and nothing outside the suites runs it by its path',
+]);
 put(D, '.github/workflows/x.yml', 'run: node desk/bin/orphan.mjs\n');
 t('a workflow running it does, and its exports only the suites use fail', deadCheck(D, { baseline: [] }).at(-1),
   'desk/bin/orphan.mjs:1: export lonely is used by nothing outside the suites, its own module included');
@@ -192,9 +197,16 @@ t('AC1 the command exits 1, naming each, with how to fix it', [dead.status, dead
 // ---- the dead-code baseline only shrinks: the guard CI runs against a pull request's base --------
 const G = scratch('desk-static-dead-guard-');
 const git = (...a) => execFileSync('git', ['-C', G, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const guard = () => spawnSync(process.execPath, [join(R, 'tests/dead_code.mjs'), '--base', 'HEAD'], { cwd: G, encoding: 'utf8' });
+const guard = (ref = 'HEAD') => spawnSync(process.execPath, [join(R, 'tests/dead_code.mjs'), '--base', ref], { cwd: G, encoding: 'utf8' });
 git('init', '-q');
+put(G, 'README', 'x\n');
+git('add', '-A');
+git('commit', '-qm', 'before the baseline');
 put(G, DEAD_BASELINE, JSON.stringify(held));
+const first = guard();
+t('the guard passes the pull request adding the baseline, whose base has none', [first.status, first.stdout.trim()],
+  [0, `no dead-code baseline at HEAD: ${DEAD_BASELINE} is new, so there is nothing for it to grow from`]);
+t('and a base that is no commit is a usage error, not a pass', guard('no-such-ref').status, 2);
 git('add', '-A');
 git('commit', '-qm', 'base');
 put(G, DEAD_BASELINE, JSON.stringify(held.slice(1)));
@@ -202,6 +214,10 @@ t('the guard passes a shrinking baseline', guard().status, 0);
 put(G, DEAD_BASELINE, JSON.stringify([...held, { file: 'desk/bin/new.mjs', kind: 'module' }]));
 const grew = guard();
 t('and fails one that gains an entry, naming it', [grew.status, grew.stdout.split('\n')[0]], [1, `${DEAD_BASELINE} gains an entry: module desk/bin/new.mjs`]);
+const exp = held.find((e) => e.kind === 'export');
+put(G, DEAD_BASELINE, JSON.stringify([...held.filter((e) => e !== exp), { ...exp, file: 'desk/bin/new.mjs' }]));
+const swapped = guard();
+t('or one that swaps an entry for the same export of another file', [swapped.status, swapped.stdout.split('\n')[0]], [1, `${DEAD_BASELINE} gains an entry: export desk/bin/new.mjs ${exp.value}`]);
 
 // ---- the command line -------------------------------------------------------------------------
 t('an unknown check is a usage error', stage('--only', 'nope').status, 2);
