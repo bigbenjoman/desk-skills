@@ -288,11 +288,11 @@ import {
   personStepLabels,
   psRows,
   releaseCommand,
+  repoClassKey,
+  repoClassPerm,
   repoConfigValue,
   repoConfigValues,
   repoDirs,
-  repoClassKey,
-  repoClassPerm,
   repoPermission,
   repoPermissionOrUnset,
   repoPermissionUnset,
@@ -484,11 +484,14 @@ import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
-import { tapWaiting, shownOf } from './standing.mjs';
 import {
   check as templatesCheck,
   readRecord as templatesRecord,
 } from './repo-templates.mjs';
+import {
+  shownOf,
+  tapWaiting,
+} from './standing.mjs';
 import {
   RUNNER_FIX,
   UPLOAD_CRASHED,

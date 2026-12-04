@@ -128,6 +128,7 @@ import {
   attachArchive,
   everyTicket,
 } from './queue-store.mjs';
+import { readTaken } from './standing.mjs';
 import {
   compare as compareStops,
   readStopRows,
@@ -151,7 +152,6 @@ import {
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readTaken } from './standing.mjs';
 
 export const DEFAULT_TIMES = ['08:00', '17:00'];
 export { PRODUCTION_BROKEN };

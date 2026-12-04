@@ -330,7 +330,6 @@ import {
   workerCalls,
 } from './decisions.mjs';
 import * as E from './desk-env.mjs';
-import { logTaken } from './standing.mjs';
 import {
   ghIssueCreate,
   ghRun as ghFindingsRun,
@@ -1101,6 +1100,7 @@ import {
   stallMode,
   takeRelease,
 } from './stall-sentinel.mjs';
+import { logTaken } from './standing.mjs';
 import {
   deskSteps,
   relabelCall,
