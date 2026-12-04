@@ -548,6 +548,10 @@ NODE
 # only the batch's. A list gh could not give returns 1, or 4 when gh is signed out (gh's own exit code
 # for it, or a 401), with gh's error in $GH_ERR: it runs in a $( ), so it cannot log.
 GH_ERR="$SD/gh-pr-list.err"
+# The most PRs one lane listing reads. It lists every author's, so it reads more than the author's own:
+# an open list as long as this may have left the author's out, so it is a list gh could not give
+# (by_author). A merged list is the newest this many.
+PR_LIST_LIMIT=1000
 prs(){
   local st="$1"; shift
   local base="${PRS_BASE-$BASE_BRANCH}" any="${PRS_ANY:-}" author="$AUTHOR"
@@ -556,8 +560,13 @@ prs(){
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
   else
-    raw="$(gh pr list --repo "$REPO" --state "$st" ${author:+--author "$author"} ${base:+--base "$base"} --limit 100 \
-        --json "number,title,headRefName,baseRefName,isDraft${PRS_RAW:+,$PR_STATE_FIELDS}" 2>"$GH_ERR")"; rc=$?
+    # Every author's, filtered to the author here: --author is a GitHub search (by_author).
+    raw="$(gh pr list --repo "$REPO" --state "$st" ${base:+--base "$base"} --limit "$PR_LIST_LIMIT" \
+        --json "number,title,headRefName,baseRefName,isDraft,author${PRS_RAW:+,$PR_STATE_FIELDS}" 2>"$GH_ERR")"; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      local lim=0; [ "$st" = open ] && lim="$PR_LIST_LIMIT"
+      raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || rc=1
+    fi
   fi
   if [ "$rc" -ne 0 ]; then
     signed_out "$rc" "$GH_ERR" && return 4
@@ -1345,8 +1354,8 @@ ticketless_prs(){
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh pr list --repo "$REPO" --state open ${AUTHOR:+--author "$AUTHOR"} --base "$BASE_BRANCH" --limit 100 \
-        --json number,isDraft,baseRefName 2>/dev/null) || return 0
+    raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+        --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
 }
@@ -1375,8 +1384,9 @@ EOF_UNOWNED
 # loop's. Runs in a $( ) too.
 base_prs(){
   local raw rec
-  raw=$(gh pr list --repo "$REPO" --state open --author "$AUTHOR" --base "$BASE_BRANCH" --limit 100 \
-      --json "number,title,headRefName,baseRefName,isDraft,body,createdAt,author,$PR_STATE_FIELDS" 2>/dev/null) || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
+  # Every author's PRs into the base, filtered to the author here: --author is a GitHub search (by_author).
+  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+      --json "number,title,headRefName,baseRefName,isDraft,body,createdAt,author,$PR_STATE_FIELDS" 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   # With each PR's head and checks, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_RAW" 2>/dev/null || true
@@ -1498,8 +1508,8 @@ note_repairs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh pr list --repo "$REPO" --state open ${AUTHOR:+--author "$AUTHOR"} ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit 100 \
-        --json number,headRefOid,mergeStateStatus 2>/dev/null) || return 0
+    raw=$(gh pr list --repo "$REPO" --state open ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit "$PR_LIST_LIMIT" \
+        --json number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
     [ -n "$n" ] || continue
