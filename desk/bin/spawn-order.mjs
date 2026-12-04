@@ -138,8 +138,9 @@ export const chainName = (f) => {
 // -> { order: those tickets' keys in their new order, gates, moved: [{ key, why }] for each that overtook
 //    another, changed }
 export const unstarted = (t) => ['queued', 'triaged', 'parked'].includes(t.state) && !t.spawned_at;
-// A ticket the re-sort may move: unstarted, and nobody placed it.
-export const resortable = (t) => unstarted(t) && !t.placed;
+// A ticket the re-sort may move: unstarted, nobody placed it, and not expedited (config §3b Expedite
+// label: it keeps its place at the front, queue-writer.mjs toExpedited).
+export const resortable = (t) => unstarted(t) && !t.placed && !t.expedited;
 // With `rank(key)` (priorityRank: lower is higher priority) and `priority` strict or soft, a higher
 // priority starts first within each kind's list, before SPAWN_ORDER_RULE: the per-person constraint on
 // the throughput order (§3b "Queue order: priority"). At `off`, or without `rank`, priority is not read.
