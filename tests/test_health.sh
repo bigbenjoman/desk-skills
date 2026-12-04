@@ -939,6 +939,11 @@ node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log
 printf '{"jobs":[{"name":"build","status":"in_progress","labels":["self-hosted","linux","arm64"],"created_at":"%s"}]}\n' "$(ago 60)" > "$T/actions.jobs.other.json"
 rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC3 jobs are read for at most the oldest 5 runs, the rest unread" '[ "$(reads "/jobs")" = 5 ] && [ "$(jq -r "(.read.jobsOf | length), (.read.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ] && grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(hb_ok b1)" = null ]'
+# A queued run 6 minutes old, which will wait 15 within the read's 10, takes no job read from the
+# oldest runs that have waited already.
+queued 6 '["self-hosted","linux","arm64"]'
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1349 AC3 runs that have waited 15 minutes take the 5 job reads before younger ones" '[ "$(reads "/jobs")" = 5 ] && ! grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(jq -r "(.read.jobsOf | length), (.read.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ]'
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"
 # A job 12 minutes queued when the read is stored has waited 15 by a pass 3 minutes later, which
 # finds it stuck from the stored read, as a live read then would.

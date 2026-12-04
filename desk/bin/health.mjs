@@ -448,7 +448,7 @@ const heldSets = (rec) => {
 
 // One read of the repo's Actions, kept for up to ttlMs, so it holds every unfinished run and
 // self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, created_at },
-// queued before in-progress, oldest first), `jobsOf` the ids of the oldest QUEUED_RUNS_READ whose jobs
+// those already waited first, each part queued before in-progress and oldest first), `jobsOf` the ids of the oldest QUEUED_RUNS_READ whose jobs
 // were read, `jobs` those jobs, and the runners, read whenever a job was kept or a run was left unread.
 // Each pass applies the wait with its own clock (runnerCheck). -> { at, runs, jobsOf, jobs, runners }
 // or { why } where a read failed.
@@ -462,6 +462,10 @@ async function readActions(repo, now, timeoutMs, ttlMs) {
     if (runs.why) return { why: runs.why };
     eligible.push(...[].concat(runs.v.workflow_runs ?? []).filter(soon).sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
+  // Runs that have waited already take the job reads before runs that will only within ttlMs, so the
+  // runs read are those a read now would choose.
+  const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
+  eligible.splice(0, eligible.length, ...eligible.filter(waited), ...eligible.filter((r) => !waited(r)));
   const old = eligible.slice(0, QUEUED_RUNS_READ);
   const jobs = [];
   for (let i = 0; i < old.length; i += JOB_READS_AT_ONCE) {
