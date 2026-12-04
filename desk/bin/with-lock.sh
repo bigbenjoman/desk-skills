@@ -183,7 +183,9 @@ case "$name" in test|tsc|light)
 esac
 # The command as the run's record names it (test-runs.mjs).
 run_words="$*"
-# A gated run (above) runs under local-gate.mjs; the record still names the command itself.
+# A gated run (above) runs under local-gate.mjs. Only its queued note (slot-lease.mjs note, below)
+# names the command itself, from run_words; the run's record (test-runs.mjs), its release event and
+# its slot lease's label name the local-gate.mjs wrapper.
 [ -z "$gate" ] || set -- node "$here/local-gate.mjs" run --key "$gate" -- "$@"
 # A test, tsc or light run's command runs as locked-run.mjs's child, which keeps the run's record
 # (test-runs.mjs) as running and then closed with its exit status. On WSL a test or tsc run is also
