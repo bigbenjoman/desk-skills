@@ -446,17 +446,42 @@ const heldSets = (rec) => {
   return rec?.waiting === 1 && Array.isArray(rec.labels) ? [rec.labels] : null;
 };
 
-// One read of the repo's Actions, kept for up to ttlMs, so it holds every unfinished run and
-// self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, created_at,
-// queued }), `jobsOf` the ids of the oldest QUEUED_RUNS_READ whose jobs
-// were read, `jobs` those jobs, and the runners, read whenever a job was kept or a run was left unread.
-// Each pass applies the wait with its own clock (runnerCheck). -> { at, runs, jobsOf, jobs, runners }
-// or { why } where a read failed.
 // The runs whose jobs a read at `now` reads: the oldest QUEUED_RUNS_READ of those that have waited
 // RUNNER_WAIT_MS, queued before in-progress.
 const choose = (runs, now) => runs.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
   .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ);
 
+// The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
+// -> { jobs } or { why } where a read failed.
+async function readJobs(repo, runs, keep, timeoutMs) {
+  const jobs = [];
+  for (let i = 0; i < runs.length; i += JOB_READS_AT_ONCE) {
+    const batch = runs.slice(i, i + JOB_READS_AT_ONCE);
+    const read = await Promise.all(batch.map((run) => ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs)));
+    const failed = read.find((j) => j.why);
+    if (failed) return { why: failed.why };
+    read.forEach((j, n) => {
+      for (const job of [].concat(j.v.jobs ?? [])) {
+        const labels = lowered(job.labels);
+        if (job.status === 'queued' && keep(job) && selfHosted(labels)) {
+          jobs.push({ name: job.name, labels, created_at: job.created_at ?? null, started_at: job.started_at ?? null, html_url: job.html_url ?? null, workflow: batch[n].name ?? job.workflow_name ?? null });
+        }
+      }
+    });
+  }
+  return { jobs };
+}
+const readRunners = async (repo, timeoutMs) => {
+  const rr = await ghRead(`repos/${repo}/actions/runners?per_page=${PAGE}`, timeoutMs);
+  return rr.why ? rr : { runners: [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) })) };
+};
+
+// One read of the repo's Actions, kept for up to ttlMs, so it holds every unfinished run and
+// self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, name,
+// created_at, queued }), `jobsOf` the ids of the runs whose jobs were read (those a read now chooses,
+// then the next to wait, up to QUEUED_RUNS_READ), `jobs` those jobs, and the runners, read whenever a
+// job was kept or a run was left unread. Each pass applies the wait with its own clock (runnerCheck).
+// -> { at, runs, jobsOf, jobs, runners } or { why } where a read failed.
 async function readActions(repo, now, timeoutMs, ttlMs) {
   const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
@@ -468,61 +493,62 @@ async function readActions(repo, now, timeoutMs, ttlMs) {
     eligible.push(...[].concat(runs.v.workflow_runs ?? []).filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
       .sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
-  // Runs that have waited already take the job reads before runs that will only within ttlMs, so the
-  // runs read are those a read now would choose.
   const old = choose(eligible, now);
   for (const r of eligible.filter((x) => !old.includes(x))) if (old.length < QUEUED_RUNS_READ) old.push(r);
-  const jobs = [];
-  for (let i = 0; i < old.length; i += JOB_READS_AT_ONCE) {
-    const batch = old.slice(i, i + JOB_READS_AT_ONCE);
-    const read = await Promise.all(batch.map((run) => ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs)));
-    const failed = read.find((j) => j.why);
-    if (failed) return { why: failed.why };
-    read.forEach((j, n) => {
-      for (const job of [].concat(j.v.jobs ?? [])) {
-        const labels = lowered(job.labels);
-        if (job.status === 'queued' && soon(job) && selfHosted(labels)) {
-          jobs.push({ name: job.name, labels, created_at: job.created_at ?? null, started_at: job.started_at ?? null, html_url: job.html_url ?? null, workflow: batch[n].name ?? job.workflow_name ?? null });
-        }
-      }
-    });
-  }
+  const { jobs, why } = await readJobs(repo, old, soon, timeoutMs);
+  if (why) return { why };
   let runners = null;
   if (jobs.length || eligible.length > old.length) {
-    const rr = await ghRead(`repos/${repo}/actions/runners?per_page=${PAGE}`, timeoutMs);
+    const rr = await readRunners(repo, timeoutMs);
     if (rr.why) return { why: rr.why };
-    runners = [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) }));
+    ({ runners } = rr);
   }
-  const runs = eligible.map((r) => ({ id: r.id, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
+  const runs = eligible.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
   return { at: new Date(now).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
 }
 
-// A stored read is used while under ttlMs old and whole, and while the runs a read now would read jobs
-// for are runs it read jobs for; otherwise it is read again. One stamped a little after this pass's
-// clock was read by a pass that started later, and is fresh.
+// The runs a read at `now` would choose whose jobs the stored read did not read: a run that has come
+// to wait since it was made. Its jobs are read onto the stored read (topUp), not the whole read again.
+const unreadChosen = (read, now) => choose(read.runs, now).filter((run) => !read.jobsOf.includes(run.id));
+async function topUp(repo, read, runs, timeoutMs, ttlMs) {
+  const keep = (x) => Date.parse(read.at) + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
+  const { jobs, why } = await readJobs(repo, runs, keep, timeoutMs);
+  if (why) return { why };
+  let { runners } = read;
+  if (runners === null && jobs.length) {
+    const rr = await readRunners(repo, timeoutMs);
+    if (rr.why) return { why: rr.why };
+    ({ runners } = rr);
+  }
+  return { ...read, jobsOf: [...read.jobsOf, ...runs.map((r) => r.id)], jobs: [...read.jobs, ...jobs], runners };
+}
+
+// A stored read is fresh while under ttlMs old and whole; a missing or unreadable one is read again.
+// One stamped a little after this pass's clock was read by a pass that started later, and is fresh.
 const freshRead = (rec, now, ttlMs) => {
   const r = rec?.read;
   const age = now - Date.parse(r?.at ?? '');
-  const whole = Math.abs(age) < ttlMs && Array.isArray(r.runs) && Array.isArray(r.jobsOf) && Array.isArray(r.jobs) && (r.runners === null || Array.isArray(r.runners));
-  return whole && choose(r.runs, now).every((run) => r.jobsOf.includes(run.id)) ? r : null;
+  return Math.abs(age) < ttlMs && Array.isArray(r.runs) && Array.isArray(r.jobsOf) && Array.isArray(r.jobs) && (r.runners === null || Array.isArray(r.runners)) ? r : null;
 };
 const pause = (ms) => new Promise((res) => setTimeout(res, ms));
 
 // The repo's Actions read, shared by every batch of the repo on this machine: the stored one while
-// fresh, otherwise one read under runnerReadLock, which a pass finding the lock held waits for and
-// then uses. A failed read is not stored, so the next pass reads again. ttlMs 0 reads every time.
+// fresh with every chosen run's jobs read, otherwise one pass under runnerReadLock reads the jobs it
+// lacks, or the whole read once stale, and a pass finding the lock held waits for that and uses it. A
+// failed read is not stored, so the next pass reads again. ttlMs 0 reads every time.
 async function sharedRead(repo, state, now, timeoutMs, ttlMs) {
   if (!(ttlMs > 0)) return readActions(repo, now, timeoutMs, ttlMs);
   const lockDir = runnerReadLock(state);
   const until = Date.now() + RUNNER_READ_WAIT_MS;
+  const usable = (r) => (r && !unreadChosen(r, now).length ? r : null);
   for (;;) {
-    const stored = freshRead(readRunnerFile(state), now, ttlMs);
+    const stored = usable(freshRead(readRunnerFile(state), now, ttlMs));
     if (stored) return stored;
     if (tryLock(lockDir, { maxAgeMs: RUNNER_READ_WAIT_MS }) === true) {
       try {
-        const again = freshRead(readRunnerFile(state), now, ttlMs);
-        if (again) return again;
-        const read = await readActions(repo, now, timeoutMs, ttlMs);
+        const fresh = freshRead(readRunnerFile(state), now, ttlMs);
+        if (usable(fresh)) return fresh;
+        const read = fresh ? await topUp(repo, fresh, unreadChosen(fresh, now), timeoutMs, ttlMs) : await readActions(repo, now, timeoutMs, ttlMs);
         if (!read.why) updateRunnerFile(state, (rec) => ({ ...(rec ?? {}), read }));
         return read;
       } finally { unlock(lockDir); }
