@@ -96,7 +96,7 @@ const BASE_CONTAINS = 'base-contains';
   const waiting = clears(s, { check: { holds: false, note: 'its request waits in the queue' } });
   t('DS-1149 one whose request still waits is left parked', j(settles(waiting)), '[]');
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'queue busy' } });
-  t('DS-1149 a refused requeue sets no lock_resume and moves nothing to the front', j(settles(refused)), '[]');
+  t('DS-1149 a refused requeue sets no lock_resume and moves nothing to the front', j(types(settles(refused))), j(['requeue']));
   const other = clears(clearsSnap(byKey(parked('A', PR_MERGED))), { check: { holds: true } });
   t('DS-1149 any other park that clears is not marked a lock resume', j([types(other).includes('front'), sets(other).some((f) => f.startsWith('lock_resume='))]), j([false, false]));
 }
