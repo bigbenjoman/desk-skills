@@ -45,6 +45,7 @@ import {
   memo,
 } from './base-reads.mjs';
 import {
+  FOLLOW_FILE,
   REPAIR_CAP_MS,
   TIMEOUT_AGAIN_MS,
   baseRedPath,
@@ -686,6 +687,10 @@ import {
   redChecks,
 } from './pass/base-gate.mjs';
 import {
+  repairStall,
+  stalledRepair,
+} from './pass/base-repair-stalled.mjs';
+import {
   decideBaseSync,
   decideBaseline,
 } from './pass/batch-base.mjs';
@@ -761,6 +766,7 @@ import {
 import {
   decideSupersededRepairs,
   greenRead,
+  unpushedRepair,
 } from './pass/repair-superseded.mjs';
 import {
   blockedOf,
@@ -3795,15 +3801,15 @@ function labelledCreate(create, waiver, key, opened) {
 // A worker's committed branch pushed and opened as a draft PR into the default branch, recorded done on it
 // (doneOnPr, plus `fields`): finishPush's and pushRepairFix's one path. `refuse()` is a reason of the
 // caller's own not to, read after the §3 rows; `title` falls back to the branch's last commit subject.
-// -> { pr } | { why } (refused) | { wait } (a slot, or a push with no answer or a 5xx: try again later)
-//    | { unlisted } (its PRs could not be listed)
+// -> { pr } | { why } (refused; `pushed` where the branch went and only gh pr create failed) | { wait } (a
+//    slot, or a push with no answer or a 5xx: try again later) | { unlisted } (its PRs could not be listed)
 function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }) {
   const wt = t.worktree;
-  const rows = ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes');
+  const rows = pushRowsDenied();
   if (rows.length) return { why: `config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`, grant: true };
   const refused = refuse();
   if (refused) return { why: refused };
-  if (sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true })) return { why: `its worktree ${wt} has uncommitted changes` };
+  if (dirtyTree(wt)) return { why: `its worktree ${wt} has uncommitted changes` };
   const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
   if (!(Number(own) > 0)) return { why: `its branch ${t.branch} has no commit of its own on ${DEFAULT_BRANCH}` };
   const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number']);
@@ -3828,7 +3834,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
   const create = ['pr', 'create', '--repo', GH_REPO, '--draft', '--base', DEFAULT_BRANCH, '--head', t.branch, '--title', subject, '--body-file', bodyFile];
   const made = labelledCreate(create, waiver, t.key, () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
-  if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})` };
+  if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})`, pushed: true };
   keepSlot(slot, n);
   q('set', t.key, ...doneOnPr(n, { draft: true, summary: summary(n) }), ...fields);
   return { pr: n };
@@ -3836,12 +3842,15 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
 // A red-base repair whose worker left its fix committed and unpushed, with the base still red: push the
 // branch and open the repair's draft PR, so it reaches the merge driver rather than a "push or discard"
 // for the person. -> { pr } | { why, cause } (not pushed, why, and whose that is: pass/causes.mjs) | null
-// (nothing of its own to push). Only a wait or an unlisted read clears on the next pass by itself.
+// (nothing of its own to push). Only a wait, an unlisted read or a draft not opened after its push (tried
+// again) clears on the next pass by itself. Any other refusal (cause step) is kept on the repair as the
+// head it refused (push_refused): willPushFix stops counting on that push, so the red may go to a second
+// repair, and the push is not tried again at that head, so the two never both open a PR.
 function pushRepairFix(t) {
-  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
-  if (!wt || !t.branch) return null;
-  const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
-  if (!(Number(own) > 0)) return null;
+  const wt = ownFixTree(t);
+  if (!wt) return null;
+  const head = branchHead(wt, t.branch);
+  if (head && t.push_refused === head) return { why: `its push was refused at ${head.slice(0, 12)}, so it is not tried again until a new commit lands`, cause: 'step' };
   const checks = (readBaseRed(STATE)?.checks ?? []).map((c) => `"${c.name}"`).join(', ') || 'a required check';
   const r = pushDraft(t, {
     body: `Repairs the red ${DEFAULT_BRANCH}: ${checks} failed on its latest run there.\n\n`
@@ -3852,7 +3861,29 @@ function pushRepairFix(t) {
   if (r.unlisted != null) return { why: `its PRs could not be listed (${r.unlisted})`, cause: 'rerun' };
   if (r.pr) return { pr: r.pr };
   if (r.wait) return { why: `${r.wait}: the next pass tries again`, cause: 'rerun' };
-  return { why: r.why, cause: r.grant ? 'grant' : 'step' };
+  if (r.pushed) return { why: `${r.why}: the next pass tries again`, cause: 'rerun' };
+  if (r.grant) return { why: r.why, cause: 'grant' };
+  if (head) q('set', t.key, `push_refused=${head}`);
+  return { why: r.why, cause: 'step' };
+}
+const branchHead = (wt, branch) => sh('git', ['-C', wt, 'rev-parse', branch], { tolerant: true }) || null;
+// The §3 rows pushDraft needs that are not granted.
+function pushRowsDenied() { return ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes'); }
+function dirtyTree(wt) { return !!sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true }); }
+// Repair `t`'s worktree where its branch holds a commit of its own on the default branch, else null.
+function ownFixTree(t) {
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
+  if (!wt || !t.branch) return null;
+  const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
+  return Number(own) > 0 ? wt : null;
+}
+// Which repairs of the default branch's live red the push-fix step may push: its own and its second.
+// The red is BASE_RED, the driver's record as the base's latest runs read now (redNow): a base gone green
+// since the driver's last loop has no live repair to push. Called only once BASE_RED is set, below.
+function repairScope() {
+  const red = BASE_RED;
+  return { isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), repairKey: red ? baseRedRepairKey ?? red.repair_key : null,
+    secondKey: red ? E.baseRedKey(red.branch, baseRedRepairSince ?? red.since, 2) : null };
 }
 // The §3b check-in times, or null where the row cannot be read (the digest says why).
 const checkinTimesNow = () => { try { return checkinTimes(checkinRow()).times ?? null; } catch { return null; } };
@@ -4286,6 +4317,10 @@ const linkLines = [];
 // archived row needs nothing first, and a live one (a batch that archives nothing) is dropped, which an
 // unmerged PR's row allows, since it owes no step after a merge. A drop that refuses (its worktree holds
 // commits no origin ref has) leaves it to the person, as needs-you offers for any closed PR.
+// Where the push grant allows, an unfinished repair that has stalled (parked, failed, or not progressing:
+// pass/base-repair-stalled.mjs) holds nothing back: an open PR that fixes the red is followed in its
+// place, and with none a second repair is admitted, under the spell's key suffixed `-2` for the spell's
+// own repair, or under the spell's key for an earlier spell's. A second that stalls too is the person's.
 // Before a repair is admitted, a base red only where the runner failed it (an install or other setup
 // step, or a timeout) or only on §4 Known flaky checks (base-red.mjs baseRerun) has its failed runs re-run once, under §3 ci-rerun; the ids re-run are
 // kept in BASE_RERAN_FILE, so a rerun that fails again admits the repair on a later pass. So are the jobs
@@ -4313,6 +4348,7 @@ let baseRedRepair = null;
 let baseRedRepairKey = null;
 // That key and whether it waits or is capped, kept on the batch's base_red so a change mid-spell is said.
 let baseRedRepairMark = null;
+let baseRedRepairSince = null;
 if (BASE_RED) {
   const qB = queue();
   // A PR the pass closed to reopen for its CI (reopening, naming that PR) is not closed for good; a marker
@@ -4325,6 +4361,9 @@ if (BASE_RED) {
   });
   const key = chain.key ?? chain.last.key;
   baseRedRepairKey = key;
+  // The time that key is cut from (the spell's start, or the merge of the repair it follows), which keys
+  // its second repair (repairScope) where it stalls.
+  baseRedRepairSince = chain.key ? chain.after?.row.merged_at ?? BASE_RED.since : null;
   baseRedRepairMark = `${key}${chain.wait ? ' waiting' : chain.cap ? ' capped' : ''}`;
   const was = qB.tickets[key] ?? null;
   const closed = closedRow(was);
@@ -4335,7 +4374,16 @@ if (BASE_RED) {
   // An earlier spell's repair still open takes this red as a note, cap or not: none would be admitted beside it.
   else if (chain.cap && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (chain.cap) baseRedRepair = { key, line: capRepairs(chain), needs: true };
-  else if (had) baseRedRepair = { key, state: had.state };
+  else if (had) {
+    baseRedRepair = { key, state: had.state };
+    // A repair that stalled is followed by an open PR that fixes the red, else a second repair.
+    if (BASE_PUSH.ok) {
+      const nextKey = repairScope().secondKey;
+      const r = replaceStalled(had, qB.tickets[nextKey] ?? null);
+      if (r.admit && DRY) baseRedRepair = { key: nextKey, state: `to be admitted (dry run), as ${key} is ${r.admit}` };
+      else if (r.admit) admitRepairAs(nextKey, `as ${key} is ${r.admit} and no open PR fixes the red`);
+    }
+  }
   // An earlier spell's repair still open is told of this red whatever the push grant says: the grant
   // stops a new worker, not word reaching one already there.
   else if ((!BASE_PUSH.ok || DRY) && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
@@ -4403,13 +4451,15 @@ function capRepairs(chain) {
 }
 // The repair admitted, as before any rerun; `note` says why no rerun held it, where one was weighed.
 // While an earlier spell's repair of this base is still open (being worked, parked included, or done with
-// its PR still open), no second one
+// its PR still open) and has not stalled, no second one
 // is admitted: this red is noted on that one instead (`red_again` on its row, and a line in its ticket
 // file, which its worker reads), once per spell.
-// Open: still being worked (parked included), or done with its PR neither merged nor closed.
+// Open: still being worked (parked included), or done with its PR neither merged nor closed. Where an
+// earlier spell has more than one (its repair stalled and a second was admitted), the one not stalled.
 function openRepair(key, qB) {
-  return Object.values(qB.tickets).find((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
-    && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x)))) ?? null;
+  const open = Object.values(qB.tickets).filter((x) => x.key !== key && E.isBaseRedKey(x.key, BASE_RED.branch)
+    && (x.state !== 'done' || (x.result?.pr && !x.merged_at && !prClosed(x))));
+  return (open.length > 1 ? open.find((x) => !repairStall(x, Date.now(), willPushFix, redOnFix)) : null) ?? open[0] ?? null;
 }
 // A dry run says so and writes nothing.
 function noteOnOpen(open, key) {
@@ -4423,24 +4473,95 @@ function noteOnOpen(open, key) {
   }
   baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}` };
 }
+// An earlier spell's repair that stalled (replaceStalled) no longer holds this one back.
 function admitBaseRepair(key, was, closed, qB, note, after = null) {
   const open = openRepair(key, qB);
-  if (open) { noteOnOpen(open, key); return; }
+  if (open) {
+    const r = replaceStalled(open, null);
+    if (!r.admit) { if (r.live) noteOnOpen(open, key); return; }
+    note = [`as ${open.key}, the repair of an earlier red, is ${r.admit} and no open PR fixes this one`, note].filter(Boolean).join(', ');
+  }
   // Dropped first, so one that refuses leaves its round's files as they were.
   const dropped = closed && !isArchived(qB, key) ? qTry(['drop', key]) : { ok: true };
   if (!dropped.ok) baseRedRepair = { key, state: `done with its PR #${was.result.pr} closed unmerged, and could not be dropped to start again (${dropped.out.split('\n').pop()}): drop or requeue it, which needs-you offers`, needs: true };
-  else {
-    mkdirSync(join(STATE, 'tickets'), { recursive: true });
-    mkdirSync(join(STATE, 'triage'), { recursive: true });
-    const rec = { ...BASE_RED, repair_key: key };
-    writeFileSync(join(STATE, 'tickets', `${key}.md`), repairTicket(rec, after));
-    writeFileSync(join(STATE, 'triage', `${key}.json`), `${JSON.stringify(repairTriage(rec), null, 2)}\n`);
-    // A repair closed unmerged left its log under the same key, whose AUTOPILOT_DONE would keep this one
-    // from spawning: moved aside, as a requeue does.
-    E.rotateRound(key);
-    const r = qTry(['admit', key, '--by', 'base-red']);
-    baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
-  }
+  else admitRepairAs(key, note, after);
+}
+// Repair ticket `key` for this red written and admitted: the spell's own, one after a merged repair
+// (`after`, base-red.mjs repairAfter), or a stalled one's second.
+function admitRepairAs(key, note, after = null) {
+  const red = { ...BASE_RED, repair_key: key };
+  mkdirSync(join(STATE, 'tickets'), { recursive: true });
+  mkdirSync(join(STATE, 'triage'), { recursive: true });
+  writeFileSync(join(STATE, 'tickets', `${key}.md`), repairTicket(red, after));
+  writeFileSync(join(STATE, 'triage', `${key}.json`), `${JSON.stringify(repairTriage(red), null, 2)}\n`);
+  // A repair closed unmerged left its log under the same key, whose AUTOPILOT_DONE would keep this one
+  // from spawning: moved aside, as a requeue does.
+  E.rotateRound(key);
+  const r = qTry(['admit', key, '--by', 'base-red']);
+  baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
+}
+// A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
+// place, its ticket let in by the merge driver (base-red.mjs FOLLOW_FILE, written for this spell only), and
+// with none `{ admit: why }` is returned for the caller to admit another repair. Every other answer sets
+// this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
+function replaceStalled(repair, second) {
+  const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix,
+    prClosed: closedForGood });
+  if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
+  const checks = BASE_RED.checks.map((c) => c.name).join(', ');
+  if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
+  else if (d.exhausted) {
+    baseRedRepair = { key: second.key, state: `${d.exhausted}, the second repair of this red after ${repair.key} stalled, so no third starts: requeue one of them, or fix ${BASE_RED.branch} by hand`, needs: true };
+  } else if (d.follow) {
+    const p = d.follow;
+    baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it` };
+  return d;
+}
+// Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
+function closedForGood(t) { return !owesReopen(t) && prClosed(t); }
+function writeFollow(rec) {
+  const path = join(STATE, FOLLOW_FILE);
+  try {
+    if (rec) writeFileSync(path, `${JSON.stringify(rec)}\n`);
+    else if (existsSync(path)) unlinkSync(path);
+  } catch {}
+}
+// The open PRs into the red base, each with the queue ticket whose PR it is, or null where unread.
+function readOpenPrs() {
+  const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', BASE_RED.branch, '--limit', '100', '--json', 'number,headRefOid,statusCheckRollup']);
+  let list = null;
+  try { list = r.ok ? JSON.parse(r.out) : null; } catch {}
+  if (!Array.isArray(list)) return null;
+  const tickets = Object.values(queue().tickets);
+  const keyOf = (n) => tickets.find((t) => String(t.result?.pr ?? t.draft_pr ?? '') === String(n))?.key ?? null;
+  return list.map((p) => ({ number: p.number, head: p.headRefOid, checks: p.statusCheckRollup ?? [], key: keyOf(p.number) }));
+}
+// Whether the red-base repairs step below pushes repair `t`'s committed fix this pass: it has one to push,
+// and none of pushDraft's own checks refuses it, so a fix that can never go (a dirty worktree, a row not
+// granted, a push already refused at this head) leaves the repair stalled rather than holding the base.
+function willPushFix(t) {
+  if (DRY || !unpushedRepair(t, repairScope())) return false;
+  const wt = ownFixTree(t);
+  if (!wt || pushRowsDenied().length || dirtyTree(wt)) return false;
+  return !t.push_refused || t.push_refused !== branchHead(wt, t.branch);
+}
+// Whether `sha` is in `head`'s history: GitHub's compare of the two reads `head` ahead of it, or the same.
+// Null where it could not be read. Kept for the pass, a commit's history being fixed once read. Function
+// declarations, its memo made on first use: the BASE_RED block above calls these at module load.
+function inHistory(sha, head) {
+  return (inHistory.read ??= memo())(`${sha}...${head}`, () => {
+    const r = shOut('gh', ['api', `repos/${GH_REPO}/compare/${sha}...${head}`, '--jq', '.status']);
+    return r.ok ? ['ahead', 'identical'].includes(r.out.trim()) : null;
+  });
+}
+function redIn(head) { return inHistory(BASE_RED.sha, head); }
+// Whether a red check of the live red failed on a commit holding repair `t`'s fix: the base commit it was
+// closed as superseded on (closed_tip) in the history of the commit that check's failing run is on. With
+// no closed_tip, or a history that could not be read, it has not: the repair holds the red as before.
+function redOnFix(t) {
+  const tip = t?.closed_tip;
+  return !!tip && (BASE_RED?.checks ?? []).some((c) => c?.sha && inHistory(tip, c.sha) === true);
 }
 // The PRs held on it, which its one line names in place of a BASE RED line each.
 const baseRedHeld = [];
@@ -4504,8 +4625,13 @@ const REPAIR_HANDLERS = {
       }
     } finally { if (head === ref) mainGit(['update-ref', '-d', ref]); }
     if (!green && !onBase) return null;
+    // The base commit that holds its fix, kept on the closed repair (closed_tip): the newest first-parent
+    // commit on the base that touched its files, else the tip just fetched. Not the tip where it has files:
+    // a newer tip whose checks skip would leave a failure on the fix itself reading as below it.
+    const tip = mainGit(['log', '-1', '--first-parent', '--format=%H', `origin/${DEFAULT_BRANCH}`, ...(onBase && files.length ? ['--', ...files] : [])]);
     // Its own files, where it has any, name the commit that fixed it in either case.
-    return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }) };
+    return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }),
+      ...(tip.ok && /^[0-9a-f]{40}$/.test(tip.out.trim()) ? { tip: tip.out.trim() } : {}) };
   },
   'pr-close': (a) => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment]),
   'pr-state': (a) => {
@@ -4519,8 +4645,7 @@ const REPAIR_HANDLERS = {
 };
 runSteps({
   name: 'red-base repairs done elsewhere',
-  snapshot: () => ({ tickets: queue().tickets, isRepair: (k) => E.isBaseRedKey(k, DEFAULT_BRANCH), base: DEFAULT_BRANCH, dry: DRY,
-    repairKey: BASE_RED ? baseRedRepairKey ?? BASE_RED.repair_key : null }),
+  snapshot: () => ({ tickets: queue().tickets, base: DEFAULT_BRANCH, dry: DRY, now: Date.now(), ...repairScope() }),
   decide: decideSupersededRepairs,
   handlers: REPAIR_HANDLERS,
   report,
