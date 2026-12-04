@@ -47,11 +47,13 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
       try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; }
     });
   };
-  // Where a head stands: the default branch's tip and its merge base with it, or null unread.
+  // Where a head stands: the default branch's tip and its merge base with it, with the merge base's
+  // commit time where GitHub gives one (`merge_base_at`), or null unread.
   const baseAtOf = (head) => cached(`base-at:${head}`, () => {
-    const r = gh(['api', `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`, '--jq', '[.base_commit.sha, .merge_base_commit.sha] | @tsv']);
-    const [base_sha, merge_base] = r.ok ? r.out.split('\t') : [];
-    return /^[0-9a-f]{40}$/.test(base_sha ?? '') && /^[0-9a-f]{40}$/.test(merge_base ?? '') ? { base_sha, merge_base } : null;
+    const r = gh(['api', `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`, '--jq', '[.base_commit.sha, .merge_base_commit.sha, .merge_base_commit.commit.committer.date] | @tsv']);
+    const [base_sha, merge_base, at] = r.ok ? r.out.trim().split('\t') : [];
+    if (!/^[0-9a-f]{40}$/.test(base_sha ?? '') || !/^[0-9a-f]{40}$/.test(merge_base ?? '')) return null;
+    return { base_sha, merge_base, ...(Number.isFinite(Date.parse(at ?? '')) ? { merge_base_at: at } : {}) };
   });
   const mergeBaseOf = (head) => baseAtOf(head)?.merge_base ?? null;
   // The default branch's own commits since a merge base, newest first: its first-parent line from its
