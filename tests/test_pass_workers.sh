@@ -651,8 +651,8 @@ q set N-3 state=done; q set N-4 state=done
 
 # The check-in digest. C-1 parks on a broken live service, C-2 on an ordinary question; a last digest
 # dated in the future keeps the check-in itself out of the way until it is removed.
-export DESK_QUEUE="$T/queue-c.json" DESK_AUTOPILOT_STATE="$T/state-c" DESK_DIGEST_DIR="$T/digest"; mkdir -p "$T/state-c/logs" "$T/digest"
-echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$T/digest/last.json"
+export DESK_QUEUE="$T/queue-c.json" DESK_AUTOPILOT_STATE="$T/state-c" DESK_DIGEST_DIR="$T/digest"; mkdir -p "$T/state-c/logs"
+digest_sent "$T/digest"
 q init c
 for k in C-1 C-2 C-3; do q add "$k"; done
 q park C-1 "PRODUCTION BROKEN: checkout returns 500 on every order"; q park C-2 "which empty-state copy?"; q set C-3 state=done
@@ -696,6 +696,8 @@ check "DS-140 AC1 a pass past a slot builds the digest and pushes it" 'pushes | 
 first=$(pushes); pages=$(ls "$T/digest"/*.md | wc -l)
 out=$(node "$B/pass.mjs" --json 2>&1)
 check "DS-140 AC4 the next pass builds no second page, and carries the same key for a failed notification to retry" '[ "$(ls "$T/digest"/*.md | wc -l)" = "$pages" ] && [ "$(pushes | grep -o "digest:[^ ]*")" = "$(echo "$first" | grep -o "digest:[^ ]*")" ]'
+# Out of the way again, so a later pass that crosses a check-in time builds no page.
+digest_sent "$T/digest"
 { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Check-in times | `08:00, 17:00` | `8am and 5pm` |\n'; } > "$T/config-c.md"
 q add C-4; q set C-4 state=triaged lane=A branch=fix/C-4
 out=$(DESK_CONFIG="$T/config-c.md" node "$B/pass.mjs" 2>&1)
