@@ -315,6 +315,26 @@ d2=$(originhead)
 check "DS-1167 AC2 the clone is fast-forwarded and installed while the source checkout has uncommitted changes" \
   '[ "$(installed)" = "$d2" ] && [ "$(git -C "$T/desk/src" rev-parse HEAD)" = "$d2" ] && [ "$(calls install)" = $((inst + 1)) ] && [ "$(srchead)" = "$src_was" ] && grep -q "^changed$" "$T/desk-src/install.sh"'
 git -C "$T/desk-src" checkout -q -- install.sh
+
+# ---- DS-1126 AC4: a later head that fails in the same red spell keeps the spell's push key -------
+# A head still pending drops the push; the next head failing, with no pass between, brings back the
+# same key (the supervisor has it as sent), its text naming the new head. A head that passes ends the spell.
+# pushof <field>: that field of the step's one push.
+pushof(){ node -e 'console.log((JSON.parse(process.argv[1]).push[0] ?? {})[process.argv[2]] ?? "")' "$out" "$1"; }
+upstream r1; r1=$(originhead); echo failure > "$T/check.$r1"; refetch; step 2026-10-27T10:58:10Z
+check "DS-1126 AC4 main's first failed head is pushed under its own key" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$r1" <<< "$out"'
+upstream r2; r2=$(originhead); echo pending > "$T/check.$r2"; refetch; step 2026-10-27T10:58:20Z
+check "DS-1126 AC4 while main's newest head is pending the push drops out" '[ "$(pushes)" = 0 ]'
+upstream r3; r3=$(originhead); echo failure > "$T/check.$r3"; refetch; step 2026-10-27T10:58:30Z
+check "DS-1126 AC4 a later head failing with no pass between keeps the first failure's key, naming the new head" \
+  '[ "$(pushes)" = 1 ] && [ "$(pushof key)" = "release-failed-$r1" ] && grep -qF "check failed (failure) on ${r3:0:12}" <<< "$(pushof text)"'
+upstream r4; r4=$(originhead); echo success > "$T/check.$r4"; refetch; step 2026-10-27T10:58:40Z
+upstream r5; r5=$(originhead); echo failure > "$T/check.$r5"; refetch; step 2026-10-27T10:58:50Z
+check "DS-1126 AC4 a head failing after main passed again starts a new spell, under its own key" '[ "$(installed)" = "$r4" ] && [ "$(pushes)" = 1 ] && [ "$(pushof key)" = "release-failed-$r5" ]'
+# A commit above the notified head whose check cannot be read may hide a pass, so a failure past it is a new spell.
+upstream r6; r6=$(originhead); : > "$T/check.$r6"
+upstream r7; r7=$(originhead); echo failure > "$T/check.$r7"; refetch; step 2026-10-27T10:58:55Z
+check "DS-1126 AC4 a head failing past an unread check above the notified one starts a new spell" '[ "$(pushes)" = 1 ] && [ "$(pushof key)" = "release-failed-$r7" ]'
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------
