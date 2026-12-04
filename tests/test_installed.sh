@@ -376,7 +376,13 @@ check "DS-1353 AC3: an agent left unloaded is in the install's warning count, wi
   '[ "$WARNINGS" = 1 ] && [[ "$out" == *"  WARN  supervisor com.desk-skills.supervisor.acme__widgets: could not be reloaded: supervisor: "*" failed 4 times: Bootstrap failed: 5: Input/output error Try re-running the command as root for richer errors"* ]]'
 check "DS-1353 AC3: its line says it is off and how to turn it back on" \
   '[[ "$out" == *"richer errors. It is off now, so no passes run. Turn it back on: desk-q widgets supervisor on"* ]]'
-rm -f "$T/bsfail"
+# With another configured repo also named widgets, desk-q knows this one as acme/widgets.
+mkdir -p "$T/cfg/repos/other__widgets"; : > "$T/cfg/repos/other__widgets/config.md"
+touch "$T/loaded"; echo 9 > "$T/bsfail"
+out=$(restart)
+check "DS-1353 AC3: where two repos share its name, the line names it as desk-q does, owner/name" \
+  '[[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
+rm -rf "$T/bsfail" "$T/cfg/repos/other__widgets"
 
 # ---- #735: a loaded systemd supervisor is rewritten with this node and restarted, as on Linux -----
 cat > "$T/fakes/systemctl" <<EOF
