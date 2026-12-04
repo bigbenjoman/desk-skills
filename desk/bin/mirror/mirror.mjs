@@ -2,8 +2,16 @@
 // The GitHub mirror: one daemon per computer keeps every configured repo's open PRs, their checks and
 // reviews on disk (store.mjs), so a process can read a PR, or wait for a change, without asking GitHub.
 //   node mirror.mjs run                     the daemon (the service runs it; KeepAlive restarts it)
-//   node mirror.mjs read <repo> <pr>        one stored PR: { value, fetched_at, source, age_s, stale, why,
-//                                           fingerprint }; exit 1 when the mirror holds no such open PR
+//   node mirror.mjs read <repo> <pr> [--timeout <s>]
+//                                           one PR: { value, fetched_at, source, age_s, stale, why,
+//                                           fingerprint }, fetched on demand when it is outside the open
+//                                           set, or waited for after a write; exit 1 when value is null
+//   node mirror.mjs touch <repo> <pr>       a process wrote to the PR: reads are stale until it is fetched again
+//   node mirror.mjs refresh <repo> <pr> [--timeout <s>]
+//                                           fetch the PR again and wait for it (60s): the read plus
+//                                           { refreshed }; exit 1 when no new copy came in time
+//   node mirror.mjs status                  { running, mode, heartbeat_at, repos: [{ synced_at, seq, … }] }
+//                                           from disk; exit 1 when no daemon is running
 //   node mirror.mjs wait <repo> --since <n> [--timeout <s>]
 //                                           wait for the repo's sequence number to pass <n>: { seq, changed };
 //                                           exit 1 when the timeout (60s) passed first
@@ -34,6 +42,7 @@ import { ghCallPath } from '../gh-calls.mjs';
 import { parseHttp } from '../base-red.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
+import * as C from './client.mjs';
 import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
@@ -61,7 +70,7 @@ export function answerOf(r) {
 }
 
 const lit = JSON.stringify;
-const PR_FIELDS = `number title isDraft author { login } headRefName headRefOid baseRefName updatedAt
+const PR_FIELDS = `number title state mergedAt closedAt isDraft author { login } headRefName headRefOid baseRefName updatedAt
   mergeStateStatus mergeable reviewDecision autoMergeRequest { enabledAt mergeMethod }
   latestReviews(first: ${REVIEWS}) { nodes { author { login } state submittedAt } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { isResolved } }
@@ -78,6 +87,9 @@ export const snapshotQuery = (owner, name) => `query($after: String) { rateLimit
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
     reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }`;
+// Named PRs, open or not, in one query: each under the alias `pr<n>`.
+export const prsQuery = (owner, name, numbers) => `query { rateLimit { cost remaining resetAt }
+  repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${PR_FIELDS} }`).join(' ')} } }`;
 
 const PENDING = new Set(['PENDING', 'EXPECTED']);
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more
@@ -90,7 +102,8 @@ export function prOf(n, more = null) {
     : { kind: 'check', name: c.name, status: c.status, conclusion: c.conclusion ?? null, started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null, url: c.detailsUrl ?? null }));
   const firstPage = th?.pageInfo?.hasNextPage ? false : true;
   return {
-    number: n.number, title: n.title ?? null, draft: !!n.isDraft, author: n.author?.login ?? null,
+    number: n.number, title: n.title ?? null, state: n.state ?? null, merged_at: n.mergedAt ?? null, closed_at: n.closedAt ?? null,
+    draft: !!n.isDraft, author: n.author?.login ?? null,
     head_ref: n.headRefName ?? null, head_sha: n.headRefOid ?? commit?.oid ?? null, base_ref: n.baseRefName ?? null, updated_at: n.updatedAt ?? null,
     merge_state: n.mergeStateStatus ?? null, mergeable: n.mergeable ?? null, review_decision: n.reviewDecision ?? null,
     auto_merge: n.autoMergeRequest ? { enabled_at: n.autoMergeRequest.enabledAt ?? null, method: n.autoMergeRequest.mergeMethod ?? null } : null,
@@ -189,13 +202,82 @@ export function snapshot(owner, name, ctx) {
     nodes.push(...(conn.nodes ?? []));
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
   }
+  const done = withThreads(owner, name, nodes, ctx);
+  return { prs: done.prs, calls: calls + done.calls, cost };
+}
+
+// PR nodes as the store keeps them, each with the rest of its review threads read. -> { prs, calls }
+function withThreads(owner, name, nodes, ctx) {
+  let calls = 0;
   const prs = nodes.map((n) => {
     if (!n.reviewThreads?.pageInfo?.hasNextPage) return prOf(n);
     const more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
     calls += more.calls;
     return prOf(n, more);
   });
-  return { prs, calls, cost };
+  return { prs, calls };
+}
+
+// Named PRs of a repo, open or not, PAGE to a query, held to the graphql bucket.
+//   -> { prs, gone: [numbers GitHub has no PR for], calls }; a PR in neither could not be read now.
+export function fetchPrs(owner, name, numbers, ctx) {
+  const nodes = [], gone = [];
+  let calls = 0;
+  for (let i = 0; i < numbers.length; i += PAGE) {
+    const chunk = numbers.slice(i, i + PAGE);
+    if (!bucketOpen(ctx, 'graphql')) break;
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]);
+    calls++;
+    noteRate(ctx, a.rate, 'graphql');
+    const repo = a.json?.data?.repository;
+    if (a.status !== 200 || !repo) { ctx.log(`${owner}/${name}: PRs ${chunk.join(', ')} could not be read: ${failure(a)}`); continue; }
+    for (const n of chunk) {
+      if (repo[`pr${n}`]) { nodes.push(repo[`pr${n}`]); continue; }
+      const e = (a.json.errors ?? []).find((x) => (x.path ?? []).includes(`pr${n}`));
+      if (e?.type === 'NOT_FOUND') gone.push(n);
+      else ctx.log(`${owner}/${name}#${n} could not be read: ${e?.message ?? 'no answer'}`);
+    }
+  }
+  const done = withThreads(owner, name, nodes, ctx);
+  return { prs: done.prs, gone, calls: calls + done.calls };
+}
+
+// A copy fetched on request is kept this long once its PR has left the open set.
+export const CLOSED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const SHUT = new Set(['CLOSED', 'MERGED']);
+
+// Serves a repo's waiting requests (`asked`): drops each a stored copy already answers (a snapshot this
+// cycle), then fetches the rest in one query. An open PR's copy goes to the open set, a closed or
+// merged one's to closed.json; a change to either bumps the sequence number. A request whose PR could
+// not be read (an empty bucket, an error) waits for the next round. Between cycles (ctx.cycleAt set),
+// a PR already fetched on request since that cycle began waits for the next one: one fetch a cycle.
+function serveRequests({ slug, ghRepo }, asked, ctx) {
+  const { root, now } = ctx;
+  const at = new Date(now).toISOString();
+  const open = S.readPrs(slug, root) ?? { at, prs: {} }, closed = S.readClosed(slug, root) ?? { prs: {} };
+  const stored = (q) => open.prs[q.number] ?? closed.prs[q.number];
+  const answered = (q) => { const p = stored(q); return p && !S.asksPast(q, p); };
+  const fetchedThisCycle = (q) => { const p = stored(q); return ctx.cycleAt != null && p?.source === 'request' && Date.parse(p.fetched_at) >= ctx.cycleAt; };
+  for (const q of asked.filter(answered)) S.dropRequest(slug, q.number, Date.parse(stored(q).fetched_at), root);
+  const due = asked.filter((q) => !answered(q) && !fetchedThisCycle(q)).map((q) => q.number);
+  if (!due.length || !bucketOpen(ctx, 'graphql')) return;
+  const [owner, name] = ghRepo.split('/');
+  const got = fetchPrs(owner, name, due, ctx);
+  ctx.fetches.push({ repo: ghRepo, numbers: due, calls: got.calls });
+  // The fetch went out after every request it serves was read, so its copy is stamped no earlier than
+  // the latest of them, though `now` was taken before they were read.
+  const servedAt = Math.max(now, ...asked.filter((q) => due.includes(q.number)).map((q) => Date.parse(q.at)));
+  const fetched = new Date(servedAt).toISOString();
+  const was = contents(open) + contents(closed);
+  for (const pr of got.prs) {
+    const entry = { value: pr, fetched_at: fetched, source: 'request', fingerprint: S.fingerprint(pr) };
+    if (SHUT.has(pr.state)) { closed.prs[pr.number] = entry; delete open.prs[pr.number]; } else { open.prs[pr.number] = entry; delete closed.prs[pr.number]; }
+  }
+  for (const n of got.gone) { closed.prs[n] = { value: null, fetched_at: fetched, source: 'request', fingerprint: null }; delete open.prs[n]; }
+  for (const [n, p] of Object.entries(closed.prs)) if (now - Date.parse(p.fetched_at) > CLOSED_KEEP_MS) delete closed.prs[n];
+  if (was !== contents(open) + contents(closed) && !store(ctx, () => S.bumpSeq(slug, root))) return;
+  if (!store(ctx, () => S.writePrs(slug, open, root)) || !store(ctx, () => S.writeClosed(slug, closed, root))) return;
+  for (const n of [...got.prs.map((p) => p.number), ...got.gone]) S.dropRequest(slug, n, servedAt, root);
 }
 
 // Runs `write`, collecting a failure for the cycle's one line rather than throwing. -> whether it wrote.
@@ -237,8 +319,15 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       // early, and the next snapshot moves it again, so no change goes unannounced.
       if (contents(had) !== contents(next) && !store(ctx, () => S.bumpSeq(slug, root))) return;
       if (!store(ctx, () => S.writePrs(slug, next, root))) return;
+      // A PR back in the open set (reopened) leaves closed.json, or it would answer once the PR leaves again.
+      const closed = S.readClosed(slug, root);
+      if (Object.keys(closed?.prs ?? {}).some((n) => prs[n])) {
+        for (const n of Object.keys(prs)) delete closed.prs[n];
+        store(ctx, () => S.writeClosed(slug, closed, root));
+      }
       snapped = true;
       repo.snapshot_at = at;
+      repo.synced_at = at;
       repo.snapshot_cost = snap.cost;
       repo.snapshot_calls = snap.calls;
       repo.running = snap.prs.some(running);
@@ -246,12 +335,48 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       if (list?.status === 200 && list.etag) repo.etag = list.etag;
     }
   }
-  // An unchanged list with no check running: every stored PR is as it was, so it counts as fetched now.
+  // An unchanged list with no check running: every stored PR is as it was, so it counts as fetched now,
+  // except one a process has asked to fetch again (a write the list does not show, such as a review).
+  const asked = ctx.requests.filter((q) => q.slug === slug);
   if (!snapped && list?.status === 304 && !repo.running && had) {
-    for (const p of Object.values(had.prs ?? {})) { p.fetched_at = at; p.source = 'list 304'; }
+    for (const [n, p] of Object.entries(had.prs ?? {})) {
+      if (S.asksPast(asked.find((q) => String(q.number) === n), p)) continue;
+      p.fetched_at = at; p.source = 'list 304';
+    }
     if (!store(ctx, () => S.writePrs(slug, { ...had, at }, root))) return;
+    repo.synced_at = at;
   }
   store(ctx, () => S.writeRepo(slug, repo, root));
+  if (asked.length) serveRequests({ slug, ghRepo }, asked, ctx);
+}
+
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null }) => ({ root, now, run, auth, as: null, log, rand, startedAt: startedAt ?? new Date(now).toISOString(),
+  cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) });
+function finish(ctx) {
+  if (ctx.bucketsDirty) store(ctx, () => S.writeBuckets(ctx.buckets, ctx.root));
+  if (ctx.failed.length) ctx.log(`the mirror's store under ${ctx.root} could not be written (${ctx.failed.length} write${ctx.failed.length === 1 ? '' : 's'} this cycle): ${ctx.failed[0].message}`);
+  return { snapshots: ctx.snapshots, fetches: ctx.fetches, failed: ctx.failed.length };
+}
+// Drops requests for a repo the mirror does not keep, once they are older than a held daemon record.
+function dropStray(repos, ctx) {
+  for (const q of ctx.requests) if (!repos.some((r) => r.slug === q.slug) && ctx.now - Date.parse(q.at) > S.HELD_MS) S.dropRequest(q.slug, q.number, ctx.now, ctx.root);
+}
+
+// Serves waiting requests between cycles, for `repos` at `now` (cycle's arguments), the current cycle
+// having begun at `cycleAt` (ms; a PR fetched on request since then waits for the next), each repo read
+// as its owner's identity from `auth`, as in cycle. -> as cycle, without reads
+export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, cycleAt = null }) {
+  const ctx = context({ root, now, run, auth, log, rand, cycleAt });
+  for (const r of repos) {
+    const asked = ctx.requests.filter((q) => q.slug === r.slug);
+    if (!asked.length) continue;
+    try {
+      ctx.as = auth ? auth.as(r.ghRepo.split('/')[0], now) : null;
+      serveRequests(r, asked, ctx);
+    } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
+  }
+  dropStray(repos, ctx);
+  return finish(ctx);
 }
 
 // Who read the repo this cycle, for app.json: { via: 'app', installation } or { via: 'login', why }.
@@ -261,47 +386,57 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 // runs gh with its arguments and environment ({ status, stdout, stderr }), `auth` gives each owner's
 // identity (app-token.mjs appAuth; null reads every repo on the gh login and records no app.json),
 // `rand` gives the bucket wait's jitter, and `log` takes a line. A write the store refuses is logged
-// once for the whole cycle, and leaves the file it would have replaced whole.
-// -> { snapshots: [{ repo, calls, cost, error }], failed, reads: { <owner/name>: readAs } }
+// once for the whole cycle, and leaves the file it would have replaced whole. Waiting requests are
+// served after each repo's snapshot, as the same identity.
+//   -> { snapshots: [{ repo, calls, cost, error }], fetches: [{ repo, numbers, calls }], failed,
+//        reads: { <owner/name>: readAs } }
 export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt }) {
-  const ctx = { root, now, run, auth, as: null, log, rand, startedAt: startedAt ?? new Date(now).toISOString(), buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [] };
+  const ctx = context({ root, now, run, auth, log, rand, startedAt });
   const reads = {};
   for (const r of repos) {
     ctx.as = null;
     try { cycleRepo(r, ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
     reads[r.ghRepo] = readAs(ctx.as);
   }
+  dropStray(repos, ctx);
   if (auth) store(ctx, () => S.writeApp({ at: new Date(now).toISOString(), ...auth.status(), repos: reads }, root));
-  if (ctx.bucketsDirty) store(ctx, () => S.writeBuckets(ctx.buckets, root));
-  if (ctx.failed.length) log(`the mirror's store under ${root} could not be written (${ctx.failed.length} write${ctx.failed.length === 1 ? '' : 's'} this cycle): ${ctx.failed[0].message}`);
-  return { snapshots: ctx.snapshots, failed: ctx.failed.length, reads };
+  return { ...finish(ctx), reads };
 }
 
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 // The daemon: a cycle every CYCLE_MS over every configured repo while the machine profile's row is on,
-// read again each cycle. Exits 0 once desk's installed commit moves (the service starts it again on the
-// new code), and 1 when another daemon is already running. `once` stops after one cycle (tests). `auth`
-// is the App's identities (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the
-// gh login.
-export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = pause,
+// read again each cycle. Between cycles it sleeps until a process asks for a fetch (napUntilAsked, which
+// also wakes for one asked while the daemon was busy), or until the graphql bucket reopens while a request
+// waits, and serves the waiting requests then rather than at the next cycle. Exits 0 once desk's
+// installed commit moves (the service starts it again on the new code), and 1 when another daemon is
+// already running. `once` stops after one cycle (tests). `auth` is the App's identities
+// (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the gh login.
+export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
   on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
   const startedAt = new Date(clock()).toISOString(), version = commit();
+  const kept = () => repos().map((r) => ({ slug: r.slug, ghRepo: r.ghRepo }));
   process.env.DESK_GH_ROLE = 'mirror';
   log(`the mirror daemon started (pid ${process.pid})`);
+  let next = clock(), live = false;
   for (;;) {
     if (commit() !== version) { log('desk was updated, so the mirror daemon exits for the service to start the new code'); return 0; }
-    const now = clock(), live = on();
-    const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
-    try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
-    if (live) {
-      process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
-      cycle({ repos: repos().map((r) => ({ slug: r.slug, ghRepo: r.ghRepo })), root, now, run, auth, log, rand, startedAt });
-    }
+    const now = clock();
+    if (now >= next) {
+      live = on();
+      next = now + S.CYCLE_MS;
+      const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
+      try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
+      if (live) {
+        process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+        cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt });
+      }
+    } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS });
     if (once) return 0;
-    await sleep(Math.max(1000, S.CYCLE_MS - (clock() - now)));
+    // A bucket that reopens after this pass began (during it, too) serves the waiting requests then.
+    const reopens = S.readRequests(root).length ? S.bucketResume(S.readBuckets(root).graphql) : NaN;
+    await sleep(Math.max(1000, (reopens > now && reopens < next ? reopens : next) - clock()), now);
   }
 }
 
@@ -314,15 +449,29 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flag = (f) => { const i = rest.indexOf(f); return i < 0 ? null : rest[i + 1]; };
+  // --timeout in seconds, 60 when absent; anything but a number of seconds is a usage error.
+  const timeoutMs = rest.includes('--timeout') && !/^\d+(\.\d+)?$/.test(flag('--timeout') ?? '') ? NaN : Number(flag('--timeout') ?? 60) * 1000;
   try {
     if (cmd === 'run') process.exitCode = await daemon({ auth: appAuth({ root: S.mirrorRoot(), log: say }) });
-    else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = S.readPr(slugOf(rest[0]), Number(rest[1]));
+    else if (Number.isNaN(timeoutMs)) {
+      console.error('mirror: --timeout takes a number of seconds');
+      process.exitCode = 2;
+    } else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
+      const r = await C.read(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
-      process.exitCode = r ? 0 : 1;
+      process.exitCode = r.value ? 0 : 1;
+    } else if (cmd === 'touch' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
+      console.log(JSON.stringify(C.touch(slugOf(rest[0]), Number(rest[1]))));
+    } else if (cmd === 'refresh' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
+      const r = await C.refresh(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
+      console.log(JSON.stringify(r));
+      process.exitCode = r.refreshed ? 0 : 1;
+    } else if (cmd === 'status') {
+      const r = C.status();
+      console.log(JSON.stringify(r));
+      process.exitCode = r.running ? 0 : 1;
     } else if (cmd === 'wait' && rest[0] && /^\d+$/.test(flag('--since') ?? '')) {
-      const timeout = Number(flag('--timeout') ?? 60);
-      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs: timeout * 1000 });
+      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.changed ? 0 : 1;
     } else if (cmd === 'install') {
@@ -330,7 +479,7 @@ if (isMain) {
       console.log(JSON.stringify(r));
       process.exitCode = r.ok ? 0 : 1;
     } else {
-      console.error('usage: mirror.mjs run | read <repo> <pr> | wait <repo> --since <n> [--timeout <s>] | install');
+      console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] | status | wait <repo> --since <n> [--timeout <s>] | install');
       process.exitCode = 2;
     }
   } catch (e) { console.error(`mirror: ${e.message}`); process.exitCode = 1; }

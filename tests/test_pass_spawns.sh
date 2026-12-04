@@ -1520,6 +1520,21 @@ node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileS
 : > "$T/rc-gh.log"; out=$(DESK_CONFIG="$T/config-tl.md" node "$B/pass.mjs" 2>&1)
 check "DS-1212 AC4 a red-base repair in a repo with the row set opens its draft with the ticketless label, in conventional form" \
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK2 --title fix: pin the clock in the date spec --body-file .*/state-rc/pr-bodies/$RK2.md --label no-jira$" "$T/rc-gh.log" && [ "$(field "$RK2" result.pr)" = 91 ]'
+# A repair whose push origin refuses for good (its branch there moved on) keeps the head refused, so the
+# stall check stops counting on that push and the red can go to a fixing PR or a second repair.
+RK3="base-red-main-20261126180000"
+git -C "$T/repo" worktree add -q -b "fix/$RK3" "$T/wt/$RK3" main
+echo h > "$T/wt/$RK3/guard.txt"; git -C "$T/wt/$RK3" add guard.txt; git -C "$T/wt/$RK3" commit -q -m "fix(guards): $RK3 one"
+git -C "$T/wt/$RK3" push -q origin "fix/$RK3" 2>/dev/null
+git -C "$T/wt/$RK3" commit -q --amend -m "fix(guards): $RK3 two"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T18:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK3" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q add "$RK3"; q set "$RK3" state=failed lane=A "branch=fix/$RK3" "worktree=$T/wt/$RK3"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 a repair push origin refuses is said, and the head it refused is kept on the repair" \
+  '[ "$(field "$RK3" push_refused)" = "\"$(git -C "$T/wt/$RK3" rev-parse HEAD)\"" ] && echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: git push origin fix/$RK3 was refused"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 and the next pass does not try that head again" \
+  'echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: its push was refused at $(git -C "$T/wt/$RK3" rev-parse HEAD | cut -c1-12), so it is not tried again until a new commit lands"'
 rm -f "$T/state-rc/base-red.json"
 
 # DS-1214 AC3: the driver's red record is live and the batch has escalated it, but main's required
@@ -2096,7 +2111,7 @@ case "$*" in
   "pr view 702 "*) echo '{"state":"OPEN","isDraft":true,"mergedAt":null}' ;;
   *"--state merged --search MT-1 in:title"*) echo '[{"number":701,"title":"fix(x): MT-1 add x","headRefName":"fix/MT-1"}]' ;;
   *"--state merged --search MT-5 in:title"*) echo '[{"number":705,"title":"fix(x): MT-5 add x","headRefName":"fix/MT-5"}]' ;;
-  "pr list --repo "*" --state merged --search "*) echo '[{"number":701,"headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
+  "pr list --repo "*" --state merged --limit "*" --json number,headRefName,mergedAt,url") echo '[{"number":701,"headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
   "pr list"*) echo '[]' ;;
 esac
 exit 0
