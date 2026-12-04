@@ -397,6 +397,7 @@ import {
   approvalFiles,
   evaluateGate,
   globToRegExp,
+  holdConfigGap,
   holdNeedsPerson,
   latestPerCheck,
   normaliseRollup,
@@ -1029,19 +1030,20 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
 }
 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
-// first, so the need names it, or the routine desk ran and the step it failed at.
+// first, so the need names it, or the check desk ran and why it failed.
 function holdPlain(n, w, done = null) {
   const files = w.where ? ` (${one(w.where)})` : '';
   if (w.failed) {
-    return `${n} touches files under a merge hold${files}, and desk ran its routine, \`${w.routine}\`, at ${w.failed.sha}: it failed (exit ${w.failed.exit}) at "${one(w.failed.step)}". Settle that step and finish the routine by hand, then merge it on GitHub; the ticket is then done.`;
+    return `${n} touches files under a merge hold${files}, and desk ran its check, \`${w.handler}\`, at ${w.failed.sha}: it failed: "${one(w.failed.step)}". Settle that and take the hold's step yourself, then merge it on GitHub; the ticket is then done.`;
   }
   const step = `${n} touches files under a merge hold${files}, and its step comes before the merge: ${one(w.why)}.`;
-  // Only a routine held back by the §3 row is one the row can hand to desk; one held by a hold with no
-  // routine stays the person's even with the row on.
-  if (w.routine && /^§3 /.test(w.off ?? '')) return `${step} desk can run its routine, \`${w.routine}\`, but ${w.off}. Run it yourself, then merge it on GitHub (or set that row to yes with /desk-setup, and desk runs it and merges); the ticket is then done.`;
-  if (w.routine) return `${step} desk can run its routine, \`${w.routine}\`, but ${w.off ?? 'it was not run'}. Run it and take that step yourself, then merge it on GitHub; the ticket is then done.`;
-  // With no routine, a step an agent can check is a gap in the config, not the person's to take.
-  if (!holdNeedsPerson(w.why)) return `${n} is under a merge hold whose step an agent can check, but the hold names no routine, so desk cannot run it: "${one(w.why)}"${files}. Give this hold a routine: /desk-update proposes one (\`; desk runs: <command>\` on its §4 Merge holds item, with §3 merge-hold-routine yes); desk then runs it and merges.`;
+  // Only a check held back by the §3 row is one the row can hand to desk; one held by a hold with no
+  // check stays the person's even with the row on.
+  if (w.handler && /^§3 /.test(w.off ?? '')) return `${step} desk can run its check, \`${w.handler}\`, but ${w.off}. Take that step yourself, then merge it on GitHub (or set that row to yes with /desk-setup, and desk runs the check and merges); the ticket is then done.`;
+  if (w.handler) return `${step} desk can run its check, \`${w.handler}\`, but ${w.off ?? 'it was not run'}. Take that step yourself, then merge it on GitHub; the ticket is then done.`;
+  // With no check, a step an agent can check is a gap in the config, not the person's to take, once
+  // desk ships a hold check to name; until then it is the person's step like any other.
+  if (holdConfigGap(w)) return `${n} is under a merge hold whose step an agent can check, but the hold names no check desk runs: "${one(w.why)}"${files}. Give this hold one: /desk-update proposes it (\`; desk checks: <handler id>\` on its §4 Merge holds item, naming a hold check desk ships, with §3 merge-hold-routine yes); desk then runs it and merges.`;
   // Otherwise the hold's reason is the step the person takes before merging, unless it reads done.
   if (done) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: merge it on GitHub; the ticket is then done.`;
   return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Do what it asks first, then merge it on GitHub; the ticket is then done.`;
@@ -1059,13 +1061,13 @@ const holdGlob = (where) => /^(.+?), \d+ file\(s\)/.exec(String(where ?? ''))?.[
 // A person's merge hold whose step reads done on GitHub: the PR changes every file its reason names
 // (a sign-off or approval file), and its checks at its head are green. -> those files, or null when the
 // reason names none, one is unchanged, a check is not green, the PR touches another hold with no
-// routine (the note counts it as `more`), or the PR cannot be read. A name that is a glob, or a path the
+// hold check (the note counts it as `more`), or the PR cannot be read. A name that is a glob, or a path the
 // hold itself guards, is not a sign-off file: the PR changes it only because it is under the hold, so it
 // says nothing of the step.
 function holdStepDone(r, t, w, reads) {
   const glob = holdGlob(w.where), guarded = glob ? globToRegExp(glob) : null;
   const named = holdFiles(w.why).filter((p) => !p.includes('*') && !(guarded && (p === glob || guarded.test(p))));
-  if (!named.length || w.routine || w.failed || w.more || !holdNeedsPerson(w.why)) return null;
+  if (!named.length || w.handler || w.failed || w.more || !holdNeedsPerson(w.why)) return null;
   const { v } = reads.pr(r, t.result.pr, ',files,statusCheckRollup');
   if (v?.state !== 'OPEN') return null;
   const changed = (v.files ?? []).map((f) => String(f?.path ?? ''));
@@ -2711,9 +2713,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     if (stuck?.checks.some((c) => c.error)) return openPr(['done', 'desk\'s workers could not clear what its log names; say done once it is fixed, and the PR is checked on GitHub there and then']);
     // Desk's own upload crashed on every try: the saved output says why, and the files are still there.
     if (UPLOAD_CRASHED.test(String(t.undraft?.why ?? ''))) return openPr(['done', "desk's upload crashed on every try it gets, and its saved output says why; say done once no screenshot cell is left, and the PR is checked on GitHub there and then"]);
-    // A hold with no routine whose step an agent can check waits on a config change, not on the person's step.
+    // A hold with no check whose step an agent can check waits on a config change, not on the person's step.
     const w = prWhy(r, t);
-    if (w?.code === 'hold' && !w.routine && !w.failed && !holdNeedsPerson(w.why)) return openPr(['done', 'the hold needs a routine in the config; say done once it has one, and the PR is checked on GitHub there and then']);
+    if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', 'the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then']);
     return openPr(['done', 'only you can do this step; say done once you have, and the PR is checked on GitHub there and then']);
   }
   // A worktree the pass will not spawn into (desk-q worktreeBusy): only the person, or the session in
