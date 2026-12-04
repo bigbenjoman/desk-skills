@@ -10,10 +10,10 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 export const BASELINE_PATH = 'tests/fixtures/prose_baseline.json';
-const keyOf = (e) => JSON.stringify([e.kind, e.value, e.context]);
+const proseKey = (e) => JSON.stringify([e.kind, e.value, e.context]);
 
-// The head's entries beyond the base's count of each kind, value and context.
-export function grown(base, head) {
+// The head's entries beyond the base's count of each key (by default kind, value and context).
+export function grown(base, head, keyOf = proseKey) {
   const left = new Map();
   for (const e of base) left.set(keyOf(e), (left.get(keyOf(e)) ?? 0) + 1);
   const out = [];
