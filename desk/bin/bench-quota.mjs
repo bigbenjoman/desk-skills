@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { machineValue } from './desk-env.mjs';
+import { benchGoKeyFile, machineValue } from './desk-env.mjs';
 import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError as settingError } from './machine.mjs';
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -342,6 +342,15 @@ export function goUse(entries, account, limit, at = Date.now()) {
   return { windows, unknown };
 }
 
+// The ledger lines the bench key's allowance guard counts: every line but those a worker on a repo's own
+// OpenCode Go subscription wrote (worker-endpoint.mjs marks them `subscription`) on a key file that is
+// not the bench's (bench-providers.json's opencode-go key_file). That spend is its subscription's
+// (go-usage.mjs subscriptionLines), never the bench key's allowance.
+export function benchLines(entries, benchKey = benchGoKeyFile()) {
+  const bench = benchKey ? resolve(benchKey) : null;
+  return entries.filter((e) => !e.subscription || !e.keyFile || resolve(e.keyFile) === bench);
+}
+
 export const unknownWhy = (e) => `run ${e.id}${e.task ? ` (task ${e.task}, arm ${e.arm})` : ''} has no allowance recorded: ${e.why ?? 'it never finished'}`;
 
 // Whether a run on this model may start: each window under the cap and over the reserve.  -> null | why
@@ -360,7 +369,7 @@ export const goLine = (account, use) =>
 function goStart({ account, settings, ledger, id, fields, plans, arm, now }) {
   const l = goLimit(plans, arm);
   if (l.why) return { line: `quota: ${account.name}: no monthly limit`, why: unreadable(account, l.why) };
-  const use = goUse(readLedger(ledger), account, l.limit, now);
+  const use = goUse(benchLines(readLedger(ledger)), account, l.limit, now);
   const line = goLine(account, use);
   const why = goGate({ account, use, settings });
   if (why) return { line, why };
@@ -383,7 +392,7 @@ function goEnd({ account, ledger, before, entry, label, result, now }) {
   const share = goShare(a.usd, before.limit);
   record({ ...entry, ended, allowance: a.usd, points: share }, ledger);
   const quota = { account: account.name, model: account.model, allowance: a.usd, points: share.weekly, windows: share };
-  return { quota, line: goLine(account, goUse(readLedger(ledger), account, before.limit, now)) };
+  return { quota, line: goLine(account, goUse(benchLines(readLedger(ledger)), account, before.limit, now)) };
 }
 
 // A Go run whose allowance was never recorded holds its model's runs for 30 days, since what it spent

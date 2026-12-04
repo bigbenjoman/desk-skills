@@ -73,6 +73,7 @@ import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
+import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
 import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
@@ -368,6 +369,9 @@ export function* decideAdvance(s) {
     // The links the worker asked for are made now; any not made join its question, and its follow-ons
     // below (keep-links).
     const question = park.trim();
+    // A review waiting on its repo's reviews subscription (desk-codex exit 76) is reported as that, naming
+    // the subscription and its reset, never as a generic question (review-wait.mjs).
+    const reviewWait = reviewWaitOf({ question });
     const linkNeeds = yield { type: 'settle-links', key: t.key };
     const asked = `${merging?.call === 'ask' ? `${merging.question}. The park: ${question}` : question}${linkNeeds.length ? `. ${linksLine(linkNeeds)}` : ''}`;
     // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
@@ -419,6 +423,7 @@ export function* decideAdvance(s) {
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
     else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
+    else if (reviewWait && merging?.call !== 'ask') yield say(t.key, 'parked', `${t.key}: ${reviewWaitText(reviewWait, { pr: t.fix?.pr ?? t.result?.pr ?? null })}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };
   else if (done) {

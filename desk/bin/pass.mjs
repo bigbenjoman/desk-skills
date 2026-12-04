@@ -18,6 +18,7 @@ import {
   markLogged,
   pruneAsks,
   readAsks,
+  removeAsk,
   settleDrift,
   unlogged,
 } from './asks.mjs';
@@ -212,11 +213,12 @@ import {
   commitOnBranch,
   condPath,
   describeCond,
+  githubWait,
   ownDraftWhy,
   parseClearsWhen,
   queuedIn,
   recorded,
-  transientClear,
+  transientTimer,
   withQuestion,
 } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -497,6 +499,7 @@ import {
   workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
+import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
   STAGELESS_RAISE,
@@ -530,11 +533,14 @@ import {
 } from './harvest.mjs';
 import {
   MISMATCH_WORDS,
+  SERVER_BACKOFF_STEPS,
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
+  serverDelay,
 } from './health.mjs';
 import {
+  REGISTRY as HOST_REGISTRY,
   actionRecord,
   admitRequest,
   handleRequest,
@@ -542,6 +548,9 @@ import {
   hostActionPark,
   hostFixtureName,
   parseHostActions,
+  parseSmokeTier,
+  spendLedger,
+  ticketCallFacts,
 } from './host-actions.mjs';
 import { readInstalled } from './installed.mjs';
 import {
@@ -554,10 +563,13 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
+  advanceRequests,
   claudeAncestor,
+  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
+  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -617,10 +629,12 @@ import {
   readSubscriptions,
   repoSubscription,
   signInCommand,
+  subTitle,
   untrustedRepos,
 } from './logins.mjs';
 import {
   PAUSED_LOGIN_MOVE_KEY,
+  SPEND_CEILING_KEY,
   overrideWhy,
   pausedLoginMoveOn,
   setSizingRows,
@@ -651,6 +665,7 @@ import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
   heldPutOff,
+  keptBySession,
   outAt,
   pushClaim,
 } from './needs-you.mjs';
@@ -661,7 +676,11 @@ import {
 import {
   NOT_NOW,
   clearPutOff,
+  expiredLine,
+  expiredUnsurfaced,
   lookup,
+  markMigrationReported,
+  markResurfaced,
   parseInputs,
   readRegister,
   refreshInputs,
@@ -717,6 +736,7 @@ import {
   PACE_HELD,
   decideEligibility,
   decideSlots,
+  expediteLine,
   ticketSlotsOf,
   toHandoff,
   toResume,
@@ -735,6 +755,7 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import { scanSession } from './pass/key-scan.mjs';
+import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   decideClears,
   decideDateHolds,
@@ -824,6 +845,7 @@ import {
   failedField,
   fixTryQuote,
   fromCloudPr,
+  frontHeldWhy,
   frontSlotLedger,
   frontWaitsPass,
   gateListsOf,
@@ -871,13 +893,18 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  goWaitWhy,
   limitPreflight,
   loginVars,
+  onSubscription,
   preflight,
   preflightHitLimit,
   preflightNote,
   refusedOf,
   repoLogin,
+  reviewOf,
+  reviewPick,
+  reviewVars,
   signedOut,
 } from './pass/start-login.mjs';
 import {
@@ -1111,6 +1138,7 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
+  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -1131,6 +1159,7 @@ import {
   fold as ledgerFold,
   verdictHeld,
 } from './ticket-ledger.mjs';
+import { criteria as ticketCriteria } from './ticket-refresh.mjs';
 import {
   settledLines as tmpfsSettled,
   tmpfsStep,
@@ -1196,7 +1225,11 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
-import { endpointStartWhy } from './worker-endpoint.mjs';
+import {
+  endpointStartWhy,
+  subscriptionAccount,
+  subscriptionFullWhy,
+} from './worker-endpoint.mjs';
 import {
   endProcs,
   processRows,
@@ -1507,11 +1540,30 @@ const leverFor = (name, t) => {
 
 // The "not now" register (not-now.mjs), read once a pass. An unreadable one puts nothing off, so every
 // question is asked as it would be without one, and the person is told.
-const REGISTER = readRegister(STATE);
-if (!REGISTER.ok) sayWait('step', `not-now register: unreadable (${REGISTER.why}), so every question is asked as usual. Fix or remove the file`);
+const REGISTER = readRegister(STATE, { write: !DRY });
+if (!REGISTER.ok) sayWait('step',`not-now register: unreadable (${REGISTER.why}), so every question is asked as usual. Fix or remove the file`);
+// A migration of the register is reported once, by the first pass to read it written, whichever reader wrote it.
+const entriesWord = (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`;
+if (DRY && REGISTER.migrated) report.advanced.push(`not-now register (dry run): would move ${entriesWord(REGISTER.migrated)} keyed by question alone to keys by ticket, cause and subject`);
+if (!DRY) {
+  for (const m of REGISTER.unreported ?? []) {
+    try { markMigrationReported(m, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: its migration's report not recorded (${err.message})`); continue; }
+    report.advanced.push(`not-now register: ${entriesWord(m.entries)} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+  }
+}
+// A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,
+// on the first pass after, and recorded on its entry (resurfaced_at). It holds nothing, so nothing is released.
+// An archive item's sessions stay hidden by their own marks (keptBySession), so its entry is not said to resurface.
+// One put off again, or recorded by another pass, since this pass read the register is not said either.
+if (!DRY) {
+  for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x))) {
+    try { if (!markResurfaced(e, STATE, PASS_AT)) continue; } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
+    sayWait('answer', `${e.ticket || '-'}: ${e.question} — ${expiredLine(e)} It is no longer put off.`);
+  }
+}
 // A park the person put off with the same inputs: it stays parked, and is not asked again.
 const putOff = (t) => t.state === 'parked' && !!t.park?.question && !isHeld(t)
-  && lookup(REGISTER, { question: t.park.question, inputs: t.park.inputs ?? {} }).status === 'put_off';
+  && lookup(REGISTER, { ticket: t.key, question: t.park.question, inputs: t.park.inputs ?? {} }).status === 'put_off';
 
 // The usage limit, any of them (usage-limit.mjs). A worker never gives up on one: the batch holds
 // every spawn and resume, and a worker that ended its session at the limit stays running, paused, until
@@ -1532,6 +1584,9 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS);
+// A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
+// goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
+const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
 const DEFAULT_LOGIN = INHERITS ? OWN_LOGIN : REPO_SUB.login;
 // A repo's row pinned to a subscription set off is one item for the person (needs-you subscription-off)
@@ -1668,7 +1723,8 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
   get onFallback() { return ON_FALLBACK; },
   get fallbackCheck() { return FALLBACK_CHECK; },
@@ -1928,7 +1984,7 @@ function againstRegister(t, question, log, cond) {
   // Logged, never waiting on the person: nobody can clear it, and the park itself is asked as usual.
   if (!p.ok) report.inputs.push(`${t.key}: unreadable park inputs (${p.why}), read as none: ${raw}`);
   const inputs = withLeaseInput(p.ok ? p.inputs : {}, cond);
-  return { inputs, ...lookup(REGISTER, { question, inputs }) };
+  return { inputs, ...lookup(REGISTER, { ticket: t.key, question, inputs }) };
 }
 
 // What clears a worker's park, from the `AUTOPILOT_PARK_CLEARS_WHEN:` after its last park (clears-when.mjs).
@@ -1939,9 +1995,13 @@ function againstRegister(t, question, log, cond) {
 // A file is read against the park's question (withQuestion): one whose path the question contradicts
 // is kept as unreadable too, naming why. An after time further off than AFTER_CAP_MS is recorded that far
 // from now (capAfter). With none given, or one no form reads, a park that only waits out a usage reset
-// or a CI run (transientClear) is recorded as that timer, so a pass settles it rather than the person or
+// or a CI run (transientTimer) is recorded as that timer, so a pass settles it rather than the person or
 // the decider; a GitHub rate limit naming no reset waits out the one gh api rate_limit reads. Not a run
-// the last park already cleared on: its worker parked on it again, so it is theirs.
+// the last park already cleared on: its worker parked on it again, so it is theirs. A GitHub limit gh
+// gives no reset ahead for, or a GitHub server error, backs off along health.mjs serverDelay (5, 15
+// and 45 minutes). A GitHub timer records which one in a row it is (github_wait), so the next park
+// steps from the one its last timer cleared; once those are spent, a GitHub timer of either kind is
+// the person's, so a limit that never lifts cannot loop.
 // A checks-pass is read against the PR's checks and §4 Pre-merge steps (checksWhy): one naming a pre-merge
 // step is recorded none, for the person, naming its host action, and one naming a check the PR does not
 // have is kept as unreadable, naming the PR's checks. A commit-on on the ticket's own branch, or a
@@ -1993,10 +2053,17 @@ function clearsWhenOf(t, log, question) {
     if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
-  const timer = transientClear(question, now, { ghReset: () => ghLimitResetNow() });
   const prev = t.prev_park?.clears_when;
-  if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
-    report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it`);
+  const step = prev?.kind === 'after' && Number(prev.github_wait) > 0 ? Number(prev.github_wait) + 1 : 1;
+  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step) });
+  const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
+  const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
+  if (onGitHub && step > SERVER_BACKOFF_STEPS) {
+    report.clears.push(`${t.key}: its park waits only on GitHub again, after ${step - 1} timers in a row on it: the ${SERVER_BACKOFF_STEPS} backoffs are spent, so it is the person's`);
+    return { kind: 'none' };
+  } else if (timer && !(timer.kind === 'run-completed' && prev?.kind === timer.kind && prev.run === timer.run)) {
+    const backoff = wait.why ? `; no reset used (${wait.why}), so it backs off ${serverDelay(step) / 60000} minutes, step ${step} of ${SERVER_BACKOFF_STEPS}` : '';
+    report.clears.push(`${t.key}: its park waits only on ${describeCond(timer)}: recorded as its clears-when, so a pass settles it${backoff}`);
     return timer;
   }
   if (p.ok) return p.cond;
@@ -3380,10 +3447,25 @@ for (const t of Object.values(queue().tickets)) {
     report.parked.push(`${t.key}: ${why}`);
   };
   if (DRY) { report.clears.push(`${t.key}: host action ${c.handler} would run (dry run): left parked`); continue; }
-  if (actionRecord(HOST_DIR, t.key, c.head, c.handler)) { toPerson(`host action ${c.handler} already ran at ${String(c.head).slice(0, 9)}`); continue; }
+  const done = actionRecord(HOST_DIR, t.key, c.head, c.handler);
+  if (done) {
+    // Desk handles a request once per head: a ran, refused or asked one is the person's from then on.
+    const how = !done.outcome || done.outcome === 'ran' || done.outcome === 'failed' ? 'already ran' : `was already ${done.outcome === 'asked' ? 'put to you' : done.outcome}, without running,`;
+    toPerson(`host action ${c.handler} ${how} at ${String(c.head).slice(0, 9)}`);
+    continue;
+  }
   if (hostRow.errors.length) { report.clears.push(`${t.key}: host action ${c.handler} waits for config §4 Host actions to parse: left parked`); continue; }
+  // A paid call (capability capped-call) is checked against its ticket's text and §4 Smoke tier, and
+  // reserves its cents in the spend ledger before its key is resolved (host-actions.mjs handleRequest).
+  let paid = {};
+  if (HOST_REGISTRY.get(c.handler)?.capability === 'capped-call') {
+    let text;
+    try { text = cloudTicketText(t.key); } catch (e) { toPerson(`host action ${c.handler} did not run: its ticket text could not be read (${e.message})`); continue; }
+    paid = { ticket: ticketCallFacts(text, ticketCriteria), smokeTier: parseSmokeTier(E.configValues('smoke-tier')),
+      spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
+  }
   const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}` });
+    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);
@@ -3506,6 +3588,9 @@ const statusPr = (t, here) => {
   if (s?.pr == null || foreign({ url: s.url }, here)) return null;
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
+// How many of the newest merged PRs shippedElsewhere reads, as many as the search it replaced returned: a
+// PR opened before them is not seen.
+const MERGED_WINDOW = 1000;
 function shippedElsewhere(t) {
   const recorded = [...(t.result?.pr != null ? [recordedPr(t, t.result.pr)] : []), ...mergedPrs(t)];
   let here, status, mine;
@@ -3517,10 +3602,10 @@ function shippedElsewhere(t) {
   judge(hereRepo());
   try {
     const since = Math.max(...[Date.parse(t.added_at), mine.size ? Date.parse(t.merged_at) : NaN].filter((n) => !Number.isNaN(n)), -Infinity);
-    const search = since === -Infinity ? t.key : `merged:>=${new Date(since).toISOString().slice(0, 10)}`;
-    // 1000 is the most a GitHub search returns.
-    const prs = cached(`merged:${search}`, () => JSON.parse(readOrThrow(`gh pr list --search ${search}`, 'gh',
-      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--search', search, '--limit', '1000', '--json', 'number,headRefName,mergedAt,url'])));
+    // The newest merged PRs, read once a pass for every ticket and matched here, never by a GitHub search,
+    // whose limit is far tighter than ordinary reads. gh lists them newest-created first.
+    const prs = cached('merged-prs', () => JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
+      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,headRefName,mergedAt,url'])));
     const list = Array.isArray(prs) ? prs : [];
     const seen = list.find((p) => p?.url)?.url;
     if (seen) judge(repoOfPr(seen));
@@ -3529,7 +3614,7 @@ function shippedElsewhere(t) {
     // A status read as MERGED was written for the ticket's own result.pr, its merge known before the spawn
     // cleared it. Its own PRs, however recorded, may have merged after merged_at (which keeps only the first
     // merge): they are not news, and neither is anything merged by the last of them. Each one's merge time
-    // is the status's for that PR, else the search's (a capped search may leave that PR out).
+    // is the status's for that PR, else the list's (a capped list may leave that PR out).
     if (status?.merged) mine.add(status.pr);
     let own = mine.size || status?.later ? at : NaN;
     for (const n of mine) {
@@ -3637,7 +3722,7 @@ const CLEARS_HANDLERS = {
   },
   write: (a) => { const before = report.failed.length; q('set', a.key, ...a.fields); return report.failed.length === before; },
   requeue: (a) => qRun(['requeue', a.key]),
-  'lift-put-off': (a) => clearPutOff(a.question, STATE),
+  'lift-put-off': (a) => clearPutOff({ ticket: a.key, question: a.question }, STATE),
 };
 // A park whose briefing holds an answer saved since it parked (needs-you record, answer.mjs), other
 // than a "not now", which puts it off rather than answering it. Read only for a park a pass would
@@ -4344,7 +4429,14 @@ const baseReranFile = () => { try { return JSON.parse(readFileSync(BASE_RERAN_FI
 const baseReran = () => { const v = baseReranFile(); return Array.isArray(v.runs) ? v.runs.map(String) : []; };
 const baseTimeouts = () => { const v = baseReranFile(); return Array.isArray(v.timeouts) ? v.timeouts : []; };
 const ghRun = (id, fields) => { const r = shOut('gh', ['run', 'view', String(id), '--repo', GH_REPO, '--json', fields]); try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; } };
+// What became of the spell's repair: { key, state | line | first, needs?, dead? } or { off, needs? }.
+// A repair is live (baseRedLive) where it names a key, needs nobody and has not stalled with nothing
+// replacing it: the red base's escalation then waits BASE_RED_REPAIR_MS (pass/deadlines.mjs).
 let baseRedRepair = null;
+// The repair cap's needs-you ask (capRepairs) says this; green finds the ask by it, as its marked row may be archived.
+const CAP_ASK_STOP = 'so desk starts no further repair';
+const isCapAsk = (text, branch) => text.startsWith(`${branch} is still red on `) && text.includes(`, ${CAP_ASK_STOP}: `);
+const baseRedLive = () => !!(baseRedRepair?.key && !baseRedRepair.needs && !baseRedRepair.off && !baseRedRepair.dead);
 // The repair key the live spell is on (base-red.mjs repairAfter), which may follow the spell's own.
 let baseRedRepairKey = null;
 // That key and whether it waits or is capped, kept on the batch's base_red so a change mid-spell is said.
@@ -4376,7 +4468,8 @@ if (BASE_RED) {
   else if (chain.cap && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (chain.cap) baseRedRepair = { key, line: capRepairs(chain), needs: true };
   else if (had) {
-    baseRedRepair = { key, state: had.state };
+    // Without the push grant a stalled repair is never replaced, so it holds no repair live (`dead`).
+    baseRedRepair = { key, state: had.state, ...(!BASE_PUSH.ok && repairStall(had, Date.now(), willPushFix, redOnFix) ? { dead: true } : {}) };
     // A repair that stalled is followed by an open PR that fixes the red, else a second repair.
     if (BASE_PUSH.ok) {
       const nextKey = repairScope().secondKey;
@@ -4431,20 +4524,21 @@ function redRunHolds(w) {
 }
 // Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
 // still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
-// (cap_asked) so a later pass, or a done on it, does not raise it again. -> the batch line.
+// (cap_asked, with the spell it was asked in, cap_spell) so a later pass of that spell, or a done on it, does
+// not raise it again; a later spell past the cap asks afresh, as green may have taken the ask off. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
-  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), so desk starts no further repair: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (newest.cap_asked != null) asked = 'asked on needs-you';
+  if (newest.cap_asked != null && newest.cap_spell === BASE_RED.since) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
       // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
-      qTry(['set', newest.key, `cap_asked=${id}`]);
+      qTry(['set', newest.key, `cap_asked=${id}`, `cap_spell=${BASE_RED.since}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
@@ -4472,7 +4566,8 @@ function noteOnOpen(open, key) {
         appendFileSync(join(STATE, 'tickets', `${open.key}.md`), `\n${BASE_RED.branch} went red again since this ticket was made: ${BASE_RED.checks.map((c) => `${c.name}${c.url ? ` (run ${c.url})` : ''}`).join(', ')} at ${String(BASE_RED.sha).slice(0, 12)}, since ${BASE_RED.since}. Fix it with this repair; no second repair ticket is made while this one is open.\n`);
       } catch {}
   }
-  baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}` };
+  baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}`,
+    ...(repairStall(open, Date.now(), willPushFix, redOnFix) ? { dead: true } : {}) };
 }
 // An earlier spell's repair that stalled (replaceStalled) no longer holds this one back.
 function admitBaseRepair(key, was, closed, qB, note, after = null) {
@@ -4516,7 +4611,7 @@ function replaceStalled(repair, second) {
   } else if (d.follow) {
     const p = d.follow;
     baseRedRepair = { key: repair.key, state: `${d.why}, so open PR #${p.number}${p.key ? ` (${p.key})` : ''} is followed in its place: it passes ${checks} on a head holding ${String(BASE_RED.sha).slice(0, 12)}, so no second repair starts${p.key ? ', and the merge driver lets it in' : '; it is not a batch PR, so it merges outside the batch'}` };
-  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it` };
+  } else if (d.unread) baseRedRepair = { key: repair.key, state: `${d.why}, and ${d.unread}, so no second repair starts until a later pass reads it`, dead: true };
   return d;
 }
 // Whether repair `t`'s PR closed unmerged for good: not closed by the pass to reopen it for its CI.
@@ -4787,7 +4882,10 @@ let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
 const noReading = !READING.seven_day && !READING.none?.includes('seven_day') && !PACE.bad && !/pacing off/.test(PACE.line)
   && noReadingProbeDue({ dir: usageDir(), login: PACE_LOGIN });
-if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
+// A repo that codes on an OpenCode Go subscription spends no Claude login on its new sessions: that
+// subscription's own windows (goStartGate, goWaitWhy) are what hold them, so pacing reads nothing here.
+if (REPO_GO && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (this repo codes on ${subTitle(REPO_GO.sub)}, held to its own limits)` };
+else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
@@ -5399,7 +5497,8 @@ runSteps({
   report,
 });
 // ELIG_CLOUD_HELD: what holds every cloud start, or null; memory harm, this computer's, is not among them.
-const { eligible, spawnable, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD } = ELIGIBILITY;
+// PACED: the usage pace holds new tickets this pass (a fix try still starts, within the worker count).
+const { eligible, spawnable, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD, paced: PACED } = ELIGIBILITY;
 // A front ticket that takes a file ahead of a pending handoff is said by name, with why (#1667).
 for (const line of frontWins()) sayWait('priority', line);
 
@@ -5548,7 +5647,10 @@ const CLOUD_GAPS = new Map();
 let fallbackCloudFailed = null;
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
+// No cloud session runs on OpenCode Go, so a repo that codes there runs its cloud-eligible tickets here.
+const GO_CLOUD_GAP = REPO_GO ? { why: `this repo codes on ${subTitle(REPO_GO.sub)}, and no cloud session runs on OpenCode Go` } : null;
 function cloudGap() {
+  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -5705,7 +5807,16 @@ const cloudSlots = cloudHeld ? 0 : Math.max(0, cloudCapN - cloudRunning);
 // caps the slots at the demand, a slot they could take still shows as free and local_free_at is written.
 // The loop starts none of them locally this pass; while the person uses the computer they never go local.
 const cloudOverflow = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - cloudSlots);
+// The first expedited ticket (config §3b Expedite label) that would start on this computer, or one the
+// usage pace holds (`paced`; a fix try it lets start does so within the worker count): it may take one
+// slot above the batch's own number (pass/eligibility.mjs shareOf), and the report says whether it did
+// or what held it.
+const EXPEDITE = (() => {
+  const r = eligible.find((t) => t.expedited && (spawnableLocal.includes(t) || !spawnable.includes(t)));
+  return r ? { key: r.key, paced: !!PACED || !spawnable.includes(r) } : null;
+})();
 const SLOTS_SNAP = {
+  expedite: EXPEDITE,
   borrowOn: BORROW.on, priority: BATCH_PRIORITY.value, slug: REPO_SLUG, concurrency, cap: LIMITS.cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
   others, machineCap: MACHINE_CAP, memory: { avail: availGB, start: MIN_AVAIL_GB }, spawnHeld, lockWhy,
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
@@ -5728,7 +5839,7 @@ const SLOTS_SNAP = {
 };
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
-const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, machineLine, machineAll, repoLine, memLine } = SLOTS;
+const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT } = SLOTS;
 // What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts
 // (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
@@ -6191,7 +6302,7 @@ const triageBrief = (t) => {
 // holds one of the batch's own number; the machine and repo budgets have counted it already. In a batch
 // of 1 it holds the batch's one worker, from the pass that starts it, and no ticket borrows a way round
 // that.
-const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null });
+const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: plainTicketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null, plainSlots });
 // The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's,
 // nor a fronted start's that takes a pending one's slot in its place (shared.mjs frontSlotLedger).
 // The slots a blind audit or a shadow review may take this pass, counted with `attempts` (reviewRoom): the
@@ -6214,7 +6325,19 @@ const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLi
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
 const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' || archiveHeld(x) });
-const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots, localSlots, attempts });
+// An expedited ticket's extra slot (pass/eligibility.mjs shareOf) is its own: until it has taken a local
+// slot this pass, every other ticket is held to the slots without it. EXPEDITE_TOOK is set in the loop.
+const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
+let EXPEDITE_TOOK = false;
+let EXPEDITE_WHY = null;
+// The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
+// shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
+const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0);
+const localFor = (t) => Math.min(ticketsFor(t), localSlots);
+const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
+// The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
+// pass freed an own slot instead).
+const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
 let attempts = 0;
 // Ports held by running workers in every other batch's queue, this repo's other batches included. Two
 // batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
@@ -6298,7 +6421,20 @@ function startModel(t, base) {
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  let drawn = drew !== base && drew === startModel(t, base);
+  // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
+  // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
+  // count the Go model's run under the drawn arm.
+  // Its baseline arm (base) included: a Go run is evidence for no arm. The baseline's model is `base`,
+  // which is '' where §3b Worker models is `default`: that arm's model is read as `default`, so a
+  // baseline-arm start on the Go model is recorded as fallen back too, not counted as baseline evidence.
+  const leverDrew = startModel(t, base);
+  let pinned = null;
+  try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
+  const armModel = pinned ? (leverDrew || 'default') : null;
+  if (workerEnv.AUTOPILOT_GO_KEY && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  }
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
@@ -6486,7 +6622,7 @@ function spawnCloud(t, pick, { handoff = false } = {}) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); cloudSpawned += 1; return; }
   const { login, email } = pick;
   const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
-  const who = email ? `${email} (${as})` : as;
+  const who = `${email ? `${email} (${as})` : as}${onSubscription(CTX, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
@@ -6879,6 +7015,8 @@ async function spawnBaseFix({ wt, fix: asked }) {
   const model = models.off ? '' : models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(CTX, { key }, wt, texts.brief(ctx), { notes: true });
+  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  if (goWaitWhy(CTX, pick)) { unstart(); return; }
   const pre = preflight(CTX,key, wt, workerEnv);
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { unstart(); preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return; }
@@ -7423,12 +7561,13 @@ for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, 
 // the loop), so time spent out of the loop never counts toward a hold's limit.
 const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
-  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || stallReleased(t.key)) return null;
+  // An expedited ticket (config §3b Expedite label) starts ahead of every other candidate: no priority holds it.
+  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || t.expedited || stallReleased(t.key)) return null;
   const mine = firstFor[t.key];
   const waiting = Object.values(fresh.tickets).filter((x) => unstarted(x) && !startedNow.has(x.key) && !(mine && heldBehind(x, mine))).map((x) => x.key);
   // The slot it would take, as decideSpawn places it: a cloud-able ticket with the cloud full may still
   // take a local one (pass/shared.mjs priorityPool), its reserve read as localOnlyAhead reads it.
-  const pool = priorityPool(t, ahead, { local: (memStop ? 0 : localSlots) - attempts, cloud: cloudSlots - cloudAttempts,
+  const pool = priorityPool(t, ahead, { local: (memStop ? 0 : localFor(t)) - attempts, cloud: cloudSlots - cloudAttempts,
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
   const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: budgetFiles,
@@ -7448,6 +7587,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; continue; }
   const gap = cloudGap();
   if (startsInCloud(t) || cloudFixOf(t) === 'new') sayCloudGap(gap);
+  const attemptsBefore = attempts;
   const [verdict] = runSteps({
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
@@ -7461,6 +7601,12 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     handlers: SPAWN_HANDLERS,
     report,
   }).slice(-1);
+  // The expedited ticket has its slot once it took a local one, whatever its verdict (a setup that failed
+  // after it still spent it).
+  if (t.key === EXPEDITE_SLOT?.key) {
+    if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
+    else EXPEDITE_WHY = frontHeldWhy(verdict);
+  }
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -7643,6 +7789,12 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   actedOn(t);
 }
 for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
+// An expedited ticket's extra slot: taken, or the gate that held it (pass/eligibility.mjs expediteLine).
+{
+  const said = expediteLine(EXPEDITE_SAID, { started: !!EXPEDITE_SAID && runningKeys.has(EXPEDITE_SAID.key), share: concurrency, cap: SLOTS_SNAP.cap, why: EXPEDITE_WHY });
+  if (said?.cause) sayWait(said.cause, said.line);
+  else if (said) report.advanced.push(said.line);
+}
 for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.has(x.key)) setHolds(x, releasedHolds(x.priority_holds));
 // The pending handoffs the loop left for want of a slot, by key, each with what holds the slots: the
 // batch's own workers, and where they leave some of its number free, the cap that bound the pass's
@@ -7972,7 +8124,7 @@ const intakeAdmit = (key, extra = []) => {
     const stepOf = (k) => personStep((Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k), rec, stepLabels, inputLabels);
     const due = (t.outside_blockers ?? []).map((b) => b?.key).filter((k) => k && keysOf(t.held_outside).includes(k) && blockersOf(t).includes(k)
       && !qA.tickets[k] && !before.includes(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
-    if (!due.length || heldPutOff({ slug: REPO_SLUG, stateDir: STATE, q: qA }, t)) continue;
+    if (!due.length || heldPutOff({ slug: REPO_SLUG, stateDir: STATE, q: qA }, t, readRegister(STATE, { write: !DRY }))) continue;
     const now = due.slice(0, budget);
     budget -= now.length;
     now.forEach((k) => tried.add(k));
@@ -9654,7 +9806,8 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const first = repoLogin(CTX);
+  // On its own fixed model: never on a Go-coding repo's subscription model and key (reviewPick).
+  const first = reviewPick(CTX);
   if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
@@ -9670,7 +9823,9 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   // On the login new work starts on: refused on the default with new work moved to the fallback, it
   // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
   // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
-  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const limited = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  const { pre, wait } = limited;
+  const pick = reviewOf(CTX, limited.pick);
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
@@ -10289,6 +10444,37 @@ runPhase({
   report,
 });
 
+// ---- lock requests ---------------------------------------------------------
+// The resumable lock requests this repo's tickets left in the machine's lease queue: those whose ticket
+// ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
+runPhase({
+  name: 'lock requests',
+  snapshot: () => {
+    let requests = null;
+    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
+    let tickets = null;
+    if (requests?.length && REPO_SLUG != null) {
+      try {
+        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
+        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
+        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
+          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
+        const before = others();
+        tickets = new Map(Object.entries(queue().tickets));
+        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
+      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
+    }
+    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
+  },
+  decide: decideLockRequests,
+  handlers: {
+    ...OUT_HANDLERS,
+    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
+    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
+  },
+  report,
+});
+
 // ---- deadlines -----------------------------------------------------------
 // Each wait a ticket is in, read once this pass's PR reads, undrafts and spawns are made, with its
 // deadline; one past it is escalated once (pass/deadlines.mjs). A pending handoff a running ticket's
@@ -10396,6 +10582,7 @@ runPhase({
 // only once the driver has removed its record (a green read): one left stale, or caught mid-write and
 // unreadable, says nothing about the base now, so the batch's is kept as it is.
 let baseRedNotice = null;
+let capDropFailed = false;
 {
   const kept = readBaseRed(STATE);
   runPhase({
@@ -10404,13 +10591,33 @@ let baseRedNotice = null;
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
+      liveRepair: !!BASE_RED && baseRedLive(),
+      capAsks: capAsksOf(),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
-    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), notice: (a) => { baseRedNotice = a.line; } },
+    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists
+    // before it, so the next pass, still holding it, tries again.
+    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!(capDropFailed && a.fields.includes('base_red=null'))) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
+      // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it,
+      // so a later red past the cap asks again.
+      'drop-cap-ask': (a) => {
+        let gone;
+        try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { capDropFailed = true; report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
+        if (a.key) qTry(['set', a.key, 'cap_asked=null', 'cap_spell=null']);
+        if (gone) report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id}${a.key ? ` (on ${a.key})` : ''} is taken off needs-you, as ${DEFAULT_BRANCH} reads green`);
+      } },
     report,
   });
+}
+// The repair-cap asks to take off once the base reads green, each { id, key }: every cap ask on needs-you
+// for this base, found by its text, with the live row marked with it (key null where that row is archived
+// or never took the mark), and each live row still marked for an ask no longer there, so its mark clears.
+function capAsksOf() {
+  const marked = Object.values(queue().tickets).filter((t) => t.cap_asked != null);
+  const ids = new Set([...readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH)).map((a) => a.id), ...marked.map((t) => t.cap_asked)]);
+  return [...ids].map((id) => ({ id, key: marked.find((t) => t.cap_asked === id)?.key ?? null }));
 }
 
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the
@@ -10539,7 +10746,9 @@ try {
 // only raised.
 {
   const lead = `urgent:${SLUG}:`;
-  const held = pushClaim({ slug: SLUG, stateDir: STATE }, qEnd);
+  // The register read here as everywhere else in the pass, with writes off in a dry run: pushClaim's own
+  // default read writes, which would migrate the live register from a dry run.
+  const held = pushClaim({ slug: SLUG, stateDir: STATE }, qEnd, readRegister(STATE, { write: !DRY }));
   const steps = push.filter((p) => String(p.key ?? '').startsWith(lead)).flatMap((p) => {
     const t = qEnd.tickets[p.key.slice(lead.length)];
     if (!t?.park?.since) return [];

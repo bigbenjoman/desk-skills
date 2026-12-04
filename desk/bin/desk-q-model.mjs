@@ -351,12 +351,19 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
-import { blockersOf } from './queue-states.mjs';
+import {
+  FINISHED,
+  blockersOf,
+} from './queue-states.mjs';
 import {
   attachArchive,
   everyTicket,
   owesReopen,
 } from './queue-store.mjs';
+import {
+  reviewWaitOf,
+  reviewWaitText,
+} from './review-wait.mjs';
 import {
   backend,
   canSupervise,
@@ -4775,6 +4782,14 @@ export function prToOpen(r, key, sel = null) {
   return k ? { pr: r.q.tickets[k].result.pr, url: prUrl(r, r.q.tickets[k]) } : null;
 }
 
+// A ticket whose review waits on its repo's reviews subscription (review-wait.mjs), led by its PR as a
+// fix try's row is: the subscription, its reset (or that it is signed out), and that desk reviews it on
+// no other.
+export function reviewWaitSegs(w, pr) {
+  const text = reviewWaitText(w, { clock: (iso) => clock(Date.parse(iso)) });
+  return pr ? [[`#${pr}`, PR_SGR], [' · ', null], [text, WARN]] : [[text, WARN]];
+}
+
 // WHAT IT NEEDS in coloured runs. A held ticket says what it waits on (holdOf).
 function needSegs(r, x, now = Date.now()) {
   const { t, k } = x;
@@ -4792,6 +4807,8 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'running') return [[runningStage(r, x), null]];
   if (k === 'finishing') return [[FINISHING_TEXT, null]];
   if (answeredPark(t, r.ctx)) return [[answeredText(r.q), null]];
+  const rw = t.state === 'parked' ? reviewWaitOf(t.park) : null;
+  if (rw) return reviewWaitSegs(rw, t.fix?.pr ?? t.result?.pr ?? null);
   if (clearsPark(t, r.ctx)) return [[clearsText(t), null]];
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'waiting' && r.ctx?.priorityFor?.(t)) return [[priorityWaitWords(r.ctx.priorityFor(t)), null]];
@@ -4819,6 +4836,9 @@ const placedMoved = (x) => {
 // A sweep with no PR yet (pass.mjs sweep, spawn-order.mjs isSweep): it holds no other ticket, and waits
 // for its files to be quiet before it starts.
 const sweepRow = (x) => !x.pr && !!x.t.sweep;
+// An unfinished expedited ticket (config §3b Expedite label, queue-writer.mjs toExpedited): first in the
+// spawn order, and it may take one slot above the batch's own number.
+const expeditedRow = (x) => !!x.t.expedited && !FINISHED.includes(x.t.state);
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
@@ -5138,8 +5158,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
-    // A sweep says so first, where a long reason cannot cut it.
-    fitSegs((sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    // A sweep says so first, where a long reason cannot cut it, and so does an expedited ticket.
+    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -5155,6 +5175,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
+  if (list.some(expeditedRow)) foot.push('', 'expedited: carries the expedite label, so it starts first and may take one slot above the batch\'s own number (§3b Expedite label)');
   if (list.some(sweepRow)) foot.push('', 'sweep: a change across many files; it holds no other ticket and starts once its files are quiet (§3b Sweep: files in scope)');
   if (list.some(resortedWhy)) foot.push('', '^ moved up by the pass\'s re-sort, so the whole queue finishes soonest');
   if (list.some(placedMoved)) foot.push('', '~ placed by you, then moved by the pass from the place you gave it to this one, so the whole queue finishes that much sooner (§3b Queue order: placed tickets is move-and-say)');

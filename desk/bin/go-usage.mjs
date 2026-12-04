@@ -11,11 +11,11 @@
 //
 // The key is judged by OpenCode's usage endpoint, which answers 401 to a key that is not valid and 403
 // to one with no Go subscription; its body is not read.
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
-import { GO, accountOf, numbered, planOf } from './logins.mjs';
+import { GO, accountOf, numbered, planOf, readKey } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
@@ -88,9 +88,9 @@ export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledge
 //   -> { state: 'accepted' } | { state: 'refused' | 'missing' | 'error', why }
 export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
 export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE_URL, timeoutMs = 15000 } = {}) {
-  let key = '';
-  try { key = readFileSync(sub.dir, 'utf8').trim(); } catch { return { state: 'missing', why: `no key file at ${sub.folder}` }; }
-  if (!key) return { state: 'missing', why: `its key file ${sub.folder} is empty` };
+  const k = readKey(sub.dir);
+  if (k.why) return { state: 'missing', why: k.why };
+  const { key } = k;
   // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
   // name, and a failed fetch, whose error can quote the header, by its code alone.
   if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder} does not hold one key on one line` };
@@ -112,6 +112,19 @@ export function goStartWhy(reading, now = Date.now()) {
   if (!full.length) return null;
   const k = full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a));
   return `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}`;
+}
+
+// The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):
+// that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
+// (`kind` 'key') or a window of its own at its limit ('limit'). A key that could not be checked stops
+// nothing.   -> { sub, why, kind }
+export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
+  const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
+  if (!sub.model) return { sub, why: null, kind: null };
+  const c = await check(sub);
+  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, now });
+  const why = goStartWhy(reading, now);
+  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit' };
 }
 
 // A subscription's printed line: its number, name, account and plan, each window's use and reset, then

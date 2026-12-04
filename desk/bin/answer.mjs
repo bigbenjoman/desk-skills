@@ -416,13 +416,13 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
       let name = null;
       try { name = configValue('name') ?? null; } catch { /* outside a repo */ }
       addPutOff(putOffEntry({ question, ticket, inputs: t.park.inputs ?? {}, by: name, at: stamp }), STATE);
-      console.log(`${ticket}: put off in ${notNowPath(STATE)}; it is not asked again until its inputs change.`);
+      console.log(`${ticket}: put off in ${notNowPath(STATE)}; it is not asked again until its inputs change or a week passes.`);
       // With the actions its needs-you item offers, so one it gains brings it back there.
       try { (await import('./needs-you.mjs')).stampActions({ stateDir: STATE, ticket, question }); }
       catch (e) { console.error(`${ticket}: put off, but without its actions, so a new one will not bring it back: ${e.message}`); }
     } else if (putOffAnswer) {
       console.log(`${ticket}: "not now", but it has no parked question to put off, so nothing went in the register.`);
-    } else if (question && clearPutOff(question, STATE).ok) {
+    } else if (question && clearPutOff({ ticket, question }, STATE).ok) {
       console.log(`${ticket}: answered, so its question is no longer put off.`);
     }
   } catch (e) {

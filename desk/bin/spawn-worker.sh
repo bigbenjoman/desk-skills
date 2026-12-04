@@ -170,10 +170,15 @@ fi
 # config folder is its session's own, $STATE/endpoint/<ticket>/<session>: fresh and empty at the
 # session's first start, and the same folder, holding only that session, when it resumes. The key file
 # and its folder are denied to every tool in its settings. ENDPOINT is `<provider> <base url>`.
+# AUTOPILOT_GO_KEY, set by pass.mjs for a repo that codes on an OpenCode Go subscription, is that
+# subscription's key file, read in place of the providers file's.
 ENDPOINT=""
 ENDPOINT_LAUNCH=()
+GO_KEY="${AUTOPILOT_GO_KEY:-}"
+GO_KEY_ARGS=()
+[ -n "$GO_KEY" ] && GO_KEY_ARGS=(--key-file "$GO_KEY")
 case "$MODEL" in */*)
-  if ! ENDPOINT="$(node "$BIN/worker-endpoint.mjs" deny "$SETTINGS" "$MODEL" </dev/null)"; then
+  if ! ENDPOINT="$(node "$BIN/worker-endpoint.mjs" deny "$SETTINGS" "$MODEL" ${GO_KEY:+"$GO_KEY"} </dev/null)"; then
     echo "FAIL: $TICKET runs on the endpoint model $MODEL, whose endpoint cannot be used — refusing to spawn" >&2
     [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
     exit 1
@@ -184,7 +189,7 @@ ENDPOINT_HOME="$STATE/endpoint/$TICKET"
 endpoint_launch() { # <session> [--resume]: ENDPOINT_LAUNCH, the command claude runs behind, for that session
   ENDPOINT_LAUNCH=()
   [ -n "$ENDPOINT" ] || return 0
-  ENDPOINT_LAUNCH=(node "$BIN/worker-endpoint.mjs" run --ticket "$TICKET" --session "$1" --model "$MODEL" --config-dir "$ENDPOINT_HOME/$1" ${2:+"$2"} --)
+  ENDPOINT_LAUNCH=(node "$BIN/worker-endpoint.mjs" run --ticket "$TICKET" --session "$1" --model "$MODEL" --config-dir "$ENDPOINT_HOME/$1" ${GO_KEY_ARGS[@]+"${GO_KEY_ARGS[@]}"} ${2:+"$2"} --)
 }
 DENIED="$(printf '%s\n' "$WS_OUT" | grep '^CONFIG_DENIED: ' || true)"
 printf '%s\n' "$WS_OUT" | grep '^CONFIG_WARN: ' | sed 's/^/[spawn] /' >&2 || true

@@ -6,7 +6,8 @@
 // a real file watch; the service installed through fake launchctl and systemctl. Scratch directory
 // only: nothing touches GitHub, launchd, systemd or your real ~/.claude.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createVerify, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -22,12 +23,13 @@ process.env.DESK_CONFIG_ROOT = join(T, 'config');
 process.env.DESK_MACHINE = join(T, 'machine.md');
 const M = await import('../desk/bin/mirror/mirror.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
+const C = await import('../desk/bin/mirror/client.mjs');
 
 // ---- the stub GitHub ----------------------------------------------------------------------------
 // One repo's open PRs as GraphQL nodes; the list's ETag changes whenever they do. Each answer carries
 // its bucket's rate-limit headers, as GitHub's do.
-const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCCESS' } = {}) => ({
-  number: n, title: `PR ${n}`, isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
+const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCCESS', state = 'OPEN' } = {}) => ({
+  number: n, title: `PR ${n}`, state, isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
   updatedAt: '2026-12-03T00:00:00Z', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: null, autoMergeRequest: null,
   latestReviews: { nodes: [] },
   reviewThreads: { totalCount: threads, pageInfo: { hasNextPage: threads > 20, endCursor: threads > 20 ? `t${n}` : null },
@@ -35,8 +37,11 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
-function github(prs, { threadsFail = false } = {}) {
-  const w = { prs, version: 1, calls: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
+// `closed` are PRs outside the open set, read only by number. A number in neither answers as GitHub
+// does: HTTP 200, the alias null, a NOT_FOUND error. `refused(token)` answers 401 for a read made with
+// that GH_TOKEN; `tokens` keeps each read's GH_TOKEN and DESK_GH_IDENTITY (null for the gh login).
+function github(prs, { threadsFail = false, closed = [], refused = () => false } = {}) {
+  const w = { prs, closed, version: 1, calls: [], tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
   const answer = (status, resource, body, extra = []) => {
     const b = w.buckets[resource];
     b.remaining = Math.max(0, b.remaining - (status === 304 ? 0 : 1));
@@ -44,7 +49,12 @@ function github(prs, { threadsFail = false } = {}) {
     return { status: status === 200 ? 0 : 1, stdout: `${head.join('\r\n')}\r\n\r\n${body == null ? '' : JSON.stringify(body)}`, stderr: '' };
   };
   w.change = (fn) => { fn(w.prs); w.version++; };
-  w.run = (args) => {
+  w.run = (args, env) => {
+    w.tokens.push({ token: env?.GH_TOKEN ?? null, identity: env?.DESK_GH_IDENTITY ?? null });
+    if (env?.GH_TOKEN && refused(env.GH_TOKEN)) {
+      w.calls.push({ kind: 'refused', token: env.GH_TOKEN });
+      return { status: 1, stdout: 'HTTP/2.0 401 Unauthorized\r\n\r\n{"message":"Bad credentials"}', stderr: 'gh: Bad credentials (HTTP 401)' };
+    }
     if (args[0] === 'api' && args[1] === '-i' && /\/pulls\?/.test(args[2])) {
       const h = args[args.indexOf('-H') + 1] ?? '';
       const etag = `"v${w.version}"`;
@@ -54,6 +64,16 @@ function github(prs, { threadsFail = false } = {}) {
     }
     const query = args.find((a) => a.startsWith('query='))?.slice(6) ?? '';
     const after = args.find((a) => a.startsWith('after='))?.slice(6) ?? null;
+    const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
+    if (named.length) {
+      w.calls.push({ kind: 'prs', numbers: named });
+      const repository = {}, errors = [];
+      for (const n of named) {
+        repository[`pr${n}`] = [...w.prs, ...w.closed].find((x) => x.number === n) ?? null;
+        if (!repository[`pr${n}`]) errors.push({ type: 'NOT_FOUND', path: ['repository', `pr${n}`], locations: [{ line: 1, column: 65 }], message: `Could not resolve to a PullRequest with the number of ${n}.` });
+      }
+      return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository }, ...(errors.length ? { errors } : {}) });
+    }
     if (/pullRequest\(number: (\d+)\)/.test(query)) {
       const n = Number(/pullRequest\(number: (\d+)\)/.exec(query)[1]);
       w.calls.push({ kind: 'threads', n, after });
@@ -329,6 +349,445 @@ if (process.getuid?.() !== 0) {
   writeFileSync(file, before);
   cycleAt(root, w, 2);
   t('AC3 the sequence moves before the PRs are written, and again once they are', [seq, S.readSeq('acme__widgets', root), S.readPrs('acme__widgets', root).prs['1'].value.head_sha], [2, 3, 'new']);
+}
+
+// ---- DS-1255: the mirror reads with a GitHub App installation token per repo owner ---------------------
+// A stub GitHub App API (the shapes of GitHub's REST reference: GET /app/installations answers 200 with
+// Installation objects, POST .../access_tokens 201 with token and expires_at) that checks each JWT's
+// signature against the public half of a key made here, and a stub Keychain.
+const A = await import('../desk/bin/mirror/app-token.mjs');
+const H = await import('../desk/bin/health.mjs');
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
+const KEYS = { [A.ID_ITEM]: '6024934', [A.KEY_ITEM]: Buffer.from(PEM).toString('base64') };
+const keyring = (items) => (item) => (items[item] ? { value: items[item] } : { value: null, why: `no ${item} item in the Keychain` });
+function appApi(installs = { acme: 11, globex: 22 }) {
+  const g = { calls: [], minted: 0 };
+  g.http = ({ method, url, bearer }) => {
+    const path = url.slice(A.API.length);
+    const [h, p, s] = String(bearer).split('.');
+    const valid = !!s && createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url'));
+    const claims = valid ? JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) : null;
+    g.calls.push({ method, path, valid, claims });
+    if (!valid) return { status: 401, json: { message: 'A JSON web token could not be decoded' } };
+    if (method === 'GET' && path.startsWith('/app/installations?')) {
+      return { status: 200, json: Object.entries(installs).map(([login, id]) => ({ id, app_id: 6024934, target_type: 'Organization', account: { login, id: id * 10, type: 'Organization' }, permissions: { pull_requests: 'read' } })) };
+    }
+    const m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
+    if (method === 'POST' && m) {
+      g.minted++;
+      return { status: 201, json: { token: `ghs_i${m[1]}_${g.minted}`, expires_at: new Date((claims.iat + 60) * 1000 + 3600 * 1000).toISOString(), permissions: { pull_requests: 'read' }, repository_selection: 'all' } };
+    }
+    return { status: 404, json: { message: 'Not Found' } };
+  };
+  return g;
+}
+const ACME = { slug: 'acme__widgets', ghRepo: 'acme/widgets' };
+const INITECH = { slug: 'initech__tps', ghRepo: 'initech/tps' };
+const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, now: at(min), run: w.run, auth, log, rand: () => 0.5, startedAt: iso(T0) });
+
+{
+  const root = join(T, 'app1');
+  const w = github([node(1)]);
+  const g = appApi();
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  const envBefore = [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null];
+  appCycle(root, w, auth, 0);
+  t('DS-1255 AC1 every read of an installed owner\'s repo carries that owner\'s installation token', w.tokens.map((x) => x.token), ['ghs_i11_1', 'ghs_i11_1']);
+  t('DS-1255 AC1 and names the installation for the call log, never the token', w.tokens[0].identity, 'app installation 11 (acme)');
+  const [list, mint] = g.calls;
+  t('DS-1255 AC1 the token came from a JWT the App\'s key signed, the App id its issuer, good for 9 minutes',
+    [list.path, mint.method, mint.path, mint.valid, mint.claims.iss, mint.claims.exp - mint.claims.iat], ['/app/installations?per_page=100', 'POST', '/app/installations/11/access_tokens', true, '6024934', 540]);
+  t('DS-1255 AC1 the installation\'s rate-limit bucket is kept apart from the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
+  t('DS-1255 AC1 app.json records the repo as read by the App', S.readApp(root).repos, { 'acme/widgets': { via: 'app', installation: 11 } });
+  t('DS-1255 AC6 the token never reaches the daemon\'s own environment, which writes would inherit', [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null], envBefore);
+
+  // AC7: the token file is this user's alone, and holds no key.
+  const file = A.tokensFile(root);
+  const text = readFileSync(file, 'utf8');
+  t('DS-1255 AC7 the minted token is kept in a file only this user can read', (statSync(file).mode & 0o777).toString(8), '600');
+  t('DS-1255 AC7 the private key is in no file desk wrote', [text.includes('PRIVATE KEY'), text.includes(KEYS[A.KEY_ITEM].slice(0, 40)), /PRIVATE KEY/.test(readFileSync(join(root, 'app.json'), 'utf8'))], [false, false, false]);
+
+  // AC4: a token 50 minutes old is minted again before the next read; one younger is kept.
+  w.tokens.length = 0;
+  appCycle(root, w, auth, 49);
+  t('DS-1255 AC4 a token 49 minutes old is still used', [g.minted, w.tokens[0].token], [1, 'ghs_i11_1']);
+  w.tokens.length = 0;
+  appCycle(root, w, auth, 50);
+  t('DS-1255 AC4 at 50 minutes a new token is minted before the read', [g.minted, w.tokens.map((x) => x.token)[0]], [2, 'ghs_i11_2']);
+  const reborn = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  t('DS-1255 AC7 a restarted daemon picks the kept token up rather than minting one', [reborn.as('acme', at(51)).token, g.minted], ['ghs_i11_2', 2]);
+}
+
+{
+  // AC5: a 401 mints one new token and retries once; a second 401 reads on the gh login, flagged.
+  const root = join(T, 'app5');
+  const g = appApi();
+  const refusedTokens = new Set(['ghs_i11_1']);
+  const w = github([node(1)], { refused: (tok) => refusedTokens.has(tok) });
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  logs = [];
+  appCycle(root, w, auth, 0);
+  t('DS-1255 AC5 a read answered 401 mints one new token and is tried once more with it', [g.minted, w.tokens.slice(0, 2).map((x) => x.token)], [2, ['ghs_i11_1', 'ghs_i11_2']]);
+  t('DS-1255 AC5 the rest of the cycle reads with the new token', w.tokens.slice(2).map((x) => x.token), ['ghs_i11_2']);
+  refusedTokens.add('ghs_i11_2'); refusedTokens.add('ghs_i11_3');
+  w.tokens.length = 0; w.calls.length = 0; logs = [];
+  appCycle(root, w, auth, 1);
+  t('DS-1255 AC5 refused twice: one new token, then the read goes on the gh login', [g.minted, w.tokens.map((x) => x.token)], [3, ['ghs_i11_2', 'ghs_i11_3', null]]);
+  t('DS-1255 AC5 and that is logged and recorded for health', [logs.some((l) => /refused twice/.test(l)), S.readApp(root).repos['acme/widgets']], [true, { via: 'login', why: 'its App installation token was refused twice (HTTP 401)' }]);
+  w.tokens.length = 0;
+  appCycle(root, w, auth, 2);
+  t('DS-1255 AC5 the owner stays on the gh login, minting nothing more, until the retry is due', [g.minted, w.tokens.every((x) => x.token === null)], [3, true]);
+  appCycle(root, w, auth, 2 + A.RETRY_MS / 60000);
+  t('DS-1255 AC5 past the retry the App is tried again', g.minted, 4);
+}
+
+{
+  // AC3: an owner with no installation reads on the gh login, for its repos only, and health names them.
+  const root = join(T, 'app3');
+  const g = appApi({ acme: 11 });
+  const w = github([node(1)]);
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  const r = appCycle(root, w, auth, 0, [ACME, INITECH]);
+  t('DS-1255 AC3 the installed owner\'s repo reads on the App, the other on the gh login', [r.reads['acme/widgets'].via, r.reads['initech/tps']], ['app', { via: 'login', why: 'the App is not installed for initech' }]);
+  t('DS-1255 AC3 every initech read went on the gh login', w.tokens.slice(-2).map((x) => x.token), [null, null]);
+  daemonAt(root, T0, true, at(0));
+  t('DS-1255 AC3 health names that repo, and only it', H.mirrorAppNotes({ root, now: at(0) }), ['GitHub mirror: initech/tps reads on the gh login (the App is not installed for initech)']);
+}
+
+{
+  // AC2: no key, or a key GitHub refuses: every read on the gh login, and health says the App is unavailable.
+  const root = join(T, 'app2');
+  const g = appApi();
+  const w = github([node(1)]);
+  const none = A.appAuth({ root, read: keyring({}), http: g.http, log });
+  appCycle(root, w, none, 0);
+  daemonAt(root, T0, true, at(0));
+  t('DS-1255 AC2 no key in the Keychain: every read on the gh login, and GitHub is not asked for a token', [w.tokens.every((x) => x.token === null), g.calls.length], [true, 0]);
+  t('DS-1255 AC2 health flags the App token as unavailable', H.mirrorAppNotes({ root, now: at(0) }),
+    [`GitHub mirror: the App token is unavailable (no ${A.ID_ITEM} item in the Keychain), so every mirror read uses the gh login`]);
+
+  const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const root2 = join(T, 'app2b');
+  const w2 = github([node(1)]);
+  const wrong = A.appAuth({ root: root2, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(other).toString('base64') }), http: g.http, log });
+  appCycle(root2, w2, wrong, 0);
+  daemonAt(root2, T0, true, at(0));
+  t('DS-1255 AC2 a key GitHub refuses: on the gh login, flagged', [w2.tokens.every((x) => x.token === null), H.mirrorAppNotes({ root: root2, now: at(0) })[0]],
+    [true, 'GitHub mirror: the App token is unavailable (GitHub refused the App\'s key (HTTP 401 A JSON web token could not be decoded)), so every mirror read uses the gh login']);
+  const garbled = A.appKey(keyring({ ...KEYS, [A.KEY_ITEM]: 'bm90IGEga2V5' }));
+  t('DS-1255 AC2 a Keychain item that is not a key reads as unavailable, saying so', /is not a private key/.test(garbled.why), true);
+  t('DS-1255 AC2 off this Mac there is no Keychain to read', A.keychain(A.KEY_ITEM, { platform: 'linux' }).why, 'this computer has no macOS Keychain');
+  const n = g.calls.length;
+  appCycle(root2, w2, wrong, 1);
+  t('DS-1255 AC2 a refused key is not tried again until the retry is due', g.calls.length, n);
+  S.writeMirror({ ...S.readMirror(root), on: false }, root);
+  t('DS-1255 health says nothing of the App while the mirror is off', H.mirrorAppNotes({ root, now: at(0) }), []);
+
+  // A key that parses but is not RSA cannot sign the RS256 JWT: unavailable, and every read still made.
+  const ed = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const root3 = join(T, 'app2c');
+  const w3 = github([node(1)]);
+  const edAuth = A.appAuth({ root: root3, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(ed).toString('base64') }), http: g.http, log });
+  const r3 = appCycle(root3, w3, edAuth, 0);
+  daemonAt(root3, T0, true, at(0));
+  t('DS-1255 AC2 an Ed25519 key in the Keychain: the repo is still read, on the gh login',
+    [w3.tokens.length > 0, w3.tokens.every((x) => x.token === null), r3.reads['acme/widgets'].via], [true, true, 'login']);
+  t('DS-1255 AC2 and health flags the App token as unavailable, naming the key kind', /is a ed25519 key, not the App's RSA key/.test(H.mirrorAppNotes({ root: root3, now: at(0) })[0]), true);
+
+  const hung = A.keychain(A.KEY_ITEM, { platform: 'darwin', run: () => ({ error: Object.assign(new Error('spawnSync security ETIMEDOUT'), { code: 'ETIMEDOUT' }) }) });
+  t('DS-1255 AC2 a Keychain read that does not answer gives up and says why', hung.why, `the Keychain did not answer for ${A.KEY_ITEM} (locked, or waiting on an access prompt)`);
+}
+
+// A clock that starts at `base` and runs at real speed, for a client waiting on a daemon cycled by hand.
+const ticking = (base) => { const s = Date.now(); return () => base + (Date.now() - s); };
+const SLUG = 'acme__widgets';
+
+// ---- a write notice: the next read shows a copy fetched after the write ---------------------------------
+{
+  const root = join(T, 'touch');
+  const w = github([node(1), node(2)]);
+  daemonAt(root, T0, true, at(2));
+  cycleAt(root, w, 0);
+  // A review GitHub's open-PR list does not show: its ETag stays, so the list answers 304.
+  w.prs[0].reviewDecision = 'APPROVED';
+  const notice = C.touch(SLUG, 1, { root, now: at(1.5) });
+  const before = S.readPr(SLUG, 1, { root, now: at(1.5) });
+  t('touch: a read before the mirror fetches it again is stale, saying why', [before.stale, before.why], [true, `asked at ${iso(at(1.5))} (a write) for a copy newer than this one`]);
+  w.calls.length = 0;
+  const r = cycleAt(root, w, 2);
+  t('touch: the next cycle fetches that PR alone, though its list read was 304', w.calls.map((c) => c.kind + (c.numbers ? `:${c.numbers}` : '')), ['list', 'prs:1']);
+  const p = S.readPr(SLUG, 1, { root, now: at(2) });
+  t('touch: the next read shows a copy fetched after the write', [p.fetched_at >= notice.at, p.value.review_decision, p.source, p.stale], [true, 'APPROVED', 'request', false]);
+  t('touch: the served request is gone, and the change woke waiters', [S.readRequest(SLUG, 1, root), S.readSeq(SLUG, root), r.fetches.length], [null, 2, 1]);
+  t('touch: a PR nobody touched still counts the 304 as fetched', S.readPr(SLUG, 2, { root, now: at(2) }).source, 'list 304');
+
+  // A write that merged the PR: it leaves the open set and is still read, merged.
+  const merged = w.prs.splice(1, 1)[0];
+  w.closed.push({ ...merged, state: 'MERGED', mergedAt: '2026-12-03T10:02:30Z' });
+  C.touch(SLUG, 2, { root, now: at(2.5) });
+  cycleAt(root, w, 3);
+  t('touch: a PR the write merged leaves the open set and reads merged', [!!S.readPrs(SLUG, root).prs['2'], S.readClosed(SLUG, root).prs['2'].value.state, S.readPr(SLUG, 2, { root, now: at(3) }).value.merged_at, S.readSeq(SLUG, root)], [false, 'MERGED', '2026-12-03T10:02:30Z', 3]);
+  const cli = spawnSync(process.execPath, [BIN, 'touch', SLUG, '1'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_DIR: root } });
+  t('touch: mirror.mjs touch writes the notice', [cli.status, JSON.parse(cli.stdout).number, S.readRequest(SLUG, 1, root)?.why], [0, 1, 'a write']);
+}
+
+// ---- ten refresh requests for one PR in a cycle are one fetch ---------------------------------------------
+{
+  const root = join(T, 'coalesce');
+  const w = github([node(1), node(2)]);
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  w.calls.length = 0;
+  const clock = ticking(at(1));
+  const asks = Array.from({ length: 10 }, () => C.refresh(SLUG, 1, { root, clock, timeoutMs: 5000, poll: 50 }));
+  setTimeout(() => M.serve({ repos: [REPO], root, now: clock(), run: w.run, log, rand: () => 0.5 }), 200);
+  const got = await Promise.all(asks);
+  t('refresh: ten requests for one PR send one fetch', w.calls, [{ kind: 'prs', numbers: [1] }]);
+  t('refresh: and answer all ten with that copy', got.map((g) => g.refreshed).every(Boolean) && new Set(got.map((g) => g.fetched_at)).size === 1, true);
+  for (let i = 0; i < 10; i++) C.touch(SLUG, 2, { root, now: at(1.2) + i });
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  t('refresh: ten notices before a cycle are one fetch in it', w.calls.filter((c) => c.kind === 'prs'), [{ kind: 'prs', numbers: [2] }]);
+}
+
+// ---- requests spread across one cycle: a PR is fetched on request once between cycles ----------------------
+{
+  const root = join(T, 'window');
+  const w = github([node(1)]);
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  cycleAt(root, w, 1);
+  w.calls.length = 0;
+  C.touch(SLUG, 1, { root, now: at(1.1) });
+  M.serve({ repos: [REPO], root, now: at(1.15), run: w.run, log, rand: () => 0.5, cycleAt: at(1) });
+  C.touch(SLUG, 1, { root, now: at(1.3) });
+  M.serve({ repos: [REPO], root, now: at(1.35), run: w.run, log, rand: () => 0.5, cycleAt: at(1) });
+  t('window: a second request in the same cycle is held for the next cycle', [w.calls.filter((c) => c.kind === 'prs').length, S.readRequest(SLUG, 1, root)?.at], [1, iso(at(1.3))]);
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  t('window: and the next cycle fetches it', [w.calls.filter((c) => c.kind === 'prs').length, S.readRequest(SLUG, 1, root), S.readPr(SLUG, 1, { root, now: at(2) }).source], [1, null, 'request']);
+}
+
+// ---- a read while a write notice waits waits for the fetch it asked for ------------------------------------
+{
+  const root = join(T, 'read-touch');
+  const w = github([node(1)]);
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  w.prs[0].reviewDecision = 'APPROVED';
+  const clock = ticking(at(1));
+  C.touch(SLUG, 1, { root, now: clock() });
+  w.calls.length = 0;
+  setTimeout(() => M.serve({ repos: [REPO], root, now: clock(), run: w.run, log, rand: () => 0.5 }), 150);
+  const r = await C.read(SLUG, 1, { root, clock, timeoutMs: 5000, poll: 50 });
+  t('read after touch: waits for the copy the notice asked for', [r.refreshed, r.value.review_decision, r.stale, w.calls], [true, 'APPROVED', false, [{ kind: 'prs', numbers: [1] }]]);
+}
+
+// ---- a timeout that is not a number of milliseconds is refused before anything is asked -------------------
+{
+  const root = join(T, 'timeout');
+  let threw = null;
+  try { C.refresh(SLUG, 1, { root, timeoutMs: NaN }); } catch (e) { threw = e.name; }
+  const rejected = await C.read(SLUG, 1, { root, timeoutMs: -1 }).then(() => null, (e) => e.name);
+  t('timeout: NaN or negative is a RangeError, and no request is written', [threw, rejected, S.readRequest(SLUG, 1, root)], ['RangeError', 'RangeError', null]);
+  const cli = spawnSync(process.execPath, [BIN, 'refresh', SLUG, '1', '--timeout', 'soon'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_DIR: root } });
+  t('timeout: mirror.mjs --timeout takes seconds, else a usage error', [cli.status, /--timeout takes a number of seconds/.test(cli.stderr)], [2, true]);
+}
+
+// ---- the request file: dropped only for a copy that answers it --------------------------------------------
+{
+  const root = join(T, 'drop');
+  S.writeRequest(SLUG, 1, { at: iso(at(3)), why: 'a write' }, root);
+  t('drop: a request newer than the copy fetched stays', [S.dropRequest(SLUG, 1, at(2), root), S.readRequest(SLUG, 1, root)?.at], [false, iso(at(3))]);
+  t('drop: one the copy answers goes', [S.dropRequest(SLUG, 1, at(3), root), S.readRequest(SLUG, 1, root)], [true, null]);
+  S.writeRequest(SLUG, 1, { at: iso(at(3)), why: 'a write' }, root);
+  const kept = S.writeRequest(SLUG, 1, { at: iso(at(2)), why: 'asked again' }, root);
+  t('drop: an older request written late never replaces a newer one', [kept.at, S.readRequest(SLUG, 1, root)], [iso(at(3)), { slug: SLUG, number: 1, at: iso(at(3)), why: 'a write' }]);
+  t('drop: and no lock is left behind', existsSync(join(root, 'requests', `${SLUG}@1.json.lock`)), false);
+
+  // A request read by a serve that began before it was written is answered by that serve's fetch.
+  const root2 = join(T, 'drop-late');
+  const w = github([node(1)]);
+  daemonAt(root2, T0, true, at(1));
+  cycleAt(root2, w, 0);
+  C.touch(SLUG, 1, { root: root2, now: at(1.2) });
+  M.serve({ repos: [REPO], root: root2, now: at(1.1), run: w.run, log, rand: () => 0.5 });
+  t('drop: a fetch is stamped no earlier than the requests it served', [S.readPr(SLUG, 1, { root: root2, now: at(1.2) }).fetched_at, S.readRequest(SLUG, 1, root2)], [iso(at(1.2)), null]);
+}
+
+// ---- a reopened PR leaves closed.json -----------------------------------------------------------------------
+{
+  const root = join(T, 'reopen');
+  const w = github([node(1)], { closed: [node(40, { state: 'CLOSED' })] });
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  C.touch(SLUG, 40, { root, now: at(0.5) });
+  M.serve({ repos: [REPO], root, now: at(1), run: w.run, log, rand: () => 0.5 });
+  const kept = !!S.readClosed(SLUG, root).prs['40'];
+  w.change(() => { w.closed.length = 0; w.prs.push(node(40)); });
+  cycleAt(root, w, 2);
+  t('reopen: a closed PR back in the open set is read from it alone', [kept, !!S.readClosed(SLUG, root).prs['40'], S.readPr(SLUG, 40, { root, now: at(2) }).value.state], [true, false, 'OPEN']);
+}
+
+// ---- the daemon's nap: a request written while it was busy, and an empty bucket reopening ------------------
+{
+  const root = join(T, 'nap');
+  S.writeRequest(SLUG, 1, { at: new Date().toISOString(), why: 'a write' }, root);
+  const began = Date.now();
+  const woke = await S.napUntilAsked(5000, root, Date.now() - 1000);
+  t('nap: a request written since the cycle began wakes it, though no watch saw it', [woke, Date.now() - began < 3000], [true, true]);
+  t('nap: one written before that does not', await S.napUntilAsked(300, root, Date.now() + 60000), false);
+
+  const root2 = join(T, 'nap-bucket');
+  const w = github([node(1)]);
+  S.writeBuckets({ graphql: { limit: 5000, remaining: 0, reset: Math.floor(at(1) / 1000), at: iso(at(0)), resume_at: iso(at(1) + 20000) } }, root2);
+  C.touch(SLUG, 1, { root: root2, now: at(0.9) });
+  const naps = [];
+  let calls = 0;
+  await M.daemon({ root: root2, run: w.run, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
+    sleep: async (ms) => { naps.push(ms); } });
+  t('nap: with a request waiting on an empty bucket, the daemon wakes when it reopens', naps, [20000]);
+
+  // The bucket reopens while the cycle is still running: the daemon serves soon after, not a cycle later.
+  const root3 = join(T, 'nap-bucket-during');
+  S.writeBuckets({ graphql: { limit: 5000, remaining: 0, reset: Math.floor(at(1) / 1000), at: iso(at(0)), resume_at: iso(at(1) + 20000) } }, root3);
+  C.touch(SLUG, 1, { root: root3, now: at(0.9) });
+  const naps2 = [];
+  let now3 = at(1), calls3 = 0;
+  await M.daemon({ root: root3, run: (args) => { now3 = at(1) + 30000; return w.run(args); }, log, rand: () => 0.5, clock: () => now3, on: () => true, repos: () => [REPO],
+    commit: () => (calls3++ < 2 ? 'c1' : 'c2'), sleep: async (ms) => { naps2.push(ms); } });
+  t('nap: a bucket that reopened during the cycle wakes the daemon at once', naps2, [1000]);
+}
+
+// ---- a PR outside the open set is fetched on demand -------------------------------------------------------
+{
+  const root = join(T, 'demand');
+  const w = github([node(1)], { closed: [node(40, { state: 'CLOSED' }), node(50, { state: 'MERGED' })] });
+  daemonAt(root, T0, true, at(1));
+  cycleAt(root, w, 0);
+  w.calls.length = 0;
+  const clock = ticking(at(1));
+  const serveSoon = () => setTimeout(() => M.serve({ repos: [REPO], root, now: clock(), run: w.run, log, rand: () => 0.5 }), 150);
+  serveSoon();
+  const merged = await C.read(SLUG, 50, { root, clock, timeoutMs: 5000, poll: 50 });
+  t('demand: a merged PR outside the open set reads its current state', [merged.value?.number, merged.value?.state, merged.refreshed, w.calls], [50, 'MERGED', true, [{ kind: 'prs', numbers: [50] }]]);
+  t('demand: kept beside the open set, not in it', [!!S.readPrs(SLUG, root).prs['50'], !!S.readClosed(SLUG, root).prs['50']], [false, true]);
+  serveSoon();
+  const closed = await C.read(SLUG, 40, { root, clock, timeoutMs: 5000, poll: 50 });
+  t('demand: a closed one too', [closed.value?.state, closed.stale], ['CLOSED', false]);
+  w.calls.length = 0;
+  const again = await C.read(SLUG, 50, { root, clock: () => at(5), timeoutMs: 5000 });
+  t('demand: a merged copy is read again with no fetch, however old', [again.value.state, again.stale, w.calls], ['MERGED', false, []]);
+  serveSoon();
+  const none = await C.read(SLUG, 99, { root, clock, timeoutMs: 5000, poll: 50 });
+  t('demand: a number GitHub has no PR for answers so, not empty', [none.value, none.why], [null, 'GitHub has no PR 99 in this repo']);
+  const down = await C.read(SLUG, 77, { root, clock: () => at(30), timeoutMs: 5000 });
+  t('demand: with no daemon to fetch it, an answer at once saying why', [down.value, down.refreshed, down.why], [null, false, 'no mirror daemon is running']);
+}
+
+// ---- status, with the mirror up and down -----------------------------------------------------------------
+{
+  const root = join(T, 'status');
+  const w = github([node(1)]);
+  daemonAt(root, T0, true, at(3));
+  cycleAt(root, w, 0);
+  cycleAt(root, w, 3);
+  const up = S.status({ root, now: at(3) + 5000 });
+  t('status up: heartbeat, mode, and each repo\'s last sync and sequence number',
+    [up.running, up.mode, up.heartbeat_at, up.repos],
+    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0 }]]);
+  daemonAt(root, T0, false, at(3));
+  t('status up but off on this computer', S.status({ root, now: at(3) }).mode, 'off');
+  const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
+  S.writeMirror({ ...S.readMirror(root), pid: dead }, root);
+  const began = Date.now();
+  const cli = spawnSync(process.execPath, [BIN, 'status'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_DIR: root } });
+  const took = Date.now() - began;
+  const down = JSON.parse(cli.stdout);
+  t('status down: the last heartbeat from disk and a not-running answer', [cli.status, down.running, down.mode, down.heartbeat_at, down.why], [1, false, 'not running', iso(at(3)), `no mirror daemon is running; its last heartbeat was ${iso(at(3))}`]);
+  t('status down: within 1 second', took < 1000, true);
+  t('status with no store at all', S.status({ root: join(T, 'status-none') }), { running: false, mode: 'not running', heartbeat_at: null, pid: null, started_at: null, why: 'no mirror daemon has run on this computer', repos: [] });
+}
+
+// ---- a refresh or demand while the bucket is empty -------------------------------------------------------
+{
+  const root = join(T, 'bucket');
+  const w = github([node(1)]);
+  daemonAt(root, T0, true, at(2));
+  cycleAt(root, w, 0);
+  const reset = Math.floor(at(5) / 1000);
+  S.writeBuckets({ graphql: { limit: 5000, remaining: 0, reset, at: iso(at(1)) } }, root);
+  C.touch(SLUG, 1, { root, now: at(1) });
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  t('bucket: an empty bucket holds the fetch, like any mirror read', [w.calls.map((c) => c.kind), !!S.readRequest(SLUG, 1, root)], [['list'], true]);
+  const began = Date.now();
+  const r = await C.refresh(SLUG, 1, { root, clock: ticking(at(2)), timeoutMs: 3000 });
+  t('bucket: the asking process is answered at once when the reset is past its timeout', [r.refreshed, r.stale, /graphql rate-limit bucket is empty until .*past this request's timeout/.test(r.why), Date.now() - began < 1000], [false, true, true, true]);
+  S.writeBuckets({}, root);
+  const began2 = Date.now();
+  const r2 = await C.refresh(SLUG, 1, { root, clock: ticking(at(2)), timeoutMs: 1000, poll: 50 });
+  t('bucket: and never held past its own timeout', [r2.refreshed, r2.why, Date.now() - began2 < 2000], [false, 'the mirror did not fetch it within 1s', true]);
+  S.writeBuckets({ graphql: { limit: 5000, remaining: 0, reset, at: iso(at(1)) } }, root);
+  w.calls.length = 0;
+  cycleAt(root, w, 6.1);
+  t('bucket: once the bucket\'s wait is over the request is served', [w.calls.map((c) => c.kind), S.readRequest(SLUG, 1, root)], [['list', 'snapshot'], null]);
+}
+
+// ---- the daemon wakes for a request between cycles ---------------------------------------------------------
+{
+  const root = join(T, 'wake');
+  const w = github([node(1)]);
+  let calls = 0;
+  const asked = { at: null };
+  setTimeout(() => { asked.at = C.touch(SLUG, 1, { root }).at; }, 300);
+  await M.daemon({ root, run: w.run, log, rand: () => 0.5, on: () => true, repos: () => [REPO], commit: () => (calls++ < 3 ? 'c1' : 'c2'),
+    sleep: (ms) => S.napUntilAsked(Math.min(ms, 3000), root) });
+  const p = S.readPr(SLUG, 1, { root });
+  t('wake: a request between cycles is served then, not at the next cycle', [w.calls.map((c) => c.kind), Date.parse(p.fetched_at) - Date.parse(asked.at) < 2500, S.readRequest(SLUG, 1, root)], [['list', 'snapshot', 'prs'], true, null]);
+}
+
+// ---- DS-1255 with DS-1264: a fetch on request reads as the repo owner's App installation too ---------------
+{
+  const root = join(T, 'app-serve');
+  const w = github([node(1)]);
+  const g = appApi();
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  daemonAt(root, T0, true, at(1));
+  appCycle(root, w, auth, 0);
+  C.touch(SLUG, 1, { root, now: at(1.1) });
+  w.calls.length = 0; w.tokens.length = 0;
+  M.serve({ repos: [REPO], root, now: at(1.2), run: w.run, auth, log, rand: () => 0.5, cycleAt: at(1) });
+  t('DS-1255 a fetch on request between cycles carries the owner\'s installation token', [w.calls.map((c) => c.kind), w.tokens.map((x) => x.token)], [['prs'], ['ghs_i11_1']]);
+  t('DS-1255 and spends the installation\'s bucket, not the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
+}
+
+{
+  // A process asking, and the daemon's wake, read the bucket the repo is read on: its installation's.
+  const root = join(T, 'app-bucket');
+  const w = github([node(1)]);
+  const g = appApi();
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  daemonAt(root, T0, true, at(1));
+  appCycle(root, w, auth, 0);
+  const reset = Math.floor(at(5) / 1000);
+  const empty = { limit: 5000, remaining: 0, reset, at: iso(at(1)) }, full = { limit: 5000, remaining: 4000, reset, at: iso(at(1)) };
+  t('DS-1255 the store names the repo\'s bucket from app.json', [S.repoBucket(SLUG, 'graphql', root), S.repoBucket('initech__tps', 'graphql', root)], ['graphql@acme', 'graphql']);
+  S.writeBuckets({ graphql: empty, 'graphql@acme': full }, root);
+  const open = await C.refresh(SLUG, 1, { root, clock: ticking(at(2)), timeoutMs: 600, poll: 50 });
+  t('DS-1255 an empty gh login bucket does not refuse a request for a repo read on the App', [open.refreshed, open.why], [false, 'the mirror did not fetch it within 1s']);
+  S.writeBuckets({ graphql: full, 'graphql@acme': empty }, root);
+  const shut = await C.refresh(SLUG, 1, { root, clock: ticking(at(2)), timeoutMs: 3000 });
+  t('DS-1255 an empty installation bucket refuses at once, naming its reset', [shut.refreshed, /graphql rate-limit bucket is empty until .*past this request's timeout/.test(shut.why)], [false, true]);
+
+  S.writeBuckets({ 'graphql@acme': { limit: 5000, remaining: 0, reset: Math.floor(at(1) / 1000), at: iso(at(0)), resume_at: iso(at(1) + 20000) } }, root);
+  C.touch(SLUG, 1, { root, now: at(0.9) });
+  const naps = [];
+  let calls = 0;
+  await M.daemon({ root, run: w.run, auth, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
+    sleep: async (ms) => { naps.push(ms); } });
+  t('DS-1255 with a request waiting on an empty installation bucket, the daemon wakes when it reopens', naps, [20000]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

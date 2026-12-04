@@ -1004,8 +1004,15 @@ function platformReds(prs, lists) {
   for (const { t, s } of prs ?? []) {
     const checks = s?.checks ?? [];
     const gate = evaluateGate(checks, { required: lists?.required ?? [], advisory: lists?.advisory ?? [] });
-    for (const name of new Set(gate.failing.map((f) => f.name).filter((n) => !gates.has(n)))) {
-      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x));
+    const seen = new Set();
+    for (const f of gate.failing) {
+      const name = f.name;
+      if (gates.has(name) || seen.has(name)) continue;
+      seen.add(name);
+      // The failing check the gate counted, by its run: never a same-named one in an advisory workflow,
+      // and a required check is kept whatever workflow reports it.
+      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x) && (f.runId == null || String(x.runId) === String(f.runId)));
+      if (!c) continue;
       const text = outageText(c);
       if (text == null) continue;
       const running = c.runId != null && checks.some((x) => String(x.runId) === String(c.runId) && x.status !== 'completed');
@@ -2823,6 +2830,7 @@ function acceptedReverdict(f, key) {
     `Push nothing for it: post that round's verdict again at the same head${head}, with each accepted gap moved from \`gaps\` into \`accepted\` (desk-review's references/phase-7-post.md, "The one exception", and phase-5-requirements.md, "A gap the person accepted"). ` +
       `Read the round's results file, the \`desk-review-results-<run>.json\` whose \`sha\` is that head: at your worktree root, or kept under \`$DESK_STATE/reviews/${key ?? '<TICKET>'}/\` (desk-env paths prints DESK_STATE). ` +
       "A file of the same name in both places is one round. The round is the one whose verdict.mjs output is the newest verdict marker posted at the head, even where only one file has that `sha`: where none is, treat it as missing (below), and where more than one is, park naming them. " +
+      "Run verdict.mjs with `--reverdict` on the saved round and on your copy: a round saved before desk-codex named its subscription renders only that way. " +
       "Copy it to your worktree root as `desk-review-results-<run>-accepted.json` (`<run>` its own), never over the original, and in the copy, for each gap the call accepts, and only those, lower its `gaps` count by one and add an `accepted` entry (`gap`, `by`, `at`, `url`): who accepted it, the date and the link to the person's comment on the PR. Keep its `round` and `since`, run desk-review's verdict.mjs on it, and post that verdict at the same head with its `--accepted` section, as desk-review Phase 7 posts a review. " +
       "The head then carries two verdict markers, the newer one yours: confirm it landed by Phase 7's count before and after, one higher, not by finding exactly one marker.", '',
     "With no results file for that head, post nothing: park (AUTOPILOT_PARK) naming the file you looked for and both places you looked. Never count a verdict by hand, nor post one built from another round's results.", '',

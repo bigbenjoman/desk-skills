@@ -131,12 +131,15 @@ const P = repo('acme__p', {
   'P-2': { key: 'P-2', state: 'parked', park: { question: 'rotate the prod db password', inputs: { env: 'prod' } } },
   'P-3': { key: 'P-3', state: 'parked', park: { question: 'Which plan tier?', inputs: { pr: '2' } } },
 }, [{ id: 'c1', kind: 'check', at: at('2026-10-25', '09:00').toISOString(), ticket: 'P-4', question: 'Is the DNS record in?', checked: 'dig +short api.acme.dev', showed: '203.0.113.7' }]);
-addPutOff(putOffEntry({ question: 'Rotate the prod DB password?', ticket: 'P-1', inputs: { env: 'prod' }, by: 'Ben', at: '2026-10-21T09:00:00.000Z' }), P.state);
-addPutOff(putOffEntry({ question: 'Which plan tier?', ticket: 'P-3', inputs: { pr: '1' }, by: 'Ben', at: '2026-10-21T09:00:00.000Z' }), P.state);
+// Each ticket is put off on its own entry (DS-1110), with a deadline well past the run.
+addPutOff(putOffEntry({ question: 'Rotate the prod DB password?', ticket: 'P-1', inputs: { env: 'prod' }, by: 'Ben', at: '2026-10-21T09:00:00.000Z', days: 3650 }), P.state);
+addPutOff(putOffEntry({ question: 'rotate the prod db password', ticket: 'P-2', inputs: { env: 'prod' }, by: 'Ben', at: '2026-10-21T09:00:00.000Z', days: 3650 }), P.state);
+addPutOff(putOffEntry({ question: 'Which plan tier?', ticket: 'P-3', inputs: { pr: '1' }, by: 'Ben', at: '2026-10-21T09:00:00.000Z', days: 3650 }), P.state);
 const r6 = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-25', '17:01'), dir, list: [P], bin: BIN, self: 'acme__p' });
 const page6 = readFileSync(r6.page, 'utf8');
 t('DS-143 AC6 a put-off question is not asked', page6.includes('`P-1` (parked)') || page6.includes('`P-2` (parked)'), false);
-t('DS-143 AC6 it is listed once under Put off, with the date', page6.split('\n').filter((l) => l.includes('Put off on 2026-10-21 by Ben')).length === 1 && page6.includes('### Put off') && page6.includes('- `P-1`, `P-2`: Rotate the prod DB password?'), true);
+t('DS-143 AC6 it is listed once under Put off', page6.includes('### Put off') && page6.split('\n').filter((l) => l.startsWith('- `P-1`, `P-2`: Rotate the prod DB password?')).length, 1);
+t('DS-1110 each ticket on the same words has its own date and its own ask-again', ['P-1', 'P-2'].map((k) => page6.includes(`  \`${k}\`, put off on 2026-10-21 by Ben; ask it now: \`node ${join(BIN, 'digest.mjs')} ask-again acme__p ${k}\``)).join(' '), 'true true');
 t('DS-143 AC7 changed inputs are asked, saying what changed', page6.includes('`P-3` (parked): Which plan tier? (Changed since Ben put it off on 2026-10-21: pr 1 → 2.)'), true);
 t('DS-143 AC2 a check made instead of asking is listed with what it showed', page6.includes('### Checked instead of asking') && page6.includes('`P-4`: Is the DNS record in? Checked dig +short api.acme.dev: 203.0.113.7'), true);
 t('DS-143 the push counts the questions and checks, not the put-off ones', r6.push?.text.includes('1 question(s), 0 decision(s), 1 check(s)'), true);
@@ -146,13 +149,13 @@ appendFileSync(regFile, '{"key": "torn');
 t('DS-143 AC8 an unreadable register asks the put-off question as today', openQuestions(P).map((q) => q.ticket).join(' '), 'P-1 P-2 P-3');
 writeFileSync(regFile, regOk);
 t('DS-143 ask-again takes it out of the register', askAgain({ slug: 'acme__p', ticket: 'P-1', list: [P] }).ok, true);
-t('DS-143 and it is a question again', openQuestions(P).map((q) => q.ticket).join(' '), 'P-1 P-2 P-3');
+t('DS-143 and it is a question again, while P-2 on the same words stays put off on its own entry', openQuestions(P).map((q) => q.ticket).join(' '), 'P-1 P-3');
 // Answered "not now" from the digest, it is put off, and ask-again still brings it back.
 process.env.DESK_CONFIG = join(root, 'none.md');
 t('DS-143 AC5 a not-now answer from the digest is recorded', answer({ slug: 'acme__p', ticket: 'P-1', text: 'not now', dir, list: [P], bin: BIN }).ok, true);
 t('DS-143 AC6 and puts it off', openQuestions(P).map((q) => q.ticket).join(' '), 'P-3');
 askAgain({ slug: 'acme__p', ticket: 'P-1', list: [P] });
-t('DS-143 ask-again after a not-now answer from the digest asks it again', openQuestions(P, JSON.parse(readFileSync(join(dir, 'answered.json'), 'utf8'))).map((q) => q.ticket).join(' '), 'P-1 P-2 P-3');
+t('DS-143 ask-again after a not-now answer from the digest asks it again', openQuestions(P, JSON.parse(readFileSync(join(dir, 'answered.json'), 'utf8'))).map((q) => q.ticket).join(' '), 'P-1 P-3');
 
 // DS-180: a park Jira already has as Done is not asked, and is named once; a repo whose Jira cannot be
 // read, or that has none, lists every park and says so. The Jira search is stubbed.

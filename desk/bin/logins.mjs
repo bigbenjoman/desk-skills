@@ -39,7 +39,7 @@ export const GO = 'opencode-go';
 export const KINDS = Object.freeze([...TOOLS, GO]);
 export const KIND_LABEL = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'OpenCode Go' });
 // The kinds desk can code and review on today; a kind joins its list once its runner has merged.
-export const CODES_ON = Object.freeze(['claude']);
+export const CODES_ON = Object.freeze(['claude', GO]);
 export const REVIEWS_ON = Object.freeze(['codex']);
 export const ROLES = Object.freeze(['coding', 'reviews']);
 export const RULES = Object.freeze(['in rotation', 'standby', 'off']);
@@ -300,13 +300,15 @@ export function parseSubscriptions(text, { exists = true } = {}) {
     const rule = stored ? STORED_RULES[stored] : normRule(ruleText);
     if (c.length !== (pinned ? 5 : 4)) errors.push(`${at}: want ${pinned ? '5 cells (Tool, Name, Folder, Account, Rule)' : '4 cells (Tool, Name, Folder, Rule)'}, got ${c.length}`);
     else if (tool === GO) {
-      // Its account, plan and model are in the OpenCode Go table; the Rule cell is not read.
+      // Its account, plan and model are in the OpenCode Go table. Its Rule cell says only whether it is
+      // the coding default (`default`); any other word reads as unused.
       const dir = folder ? resolve(expand(folder)) : null;
       const same = dir && go.find((o) => o.name === name || o.dir === dir);
       if (!NAME.test(name)) errors.push(`${at}: name "${name}" wants letters, digits, dots, dashes or underscores`);
       else if (!dir) errors.push(`${at}: ${GO} ${name} has no key file`);
       else if (same) errors.push(`${at}: ${GO} ${name} repeats ${same.name === name ? 'the name' : `the key file of ${same.name}`}`);
-      else go.push(goRow({ name, dir, source: 'file', seq: seq++ }));
+      else if (stored === 'default' && go.some((o) => o.stored === 'default')) errors.push(`${at}: ${GO} ${name} is a second coding default: only one OpenCode Go row may say default`);
+      else go.push({ ...goRow({ name, dir, source: 'file', seq: seq++ }), ...(stored === 'default' ? asGoDefault : {}) });
     }
     else if (!TOOLS.includes(tool)) errors.push(`${at}: tool "${tool}" is not one of ${KINDS.join(', ')}`);
     else if (!NAME.test(name)) errors.push(`${at}: name "${name}" wants letters, digits, dots, dashes or underscores`);
@@ -354,6 +356,8 @@ export const pinWord = (p) => (!p ? '-' : p.email ?? `${p.kind} ${p.name}`);
 // An OpenCode Go subscription as every reader gets it: `dir` is its key file.
 export const goRow = ({ name, dir, source, seq, account = null, plan = null, model = null }) => ({ tool: GO, kind: GO, name, folder: tilde(dir), dir, configDir: null,
   rule: STORED_RULES.unused, stored: 'unused', source, ...(seq == null ? {} : { seq }), account, plan, model });
+const asGoDefault = Object.freeze({ rule: 'in rotation', stored: 'default' });
+const asGoUnused = Object.freeze({ rule: STORED_RULES.unused, stored: 'unused' });
 const removedLogin = (tool, name, folder, at = null) => { const dir = resolve(expand(folder)); return { tool, name, folder: tilde(dir), dir, at }; };
 // `rows` as Removed table entries, removed today (this computer's date).
 const asRemoved = (rows) => rows.map((l) => ({ tool: l.tool, name: l.name, folder: l.folder, dir: l.dir, at: localDay() }));
@@ -412,7 +416,8 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
     'subscriptions.md.bak, and a migration keeps a dated copy; `desk-env logins check` confirms each is',
     'signed in. No token or credential is kept here.',
     ...(pinned ? ['Account is the Claude account a folder belongs to: desk uses the folder only while it is signed in to that account.'] : []),
-    ...(go.length ? [`An \`${GO}\` row is an OpenCode Go subscription: its Folder is the file holding its API key, which desk never shows.`] : []),
+    ...(go.length ? [`An \`${GO}\` row is an OpenCode Go subscription: its Folder is the file holding its API key, which desk never shows.`,
+      'One marked `default` is the coding default in place of the Claude default (`desk-env subscription default coding <n>`).'] : []),
     '',
     ...(pinned ? ['| Tool | Name | Folder | Account | Rule |', '|---|---|---|---|---|'] : ['| Tool | Name | Folder | Rule |', '|---|---|---|---|']),
     ...rows.map(row),
@@ -432,7 +437,7 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
       '## Repos',
       '',
       'A repo pinned to a subscription for coding or reviews (`desk-env subscription set <repo> <coding|reviews>',
-      '<n|default>`); `-` follows the default: the Claude default codes, the Codex default reviews. This',
+      '<n|default>`); `-` follows the default: the coding default codes, the Codex default reviews. This',
       'table alone decides the pins of a repo it lists, whatever its config\'s Subscription row says.',
       '',
       '| Repo | Coding | Reviews |',
@@ -506,7 +511,7 @@ export function checkLogin(l, { claude = 'claude', codex = 'codex', env = proces
 // with no file, an API key only, or an id_token that is not three parts with a JSON middle.
 //   -> { email, plan }
 export const codexAuthPath = (l) => join(l.dir, 'auth.json');
-const titleCase = (s) => s.split(/[_\s-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+export const titleCase = (s) => s.split(/[_\s-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 export function codexAccount(l) {
   const none = { email: null, plan: null };
   const jwt = readJson(codexAuthPath(l))?.tokens?.id_token;
@@ -781,13 +786,16 @@ export function offSubscriptionLogin(subs, email) {
 // login while that default is off. An email no login here is signed in to, or only an off one,
 // resolves to no login, never to the default; `off` is the login set off it names, else null. Only a
 // repo following the default has a `fallback`: Claude's fallback login (fallbackOf), else null.
-// `pin`, in place of `value`, is a Repos table coding pin: a subscription by name, which resolves only
-// to a listed Claude login (an email pin resolves as `value` does); `pin` in the result names it.
-//   -> { email, login, source: source | 'default' | 'unknown email', off, fallback }
+// `pin`, in place of `value`, is a Repos table coding pin: a subscription by name, which resolves to a
+// listed Claude login or OpenCode Go row (an email pin resolves as `value` does); `pin` in the result
+// names it. A repo that codes on an OpenCode Go row, by its pin or as the coding default, has no login:
+// `go` is that row, and null otherwise.
+//   -> { email, login, go, source: source | 'default' | 'unknown email', off, fallback }
 export function repoSubscription(subs, { value, source, pin = undefined }) {
   if (pin && !pin.email) {
     const s = pinTarget(subs, pin);
-    const named = { pin: pinWord(pin), fallback: null };
+    const named = { pin: pinWord(pin), fallback: null, go: null };
+    if (s?.tool === GO) return { ...named, email: s.account ?? null, login: null, go: s, source, off: null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
     // A folder bound to an account takes the repo's work only while it is signed in to it, as an email pin.
     if (s.account && claudeAccount(s).email?.toLowerCase() !== s.account) return { ...named, email: s.account, login: null, source: 'unknown email', off: null };
@@ -797,6 +805,8 @@ export function repoSubscription(subs, { value, source, pin = undefined }) {
   if (pin === null) value = 'default';
   const v = String(pin?.email ?? value ?? '').trim().toLowerCase();
   if (!v || v === 'default') {
+    const g = goCodingDefault(subs);
+    if (g) return { email: g.account ?? null, login: null, go: g, source: 'default', off: null, fallback: null };
     // With accounts pinned and no pinned row readable there is no default: no login, never ~/.claude.
     const l = toolDefault(subs, 'claude');
     const login = l?.rule === 'off' ? null : l;
@@ -991,8 +1001,45 @@ export function withBenchGo(subs, keyFile) {
   return { ...subs, go: [...go, goRow({ name, dir, source: 'bench', seq: subs.nextSeq ?? 0 })], nextSeq: (subs.nextSeq ?? 0) + 1 };
 }
 
-// The subscription a role falls to by default: the Claude default codes, the Codex default reviews.
-export const roleDefault = (subs, role) => toolDefault(subs, role === 'coding' ? 'claude' : 'codex');
+// The subscription a role falls to by default: the OpenCode Go row marked default codes, else the
+// Claude default; the Codex default reviews.
+export const goCodingDefault = (subs) => (subs.go ?? []).find((g) => g.stored === 'default') ?? null;
+export const roleDefault = (subs, role) => (role === 'coding' ? goCodingDefault(subs) ?? toolDefault(subs, 'claude') : toolDefault(subs, 'codex'));
+// The Claude default as repoSubscription resolves it, whatever codes by default: where work that runs on
+// Claude goes for a repo that codes on an OpenCode Go subscription.
+export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, go: [] }, { value: 'default', source: 'default' });
+// The file's text with subscription `s` (a Claude login or an OpenCode Go row) the coding default: a Go
+// row by its Rule cell, which every other Go row loses; a Claude login as its tool's default, with no Go
+// row marked.   -> { text, was: the coding default before, or null }
+export function setCodingDefault(subs, s) {
+  noErrors(subs);
+  const was = roleDefault(subs, 'coding');
+  const go = (subs.go ?? []).map((g) => ({ ...g, ...(s.tool === GO && g.dir === s.dir ? asGoDefault : asGoUnused) }));
+  const text = s.tool === GO ? write(subs, { go }) : setDefault({ ...subs, go }, { tool: s.tool, who: s.name }).text;
+  return { text, was: was && !(was.tool === s.tool && was.dir === s.dir) ? was : null };
+}
+// What a subscription is called where a worker's start is reported: its number, its kind and its plan,
+// e.g. `#6 Go Plus`, `#1 Claude Ultra`. A plan that already names the kind (`Go Plus`) is not repeated.
+const SHORT_KIND = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'Go' });
+export const subTitle = (s) => {
+  const kind = SHORT_KIND[s.tool];
+  const plan = planOf(s);
+  return [`#${s.n}`, plan && plan.toLowerCase().startsWith(`${kind.toLowerCase()} `) ? plan : [kind, plan].filter(Boolean).join(' ')].join(' ');
+};
+// A provider's key from its key file, which only its owner may read: the one check of a key file that a
+// coding pin, a start gate and a worker's spawn all make.  -> { key } | { why }, naming the file and the fix
+export function readKey(file) {
+  const fix = `chmod 600 ${file}`;
+  if (!existsSync(file)) return { why: `the key file ${file} does not exist: write the provider's key into it, then ${fix}` };
+  let mode, key;
+  try { mode = statSync(file).mode & 0o777; } catch (e) { return { why: `the key file ${file} cannot be read (${e.code ?? 'error'}): ${fix}` }; }
+  if (mode & 0o077) return { why: `the key file ${file} is open to group or others (mode ${mode.toString(8)}): ${fix}` };
+  try { key = readFileSync(file, 'utf8').trim(); } catch (e) { return { why: `the key file ${file} cannot be read (${e.code ?? 'error'}): ${fix}` }; }
+  if (!key) return { why: `the key file ${file} is empty: write the provider's key into it, then ${fix}` };
+  return { key };
+}
+// An OpenCode Go subscription codes only with a model OpenCode Go serves: its key goes to no other provider.
+export const isGoModel = (model) => typeof model === 'string' && model.toLowerCase().startsWith(`${GO}/`);
 export const repoPin = (subs, slug, role) => (subs.repos ?? []).find((r) => r.slug === slug)?.[role] ?? null;
 // The listed subscription a pin by name names, or null.
 export function pinTarget(subs, pin) {
@@ -1037,10 +1084,17 @@ export const subscriptionJson = (s) => ({ n: s.n, kind: s.tool, name: s.name, ac
   coding: s.coding ?? null, reviews: s.reviews ?? null, coding_repos: s.codingRepos ?? [], reviews_repos: s.reviewsRepos ?? [], rule: ruleWord(s), folder: s.folder, source: s.source });
 
 // Why subscription `s` (numbered) may not take `role`, as a default or a pin, or null: its kind cannot
-// do that work yet, it is off, or it is not signed in (`check`, checkLogin's form).
+// do that work yet, it is off, or it is not signed in (`check`, checkLogin's form). An OpenCode Go row
+// codes only once it has an OpenCode Go model, and only with a key file readKey reads.
 export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
+  if (s.tool === GO) {
+    if (!s.model) return `${subLabel(s)} codes with no model yet: choose a benched one first (desk-env subscription model ${s.n} <model>)`;
+    if (!isGoModel(s.model)) return `${subLabel(s)} codes with ${s.model}, which is not an OpenCode Go model: choose one (desk-env subscription model ${s.n} <model>)`;
+    const k = readKey(s.dir);
+    return k.why ? `${subLabel(s)} has no key desk can use: ${k.why}` : null;
+  }
   if (s.rule === 'off') return `${subLabel(s)} is off: set it unused first (desk-env logins set ${s.tool} ${s.name} unused)`;
   const c = check(s);
   if (c.state === 'error') return `${subLabel(s)} could not be checked: ${c.why}`;

@@ -89,7 +89,10 @@ const OFF = config('off', '`none`');
 const env = (cfg) => {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
-  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state') };
+  // No subscriptions file, whatever this computer has: the call keeps the caller's environment
+  // (test_codex_login.mjs covers the subscriptions).
+  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state'),
+    DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
 };
 const codex = (args, { cfg = ON, input } = {}) => {
   rmSync(join(T, 'calls'), { force: true });
