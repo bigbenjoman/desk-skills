@@ -242,7 +242,7 @@ import {
   since,
   skippedOnly,
 } from './gate.mjs';
-import { goUsageBySubscription } from './go-usage.mjs';
+import { goFullWindow, goUsageBySubscription } from './go-usage.mjs';
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
@@ -3310,13 +3310,11 @@ function limitOf(x, now) {
   const f = fullWindow(x.reading, now);
   return f ? { type: f.type, at: f.resetsAt } : null;
 }
-// An OpenCode Go subscription's limit: a window its reading has at 100% or more, the one lifting last.
-//   -> { type, at } (`at` epoch seconds, or null with no reset time) | null
+// An OpenCode Go subscription's limit, the window the start gate holds it on (go-usage.mjs goFullWindow).
+//   -> { type, at } (`at` epoch seconds) | null
 function goLimit(x, now) {
-  const full = ['five_hour', 'seven_day', 'monthly'].map((k) => ({ type: k, u: windowRead(x, k, now) })).filter((w) => w.u && w.u.pct >= 100);
-  if (!full.length) return null;
-  const last = full.reduce((a, b) => ((b.u.at ?? Infinity) > (a.u.at ?? Infinity) ? b : a));
-  return { type: last.type, at: last.u.at == null ? null : Math.round(last.u.at / 1000) };
+  const k = goFullWindow(x.reading, now);
+  return k ? { type: k, at: x.reading[k].resetsAt } : null;
 }
 
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):

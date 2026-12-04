@@ -108,10 +108,14 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE
 export function goStartWhy(reading, now = Date.now()) {
   if (reading.key === 'refused') return `key refused (${reading.keyWhy})`;
   if (reading.key === 'missing') return `no key (${reading.keyWhy})`;
-  const full = GO_KEYS.filter((k) => reading[k]?.limited && reading[k].resetsAt * 1000 > now);
-  if (!full.length) return null;
-  const k = full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a));
-  return `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}`;
+  const k = goFullWindow(reading, now);
+  return k ? `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}` : null;
+}
+// The window of a Go reading at its limit with its reset still ahead, the one lifting last where several
+// are, or null: what the start gate holds a Go subscription on, and desk-q's Usage shows as its limit.
+export function goFullWindow(reading, now = Date.now()) {
+  const full = GO_KEYS.filter((k) => reading?.[k]?.limited && reading[k].resetsAt * 1000 > now);
+  return full.length ? full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a)) : null;
 }
 
 // The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):

@@ -651,7 +651,7 @@ t('DS-1280 the headline names the Go row as what codes', headline(f).startsWith(
 await G2.press('c');
 await sleep(300);
 t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(G2.frame()).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
-await G2.pick('me@example.test');
+await G2.pick('me@example.test', '\x1b[A');
 await G2.press('c');
 await sleep(300);
 f = G2.frame();
