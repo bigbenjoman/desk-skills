@@ -101,12 +101,21 @@ for (const clean of [null, '', 'TODO (how the local review says clean)', 'none']
   t(`AC4 ${JSON.stringify(clean)} is the person's, set with /desk-setup`, `${c?.call} ${c?.action}`, 'person set it with /desk-setup');
 }
 
-// DS-323 AC3: checks a workflow skips on a draft are not "not green": once the rest holds, the person undrafts it.
-const withChecks = (checks, reviews) => undraftCall(tk, { number: 701, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks },
-  { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'] });
+// DS-323 AC3: checks a workflow skips on a draft are not "not green". DS-1368: once the rest holds, the
+// pass undrafts it where §3 pr-ready lets it, and the person otherwise.
+const withChecks = (checks, reviews, o = {}) => undraftCall(tk, { number: 701, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks },
+  { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], ...o });
 const skippedTests = [{ name: 'tests', status: 'completed', conclusion: 'skipped' }, { name: 'lint', status: 'completed', conclusion: 'success' }];
-const sk = withChecks(skippedTests.map((c) => ({ ...c, conclusion: 'skipped' })), [review(marker(ALL_ZERO))]);
-t('DS-323 AC3 a clean draft whose every check was skipped is the person\'s to undraft', `${sk?.call} | ${sk?.why} | ${sk?.action}`, 'person | CI does not run on a draft, so its checks were skipped | undraft #701');
+const allSkipped = skippedTests.map((c) => ({ ...c, conclusion: 'skipped' }));
+const sk = withChecks(allSkipped, [review(marker(ALL_ZERO))]);
+t('DS-1368 AC1 a clean draft whose every check was skipped is undrafted under pr-ready yes', `${sk?.call} ${sk?.verdict?.sha === HEAD}`, 'ready true');
+const askd = withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', permKey: 'pr-ready' });
+t('DS-1368 AC2 under pr-ready ask it is the person\'s to undraft, worded as before', `${askd?.call} | ${askd?.why} | ${askd?.action}`, 'person | CI does not run on a draft, so its checks were skipped | undraft #701');
+t('DS-1368 AC2 under pr-ready ask with the batch\'s approval it is undrafted', withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', approved: true, permKey: 'pr-ready' })?.call, 'ready');
+t('DS-1368 AC1 one with a conflict is not undrafted', undraftCall(tk, { number: 701, head: HEAD, mergeable: 'CONFLICTING', mergeState: 'DIRTY', body: '', reviews: [review(marker(ALL_ZERO))], checks: allSkipped },
+  { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], conflictUnreviewed: 'yes' })?.call, 'conflict');
+t('DS-1368 AC3 one with no verdict at its head goes to a review worker', withChecks(allSkipped, [review(marker(ALL_ZERO, OLD), OLD)])?.call, 'review');
+t('DS-1368 AC3 one whose review has gaps goes to a fix worker under autopilot-judgement yes', withChecks(allSkipped, [review(marker(ALL_ZERO.replace('gaps=0', 'gaps=2')))], { judgement: 'yes' })?.call, 'findings');
 // A skipped required check passes, as branch protection counts it, so beside a success the draft is green.
 t('DS-329 AC1 a clean draft whose required check was skipped beside a passing one undrafts', withChecks(skippedTests, [review(marker(ALL_ZERO))])?.call, 'ready');
 t('DS-323 AC3 one whose review is not clean says that instead', withChecks(skippedTests.map((c) => ({ ...c, conclusion: 'skipped' })), [review(marker(ALL_ZERO.replace('gaps=0', 'gaps=2')))])?.why.includes('gaps=2'), true);

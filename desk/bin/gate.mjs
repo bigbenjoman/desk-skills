@@ -18,7 +18,9 @@
 // auto-merge while that row names a check (autoMergeHold): auto-merge waits only for required checks.
 //
 // Library:
-//   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
+//   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf, readyAt }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
+//   draftSkipped(check, readyAt)  a required check skipped in a run from before the PR was marked ready
+//   readReadyAt(repo, n)     when PR n was last marked ready (ISO), or null
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
@@ -469,7 +471,14 @@ export const isAdvisory = (c, adv) => {
 // waived: check names the gate's own repairs leave out (an offline runner's checks, a flake waiver's),
 // matched by the check's name alone, never as a workflow: a check named like its workflow (`tests`) waives
 // only itself, not every check that workflow reports. A run they name is left out as before.
-export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], waived = [], jobsOf = () => null } = {}) {
+// readyAt: when a PR out of draft was last marked ready (ISO), or null. A required check skipped in a run
+// that started before it is a draft's run (CI that skips drafts), not a pass for the ready PR: it is
+// pending, waiting for the run marking it ready starts. One skipped after it (a path filter) passes.
+export const draftSkipped = (c, readyAt) => {
+  const ready = Date.parse(readyAt ?? ''), at = Date.parse(c?.startedAt ?? c?.completedAt ?? '');
+  return c?.status === 'completed' && c.conclusion === 'skipped' && Number.isFinite(ready) && Number.isFinite(at) && at < ready;
+};
+export function evaluateGate(allChecks, { required = [], advisory = [], runs = [], untriggered = {}, extra = [], offline = [], waived = [], jobsOf = () => null, readyAt = null } = {}) {
   const checks = latestPerCheck(allChecks);
   const adv = new Set(advisory);
   const wv = new Set(waived);
@@ -498,6 +507,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     }
     for (const h of hits) {
       if (h.status !== 'completed') { pending.push(n); running.push({ name: n, runId: h.runId ?? null }); reasons.push(`required check "${n}" is ${h.status}`); }
+      else if (draftSkipped(h, readyAt)) { pending.push(n); reasons.push(`required check "${n}" was skipped in a run from before it was marked ready (${utcMinute(readyAt)}), waiting for the run marking it ready starts`); }
       else if (!requiredPasses(h)) {
         if (FAILED.has(h.conclusion)) failing.push({ name: n, conclusion: h.conclusion, runId: h.runId });
         reasons.push(`required check "${n}" is ${h.conclusion ?? 'unknown'}`);
@@ -543,7 +553,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     : reasons.length ? 'fail'
     : 'pass';
   const repairState = off.size
-    ? evaluateGate(allChecks, { required, advisory, waived: [...waived, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf }).state
+    ? evaluateGate(allChecks, { required, advisory, waived: [...waived, ...off.keys()], runs: runs.filter((r) => !offRuns.has(String(r.databaseId ?? ''))), untriggered, extra, jobsOf, readyAt }).state
     : state;
   return { state, reasons, failing, pending, running, succeeded, untriggered: never, offline: [...off.values()], repairState };
 }
@@ -831,8 +841,8 @@ export const stateFailing = (failing, stateChecks, lineOf = () => null) => (fail
 // undefined when they could not be read. Each failure annotation of a check listed only by its tests
 // must name one of them: its path the test's file, its title ending in the test's name (namesTest). A
 // check with none is never waived, since nothing says which test failed.
-export function flakyWaiver(checks, { required = [], advisory = [], runs = [], extra = [], flaky = [], files = null, notes = () => undefined, jobsOf = () => null } = {}) {
-  const gate = evaluateGate(checks, { required, advisory, runs, extra, jobsOf });
+export function flakyWaiver(checks, { required = [], advisory = [], runs = [], extra = [], flaky = [], files = null, notes = () => undefined, jobsOf = () => null, readyAt = null } = {}) {
+  const gate = evaluateGate(checks, { required, advisory, runs, extra, jobsOf, readyAt });
   if (gate.state !== 'fail' || !gate.failing.length || !flaky.length) return null;
   const globs = new Map();
   for (const f of flaky) globs.set(f.name, [...(globs.get(f.name) ?? []), ...f.paths]);
@@ -864,7 +874,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     }
   }
   if (hits.length) return no('paths', { hits });
-  const rest = evaluateGate(checks, { required, advisory, waived: names, runs, extra, jobsOf });
+  const rest = evaluateGate(checks, { required, advisory, waived: names, runs, extra, jobsOf, readyAt });
   if (rest.state !== 'pass') return no('gate', { reasons: rest.reasons });
   return { applies: true, reason: null, checks: names, tests: waivedTests };
 }
@@ -1031,6 +1041,16 @@ const gitRun = (args) => execGit('git', args, { encoding: 'utf8', stdio: ['ignor
 // The workflow runs on a commit, in the shape evaluateGate reads. Throws when gh cannot list them.
 export const readRuns = (repo, sha) =>
   JSON.parse(gh(['run', 'list', '--repo', repo, '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,event,status,conclusion']));
+// When PR n was last marked ready for review (ISO), from its timeline; null for one opened ready, or
+// when it cannot be read.
+export const readyAtOf = (payload) => payload?.data?.repository?.pullRequest?.timelineItems?.nodes?.at(-1)?.createdAt ?? null;
+export const readReadyAt = (repo, n) => {
+  const [owner, name] = String(repo).split('/');
+  try {
+    return readyAtOf(JSON.parse(gh(['api', 'graphql', '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `n=${n}`, '-f',
+      'query=query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt}}}}}}'])));
+  } catch { return null; }
+};
 // A run's latest jobs ([{ status, ... }]), for staleCrossEvent: null when GitHub counts more than the
 // one page read. Throws when gh cannot read them.
 export const readRunJobs = (repo, id) => {
@@ -1064,7 +1084,11 @@ if (isMain) {
         if (!jobsRead.has(id)) { try { jobsRead.set(id, readRunJobs(repo, id)); } catch { jobsRead.set(id, null); } }
         return jobsRead.get(id);
       };
-      let gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf });
+      // Read only where a required check was skipped on a PR out of draft, the one case it changes;
+      // unreadable, the gate reads as before.
+      const skippedReq = latestPerCheck(checks).some((c) => required.includes(c.name) && c.conclusion === 'skipped');
+      const readyAt = !pr.isDraft && skippedReq ? readReadyAt(repo, pr.number) : null;
+      let gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, readyAt });
       // A required check that never reported may be one its workflow never runs on this base, or one a
       // base behind the default branch has not yet been given the trigger for.
       if (gate.state === 'absent') {
@@ -1075,7 +1099,7 @@ if (isMain) {
         if (Object.keys(atHead).length) {
           const s = staleTriggers(atHead, pr.baseRefName, { branch, defaultBranch,
             atBase: at(pr.baseRefName), atDefault: at(defaultBranch) });
-          gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
+          gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, readyAt, untriggered: { ...s.untriggered, ...s.behind, ...s.reopen } });
         }
       }
       // A failing §4 State check is never rerun: it reads the PR's state, which a rerun reads again.
@@ -1126,7 +1150,7 @@ if (isMain) {
         const files = owned.files ?? [];
         const held = agentLast(owned.held);
         const notes = (f) => { const a = jobAnnotations(repo, jobOf(f)); return a === undefined ? undefined : failureNotes(a); };
-        const waiver = flakyWaiver(checks, { required, advisory, runs, extra, flaky: loadFlaky(E), files: filesOk ? files : null, notes, jobsOf });
+        const waiver = flakyWaiver(checks, { required, advisory, runs, extra, flaky: loadFlaky(E), files: filesOk ? files : null, notes, jobsOf, readyAt });
         // The failing runs of the checks it would waive, for the ticket filed after the merge.
         if (waiver) waiver.runs = [...new Set(gate.failing.filter((f) => waiver.checks.includes(f.name)).map((f) => f.runId).filter(Boolean))];
         if (waiver && !waiver.runs.length) waiver.runs = [...ids];

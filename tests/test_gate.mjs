@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,32 @@ t('DS-329 AC1 a required check skipped by its job\'s if: passes, as branch prote
 for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
   t(`DS-329 AC2 a required check that ended ${c.toLowerCase()} is still not green`, G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', c)]).state, 'fail');
 }
-t('every required check skipped, nothing succeeded', G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
+{
+  // DS-1368: a required check skipped in a draft's run is not a pass once the PR is marked ready.
+  const READY = '2026-12-04T10:00:00Z';
+  const at = (n, conclusion, runId, startedAt, status = 'COMPLETED') => ({ ...cr(n, status, conclusion, runId), startedAt, completedAt: startedAt });
+  const draftRun = [at(req[0], 'SKIPPED', 1, '2026-12-04T09:00:00Z'), at(req[1], 'SKIPPED', 1, '2026-12-04T09:00:00Z')];
+  const ac4 = G(draftRun, { readyAt: READY });
+  t('DS-1368 AC4 only draft-era skipped checks at the head: not merged, waiting', ac4.state, 'pending');
+  t('DS-1368 AC4 its reason says it waits for the run marking it ready starts', ac4.reasons[0].includes('waiting for the run marking it ready starts'), true);
+  t('DS-1368 AC4 nothing is running, so the driver holds no PR behind it', ac4.running.length, 0);
+  const mixed = [at(req[0], 'SUCCESS', 1, '2026-12-04T09:00:00Z'), at(req[1], 'SKIPPED', 1, '2026-12-04T09:00:00Z')];
+  t('DS-1368 AC4 a draft-era skip beside a draft-era success still waits', G(mixed, { readyAt: READY }).state, 'pending');
+  t('DS-1368 AC4 the ready run started and running: pending on it', G([...draftRun, at(req[0], null, 2, '2026-12-04T10:01:00Z', 'IN_PROGRESS'), at(req[1], 'SKIPPED', 1, '2026-12-04T09:00:00Z')], { readyAt: READY }).state, 'pending');
+  const ac5 = [...draftRun, at(req[0], 'SUCCESS', 2, '2026-12-04T10:01:00Z'), at(req[1], 'SUCCESS', 2, '2026-12-04T10:01:00Z')];
+  t('DS-1368 AC5 the ready run\'s required checks green at the head: merges', G(ac5, { readyAt: READY }).state, 'pass');
+  const ac6 = [at(req[0], 'SUCCESS', 2, '2026-12-04T10:01:00Z'), at(req[1], 'SKIPPED', 2, '2026-12-04T10:01:00Z')];
+  t('DS-1368 AC6 a path-filtered skip in a run after ready still passes', G(ac6, { readyAt: READY }).state, 'pass');
+  t('DS-1368 a PR never marked ready (opened ready) reads as before', G(mixed).state, 'pass');
+  t('DS-1368 a skipped check with no time reads as before', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SKIPPED')], { readyAt: READY }).state, 'pass');
+  t('DS-1368 draftSkipped: only a skipped check started before ready', `${draftSkipped(normaliseRollup([draftRun[0]])[0], READY)} ${draftSkipped(normaliseRollup([ac6[1]])[0], READY)} ${draftSkipped(normaliseRollup([mixed[0]])[0], READY)}`, 'true false false');
+  t('DS-1368 readyAtOf: the last ready event\'s time', readyAtOf({ data: { repository: { pullRequest: { timelineItems: { nodes: [{ createdAt: 'a' }, { createdAt: READY }] } } } } }), READY);
+  t('DS-1368 readyAtOf: none for a PR opened ready', readyAtOf({ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }), null);
+  const flakyRed = [...normaliseRollup(mixed), ...normaliseRollup([cr('e2e', 'COMPLETED', 'FAILURE', 9)])];
+  const waive = (readyAt) => flakyWaiver(flakyRed, { required: req, flaky: [{ name: 'e2e', paths: ['nope/**'] }], files: [], readyAt })?.applies;
+  t('DS-1368 a known-flaky waiver does not merge past a draft-era skip (it would without one)', `${waive(READY)} ${waive(null)}`, 'false true');
+}
+t('every required check skipped, nothing succeeded',G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
 t('every check skipped, none required', evaluateGate(normaliseRollup([cr('a', 'COMPLETED', 'SKIPPED'), cr('b', 'COMPLETED', 'SKIPPED')])).state, 'fail');
 t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 'SUCCESS')]).state, 'absent');
 t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
