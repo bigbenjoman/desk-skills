@@ -926,7 +926,8 @@ rm -f "$T/state/runner.json"; queued 40 '["self-hosted","linux","arm64"]'; runne
 hb b1; hb b2 2; hb b3 5; hb b4 9
 check "DS-1349 AC1 four batches within 10 minutes read the repo's runs once" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(reads "runs?status=in_progress")" = 1 ] && [ "$(reads "/jobs")" = 1 ] && [ "$(reads "/runners")" = 1 ]'
 check "DS-1349 AC4 a stored missing runner keeps every batch's merges paused" '[ "$(hb_ok b1)" = false ] && [ "$(hb_ok b2)" = false ] && [ "$(hb_ok b4)" = false ] && [ "$(runner_rec)" = false ]'
-check "DS-1349 the stored read sits beside the finding in runner.json" '[ "$(jq -r ".read.eligible, .read.read, (.read.jobs | length), (.read.runners | length)" "$T/state/runner.json" | tr "\n" " ")" = "1 1 1 1 " ]'
+check "DS-1349 the stored read sits beside the finding in runner.json" '[ "$(jq -r "(.read.runs | length), (.read.jobsOf | length), (.read.jobs | length), (.read.runners | length)" "$T/state/runner.json" | tr "\n" " ")" = "1 1 1 1 " ]'
+check "DS-1349 a finding from a stored read is dated by that read, which the merge driver counts its 30 minutes from" '[ "$(jq -r .runner.checked "$T/state/batches/b4/health.json")" = "$(jq -r .read.at "$T/state/runner.json")" ] && [ "$(jq -r .checked "$T/state/runner.json")" = "$(jq -r .read.at "$T/state/runner.json")" ]'
 read_at=$(jq -r .read.at "$T/state/runner.json")
 rm -f "$T/state/batches/b1/health.json"; hb b1 11
 check "DS-1349 AC2 a read older than 10 minutes is read again and stored with its time" '[ "$(reads "runs?status=queued")" = 2 ] && [ "$(jq -r .read.at "$T/state/runner.json")" != "$read_at" ] && [ "$(hb_ok b1)" = false ]'
@@ -937,11 +938,18 @@ check "DS-1349 a pass within 10 minutes of the last read uses it, the runner sta
 node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
 printf '{"jobs":[{"name":"build","status":"in_progress","labels":["self-hosted","linux","arm64"],"created_at":"%s"}]}\n' "$(ago 60)" > "$T/actions.jobs.other.json"
 rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
-check "DS-1349 AC3 jobs are read for at most the oldest 5 runs, the rest unread" '[ "$(reads "/jobs")" = 5 ] && [ "$(jq -r ".read.read, .read.eligible" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ] && grep -q "/runs/77/jobs" "$T/calls.actions"'
+check "DS-1349 AC3 jobs are read for at most the oldest 5 runs, the rest unread" '[ "$(reads "/jobs")" = 5 ] && [ "$(jq -r "(.read.jobsOf | length), (.read.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ] && grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(hb_ok b1)" = null ]'
 rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"
+# A job 12 minutes queued when the read is stored has waited 15 by a pass 3 minutes later, which
+# finds it stuck from the stored read, as a live read then would.
+queued 12 '["self-hosted","linux","arm64"]'; runners offline
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches/b2/health.json"; : > "$T/calls.actions"; hb b1
+hb b2 3
+check "DS-1349 a stored read holds a job not yet 15 minutes queued, which a later pass counts once it is" '[ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = false ] && [ "$(reads "runs?status=queued")" = 1 ] && [ "$(runner_rec)" = false ]'
+queued 40 '["self-hosted","linux","arm64"]'; runners online
 # AC5: a store that does not parse, or holds no read, is read live.
 echo '{"ok": tr' > "$T/state/runner.json"; rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
-check "DS-1349 AC5 a runner.json that does not parse is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(jq -r .read.eligible "$T/state/runner.json")" = 1 ]'
+check "DS-1349 AC5 a runner.json that does not parse is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(jq -r ".read.runs | length" "$T/state/runner.json")" = 1 ]'
 jq 'del(.read)' "$T/state/runner.json" > "$T/runner.noread" && mv "$T/runner.noread" "$T/state/runner.json"
 rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC5 a runner.json with no stored read is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ]'
