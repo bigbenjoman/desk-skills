@@ -500,7 +500,7 @@ export function parseHttp(out) {
   const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
   const status = Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null;
   const etag = /^etag:[ \t]*(.+?)[ \t]*$/im.exec(head)?.[1] ?? null;
-  return { status, etag, body };
+  return { status, etag, head, body };
 }
 // The buffer is set as desk-ci.mjs sets it: past Node's 1 MiB default, spawnSync cuts stdout short.
 const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });

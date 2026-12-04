@@ -23,6 +23,10 @@ const B = await import('../desk/bin/gh-budget.mjs');
 const M = await import('../desk/bin/mirror/mirror.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const { SHIM_DIR, bucketOf } = await import('../desk/bin/gh-calls.mjs');
+const { parseHttp } = await import('../desk/bin/base-red.mjs');
+const { tryLock, unlock } = await import('../desk/bin/dir-lock.mjs');
+// An answer's text as a reading, as the mirror and the wrapper read it.
+const readingIn = (text, opts) => { const { status, head, body } = parseHttp(text); return B.readingOf(head, { status, body, ...opts }); };
 
 const T0 = Date.parse('2026-12-03T10:00:00Z');
 const R1 = T0 / 1000 + 3600, R2 = T0 / 1000 + 1800;
@@ -70,6 +74,11 @@ const rateCalls = () => { try { return readFileSync(join(T, 'rate-calls'), 'utf8
   const core = await B.ensure({ identity: ID, resource: 'core', root, now: () => T0 + 59 * 1000, gh });
   t('AC1 within 60s the figure is the answer\'s, remaining, limit and reset', [got.fresh, got.figure.remaining, got.figure.limit, got.figure.reset, core.figure.remaining], [true, 4000, 5000, R1, 4500]);
   t('AC1 and no rate-limit read is sent', rateCalls().length, 0);
+  // A reading seen earlier never replaces one seen later for the same reset, whichever is written last.
+  B.record(ID, { readings: [{ resource: 'core', limit: 5000, remaining: 4400, used: 600, reset: R1, at: iso(T0 + 30000), source: 'wrapper' }], root, now: T0 + 30000 });
+  B.record(ID, { readings: [{ resource: 'core', limit: 5000, remaining: 4500, used: 500, reset: R1, at: iso(T0 + 10000), source: 'mirror' }], root, now: T0 + 31000 });
+  const c = B.figure(B.readBudget(root)[ID].core, T0 + 31000);
+  t('AC1 the reading seen later for a reset is kept over one written after it', [c.remaining, c.readings[0].source, c.at], [4400, 'wrapper', iso(T0 + 30000)]);
 }
 
 // ---- AC2: past 60s with no mirror call, one rate-limit read refreshes it -----------------------------
@@ -82,6 +91,27 @@ const rateCalls = () => { try { return readFileSync(join(T, 'rate-calls'), 'utf8
   t('AC2 one rate-limit read refreshes a figure past 60s', [rateCalls(), got.fresh, got.figure.remaining, got.figure.readings[0].source], [['api rate_limit'], true, 3900, 'rate_limit']);
   await B.ensure({ identity: ID, resource: 'core', root, now: () => T0 + 62 * 1000, gh });
   t('AC2 that one read refreshed every bucket, so the next need sends none', rateCalls().length, 1);
+
+  // The gh wrapper's check hands the refresh to a background process, one in any 10 seconds.
+  const bg = join(T, 'ac2-background');
+  cycleAt(bg, T0, github());
+  daemonAt(bg, T0 + 61 * 1000);
+  const started = [], before = rateCalls().length;
+  const background = (res) => started.push(res);
+  const a = await B.ensure({ identity: ID, resource: 'core', root: bg, now: () => T0 + 61 * 1000, gh, background });
+  await B.ensure({ identity: ID, resource: 'graphql', root: bg, now: () => T0 + 65 * 1000, gh, background });
+  await B.ensure({ identity: ID, resource: 'core', root: bg, now: () => T0 + 72 * 1000, gh, background });
+  t('AC2 the wrapper\'s check returns the figure at once, one background refresh in 10s',
+    [a.figure.remaining, a.fresh, rateCalls().length - before, started], [4500, false, 0, ['core', 'core']]);
+  const cliGh = join(STUB, 'gh-cli');
+  writeFileSync(cliGh, '#!/bin/sh\necho \'{"resources":{"core":{"limit":5000,"used":1,"remaining":4999,"reset":4102444800}}}\'\n');
+  chmodSync(cliGh, 0o755);
+  const cliRoot = join(T, 'ac2-cli');
+  daemonAt(cliRoot, Date.now());
+  const cli = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'gh-budget.mjs'), 'refresh', 'core'], { encoding: 'utf8',
+    env: { ...process.env, DESK_MIRROR_DIR: cliRoot, DESK_REAL_GH: cliGh, DESK_GH_IDENTITY: ID } });
+  const fromCli = B.readBudget(cliRoot)[ID]?.core?.readings?.[0];
+  t('AC2 `gh-budget.mjs refresh <resource>` is that background refresh', [cli.status, fromCli?.remaining, fromCli?.source], [0, 4999, 'rate_limit']);
   t('AC2 the bucket for the call is chosen from the command', [bucketOf(['pr', 'view', '1']), bucketOf(['api', 'repos/a/b/pulls']), bucketOf(['api', 'search/issues', '-f', 'q=x']), bucketOf(['config', 'get', 'x'])], ['graphql', 'core', 'search', null]);
 }
 
@@ -97,6 +127,15 @@ const rateCalls = () => { try { return readFileSync(join(T, 'rate-calls'), 'utf8
   t('AC4 the missing figure is logged once within the minute', once.length, 1);
   await B.ensure({ identity: ID, resource: 'core', root, now: () => T0 + 61 * 1000, gh });
   t('AC4 and again once the minute has passed', logText(root).split('\n').filter((l) => l.includes('no GitHub budget figure')).length, 2);
+  const logging = join(root, 'budget-missing.lock');
+  tryLock(logging);
+  t('AC4 while another process is logging the missing figure, this one logs nothing', B.noteMissing(ID, 'test', { root, now: T0 + 200 * 1000 }), false);
+  unlock(logging);
+  t('AC4 and logs once it is done', B.noteMissing(ID, 'test', { root, now: T0 + 200 * 1000 }), true);
+  writeFileSync(B.budgetLog(root), 'x'.repeat(1024 * 1024 + 1));
+  B.logLine('after the move', { root, now: T0 });
+  t('AC4 a full budget log moves whole to budget.log.1, and the next line starts a new one',
+    [readFileSync(`${B.budgetLog(root)}.1`, 'utf8').length, logText(root).trim().endsWith('after the move'), logText(root).length < 100], [1024 * 1024 + 1, true, true]);
 
   // Through the wrapper: the call's output and exit code are gh's, and the missing figure is logged.
   const TOOLS = join(T, 'tools');
@@ -144,13 +183,14 @@ echo "stub: $*"; exit 3
   B.record(ID, { readings: [{ resource: 'graphql', limit: 5000, remaining: 4781, used: 219, reset: R2, at: iso(T0 + 120000), source: 'rate_limit' }], root, now: T0 + 120000 });
   let f = B.figure(B.readBudget(root)[ID].graphql, T0 + 120000);
   t('AC5 a later rate-limit read does not refill a refused bucket before its reset', [f.remaining, f.reset, f.readings.length], [0, R2, 1]);
+  t('AC5 but dates the refusal as checked then, so the figure is fresh and not read again', [f.at, f.age_s, f.readings[0].refused, f.readings[0].source], [iso(T0 + 120000), 0, true, 'mirror']);
   B.record(ID, { readings: [{ resource: 'graphql', limit: 5000, remaining: 4990, used: 10, reset: R2 + 3600, at: iso(R2 * 1000 + 1000), source: 'rate_limit' }], root, now: R2 * 1000 + 1000 });
   f = B.figure(B.readBudget(root)[ID].graphql, R2 * 1000 + 1000);
   t('AC5 once that reset has passed, the next reading is the figure', [f.remaining, f.readings.length], [4990, 1]);
   // A secondary limit says nothing of the bucket: it is logged, not zeroed.
-  const sec = B.readingOf(answer(403, { remaining: 3000, extra: ['Retry-After: 60'] }, { message: 'You have exceeded a secondary rate limit' }).stdout, { source: 'wrapper', now: T0 });
+  const sec = readingIn(answer(403, { remaining: 3000, extra: ['Retry-After: 60'] }, { message: 'You have exceeded a secondary rate limit' }).stdout, { source: 'wrapper', now: T0 });
   t('AC5 a secondary limit is not counted as an empty bucket', [sec.refused, sec.reading.remaining, !!sec.reading.refused], ['secondary', 3000, false]);
-  const nohead = B.readingOf('HTTP/2.0 429 X\r\nRetry-After: 30\r\n\r\n', { body: '{"message":"API rate limit exceeded"}', resource: 'core', source: 'wrapper', now: T0 });
+  const nohead = readingIn('HTTP/2.0 429 X\r\nRetry-After: 30\r\n\r\n{"message":"API rate limit exceeded"}', { resource: 'core', source: 'wrapper', now: T0 });
   t('AC5 a refusal with no rate-limit headers reads empty until its retry-after',
     [nohead.refused, nohead.reading.remaining, nohead.reading.reset, nohead.reading.reset_from], ['primary', 0, T0 / 1000 + 30, 'retry-after']);
 }

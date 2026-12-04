@@ -7,31 +7,36 @@
 //   <mirror root>/budget.json      { <identity>: { <resource>: { readings: [reading] } } }
 //                                  reading: { limit, remaining, used, reset, at, source[, refused,
 //                                  request_id] }, source mirror, wrapper or rate_limit
-//   <mirror root>/budget.log       refusals, secondary limits and missing figures, one line each
+//   <mirror root>/budget.log       refusals, secondary limits and missing figures, one line each; moved
+//                                  to budget.log.1 once it passes LOG_MAX_BYTES
 //   <mirror root>/budget-missing.json   { <identity>: <when a missing figure was last logged> }
+//   <mirror root>/budget-refresh.json   { at }: when the gh wrapper last started a background refresh
 //
-// A bucket keeps one reading per reset time (two within SAME_RESET_S are one): GitHub has been seen to
-// answer one login on one token from two records with different resets, one empty and one not, while
-// /rate_limit read healthy. So the figure is the lowest remaining and the latest reset of the readings
-// whose reset has not passed. A refused answer (refusal) reads as 0 left until its own reset, and no
-// later reading for that reset replaces it. buckets.json (store.mjs) stays the mirror's own gate on its
-// reads; this file is the figure everything else reads.
+// A bucket keeps one reading per reset time (two within SAME_RESET_S are one, the one seen later kept):
+// GitHub has been seen to answer one login on one token from two records with different resets, one
+// empty and one not, while /rate_limit read healthy. So the figure is the lowest remaining and the
+// latest reset of the readings whose reset has not passed. A refused answer (refusal) reads as 0 left
+// until its own reset, and no later reading for that reset replaces it: it only dates the refusal as
+// checked then (checked_at). buckets.json (store.mjs) stays the mirror's own gate on its reads; this
+// file is the figure everything else reads.
 //
 // A figure is fresh for FRESH_MS. Past that, the next process needing it (ensure) refreshes it with
 // one `gh api rate_limit`, which GitHub does not count, while a mirror daemon is running: one process
-// at a time machine-wide, and never holding up the call it was checked for. With no daemon running,
-// or no reading, there is no figure, and that is logged at most once a minute per identity.
+// at a time machine-wide. The gh wrapper hands that refresh to a detached `gh-budget.mjs refresh`, so
+// the call it checked for never waits on it. With no daemon running, or no reading, there is no
+// figure, and that is logged at most once a minute per identity.
 //
 //   node gh-budget.mjs report [--no-refresh]    each identity's core and GraphQL figure, with its age
 //                                               and, where a bucket has more than one, every reading
+//   node gh-budget.mjs refresh <resource>       ensure, for the identity this environment's token is
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 // Not gh-calls.mjs, which loads this from inside its own top-level await: its caller passes the
 // identity, the real gh and an env whose PATH holds no wrapper.
-import { daemonRunning, mirrorRoot, readMirror } from './mirror/store.mjs';
+import { mirrorDown, mirrorRoot } from './mirror/store.mjs';
 
 export const FRESH_MS = 60 * 1000;
 export const MISSING_EVERY_MS = 60 * 1000;
@@ -48,35 +53,30 @@ const missingFile = (root) => join(root, 'budget-missing.json');
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readBudget = (root = mirrorRoot()) => readJson(budgetFile(root)) ?? {};
 
-// Adds a line to budget.log, halving the file once it passes LOG_MAX_BYTES. Never throws.
+// Adds a line to budget.log, first moving the file to budget.log.1 once it passes LOG_MAX_BYTES (a rename,
+// so a line another process appends meanwhile lands in one file or the other). Never throws.
 export function logLine(line, { root = mirrorRoot(), now = Date.now() } = {}) {
   try {
     mkdirSync(root, { recursive: true });
     const file = budgetLog(root);
     let size = 0;
     try { size = statSync(file).size; } catch { /* new */ }
-    if (size > LOG_MAX_BYTES) {
-      const text = readFileSync(file, 'utf8');
-      writeFileSync(file, text.slice(text.indexOf('\n', text.length / 2) + 1));
-    }
+    if (size > LOG_MAX_BYTES) try { renameSync(file, `${file}.1`); } catch { /* another process moved it */ }
     appendFileSync(file, `${new Date(now).toISOString()} ${line}\n`);
     return true;
   } catch { return false; }
 }
 
-// An answer's head (the status line and headers `gh api -i` prints) as
-// { status, resource, limit, remaining, used, reset, request_id, retry_after, headers }, `headers` every
+// An answer's head (the status line and headers `gh api -i` prints, as base-red.mjs parseHttp cuts it) as
+// { resource, limit, remaining, used, reset, request_id, retry_after, headers }, `headers` every
 // x-ratelimit-* header as GitHub sent it. Numbers are null where the header is missing.
 export function headersOf(head) {
-  const text = String(head ?? '');
-  const cut = /\r?\n\r?\n/.exec(text);
-  const h = cut ? text.slice(0, cut.index) : text;
+  const h = String(head ?? '');
   const get = (name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(h)?.[1] ?? null;
   const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   const headers = {};
   for (const m of h.matchAll(/^(x-ratelimit-[\w-]+):[ \t]*(.+?)[ \t]*$/gim)) headers[m[1].toLowerCase()] = m[2];
   return {
-    status: num(/^HTTP\/[\d.]+ (\d{3})/.exec(h)?.[1]),
     resource: get('x-ratelimit-resource'), limit: num(get('x-ratelimit-limit')), remaining: num(get('x-ratelimit-remaining')),
     used: num(get('x-ratelimit-used')), reset: num(get('x-ratelimit-reset')),
     request_id: get('x-github-request-id'), retry_after: num(get('retry-after')), headers,
@@ -98,10 +98,11 @@ export function refusal({ status, remaining = null, retry_after = null }, body =
 }
 
 // One answer as a reading for its bucket, or null where it carried no rate-limit headers and was not
-// refused. `resource` is the bucket to file it under where the answer does not name one. A refused one
-// reads 0 left, until its reset, else after its retry-after, else REFUSED_FALLBACK_S; `why` says which.
-export function readingOf(head, { body = '', resource = null, source, now = Date.now() } = {}) {
-  const h = headersOf(head);
+// refused. `head`, `status` and `body` are the answer as parseHttp reads it, and `resource` the bucket to
+// file it under where the answer does not name one. A refused one reads 0 left, until its reset, else
+// after its retry-after, else REFUSED_FALLBACK_S; `reset_from` says which of the last two.
+export function readingOf(head, { status = null, body = '', resource = null, source, now = Date.now() } = {}) {
+  const h = { ...headersOf(head), status };
   const refused = refusal(h, body);
   if (h.remaining == null && refused !== 'primary') return null;
   const r = { resource: h.resource || resource || 'core', limit: h.limit, remaining: h.remaining, used: h.used, reset: h.reset,
@@ -126,17 +127,24 @@ export function readingsFromRateLimit(json, now = Date.now()) {
 }
 
 const live = (r, now) => Number.isFinite(r?.reset) && r.reset * 1000 > now;
-// A bucket's readings with `r` added: one per reset (within SAME_RESET_S), the newer replacing the
-// older unless the older was refused and the newer is not; none whose reset has passed; at most KEEP,
-// the newest first, never dropping a refused one.
+// When a reading was last seen to hold: its own time, or a later one that found its refusal standing.
+const seen = (r) => Math.max(Date.parse(r.at), Date.parse(r.checked_at ?? r.at));
+// Of two readings for one reset, the one to keep: a refusal over one that was not, which only dates it
+// as checked then; else the one seen later.
+function kept(was, r) {
+  if (was.refused && !r.refused) return seen(r) > seen(was) ? { ...was, checked_at: r.at } : was;
+  if (r.refused && !was.refused) return r;
+  return seen(r) >= seen(was) ? r : was;
+}
+// A bucket's readings with `r` added: one per reset (within SAME_RESET_S, kept); none whose reset has
+// passed; at most KEEP, the latest seen first, never dropping a refused one.
 export function addReading(readings, r, now = Date.now()) {
   let list = (readings ?? []).filter((x) => live(x, now));
   if (live(r, now)) {
     const same = list.find((x) => Math.abs(x.reset - r.reset) <= SAME_RESET_S);
-    if (!same) list.push(r);
-    else if (!(same.refused && !r.refused)) list = list.map((x) => (x === same ? r : x));
+    list = same ? list.map((x) => (x === same ? kept(same, r) : x)) : [...list, r];
   }
-  list.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  list.sort((a, b) => seen(b) - seen(a));
   const refused = list.filter((x) => x.refused);
   const rest = list.filter((x) => !x.refused).slice(0, Math.max(0, KEEP - refused.length));
   return list.filter((x) => x.refused || rest.includes(x));
@@ -162,12 +170,13 @@ export function merged(budget, identity, readings, now = Date.now()) {
 }
 
 // A bucket's figure: { remaining, limit, reset, at, age_s, readings } from its readings whose reset has
-// not passed, the lowest remaining and the latest reset of them, or null when none has.
+// not passed, the lowest remaining and the latest reset of them, `at` when the latest was seen, or null
+// when none has.
 export function figure(bucket, now = Date.now()) {
   const rs = (bucket?.readings ?? []).filter((r) => live(r, now));
   if (!rs.length) return null;
-  const newest = rs.reduce((a, b) => (Date.parse(b.at) > Date.parse(a.at) ? b : a));
-  const at = newest.at;
+  const newest = rs.reduce((a, b) => (seen(b) > seen(a) ? b : a));
+  const at = new Date(seen(newest)).toISOString();
   return {
     remaining: Math.min(...rs.map((r) => r.remaining)), limit: newest.limit, reset: Math.max(...rs.map((r) => r.reset)),
     at, age_s: Math.max(0, Math.round((now - Date.parse(at)) / 1000)), readings: rs,
@@ -197,14 +206,6 @@ export function record(identity, { readings = [], answers = [], root = mirrorRoo
   }
   for (const l of lines) logLine(l, { root, now });
   return lines;
-}
-
-// Why there is no mirror to keep the figure, or null while one runs.
-export function mirrorDown(root = mirrorRoot(), now = Date.now(), live = undefined) {
-  const m = readMirror(root);
-  if (!daemonRunning(m, { now, ...(live ? { live } : {}) })) return 'no mirror daemon is running';
-  if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
-  return null;
 }
 
 // Runs `gh api rate_limit` with `env`'s token, by `gh`, the real gh's absolute path (never the
@@ -245,27 +246,44 @@ export async function refresh(identity, resource, { root = mirrorRoot(), now = (
   } finally { unlock(dir); }
 }
 
-// Logs that `identity` has no figure, unless it was logged in the last MISSING_EVERY_MS. -> whether it logged.
+// Whether to start a background refresh: true, noted in budget-refresh.json, unless one was started in
+// the last 2 × REFRESH_TIMEOUT_MS, so a burst of calls on a stale figure starts one, not one each.
+function claimRefresh(root, now) {
+  const file = join(root, 'budget-refresh.json');
+  if (now - Date.parse(readJson(file)?.at ?? '') < 2 * REFRESH_TIMEOUT_MS) return false;
+  try { mkdirSync(root, { recursive: true }); writeJsonAtomic(file, { at: new Date(now).toISOString() }); return true; } catch { return false; }
+}
+
+// Logs that `identity` has no figure, unless it was logged in the last MISSING_EVERY_MS or another
+// process is logging one now. -> whether it logged.
 export function noteMissing(identity, why, { root = mirrorRoot(), now = Date.now() } = {}) {
+  const dir = lockDir(root, 'missing');
+  try { mkdirSync(root, { recursive: true }); } catch { /* the lock says */ }
+  if (tryLock(dir, { maxAgeMs: 10 * 1000 }) !== true) return false;
   try {
-    const seen = readJson(missingFile(root)) ?? {};
-    if (seen[identity] && now - Date.parse(seen[identity]) < MISSING_EVERY_MS) return false;
-    seen[identity] = new Date(now).toISOString();
-    mkdirSync(root, { recursive: true });
-    writeJsonAtomic(missingFile(root), seen);
-  } catch { /* logged below all the same */ }
-  return logLine(`${identity}: no GitHub budget figure (${why}), so calls go out as before`, { root, now });
+    const last = readJson(missingFile(root)) ?? {};
+    if (last[identity] && now - Date.parse(last[identity]) < MISSING_EVERY_MS) return false;
+    last[identity] = new Date(now).toISOString();
+    try { writeJsonAtomic(missingFile(root), last); } catch { /* logged below all the same */ }
+    return logLine(`${identity}: no GitHub budget figure (${why}), so calls go out as before`, { root, now });
+  } finally { unlock(dir); }
 }
 
 // The figure for the bucket a call spends from, as a process about to make it needs it: a fresh one
 // as it stands (no GitHub call), else refreshed while a mirror daemon runs, else none, logged at most
 // once a minute. `identity` is whose token `env` carries (gh-calls.mjs identityOf), and `gh` the real
-// gh's absolute path, which a refresh runs with `env`. -> { figure, fresh, why }; figure null when there is none.
-export async function ensure({ identity, resource = 'core', root = mirrorRoot(), now = () => Date.now(), env = process.env, gh = null, live } = {}) {
+// gh's absolute path, which a refresh runs with `env`. `background`, where given, is handed the refresh
+// instead (the gh wrapper's detached `refresh`), and the stale figure returned meanwhile.
+// -> { figure, fresh, why }; figure null when there is none.
+export async function ensure({ identity, resource = 'core', root = mirrorRoot(), now = () => Date.now(), env = process.env, gh = null, live, background = null } = {}) {
   const read = () => figure(readBudget(root)[identity]?.[resource], now());
   let f = read();
   if (f && f.age_s * 1000 <= FRESH_MS) return { figure: f, fresh: true, why: null };
-  let why = mirrorDown(root, now(), live);
+  let why = mirrorDown({ root, now: now(), live });
+  if (!why && background) {
+    if (claimRefresh(root, now())) background(resource);
+    return { figure: f, fresh: false, why: 'it is being refreshed in the background' };
+  }
   if (!why) {
     const r = await refresh(identity, resource, { root, now, env, gh });
     if (r.busy) return { figure: f, fresh: false, why: 'another process is refreshing it' };
@@ -320,9 +338,13 @@ if (isMain) {
       const env = { ...process.env, PATH: C.shimmedPath(process.env.PATH, false) };
       for (const resource of SHOWN) await ensure({ identity: C.identityOf(), resource, root, env, gh: C.realGh(env) });
     }
-    console.log(reportLines(readBudget(root), { now: Date.now(), down: mirrorDown(root) }).join('\n'));
+    console.log(reportLines(readBudget(root), { now: Date.now(), down: mirrorDown({ root }) }).join('\n'));
+  } else if (cmd === 'refresh' && rest.length === 1) {
+    const C = await import('./gh-calls.mjs');
+    const env = { ...process.env, PATH: C.shimmedPath(process.env.PATH, false) };
+    await ensure({ identity: C.identityOf(env), resource: rest[0], root: mirrorRoot(env), env, gh: C.realGh(env) });
   } else {
-    console.error('usage: gh-budget.mjs report [--no-refresh]');
+    console.error('usage: gh-budget.mjs report [--no-refresh] | refresh <resource>');
     process.exitCode = 2;
   }
 }

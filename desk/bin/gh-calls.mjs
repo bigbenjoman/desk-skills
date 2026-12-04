@@ -244,26 +244,28 @@ async function logCall(args, { exit, head, env }) {
   appendRecord(record({ args, exit, status, env, gitRemote }));
 }
 
+const BUDGET = join(HERE, 'gh-budget.mjs');
 // The machine's budget figure for the bucket a call spends from (gh-budget.mjs ensure), read beside the
-// call rather than before it, so the call never waits on it: a figure past its minute is refreshed while
-// a mirror daemon runs, and a missing one is logged. Nothing is refused or held here. -> a promise that
-// never rejects.
+// call rather than before it: a missing one is logged, and one past its minute is refreshed, while a
+// mirror daemon runs, by a detached `gh-budget.mjs refresh` this process does not wait for. Nothing is
+// refused or held here. -> a promise that never rejects.
 function budgetCheck(args, env) {
   const resource = bucketOf(args);
   if (!resource) return Promise.resolve(null);
   return (async () => {
     const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
     const clean = { ...env, PATH: shimmedPath(env.PATH, false) };
-    return B.ensure({ identity: identityOf(env), resource, root: S.mirrorRoot(env), env: clean, gh: realGh(env) });
+    const background = (res) => spawn(process.execPath, [BUDGET, 'refresh', res], { env: clean, stdio: 'ignore', detached: true }).unref();
+    return B.ensure({ identity: identityOf(env), resource, root: S.mirrorRoot(env), env: clean, gh: realGh(env), background });
   })().catch(() => null);
 }
 // Keeps a `gh api -i` answer's rate-limit headers as a reading for the machine's budget, a refused
 // one logged with its headers and request id. Never throws.
 async function budgetAnswer(args, text, env) {
   try {
-    const cut = /\r?\n\r?\n/.exec(text);
-    const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
-    const got = B.readingOf(text, { body: cut ? text.slice(cut.index + cut[0].length) : '', resource: bucketOf(args), source: 'wrapper' });
+    const [B, S, { parseHttp }] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs'), import('./base-red.mjs')]);
+    const { status, head, body } = parseHttp(text);
+    const got = B.readingOf(head, { status, body, resource: bucketOf(args), source: 'wrapper' });
     if (got) B.record(identityOf(env), { answers: [got], root: S.mirrorRoot(env) });
   } catch { /* the call stands */ }
 }

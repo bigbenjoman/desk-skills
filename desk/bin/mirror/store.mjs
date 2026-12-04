@@ -133,6 +133,8 @@ export function daemonDown(m, { now = Date.now(), live = alive } = {}) {
   if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
   return null;
 }
+// Why no mirror is reading GitHub under `root`, or null while one is (daemonDown on its mirror.json).
+export const mirrorDown = ({ root = mirrorRoot(), now, live } = {}) => daemonDown(readMirror(root), { now, live });
 // When a buckets.json entry `b` that is empty lets requests through again (ms), or NaN while it is not empty.
 export const bucketResume = (b) => (b?.remaining === 0 ? (b.resume_at ? Date.parse(b.resume_at) : b.reset * 1000) : NaN);
 

@@ -52,9 +52,7 @@ const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
 // rate-limit headers ({ resource, limit, remaining, reset }) or null where it carried none.
 export function answerOf(r) {
   const out = String(r?.stdout ?? '');
-  const { status, etag, body } = parseHttp(out);
-  const cut = /\r?\n\r?\n/.exec(out);
-  const head = cut ? out.slice(0, cut.index) : out;
+  const { status, etag, head, body } = parseHttp(out);
   const h = headersOf(head);
   const rate = h.remaining == null ? null : { resource: h.resource, limit: h.limit, remaining: h.remaining, reset: h.reset };
   let json = null;
@@ -112,11 +110,11 @@ export function prOf(n, more = null) {
 // Whether any of a PR's checks is still queued or running.
 export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.contexts ?? []).some((c) => c.status !== 'COMPLETED');
 
-// Records an answer's rate-limit headers as its bucket's figures, and keeps the answer as a reading for
-// the machine's budget (gh-budget.mjs), which the cycle writes once at its end.
+// Records an answer's rate-limit headers as its bucket's figures, and as a reading for the machine's
+// budget (gh-budget.mjs), dated when the answer came, so the figure is that call's from then on.
 function noteRate(ctx, a, resource) {
-  const got = readingOf(a.head, { body: a.body, resource, source: 'mirror', now: ctx.now });
-  if (got) ctx.answers.push(got);
+  const got = readingOf(a.head, { status: a.status, body: a.body, resource, source: 'mirror', now: ctx.clock() });
+  if (got) store(ctx, () => { for (const l of recordBudget(ctx.identity, { answers: [got], root: ctx.root, now: ctx.clock() })) ctx.log(l); });
   const rate = a.rate;
   if (!rate) return;
   ctx.buckets[rate.resource || resource] = { limit: rate.limit, remaining: rate.remaining, reset: rate.reset, at: new Date(ctx.now).toISOString() };
@@ -320,13 +318,15 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   if (asked.length) serveRequests({ slug, ghRepo }, asked, ctx);
 }
 
-const context = ({ root, now, run, log, rand, startedAt, cycleAt = null, identity }) => ({ root, now, run, log, rand, startedAt: startedAt ?? new Date(now).toISOString(),
-  cycleAt, identity, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], answers: [], requests: S.readRequests(root) });
-// Writes what the cycle (or serve) gathered: the buckets, and every answer's rate-limit headers to the
-// machine's budget under `identity`, whose token gh used (gh-budget.mjs).
+// A cycle's (or serve's) state. `clock` runs on from `now` as real time passes, so a budget reading is
+// dated when its answer came; `identity` is whose token gh used (gh-budget.mjs).
+const context = ({ root, now, run, log, rand, startedAt, cycleAt = null, identity }) => {
+  const began = Date.now();
+  return { root, now, clock: () => now + (Date.now() - began), run, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
+    cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+};
 function finish(ctx) {
   if (ctx.bucketsDirty) store(ctx, () => S.writeBuckets(ctx.buckets, ctx.root));
-  if (ctx.answers.length) store(ctx, () => { for (const l of recordBudget(ctx.identity, { answers: ctx.answers, root: ctx.root, now: ctx.now })) ctx.log(l); });
   if (ctx.failed.length) ctx.log(`the mirror's store under ${ctx.root} could not be written (${ctx.failed.length} write${ctx.failed.length === 1 ? '' : 's'} this cycle): ${ctx.failed[0].message}`);
   return { snapshots: ctx.snapshots, fetches: ctx.fetches, failed: ctx.failed.length };
 }
