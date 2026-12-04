@@ -1,4 +1,4 @@
-// One GET read a screen shows, shared by Health, Decisions and Settings.
+// One GET read a screen shows, shared by Health and Decisions (Settings reads through connection.jsx's useRead).
 import { useEffect, useState } from 'react';
 
 const NOTHING = { data: null, failed: false, status: null, error: null };

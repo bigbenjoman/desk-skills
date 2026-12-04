@@ -127,6 +127,17 @@ describe('the title bar, sidebar and status bar', () => {
     expect(within(document.querySelector('[data-repos]')).getByText('◆ 13')).toBeTruthy();
   });
 
+  it("a tickets event lands on the snapshot's rows for its repo: upserts replace or join, removed keys leave", async () => {
+    const snapshot = fixture();
+    snapshot.tickets = { owner__x: [{ key: 'X-1', state: 'ready' }, { key: 'X-2', state: 'ready' }] };
+    const Rows = ({ snapshot: s }) => <p data-rows="">{(s?.tickets?.owner__x ?? []).map((t) => `${t.key}:${t.state}`).join(' ')}</p>;
+    const s = await open({ routes: { ...SOME, inbox: Rows }, snapshot });
+    cmd('1');
+    const rows = () => document.querySelector('[data-rows]').textContent;
+    s.send('tickets', { slug: 'owner__x', upsert: [{ key: 'X-2', state: 'running' }, { key: 'X-3', state: 'ready' }], remove: ['X-1'] });
+    expect(rows()).toBe('X-2:running X-3:ready');
+  });
+
   it('AC2 a repo set up with no batch yet is listed too, with no counts', async () => {
     const snapshot = fixture();
     snapshot.repos = [];
@@ -263,6 +274,25 @@ describe('only the screens that exist', () => {
     cmd('4');
     expect(screen.getByText('Inbox page')).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
+  });
+
+  it('AC16 with Repos shipped, ⌘2 opens it from any screen, and the sidebar lists Repos ⌘2 with each repo under it', async () => {
+    await open({ routes: { ...SOME, repos: ({ path }) => <p>Repos page {path}</p> } });
+    cmd('1');
+    cmd('2');
+    expect(screen.getByText('Repos page /repos')).toBeTruthy();
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Repos');
+    const label = within(nav()).getByRole('button', { name: 'Repos' });
+    expect(label.title).toBe('Repos ⌘2');
+    expect(label.textContent).toBe('Repos⌘2');
+    expect(label.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
+    expect(label.getAttribute('aria-current')).toBe('page');
+    expect(within(nav()).getByRole('list', { name: 'Repos' }).querySelectorAll('li').length).toBe(5);
+    fireEvent.click(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }));
+    expect(screen.getByText('Repos page /repos/owner__studia-web')).toBeTruthy();
+    expect(document.querySelector('[data-page-title]').textContent).toBe('studia-web · Queue');
+    fireEvent.click(label);
+    expect(screen.getByText('Repos page /repos')).toBeTruthy();
   });
 
   it('DS-1007 AC4 ⌘1 opens the Inbox from a ticket page, and the sidebar lists Inbox ⌘1 with its count', async () => {
