@@ -143,9 +143,21 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // for a step or a choice: asksStep, ASKS_CHOICE, a later step named for someone (then Ben needs to run …, then run …), or an
 // approval (the person's to give, whatever finishes first). A GitHub rate limit a gh command hit, with
 // no reset named, takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO
-// time or null). Only a limit hit: a question that merely names GitHub's rate limit is the person's.
+// time or null). Only a limit hit, in any wording ("exceeded", "hit", "blocked updating PR #9",
+// "stopped by GitHub's API rate limit"): a question that merely names GitHub's rate limit is the
+// person's. Where gh gives no reset still ahead, or a GitHub call failed with a server error (HTTP 500,
+// 502, 503 or 504), it waits `backoffMs` from now (pass.mjs steps it along health.mjs serverDelay).
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
-const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
+const GH_WORD = String.raw`\b(?:gh|GitHub|GraphQL)\b`;
+const GH_LIMIT_NAME = String.raw`\b(?:(?:API|GraphQL|secondary|core|REST)\s+)?rate[- ]limits?\b`;
+const STOPPED = String.raw`(?:block(?:ed|s|ing)?|stop(?:ped|s|ping)?|prevent(?:ed|s|ing)?|cut\s+(?:\w+\s+)?off|refus(?:ed|es|ing)|reject(?:ed|s|ing)|denied|halt(?:ed|s)?|interrupt(?:ed|s)?|exhausted|reached|ran out|kicked in)\b`;
+const GH_RATE = new RegExp(String.raw`\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|${GH_WORD}[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b|${GH_LIMIT_NAME}[^.;\n?]{0,40}?\b${STOPPED})|\b${STOPPED}[^.;\n?]{0,30}?\b(?:by|on)\b[^.;\n?]{0,30}?${GH_WORD}[^.;\n?]{0,30}?${GH_LIMIT_NAME}`, 'i');
+// A GitHub call that failed with a server error: GitHub (gh, GraphQL) and the error in one sentence,
+// in either order. Not GitHub Actions: an app's 500 in a CI job is no GitHub outage.
+const GH_5XX = new RegExp(String.raw`(?=[^.;\n]*\b(?:gh|GitHub(?!\s+Actions)|GraphQL)\b)[^.;\n]*?(?:\bHTTP(?:/[\d.]+)?:?\s*50[0234]\b|\b50[0234]\s+(?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:?\s*50[0234]\b|\bserver error\b)`, 'i');
+// Whether a park's question names a GitHub rate limit hit or a GitHub server error: the waits pass.mjs
+// bounds along the backoff ladder.
+export const githubWait = (question) => GH_RATE.test(String(question ?? '')) || GH_5XX.test(String(question ?? ''));
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 // A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
@@ -203,16 +215,26 @@ const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 // load?') stays in it.
 const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
-export function transientClear(question, now, { ghReset } = {}) {
+// { cond, why }: the timer, and for a backoff why no reset was used; null where there is none.
+export function transientTimer(question, now, { ghReset, backoffMs } = {}) {
   const q = String(question ?? '');
   if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  const after = (at) => ({ kind: 'after', at: new Date(at).toISOString() });
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
   let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
-  if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
-  if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
+  const ghRate = !(at > now) && GH_RATE.test(q);
+  const read = ghRate && ghReset ? ghReset() ?? null : null;
+  if (ghRate && ghReset) at = Date.parse(read ?? '');
+  if (at > now) return { cond: capAfter(after(at), now) };
   const run = CI_RUN.exec(q);
-  return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
+  if (run) return { cond: { kind: 'run-completed', run: Number(run[1]) } };
+  if (!(backoffMs > 0)) return null;
+  const why = ghRate
+    ? (read ? `the reset gh api rate_limit gave, ${read}, is not after now` : 'gh api rate_limit gave no reset it could read')
+    : GH_5XX.test(q) ? 'a GitHub server error names no reset' : null;
+  return why ? { cond: after(now + backoffMs), why } : null;
 }
+export const transientClear = (question, now, opts) => transientTimer(question, now, opts)?.cond ?? null;
 
 const STATE_PREFIX = /^\$(?:DESK_STATE|\{DESK_STATE\})(?:\/|$)/;
 // A relative path that climbs out of where it is read from (`..`) names somewhere else.

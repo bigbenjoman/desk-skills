@@ -134,6 +134,9 @@ const failureKind = (out) => (SERVER.test(out ?? '') ? 'server' : NETWORK.test(o
 // day, and told as one item for the repo once the third retry has failed too. It holds no spawn.
 const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
 const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
+// How many tries that ladder has before it is told: a park waiting on GitHub backs off along it too
+// (pass.mjs clearsWhenOf), and goes to the person once it is spent.
+export const SERVER_BACKOFF_STEPS = SERVER_BACKOFF_MS.length;
 // How long after its `n`th failing try in a row a server error is tried again.
 export const serverDelay = (n) => Math.min(SERVER_BACKOFF_MS[n - 1] ?? SERVER_BACKOFF_MS.at(-1) * 3 ** (n - SERVER_BACKOFF_MS.length), SERVER_BACKOFF_CAP_MS);
 const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
