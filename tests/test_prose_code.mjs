@@ -4,8 +4,9 @@
 // tests/prose_code.covers (one path or glob per line, merged by union) names every module the check
 // imports, directly or through another (checked below), so a change to any of them runs this suite.
 // Each fixture under tests/fixtures/prose-code/ adds one kind of drift beside a reference the code has;
-// the check must name the bad one and pass the good one. Then the real skills and agents tree, against
-// the empty baseline, in-process and under two seconds.
+// the check must name the bad one and pass the good one. The real skills and agents tree is checked
+// in-process and under two seconds; holding it to the empty baseline is the static stage's check
+// (tests/static_checks.mjs).
 import childProcess from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -20,11 +21,11 @@ const started = [];
 for (const k of SPAWNERS) childProcess[k] = (...a) => { started.push(`${k} ${a[0]}`); throw new Error(`prose check started a process: ${k}`); };
 syncBuiltinESMExports();
 const t0 = performance.now();
-const { check, gate, readBaseline, report, optOuts, OPT_OUT, facts, verdict, staleReport, baselineEntries } = await import('./prose_check.mjs');
+const { check, gate, readBaseline, report, optOuts, OPT_OUT, facts, verdict, baselineEntries } = await import('./prose_check.mjs');
 const { markdownFiles } = await import('./command_shapes.mjs');
 const { DEFAULT_PATHS } = await import('./prose_scan.mjs');
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tree = check(markdownFiles(DEFAULT_PATHS.map((p) => join(R, p))));
+check(markdownFiles(DEFAULT_PATHS.map((p) => join(R, p))));
 const ms = performance.now() - t0;
 Object.assign(childProcess, real);
 syncBuiltinESMExports();
@@ -172,16 +173,10 @@ const added = check([join(R, PHASE0)], { values: { 'known-untracked': { files: [
 t('DS-888 AC4 a file added to the known-untracked list fails Phase 0\'s unregenerated region, naming it and the regenerate command',
   `${added.map((x) => `${x.file} ${x.value}`).join(', ')} ${added.every((x) => x.message.includes(WRITE))}`, `${PHASE0} known-untracked true`);
 
-// ---- AC9 / DS-890 AC1: the real tree has no finding, and the baseline is empty ---------------------
+// ---- AC9 / DS-890 AC1: the baseline is empty. That the real tree has no finding it does not hold,
+// and that each of its entries still matches one, is the static stage's check (tests/static_checks.mjs).
 const baseline = readBaseline();
-const g = gate(tree, baseline);
-for (const x of g.fresh.slice(0, 20)) console.log(`  new: ${report(x)}`);
-t('AC9 the real tree has no finding the baseline does not hold', g.fresh.length, 0);
 tj('DS-890 AC1 the baseline is empty', baseline, []);
-const run = cli();
-t('DS-890 AC1 the CLI passes and reports zero baseline entries',
-  [run.status, /^0 finding\(s\) the baseline does not hold; 0 baseline entries remain$/m.test(run.stdout)].join(' '), '0 true');
-tj('DS-884 AC4 every baseline entry still matches a finding in the real tree', g.stale.map(staleReport), []);
 const heldTree = baselineEntries(found('queue-sub.md'));
 t('a baseline entry matches its finding wherever the line moves', gate(found('queue-sub.md').map((x) => ({ ...x, line: x.line + 7 })), heldTree).fresh.length, 0);
 t('a baseline entry is keyed by file, kind, value and context, never line', heldTree.every((e) => Object.keys(e).join() === 'file,kind,value,context'), true);
