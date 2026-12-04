@@ -4462,10 +4462,13 @@ function redRunHolds(w) {
 // Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
 // still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
 // (cap_asked) so a later pass, or a done on it, does not raise it again. -> the batch line.
+const CAP_ASK_STOP = 'so desk starts no further repair';
+// Whether a needs-you ask's text is the cap's for `branch`: green finds it by this, as its marked row may be archived.
+const isCapAsk = (text, branch) => text.startsWith(`${branch} is still red on `) && text.includes(`, ${CAP_ASK_STOP}: `);
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
-  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), so desk starts no further repair: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
   if (newest.cap_asked != null) asked = 'asked on needs-you';
@@ -10436,7 +10439,7 @@ let baseRedNotice = null;
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
-      capAsks: Object.values(queue().tickets).filter((t) => t.cap_asked != null).map((t) => ({ key: t.key, id: t.cap_asked })),
+      capAsks: capAsksOf(),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,
     }),
@@ -10447,11 +10450,19 @@ let baseRedNotice = null;
       'drop-cap-ask': (a) => {
         let gone;
         try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
-        qTry(['set', a.key, 'cap_asked=null']);
-        if (gone) report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} (on ${a.key}) is taken off needs-you, as ${DEFAULT_BRANCH} reads green`);
+        if (a.key) qTry(['set', a.key, 'cap_asked=null']);
+        if (gone) report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id}${a.key ? ` (on ${a.key})` : ''} is taken off needs-you, as ${DEFAULT_BRANCH} reads green`);
       } },
     report,
   });
+}
+// The repair-cap asks to take off once the base reads green, each { id, key }: every cap ask on needs-you
+// for this base, found by its text, with the live row marked with it (key null where that row is archived
+// or never took the mark), and each live row still marked for an ask no longer there, so its mark clears.
+function capAsksOf() {
+  const marked = Object.values(queue().tickets).filter((t) => t.cap_asked != null);
+  const ids = new Set([...readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH)).map((a) => a.id), ...marked.map((t) => t.cap_asked)]);
+  return [...ids].map((id) => ({ id, key: marked.find((t) => t.cap_asked === id)?.key ?? null }));
 }
 
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the

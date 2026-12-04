@@ -412,9 +412,11 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
           // A head that fails while main's check has not passed since the last one notified continues
           // that spell, and keeps its push key (`spell`), so the person is not told again.
           const n = s.notified;
-          // An unread earlier check (p.error) shows no pass, so it continues the spell too.
+          // A check it could not read (p.error) continues the spell only at or below the notified head, where
+          // every newer one was read; above it a pass may be hidden, so a new spell starts rather than staying silent.
           const spell = n?.sha && git('merge-base', '--is-ancestor', n.sha, head).ok && !git('merge-base', '--is-ancestor', n.sha, base).ok
-            && (!p.sha || git('merge-base', '--is-ancestor', p.sha, n.sha).ok) ? (n.spell ?? n.sha) : head;
+            && (p.error ? git('merge-base', '--is-ancestor', p.at, n.sha).ok : !p.sha || git('merge-base', '--is-ancestor', p.sha, n.sha).ok)
+            ? (n.spell ?? n.sha) : head;
           s.notified = { sha: head, spell, by: selfSlug(), text };
           save();
           record(dir, at, `release: ${text}`);

@@ -231,7 +231,8 @@ function* gate(s) {
 //   liveRepair whether a live repair holds the spell (pass.mjs baseRedLive), which sets its deadline
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
-//   capAsks    [{ key, id }]: each repair row marked with the needs-you ask a capped red put there (cap_asked)
+//   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
+//              it (cap_asked), or key null where none is (pass.mjs capAsksOf)
 //   at, dry    the pass's time (ISO), and a dry run
 // Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), drop-cap-ask {key, id}
 // (once the base reads green, the repair-cap ask taken off needs-you and its mark cleared), and the shared report.
