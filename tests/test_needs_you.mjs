@@ -2034,6 +2034,20 @@ const setNow = N.record({ word: 'nu', ticket: 'unset:worker-web-read', action: '
 t('DS-389 AC3 once it is set, done requeues every ticket parked on it, and only those', `${setNow.ok} ${['N-1', 'N-2', 'N-3'].map((k) => queueOf('nu').tickets[k].state).join()}`, 'true triaged,triaged,parked');
 t('DS-389 AC3 and the item leaves the list', nu().some((i) => i.kind === 'config'), false);
 
+// DS-1112: an unset row's item holding a ticket, put off with an owner, still needs one when put off again.
+put('nuo', { port: 5309, beat: 1, supervised: true, tickets: {
+  'N-1': parked('A', 40, 'CONFIG_DENIED: worker-web-read (unset): the ticket needs the published rate; look it up for me'),
+  'N-2': parked('A', 30, 'needs worker-web-read to read the vendor terms page'),
+  'H-1': { state: 'parked', lane: 'A', held_by: 'N-1', park: { question: 'held by orchestrator: blocked by N-1 — starts once their PRs merge (H-1)' } },
+} });
+{
+  const owned = N.record({ word: 'nuo', ticket: 'unset:worker-web-read', action: 'not-now', text: 'Ben Lavender' });
+  const again = N.record({ word: 'nuo', ticket: 'unset:worker-web-read', action: 'not-now' });
+  const register = readFileSync(NN.notNowPath(loadRepos().find((r) => r.name === 'nuo').stateDir), 'utf8').trim().split('\n');
+  t('DS-1112 AC1 an unset row\'s item put off with an owner is refused a second put-off with none, and keeps its owner',
+    `${owned.ok} ${again.ok} ${again.line.includes('it holds 1 ticket')} ${register.at(-1).includes('"by":"Ben Lavender"')}`, 'true false true true');
+}
+
 // ---- DS-1134: parks on one refused §3 row the config has but not at yes are one item proposing the row
 // G-1 and G-2 carry the `none` clears-when harvest stores on a park with no condition (pass/advance.mjs);
 // G-2 also names git-push, a row already yes, so it groups under the row it was refused on.
@@ -2682,7 +2696,8 @@ const kpCount = () => N.needsCount(loadRepos().find((r) => r.name === 'kappa407'
 t('DS-407 desk-q counts the step as needing you, as the list shows it', `${kpCount().shown} ${kpCount().putOff}`, '1 0');
 const kpDone = N.record({ word: 'kappa407', ticket: 'step:OPS-9', action: 'done' });
 t('DS-407 done records nothing: the pass reads the step from Jira', `${kpDone.ok} ${/next pass that reads OPS-9 from Jira lifts the hold/.test(kpDone.line)}`, 'true true');
-const kpOff = N.record({ word: 'kappa407', ticket: 'step:OPS-9', action: 'not-now' });
+// It holds tickets, so its put-off names an owner (DS-1112).
+const kpOff = N.record({ word: 'kappa407', ticket: 'step:OPS-9', action: 'not-now', text: 'Ben Lavender' });
 t('DS-407 not-now puts it off, in the list and in desk-q\'s count', `${kpOff.ok} ${kp().length} ${kpCount().shown} ${kpCount().putOff}`, 'true 0 0 1');
 // DS-687: a blocker triage called needed only to merge is another ticket's code, not the person's step, so
 // it is no item; a step triage also called merge still is one.
@@ -2737,7 +2752,7 @@ t('DS-407 AC2 a step two batches wait on is one item, listing the PRs in both', 
 t('DS-407 AC2 it is keyed in the standing batch', kAll[0]?.r.batch ?? null, null);
 t('DS-407 AC2 desk-q counts it once for the repo, with its tickets now changed since the not-now', `${kRow().batches.length} ${N.needsCount(kRow()).shown}`, '2 1');
 t('DS-407 AC2 the feature batch on its own lists the same one item', N.collect({ word: 'kappa407:KF' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key).join(), 'step:OPS-9');
-const kfOff = N.record({ word: 'kappa407:KF', ticket: 'step:OPS-9', action: 'not-now' });
+const kfOff = N.record({ word: 'kappa407:KF', ticket: 'step:OPS-9', action: 'not-now', text: 'Ben Lavender' });
 const kfBatch = () => loadRepos().find((r) => r.slug === 'acme__kappa407' && r.batch != null);
 const kfOnly = () => N.needsCount(repoRow([kfBatch()]));
 t('DS-407 AC2 put off from the feature batch, it is put off in the standing batch\'s register', `${kfOff.ok} ${kfOff.line.includes(join('.desk-autopilot', 'acme__kappa407', 'not-now'))}`, 'true true');
@@ -2786,7 +2801,7 @@ t('DS-407 AC2 and every count reads it put off: the repo, the feature batch alon
   const xi = () => loadRepos().find((r) => r.name === 'xi685');
   const xiGroup = () => { let g = null; for (const l of strip(repoScreen(xi())).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (/^ +\S+ {2}H-6 /.test(l)) return g; } return null; };
   t('DS-685 AC5 the held ticket is a step row, drawn under Needs you', `${N.needsCount(xi()).stepRows.map((x) => x.t.key).join()} ${xiGroup()}`, 'H-6 Needs you');
-  const xiOff = N.record({ word: 'xi685', ticket: 'step:OPS-7', action: 'not-now' });
+  const xiOff = N.record({ word: 'xi685', ticket: 'step:OPS-7', action: 'not-now', text: 'Ben Lavender' });
   t('DS-685 AC5 the step put off, the ticket it holds is drawn under Put off and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Put off');
 }
 
@@ -3024,7 +3039,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const input = { key: 'OPS-8', category: 'new', type: 'Task', summary: 'Record the webhook payload', labels: ['ben-input'] };
   put('psi1494', { port: 4496, beat: 1, supervised: true, inputLabels: 'ben-input', tickets: { 'H-8': held('OPS-8') }, triage: { 'H-8': { blockers: [input] } } });
   const psi = () => N.needsCount(loadRepos().find((r) => r.name === 'psi1494'));
-  N.record({ word: 'psi1494', ticket: 'step:OPS-8', action: 'not-now' });
+  N.record({ word: 'psi1494', ticket: 'step:OPS-8', action: 'not-now', text: 'Ben Lavender' });
   const s = N.record({ word: 'psi1494', ticket: 'step:OPS-8', action: 'done' });
   t('issue-1494 AC1 done on a put-off step is noted as a listed one is, and it leaves Put off',
     `${s.ok} ${/: noted: the next pass that reads OPS-8 from Jira .* It leaves Put off \(/.test(s.line)} ${psi().putOff} ${psi().shown}`, 'true true 0 0');
@@ -3365,7 +3380,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-786 AC2 desk-q counts it', N.needsCount(loadRepos().find((r) => r.slug === 'acme__chi786')).shown, 1);
   const done786 = N.record({ word: 'chi786', ticket: 'promotion:1001', action: 'done' });
   t('DS-786 done records nothing: the next pass reads its checks again', `${done786.ok} ${queueOf('chi786').promotion.red.pr} ${items().length}`, 'true 1001 1');
-  const off786 = N.record({ word: 'chi786', ticket: 'promotion:1001', action: 'not-now' });
+  const off786 = N.record({ word: 'chi786', ticket: 'promotion:1001', action: 'not-now', text: 'Ben Lavender' });
   t('DS-786 not-now puts it off', `${off786.ok} ${items().some((i) => i.t.key === 'promotion:1001')}`, 'true false');
   put('chi786', { port: 4796, beat: 1, supervised: true, tickets: kids, ...batch({ pr: 1001, red: { ...red, head: 'f'.repeat(40) } }) });
   t('DS-786 a new head brings it back', items().some((i) => i.t.key === 'promotion:1001'), true);
@@ -4063,6 +4078,9 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const unowned = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now' });
   t('DS-1112 AC1 a not-now with no owner on an item holding 3 is refused, naming the 3',
     `${unowned.ok} ${unowned.line.includes('it holds 3 tickets, so putting it off names who owns it: not-now "<owner>". Nothing was recorded.')} ${registerOf('ds600a').includes('P-1')}`, 'false true false');
+  const answeredOff = N.record({ word: 'ds600a', ticket: 'P-1', action: 'resume', text: 'not now' });
+  t('DS-1112 AC1 a resume of "not now" on it is refused the same way, naming the 3',
+    `${answeredOff.ok} ${answeredOff.line} ${registerOf('ds600a').includes('P-1')}`, 'false ds600a P-1: it holds 3 tickets, so putting it off names who owns it: not-now "<owner>". Nothing was recorded. false');
   const off1 = N.record({ word: 'ds600a', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   t('DS-600 AC4 not-now on it says it stays listed while any wait behind it', `${off1.ok} ${off1.line.includes('It is still listed while any ticket waits behind it (3 do now).')}`, 'true true');
   t('DS-1112 AC1 the owner named is written as the put-off\'s owner', registerOf('ds600a').includes('"by":"Ben Lavender"'), true);
@@ -4129,9 +4147,9 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   // AC3: the ticket first in its chain parks on a question only the person answers: it is listed, and put off it is
   // still listed, with every ticket waiting behind it counted (the put-off park and its nine).
   put('ds716c', { port: 4718, beat: 1, supervised: true, tickets: { 'S-1': parked('A', 60, 'Which price?'), 'C-1': laneC('S-1'), ...nine('C-1') } });
-  N.record({ word: 'ds716c', ticket: 'C-1', action: 'not-now' });
+  N.record({ word: 'ds716c', ticket: 'C-1', action: 'not-now', text: 'Ben Lavender' });
   t('DS-716 AC3 the chain head is listed in place of the put-off park', keysIn('ds716c').join(), 'S-1');
-  N.record({ word: 'ds716c', ticket: 'S-1', action: 'not-now' });
+  N.record({ word: 'ds716c', ticket: 'S-1', action: 'not-now', text: 'Ben Lavender' });
   const s1 = N.collect({ word: 'ds716c' }).items;
   t('DS-716 AC3 put off too, the head is still listed with the count of tickets waiting behind it',
     `${s1.map((i) => i.t.key).join()} ${s1[0]?.behind} ${/10 tickets wait behind it/.test(s1[0]?.need ?? '')}`, 'S-1 10 true');
@@ -4169,7 +4187,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   // AC7: lane C parks held in a chain, and a held ticket behind two of them: each is counted once.
   put('ds716f', { port: 4721, beat: 1, supervised: true, tickets: { 'S-1': parked('A', 60, 'Which price?'), 'C-1': laneC('S-1'), 'C-2': laneC('S-1|C-1'),
     'H-1': behind('H-1', 'C-1|C-2'), 'H-2': behind('H-2', 'C-2') } });
-  N.record({ word: 'ds716f', ticket: 'S-1', action: 'not-now' });
+  N.record({ word: 'ds716f', ticket: 'S-1', action: 'not-now', text: 'Ben Lavender' });
   const f = N.collect({ word: 'ds716f' }).items;
   t('DS-716 AC7 the count behind the head counts each ticket once, and neither lane C park is listed',
     `${f.map((i) => i.t.key).join()} ${f[0]?.behind} ${/4 tickets wait behind it/.test(f[0]?.need ?? '')}`, 'S-1 4 true');

@@ -3390,9 +3390,13 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
-  // A not-now or waiting on an item tickets wait behind names who owns it, as its text.
-  const owner = ownerOf(text);
-  const unowned = ['not-now', 'waiting'].includes(verb) ? unownedRefusal(heldBehind(r, ticket), owner, verb) : null;
+  // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
+  // resume of "not now" puts a park off too (answer.mjs), with no owner, so it is refused the same way.
+  const notNowAnswer = ['answer', 'resume'].includes(verb) && NOT_NOW.test(text);
+  const owner = notNowAnswer ? null : ownerOf(text);
+  const unowned = ['not-now', 'waiting'].includes(verb) || notNowAnswer
+    ? unownedRefusal(heldBehind(r, ticket), owner, verb === 'waiting' ? 'waiting' : 'not-now')
+    : null;
   if (unowned) return say(false, unowned);
   const putOff = () => addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: owner, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
@@ -3738,7 +3742,8 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
       .flatMap((b) => needsRows(b).filter((x) => x.t.state === 'parked' && namesRow(String(x.t.park?.question ?? ''), key)).map((x) => ({ r: b, t: x.t })));
     if (parked.length) {
       const g = { r: standingOf(repos, c.named), key, parked };
-      i = { r: g.r, t: { key: ticket }, ...unsetItem(g) };
+      // With its held count, as the list counts it, so a not-now on it put off already needs its owner.
+      i = { r: g.r, t: { key: ticket }, ...unsetItem(g), behind: heldBehindAll(parked.map((p) => [p.r, p.t.key])) };
       i.putOffKey = putOffKey(i.r, i.t, i);
     }
   }
