@@ -17,7 +17,7 @@ import { FEATURE_PLAN_PREFIX, readQueue, planPark } from './batch-state.mjs';
 import { listBatches, markStart, startMark, clearStartMark, settleStarted } from './batches.mjs';
 import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
-import { admissionRefusal } from './gate.mjs';
+import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { callLogin } from './call-login.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 
@@ -141,7 +141,7 @@ function ensureBranch(branch) {
 function untriggeredOn(base, branches) {
   let required = [];
   try { required = [].concat(E.configValues('required-checks') ?? []).filter((c) => c && !E.isNone(c)); } catch { return null; }
-  return admissionRefusal(base, { required, branches, defaultBranch: E.configValue('default-branch') || 'main', repo: E.ghRepo() });
+  return admissionRefusal(base, { required, branches, defaultBranch: E.configValue('default-branch') || 'main', repo: E.ghRepo(), cache: workflowsCache(E.cacheDir) });
 }
 
 // ---- what a drafted spine files as ---------------------------------------------------------------

@@ -43,9 +43,14 @@ pause_for(){
 hold_left(){ local left=$(( $1 - $(date +%s) )); [ "$left" -ge 1 ] || left=1; [ "$left" -le 120 ] || left=120; echo "$left"; }
 
 # The pause after a loop with no ready PR: MERGE_DRIVER_IDLE_SECS, doubled on each such loop in a row
-# (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS.
+# (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS. Where the caller sets
+# WAKE_GAP_SECS, a wake cuts a pause short at most once in that many seconds (LAST_WAKE), so workers
+# exiting often cannot keep it at a slice; at 0 every wake cuts it short.
 IDLE_SECS="${MERGE_DRIVER_IDLE_SECS:-60}"; IDLE_MAX_SECS="${MERGE_DRIVER_IDLE_MAX_SECS:-600}"; WAKE_SECS="${MERGE_DRIVER_WAKE_SECS:-60}"
-IDLE_RUN=0
+WAKE_GAP_SECS=0
+IDLE_RUN=0; LAST_WAKE=0
+# IDLE_FILE, where the caller sets it, keeps IDLE_RUN as `<run> <epoch>` across a restart of the driver.
+IDLE_FILE=""
 # secs_settings <var>...: each MERGE_DRIVER_<var> must be a whole number of seconds above 0.
 secs_settings(){
   local v
@@ -61,33 +66,50 @@ backoff_secs(){
   [ "$secs" -le "$2" ] || secs="$2"
   echo "$secs"
 }
+now_s(){ date +%s; }
+idle_save(){ [ -z "$IDLE_FILE" ] || printf '%s %s\n' "$IDLE_RUN" "$(now_s)" > "$IDLE_FILE" 2>/dev/null || true; }
+idle_reset(){ IDLE_RUN=0; idle_save; }
+# idle_restore: takes up the saved run when it was saved within two of the longest pauses, so a driver
+# restarted mid-backoff carries on and one that was down a long while starts again at the first pause.
+idle_restore(){
+  local run="" at=""
+  [ -n "$IDLE_FILE" ] && [ -f "$IDLE_FILE" ] || return 0
+  read -r run at < "$IDLE_FILE" || true
+  case "$run$at" in ''|*[!0-9]*) return 0 ;; esac
+  [ $(( $(now_s) - at )) -gt $(( IDLE_MAX_SECS * 2 )) ] || IDLE_RUN="$run"
+}
 # idle_pause <mark> <loop|sweep> <path>...: ends early once any <path> (the repo's exits folder, where a
 # worker's exit lands, or a batch's merge-driver/wake, which the pass touches as a PR leaves draft) has
-# changed since <mark> was touched, as the loop began.
+# changed since <mark> was touched, as the loop began; within WAKE_GAP_SECS of the last such end, it ends
+# as that gap does instead.
 idle_pause(){
   local mark="$1" what="$2" secs
   shift 2
   secs=$(backoff_secs "$IDLE_SECS" "$IDLE_MAX_SECS" "$IDLE_RUN")
-  IDLE_RUN=$((IDLE_RUN + 1))
+  IDLE_RUN=$((IDLE_RUN + 1)); idle_save
   [ "$IDLE_RUN" -eq 1 ] || log "idle $what $IDLE_RUN in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
   wait_woken "$secs" "$mark" "$@"
 }
 # wait_woken <secs> <mark> <path>...: waits <secs> in slices of MERGE_DRIVER_WAKE_SECS, ending early once
-# any <path> has changed since <mark> was touched.
+# any <path> has changed since <mark> was touched; within WAKE_GAP_SECS of the last such end, it ends as
+# that gap does instead.
 wait_woken(){
-  local left="$1" mark="$2" slice woke
+  local left="$1" mark="$2" slice woke="" gap cut=""
   shift 2
   while [ "$left" -gt 0 ]; do
     slice="$WAKE_SECS"; [ "$slice" -le "$left" ] || slice="$left"
     pause "$slice"
     left=$((left - slice))
     [ "$left" -gt 0 ] || break
-    woke=$(find "$@" -maxdepth 0 -newer "$mark" 2>/dev/null | head -1)
-    if [ -n "$woke" ]; then
-      case "$woke" in */wake) log "woken: a PR left draft — looking again now" ;; *) log "woken: a worker exited — looking again now" ;; esac
-      return 0
-    fi
+    [ -n "$woke" ] || woke=$(find "$@" -maxdepth 0 -newer "$mark" 2>/dev/null | head -1)
+    [ -n "$woke" ] || continue
+    gap=$(( LAST_WAKE + WAKE_GAP_SECS - $(now_s) ))
+    if [ "$gap" -le 0 ]; then cut=1; break; fi
+    if [ "$gap" -lt "$left" ]; then left="$gap"; cut=1; fi
   done
+  [ -n "$cut" ] || return 0
+  LAST_WAKE=$(now_s)
+  case "$woke" in */wake) log "woken: a PR left draft — looking again now" ;; *) log "woken: a worker exited — looking again now" ;; esac
 }
 
 # The pause after a loop whose ready PRs all wait (on CI, a review or a person): MERGE_DRIVER_BUSY_SECS,

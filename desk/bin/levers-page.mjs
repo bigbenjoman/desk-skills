@@ -718,9 +718,11 @@ function benchTable(lever, p) {
     a.score == null ? DASH : `${a.score.toFixed(2)} (${a.score_n} scored)`, gate(a)]);
   const groups = (p.reports ?? []).map((r) => ({ head: `Bench report ${String(r.at).slice(0, 10)} · ${r.report ?? DASH}`, rows: rows(r) }));
   if (waiting.length) groups.push({ head: 'Not drawn on live tickets', rows: waiting.map((w) => [esc(w.value), DASH, DASH, DASH, esc(w.why)]) });
-  const noBase = (p.reports ?? []).filter((r) => !r.baseline).map((r) => `<p class="note">Bench report ${esc(String(r.at).slice(0, 10))} has no baseline arm: ${esc(r.baseline_why ?? 'none recorded')}, so no endpoint model in it can pass.</p>`).join('');
+  const baseNotes = (p.reports ?? []).map((r) => `<p class="note">Bench report ${esc(String(r.at).slice(0, 10))} ${r.baseline
+    ? `judges endpoint models against ${esc(r.baseline)}${r.baseline_why ? `: ${esc(r.baseline_why)}` : ''}.`
+    : `has no baseline arm: ${esc(r.baseline_why ?? 'none recorded')}, so no endpoint model in it can pass.`}</p>`).join('');
   return dataTable('Bench results, by model', 'Each model the bench ran: £ per accepted task, the share of tasks accepted and the blind score. A model on another provider’s endpoint reaches live tickets only once its £ per accepted task is no more than the baseline arm’s and its pass rate no lower.',
-    [{ label: 'Model' }, { label: '£ per accepted task', num: true }, { label: 'Pass rate', num: true }, { label: 'Blind score', num: true }, { label: 'Bench gate' }], groups, 'bench-h') + noBase;
+    [{ label: 'Model' }, { label: '£ per accepted task', num: true }, { label: 'Pass rate', num: true }, { label: 'Blind score', num: true }, { label: 'Bench gate' }], groups, 'bench-h') + baseNotes;
 }
 
 // The lever page's headline: what desk is doing with it and what decides it next.

@@ -211,6 +211,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
 } else if (a[0] === 'pr' && a[1] === 'ready') {
   prs[a[2]].draft = false;
   fs.writeFileSync(F, JSON.stringify(prs));
+} else if (a[0] === 'pr' && a[1] === 'merge' && a.includes('--disable-auto')) {
+  // "refuseDisarm": GitHub will not turn this PR's auto-merge off.
+  const p = prs[a[2]];
+  if (!p || p.refuseDisarm) { console.error('disarm refused'); process.exit(1); }
+  p.autoMerge = false;
+  fs.writeFileSync(F, JSON.stringify(prs));
 } else if (a[0] === 'pr' && a[1] === 'merge') {
   const p = prs[a[2]];
   // gh.hang: a merge call that does not return for the seconds it holds (30 when empty), merging nothing before then.

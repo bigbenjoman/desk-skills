@@ -20,7 +20,8 @@
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting, backing off to 600s
 # while no sweep finds any of them changed (or only until the soonest confirmation hold a batch's loop
 # reported ends), and otherwise backs off
-# as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft.
+# as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft, at
+# most once every 2 minutes. Its run of idle sweeps is kept in <state>/merge-driver/idle-run.
 # It holds the repo's lock, <state>/merge-driver/repo.lock.d of the standing batch (or of the one batch
 # named), and writes its pid into the lock of each batch it covers, and only while it covers it, so
 # whatever reads a batch's lock sees the driver that merges it. Every lock it holds or points goes when
@@ -164,6 +165,12 @@ OPEN_PRS="$R_STATE/merge-driver/open-prs.json"; LIGHT_BASES="$R_STATE/merge-driv
 DUE="$R_STATE/merge-driver/confirm-due"
 # Each PR a batch's or a light loop read this sweep, with its state (MERGE_DRIVER_SEEN), for the busy pause.
 SEEN="$R_STATE/merge-driver/sweep-seen"; rm -f "$SEEN.last"
+# The idle run outlives this process, as the supervisor restarts the driver on each new install.
+# shellcheck disable=SC2034  # IDLE_FILE is read by idle_save and idle_restore in merge-driver-lib.sh
+IDLE_FILE="$R_STATE/merge-driver/idle-run"; idle_restore
+# Workers exit often, so a wake cuts an idle sweep's pause short at most once every 2 minutes.
+# shellcheck disable=SC2034  # WAKE_GAP_SECS is read by idle_pause in merge-driver-lib.sh
+WAKE_GAP_SECS=120
 SWEEP=0; STANDING_LOOP=""
 while true; do
   stop_if_asked
@@ -247,11 +254,10 @@ EOF_C
   done <<EOF_B
 $LIGHT
 EOF_B
-  # shellcheck disable=SC2034  # IDLE_RUN is read by idle_pause in merge-driver-lib.sh
   # The busy pause backs off only while every sweep finds the same PRs waiting in the same states.
-  if [ -n "$merged" ]; then IDLE_RUN=0; busy_reset "$SEEN"; pause 30
+  if [ -n "$merged" ]; then idle_reset; busy_reset "$SEEN"; pause 30
   elif [ -n "$busy" ]; then
-    IDLE_RUN=0; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
+    idle_reset; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
     if [ -n "$due" ]; then busy_reset "$SEEN"; pause "$(hold_left "$due")"
     else busy_pause "$SEEN" "$R_MARK" "${wakes[@]}"; fi
   else busy_reset "$SEEN"; mark_idle; idle_pause "$R_MARK" sweep "${wakes[@]}"; fi

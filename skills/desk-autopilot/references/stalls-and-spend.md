@@ -122,6 +122,12 @@ projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-e
 prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
 and starts from before the evidence existed as historical, their routes `unknown`.
 `DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
+`node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
+lines and records the model router's assessment and both recommendations beside each fresh local build,
+once `model-router.json` has an `observe` block naming its activation and retention. Every other
+start gets a skip, and so does every start while it is off, before its activation or past its window.
+`--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
+init confirmed one.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
