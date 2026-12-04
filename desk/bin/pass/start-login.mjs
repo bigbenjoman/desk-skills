@@ -132,7 +132,8 @@ function codexPick(ctx) {
     return null;
   }
   const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
-  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_CODEX_HOME: sub.dir },
+  // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it.
+  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: sub.dir },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
 }
 // A Codex coding start that waits for its subscription, said once a pass as a wait, not a stall.

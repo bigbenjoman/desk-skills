@@ -6463,10 +6463,13 @@ function preflightStart(t, wt, workerEnv, base) {
   let pinned = null;
   try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
   const armModel = pinned ? (leverDrew || 'default') : null;
-  if (workerEnv.AUTOPILOT_GO_KEY && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
-    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  // A start on its Codex subscription is the same: codex exec runs Codex's model, never a Claude one.
+  const codex = !!workerEnv.AUTOPILOT_CODEX_HOME;
+  if ((workerEnv.AUTOPILOT_GO_KEY || codex) && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'this repo codes on its Codex subscription, whose codex exec runs instead'
+      : `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
   }
-  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && !codex && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;

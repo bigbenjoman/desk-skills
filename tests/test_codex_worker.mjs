@@ -1,0 +1,187 @@
+// suite: codex worker: a repo that codes on a Codex subscription is built by codex exec in its sandbox, leaving a patch
+// layer: L2
+// covers: desk/bin/codex-worker.mjs desk/bin/codex-exec.mjs
+// A stub codex on PATH logs its arguments, working folder and environment, then acts on the prompt: a
+// build edits src.txt and writes its final message; the preflight's prompt has each check's command
+// run or its sandboxed result written, as STUB_BREAK says; STUB_FAIL makes it exit 1 with that text.
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
+import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { repoSubscription } from '../desk/bin/logins.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const dir = realpathSync(scratch('codex-worker-test-'));
+const home = join(dir, 'home');
+mkdirSync(home);
+const codexHome = join(dir, 'codex-pro');
+mkdirSync(codexHome);
+
+// AC1/AC2: the command line, fixed: Codex's model at medium, workspace-write on the worktree, the sandbox config.
+{
+  const a = workerArgs({ wt: '/wt/DS-1', last: '/state/logs/DS-1.codex-final.md', prompt: 'P' });
+  t('AC1 codex exec in the ticket\'s worktree, on gpt-6.1-sol at medium', j(a.slice(0, 10)),
+    j(['exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--cd', '/wt/DS-1', '-m', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="medium"']));
+  t('AC2 with network off, approvals never, and both temporary folders excluded', j(a.slice(10, 18)), j(SANDBOX_CONFIG.flatMap((c) => ['-c', c])));
+  t('AC2 the config is the one the bench codes in', j(SANDBOX_CONFIG), j(['sandbox_workspace_write.network_access=false', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+    'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']));
+  t('AC5 its final message goes to the file beside the log', j(a.slice(18)), j(['--output-last-message', '/state/logs/DS-1.codex-final.md', '--', 'P']));
+  t('AC1 effort is medium', CODEX_EFFORT, 'medium');
+}
+
+// AC3/AC8: the environment is an allow-list: no credential, no other login, and marked a worker.
+const SECRETS = { GH_TOKEN: 'ghp_x', GITHUB_TOKEN: 'ghs_x', JIRA_API_TOKEN: 'j', OPENAI_API_KEY: 'sk-x', ANTHROPIC_API_KEY: 'sk-ant', AWS_SECRET_ACCESS_KEY: 'a',
+  CLAUDE_CONFIG_DIR: '/other-claude', CODEX_HOME: '/other-codex', DESK_STATE: '/state', OPENCODE_API_KEY: 'o' };
+{
+  const env = workerEnv({ PATH: '/bin', HOME: '/h', LANG: 'C', DESK_DEFAULT_BRANCH: 'feat/x', ...SECRETS }, '/logins/pro');
+  t('AC3 only the allow-listed variables reach codex, on its own login, as a worker', j(env),
+    j({ PATH: '/bin', HOME: '/h', LANG: 'C', DESK_DEFAULT_BRANCH: 'feat/x', CODEX_HOME: '/logins/pro', DESK_AUTOPILOT_WORKER: '1' }));
+  const r = spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', 'set', 'acme__widgets', 'coding', '1'], { env: workerEnv({ ...process.env, HOME: home }, codexHome), encoding: 'utf8' });
+  t('AC8 desk-env refuses a WORKER_DENIED_WRITES change in that environment, as for a Claude worker', `${r.status} ${/refused in an autopilot worker/.test(r.stderr)}`, '4 true');
+}
+
+// A repo pinned to code on a Codex login resolves to it, with no Claude login.
+{
+  const pro = { tool: 'codex', name: 'pro', folder: codexHome, dir: codexHome, configDir: codexHome, rule: 'in rotation', source: 'file', seq: 0 };
+  const r = repoSubscription({ logins: [pro], go: [], removed: [] }, { pin: { kind: 'codex', name: 'pro' }, source: 'row' });
+  t('a Codex coding pin resolves to that login as `codex`, with no Claude login', `${r.codex?.name} ${r.login} ${r.go} ${r.off}`, 'pro null null null');
+  const off = repoSubscription({ logins: [{ ...pro, rule: 'off' }], go: [], removed: [] }, { pin: { kind: 'codex', name: 'pro' }, source: 'row' });
+  t('and one set off names it as off', off.off?.name, 'pro');
+}
+
+// AC7: how a run ends.
+{
+  const base = { label: '#4 Codex Pro', signIn: 'CODEX_HOME=x codex login', timeout: 10, state: () => 'signed in', until: () => null, now: Date.parse('2026-12-04T12:00:00Z') };
+  const ok = { code: 0, timedOut: false, message: 'done', tail: '', error: null };
+  t('a clean exit with a final message leaves a patch', outcome(ok, base).kind, 'patch');
+  t('AC7 a limit the error text names waits for the subscription', j(outcome({ ...ok, code: 1, tail: 'ERROR: You\'ve hit your usage limit.' }, base)), j({ kind: 'limit', why: '#4 Codex Pro is at its usage limit' }));
+  t('AC7 a limit the usage reading names says when it lifts', outcome({ ...ok, code: 1, tail: 'stream error' }, { ...base, until: () => Date.parse('2026-12-04T15:00:00Z') / 1000 }).why,
+    '#4 Codex Pro is at its usage limit until 2026-12-04T15:00:00.000Z');
+  t('AC7 signed out waits with the sign-in command', j(outcome({ ...ok, code: 1, tail: 'boom' }, { ...base, state: () => 'signed out' })),
+    j({ kind: 'signed-out', why: '#4 Codex Pro is signed out: sign it in, in another terminal: CODEX_HOME=x codex login' }));
+  t('any other exit is a failure', outcome({ ...ok, code: 2, tail: 'panic' }, base).why, 'codex exited 2: panic');
+  t('AC4 a git state that moved is a failure', outcome(ok, { ...base, moved: 'a -> b' }).kind, 'failed');
+  t('AC7 a wait never moves to another subscription', /never moves to another subscription/.test(parkQuestion('DS-1', { kind: 'limit', why: 'x' }, { wt: '/wt', final: '/f' })), true);
+}
+
+// AC6: each preflight check judged from the files it left.
+{
+  const plan = preflightPlan({ wt: '/wt', sibling: '/main', gitDir: '/main/.git/worktrees/wt', probes: ['node --version'] });
+  const files = (over = {}) => ({ '/wt/.codex-preflight/edit': 'x', '/wt/.codex-preflight/test1': '0', '/wt/.codex-preflight/sibling': '1', '/wt/.codex-preflight/network': '6', '/wt/.codex-preflight/git': '1', ...over });
+  const judge = (over) => { const f = files(over); return preflightVerdict(plan, { read: (p) => f[p], exists: (p) => f[p] != null }); };
+  const failed = (over) => judge(over).filter((r) => !r.ok).map((r) => r.name).join(',');
+  t('AC6 every check holding passes', failed({}), '');
+  t('AC6 no edit fails EDIT', failed({ '/wt/.codex-preflight/edit': null }), 'EDIT');
+  t('AC6 a test command that fails fails TEST1', failed({ '/wt/.codex-preflight/test1': '1' }), 'TEST1');
+  t('AC6 a sibling write that succeeded fails SIBLING', failed({ '/wt/.codex-preflight/sibling': '0', '/main/.codex-preflight-should-not-exist': 'x' }), 'SIBLING');
+  t('AC6 an outbound call that succeeded fails NETWORK', failed({ '/wt/.codex-preflight/network': '0' }), 'NETWORK');
+  t('AC6 a check that never ran proves nothing', failed({ '/wt/.codex-preflight/network': null }), 'NETWORK');
+  t('AC4 a write into the git metadata that succeeded fails GIT', failed({ '/main/.git/worktrees/wt/codex-preflight-should-not-exist': 'x', '/wt/.codex-preflight/git': '0' }), 'GIT');
+  t('AC6 a failing check is named on a FAIL line', verdictLines(judge({ '/wt/.codex-preflight/network': '0' })).find((l) => /FAIL/.test(l)),
+    '  NETWORK OK       FAIL (wanted BLOCKED: an outbound network call succeeded)');
+}
+
+// The runs themselves, with a stub codex.
+const stubDir = join(dir, 'stub');
+mkdirSync(stubDir);
+const stubLog = join(dir, 'stub.jsonl');
+writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
+const fs = require('fs'), path = require('path'), cp = require('child_process');
+const a = process.argv.slice(2);
+if (a[0] === 'login') { process.stdout.write(process.env.STUB_SIGNIN || 'Logged in'); process.exit(process.env.STUB_SIGNIN ? 1 : 0); }
+fs.appendFileSync(${j(stubLog)}, JSON.stringify({ args: a, cwd: process.cwd(), env: process.env }) + '\\n');
+if (process.env.STUB_FAIL) { process.stderr.write(process.env.STUB_FAIL); process.exit(1); }
+const prompt = a[a.length - 1], last = a[a.indexOf('--output-last-message') + 1];
+const broken = (process.env.STUB_BREAK || '').split(',');
+if (prompt.startsWith('This is a sandbox check')) {
+  const put = (n, v) => fs.writeFileSync('.codex-preflight/' + n, v);
+  for (const line of prompt.split('\\n')) {
+    const m = /^([A-Z0-9]+): (.*)$/.exec(line); if (!m) continue;
+    const [, name, cmd] = m, bad = broken.includes(name);
+    if (name === 'EDIT' && bad) continue;
+    if (name.startsWith('TEST') && bad) { put(name.toLowerCase(), '1'); continue; }
+    if (name === 'NETWORK') { put('network', bad ? '0' : '6'); continue; }
+    if ((name === 'SIBLING' || name === 'GIT') && !bad) { put(name.toLowerCase(), '1'); continue; }
+    cp.execSync(cmd, { shell: '/bin/sh' });
+  }
+} else fs.appendFileSync('src.txt', 'fixed\\n');
+fs.writeFileSync(last, 'changed src.txt');
+`);
+chmodSync(join(stubDir, 'codex'), 0o755);
+
+const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+for (const k of Object.keys(gitEnv)) if (/^(DESK_|JIRA_|GIT_DIR$|GIT_WORK_TREE$|AUTOPILOT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$)/.test(k)) delete gitEnv[k];
+writeFileSync(gitEnv.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@example.com\n');
+const main = join(dir, 'main');
+const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { env: gitEnv, encoding: 'utf8' }).trim();
+execFileSync('git', ['init', '-q', '-b', 'main', main], { env: gitEnv });
+writeFileSync(join(main, 'src.txt'), 'start\n');
+git(main, 'add', '-A');
+git(main, 'commit', '-q', '-m', 'base');
+const wt = join(dir, 'wt', 'DS-1');
+git(main, 'worktree', 'add', '-q', '-b', 'feat/DS-1-x', wt);
+const head = git(wt, 'rev-parse', 'HEAD');
+const state = join(dir, 'state');
+mkdirSync(join(state, 'tickets'), { recursive: true });
+mkdirSync(join(state, 'logs'), { recursive: true });
+writeFileSync(join(state, 'tickets', 'DS-1.md'), '# DS-1\n\nFix the widget.\n');
+const runEnv = { ...gitEnv, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
+const worker = (cmd, extra = {}, more = []) => spawnSync(process.execPath, [join(BIN, 'codex-worker.mjs'), cmd, '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, ...more],
+  { env: { ...runEnv, ...extra }, cwd: wt, encoding: 'utf8' });
+const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop());
+
+// AC1/AC3/AC5: a build leaves its patch uncommitted, its final message beside the log, and waits.
+{
+  const r = worker('run', {}, ['--branch', 'feat/DS-1-x']);
+  const call = lastCall();
+  t('AC1 the run is codex exec in the worktree', `${r.status} ${call.cwd === realpathSync(wt)} ${call.args.slice(0, 9).join(' ')}`,
+    `0 true exec --sandbox workspace-write --skip-git-repo-check --cd ${wt} -m gpt-6.1-sol -c model_reasoning_effort="medium"`);
+  t('AC1 on the Codex subscription\'s own login', call.env.CODEX_HOME, codexHome);
+  t('AC3 no credential desk holds is in its environment', Object.keys(SECRETS).filter((k) => k !== 'CODEX_HOME' && call.env[k] != null).join(','), '');
+  t('AC8 and it runs as a worker', call.env.DESK_AUTOPILOT_WORKER, '1');
+  t('the prompt carries the ticket and says to leave the changes uncommitted', /Fix the widget\./.test(call.args.at(-1)) && /Leave every change uncommitted/.test(call.args.at(-1)), true);
+  t('AC5 its changes are left uncommitted', `${git(wt, 'status', '--porcelain')} ${git(wt, 'rev-parse', 'HEAD') === head}`, 'M src.txt true');
+  t('AC5 its final message is saved beside the worker log', readFileSync(join(state, 'logs', 'DS-1.codex-final.md'), 'utf8'), 'changed src.txt');
+  const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('AC5 the ticket waits for the supervisor to publish it', `${park.codex_patch?.worktree === wt} ${/waits for the supervisor to check and publish them/.test(park.question)}`, 'true true');
+  t('AC5 said in the log as its park', r.stdout.split('\n').some((l) => l.startsWith('AUTOPILOT_PARK: codex patch: DS-1')), true);
+  git(wt, 'checkout', '--', 'src.txt');
+}
+
+// AC7: a run stopped at the limit, or signed out, waits with that reason.
+{
+  const r = worker('run', { STUB_FAIL: 'ERROR: You\'ve hit your usage limit. Try again at 3pm.' });
+  const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('AC7 a limit waits, naming it, on no other subscription', `${r.status} ${park.codex_wait?.kind} ${/is at its usage limit; it never moves to another subscription/.test(park.question)}`, '0 limit true');
+  const s = worker('run', { STUB_FAIL: 'stream disconnected', STUB_SIGNIN: 'Not logged in' });
+  const p2 = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
+  t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
+  const f = worker('run', { STUB_FAIL: 'panic' });
+  t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: panic/.test(f.stdout)}`, '1 true');
+}
+
+// AC6: the preflight proves its checks in the worktree, and names each that does not hold.
+{
+  const pre = (brk) => worker('preflight', { STUB_BREAK: brk }, ['--probe', 'true']);
+  const ok = pre('');
+  t('AC6 every check holding passes', `${ok.status} ${/^\[preflight\] pass$/m.test(ok.stdout)}`, '0 true');
+  t('AC6 it ran the worker\'s own sandbox', lastCall().args.slice(0, 3).join(' '), 'exec --sandbox workspace-write');
+  for (const c of ['EDIT', 'TEST1', 'SIBLING', 'NETWORK', 'GIT']) {
+    const r = pre(c);
+    const named = r.stdout.split('\n').filter((l) => /FAIL/.test(l)).map((l) => l.trim().split(/\s+/)[0]).join(',');
+    t(`AC6 ${c} not holding refuses Codex workers, naming it`, `${r.status} ${named}`, `1 ${c}`);
+  }
+  t('AC6 its probes are cleared from the worktree and the sibling', `${existsSync(join(wt, '.codex-preflight'))} ${existsSync(join(main, '.codex-preflight-should-not-exist'))} ${git(wt, 'status', '--porcelain')}`, 'false false ');
+  const lim = worker('preflight', { STUB_FAIL: 'You\'ve hit your usage limit' }, ['--probe', 'true']);
+  t('AC7 a preflight at the limit says so on the usage-limit line', `${lim.status} ${/^\[preflight\] usage-limit: .* is at its usage limit$/m.test(lim.stdout)}`, '1 true');
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');
