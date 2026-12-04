@@ -1012,15 +1012,44 @@ else process.exit(1);
     assert.equal(noCi({ state: 'green' }, { checks: [BASE], tipRuns: [], seen: seen(31), now }).state, 'green');
     assert.equal(NO_CI_MS, 30 * 60e3);
   });
+  // DS-1358: base-tests.yml keeps one run going and one waiting per base, and a waiting run posts no
+  // check run until it starts, so a tip behind a long run has a push run waiting and no check run.
+  test('DS-1358 AC3 AC4 a tip whose push run waits behind a running one is not no_ci; green from below it stays tip_pending', () => {
+    const now = Date.parse('2026-12-04T10:00:00Z'), seen = { branch: 'feat/x', sha: sha('c'), at: new Date(now - 45 * 60e3).toISOString() };
+    const unknown = { state: 'unknown', why: 'w' }, pending = { state: 'green', tip_pending: true };
+    // The tip's base tests run, pending on its concurrency group (GitHub's status for it), the one below in progress.
+    const waiting = [{ id: '8', status: 'pending' }];
+    // AC3: 45 minutes behind a running one, read as a value or lazily.
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting: () => waiting, now }), unknown);
+    for (const status of ['queued', 'waiting', 'requested', 'in_progress']) assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting: [{ id: '1', status }], now }), unknown, status);
+    // AC4: newest completed run green below the tip, the tip's own waiting: green with the tip pending, as today.
+    const s = baseState({ required: [BASE], branch: 'feat/x', read: reader({
+      [sha('c')]: { parent: sha('b'), runs: [] },
+      [sha('b')]: { parent: sha('a'), runs: [{ name: BASE, status: 'in_progress', conclusion: null }] },
+      [sha('a')]: { parent: null, runs: [run(BASE, 'success')] },
+    }) });
+    assert.deepEqual(s, pending);
+    assert.deepEqual(noCi(s, { checks: [BASE], tipRuns: [], seen, waiting, now }), pending);
+    // A push run that completed with no check run (one replaced while it waited), none at all, or an unread list: no_ci as before.
+    for (const w of [[{ id: '2', status: 'completed' }], [], null, () => null, [{ id: '3' }]]) assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting: w, now }).state, 'no_ci', JSON.stringify(w));
+    // Red stays red, and a check run on the tip needs no read of its push runs.
+    const red = { state: 'red', sha: sha('c'), checks: [] };
+    assert.equal(noCi(red, { checks: [BASE], tipRuns: [], seen, waiting, now }), red);
+    let asked = 0;
+    noCi(unknown, { checks: [BASE], tipRuns: [{ name: BASE, status: 'queued' }], seen, waiting: () => { asked++; return []; }, now });
+    assert.equal(asked, 0);
+  });
   test('DS-1184 AC3 AC4 AC5 the driver\'s check on a feature base: red and green by its base check, no_ci 30 minutes on with none, cleared by a run', () => {
-    const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip');
+    const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip'), pushFile = join(dir, 'push.json');
     mkdirSync(bin); mkdirSync(state);
+    writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'completed' }]));
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
 const fs = require('fs'), a = process.argv.slice(2), tip = fs.readFileSync('${tipFile}', 'utf8');
 const ok = (body) => process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n' + JSON.stringify(body));
 if (a[0] === 'api' && a[1] === 'repos/acme/widgets/commits/feat%2Fx') ok({ sha: tip, parents: [] });
 else if (a[0] === 'api' && a[1].startsWith('repos/acme/widgets/commits/' + tip + '/check-runs')) ok({ check_runs: JSON.parse(fs.readFileSync('${runsFile}', 'utf8')).map((r) => ({ ...r, details_url: r.url })) });
-else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=feat%2Fx&event=push&per_page=100') ok({ total_count: 1, workflow_runs: [{ id: 7 }] });
+else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=feat%2Fx&event=push&per_page=100') { const w = JSON.parse(fs.readFileSync('${pushFile}', 'utf8')); ok({ total_count: w.length, workflow_runs: w }); }
 else process.exit(1);
 `, { mode: 0o755 });
     const cfg = join(dir, 'config.md');
@@ -1047,6 +1076,12 @@ else process.exit(1);
     writeFileSync(join(state, TIP_FILE), JSON.stringify({ branch: 'feat/x', sha: sha('c'), at: since }));
     assert.equal(check(sha('c'), []).state, 'no_ci');
     assert.deepEqual(Object.entries(liveNoCi(state, { branch: 'feat/x' })).filter(([k]) => k !== 'at'), [['branch', 'feat/x'], ['sha', sha('c')], ['since', since], ['checks', [BASE]]]);
+    // DS-1358 AC3: its base tests run waiting behind a running one, past the 30 minutes, is not no CI.
+    writeFileSync(pushFile, JSON.stringify([{ id: 8, status: 'pending' }]));
+    assert.equal(check(sha('c'), []).state, 'unknown');
+    assert.equal(liveNoCi(state), null);
+    writeFileSync(pushFile, JSON.stringify([{ id: 8, status: 'completed' }]));
+    assert.equal(check(sha('c'), []).state, 'no_ci');
     // A run on the head ends it.
     assert.equal(check(sha('c'), job(BASE, 'success')).state, 'green');
     assert.equal(liveNoCi(state), null);

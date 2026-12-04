@@ -86,7 +86,7 @@ export function parseWorkflow(text) {
   const jobs = Object.entries(top.jobs ? mapping(top.jobs.block) : {}).map(([id, j]) => ({
     id, line: j.line, lines: [j.line, ...j.block], keys: mapping(j.block),
   }));
-  return { lines, name: top.name, on: top.on, env: top.env, permissions: top.permissions, jobs };
+  return { lines, name: top.name, on: top.on, env: top.env, permissions: top.permissions, concurrency: top.concurrency, jobs };
 }
 
 export const unquote = (s) => s.replace(/^(["'])([\s\S]*)\1$/, '$2');
