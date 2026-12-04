@@ -8,7 +8,12 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSplit, paragraphs, norm, walk } from './split_check.mjs';
+import {
+  CAP as CORE_CAP,
+  CORE_CAPS,
+  UNSPLIT,
+} from './skill_size.mjs';
+import { paragraphs, norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -22,82 +27,17 @@ const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8
 const lines = (f) => read(f).split('\n');
 const before = readFileSync(join(root, 'tests/fixtures/desk-autopilot-before-split.md'), 'utf8');
 
-// AC1: the core is at most 40 KB. It stays on test_skill_size.mjs's UNSPLIT list at that size; the
-// step down to that check's 20 KB is a follow-up.
-const CAP = 40960;
+// AC1: the core is at most 40 KB (tests/skill_size.mjs CORE_CAPS, the static stage's check). It stays
+// on that file's UNSPLIT list at that size; the step down to the 20 KB cap is a follow-up.
+const CAP = CORE_CAPS['desk-autopilot'];
 const within = (s) => Buffer.byteLength(s) <= CAP;
-t(`AC1 the core is at most 40,960 bytes (${Buffer.byteLength(core)} bytes)`, within(core), true);
+t('AC1 the core\'s cap is 40,960 bytes', CAP, 40960);
 t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
 t('AC1 and the file before the split would have failed it', within(before), false);
-const unsplit = readFileSync(join(root, 'tests/test_skill_size.mjs'), 'utf8').match(/^const UNSPLIT = \[([^\]]*)\]/m);
-t('AC1 the 20 KB check\'s UNSPLIT list is read', Boolean(unsplit), true);
-t('AC1 desk-autopilot is still on UNSPLIT while its core is over 20 KB', unsplit?.[1].includes("'desk-autopilot'") ?? false, Buffer.byteLength(core) > 20480);
+t('AC1 desk-autopilot is still on UNSPLIT while its core is over 20 KB', UNSPLIT.includes('desk-autopilot'), Buffer.byteLength(core) > CORE_CAP);
 
-// AC4: each heading, table row and paragraph of the old file is in exactly one file, word for word.
-const REWRITTEN = [
-  ['#985', 'never as a numbered list in the report. One question per', 1], // a question in the pass loop goes to needs-you, never a carousel that blocks the loop
-  ['#758', 'Run a third `Monitor` on the host figure', 1], // the watch reads the guest's harm signals, not Windows free memory
-  ['#758', '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB', 1], // the host-free command went with it
-  ['#746', 'Read the `CONFIG` file it prints. **`EXISTS=no` means stop**', 1], // read through desk-env show: the rows, not the prose or the §3c ledger
-  ['DS-361', 'the handoff briefing in its system prompt in place of the sibling notes', 1], // the briefing moved to the first message
-  ['DS-397', '(under `waiting` too when no merge driver is running)', 1], // the pass releases a due hold itself
-  ['DS-397', '(no merge grants), you release it:', 1],
-  ['DS-385', 'and ask the user to share it with this subscription or give its files', 1], // an export is imported
-  ['DS-419', 'naming the first), which `queue.mjs render` shows', 1], // held threads go to a fix worker first
-  ['DS-419', 'marks the done row `merged`, so both wake you.', 1], // a done row with an open PR reads PR OPEN
-  ['DS-411', 'a person merges: the driver and you never merge them', 1], // a hold's named routine is the driver's
-  ['DS-433', 'pinned, the moment it is green (never a PR under a §4 Merge holds glob)', 1], // it also needs a clean review at its head
-  ['DS-466', 'reports it as paused, holds every spawn and resume, and', 1], // with more than one login, only its login is benched
-  ['DS-109', 'freeing its slot, unless its last marker is', 1], // a worker running its suite under the test lock, or waiting for it, is not stalled
-  ['DS-435', 'and a head gets one try at most. After two tries', 1], // a conflict counts only conflict tries
-  ['DS-429', 'Only none matched is reported under `WAITING ON YOU`. Only the body\'s', 1], // a crashed upload is tried again
-  ['DS-542', 'and pushes it before a pass that spawns;', 1], // a base behind syncs on every pass
-  ['DS-542', 'Before a pass that will spawn, and only then, it merges', 1],
-  ['DS-542', 'Actions run to finish, or `none`), or', 1], // base contains <branch> is a clears-when form
-  ['DS-565', 'needs more agent work) and hands the rest', 1], // under autopilot-judgement yes the decider takes a recommended call
-  ['DS-598', 'outside the batch and not done; in the batch but parked', 1], // a blocker triage judged is held or started on
-  ['DS-589', 'and the disk on the first', 1], // the local database is a health check
-  ['DS-669', 'and each triaged ticket\'s unknowns)', 1], // a held ticket's triage unknowns are asked too
-  ['DS-673', '`pass.mjs` serialises it *within* your batch;', 1], // every repo uploads through the machine's one queue
-  ['DS-714', '| in the batch, admitted | holds the successor', 1], // a lane or size park holds what it blocks, and keeps its own blockers beside its park
-  ['DS-714', 'is **never held and never in `--deps`**', 1],
-  ['DS-719', '(recorded; released on its merge) node ~/.claude/desk/bin/queue.mjs admit ABC-125', 1], // backfill-holds is listed among the commands
-  ['DS-754', 'A pending check, or a Stage 7 worker it names, makes it wait.', 1], // a head not yet green installs the newest green commit before it
-  ['DS-755', 'say what that costs and ask. A released ticket\'s `collides_with` still', 1], // sharing a file holds nothing at admission: the per-file budget decides at spawn
-  ['#735', '`supervisor.mjs` runs passes from launchd with no model in the loop', 1], // the supervisor runs from a systemd user timer on Linux too
-  ['#735', '- sends one macOS notification, titled with the repo', 1], // notifications go out off macOS too (notify.mjs)
-  ['#735', 'macOS the row reads as `session`, since the supervisor needs launchd.', 1],
-  ['DS-793', 'never chained. Jira Blocks links win over the kinds', 1], // a chain holds each ticket behind every earlier one it shares a file with
-  ['DS-815', 'or a ticket admitted or requeued into this one).', 1], // an idle batch is rechecked on an interval, held outside its batch included
-  ['#775', 'a summary defeats the gate while looking like it honoured it', 1], // the exact body is also kept as the park's `approve`
-  // the rule as it stands, not against an earlier behaviour
-  ...[
-    'deltas: where one and a skill disagree, the skill wins.', 'unset or `off`: workers check as before |',
-    'and nothing else does. Never treat a triage', 'itself, as it always has.', 'runs on its lane as before.',
-    'A clean check is done as today.', 'that owns nothing runs as before.', 'A parked or failed child no longer stops a slice',
-    'the pre-push hook are unchanged.', 'red, as it always was.', 'reply in one line at most', 'Workers now run related tests',
-    'the D6 baseline', 'a worker parks as before.', 'an alias such as `haiku`', 'start at Stage 0 as before.',
-    'A worker quiet for 6+ passes: park it, do not wait',
-  ].map((s) => ['DS-458', s, 1]),
-  ['#823', 'treat a peer\'s as claimed, and never kill', 1], // a peer's claimed ports are recorded for the pass
-  ['#823', 'holds or anything bound.', 1],
-  ['#1018', 'A start that fails parks with the CLI\'s error and is never run locally without asking.', 1], // later work on its PR is a local worker's
-  ['#755', 'Stagger PR creation and serialise every retrigger.', 1], // every push now takes the preview-build slot
-  ['#831', 'flaky checks (`` `<check>: <glob> [<glob>…]` ``) is merged by the driver', 1], // an item may name one test inside a check
-  ['DS-912', 'One preview build at a time, where PRs deploy previews (§4 Vercel set).', 1], // each build takes its team's preview-build lease
-  ['DS-842', '`usage: no recent data` (no reading, or the newest one\'s window has reset)', 1], // the line names the login, and a blind guard is told
-  ['DS-972', 'starts the merge driver for the queue\'s tickets (it reads their holds from the queue)', 1], // one driver runs for all of a repo's batches
-  ['DS-972', 'it starts the driver for a handed-over batch and starts it again after a reboot', 1],
-  ['DS-890', 'questions <SPINE> <state>/spine-review-<SPINE>.txt --batch <EPIC>`', 1], // the step names the file saved in step 2, so its script stays checked
-  ['#1376', 'and on its own (the worker contract says when a worker may use it).', 1], // the question-handling lever pushes more between check-ins
-  ['#1420', 'each time you schedule the next pass, record it', 1], // the next pass is scheduled before the pass's output is acted on
-  ['DS-1103', 'and no spec under the acceptance directory is still marked expected-fail or skipped)', 1], // a pass also needs the promotion PR's required checks green, its review gates aside while a draft
-  ['DS-1216', 'merge driver moves a ticket whose last open PR it merged, under §3', 1], // the pass moves one merged outside the driver
-  ['#1938', 'then borrows what is left after each other live batch below its own', 1], // a borrowing batch borrows nothing while another live batch's first claim is open
-];
-checkSplit({ t, label: 'AC4', before, files, read, headings: 46, minRows: 100, rewritten: REWRITTEN });
-const deep = before.split('\n').filter((l) => /^#### /.test(l));
-for (const h of deep) t(`AC4 "${h}" is in exactly one file`, files.filter((f) => lines(f).includes(h)).length, 1);
+// AC4: each heading, table row and paragraph of the old file is in exactly one file, word for word:
+// the static stage's check (tests/split_cases.mjs), which counts its #### heading too.
 
 // The core's reference table: when to read, the sections in *italics*, and the one file.
 const table = [...core.matchAll(/^\| ([^|]+) \| ([^|]+) \| `references\/([\w.-]+\.md)` \|$/gm)]

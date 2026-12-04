@@ -38,7 +38,7 @@ const ASK = /^(?:so|but|please|confirm|choose|pick|decide|approve|answer|tell|sa
 // then steps, every one of them a step.
 const tailItems = (steps) => steps.split(/[,;]|\band\b|\bthen\b/i).map((s) => s.trim()).filter(Boolean);
 const isStep = (item) => STEP.test(item) && !ASK.test(item);
-function listTail(clause) {
+export function listTail(clause) {
   const steps = tailSteps(clause);
   if (steps === null || !/^\s*(?:[:—–]|-\s)/.test(steps)) return false;
   return tailItems(steps.replace(/^\s*[:—–-]\s*/, '')).every(isStep);
@@ -78,6 +78,8 @@ export const GRANT_WORDS = {
   'read-transcripts': 'read meeting transcripts',
   'read-calendar': 'read your calendar',
   'read-slack-own': 'read your Slack messages',
+  'sentry-read': 'read Sentry issues',
+  'investigator-run': 'start a Sentry investigator',
   'jira-close-own-merged': 'close tickets whose PR merged',
   'jira-close': 'close tickets',
   'jira-route': 'route tickets',
@@ -96,7 +98,7 @@ export const GRANT_WORDS = {
   'autopilot-workers': 'run at all',
   'autopilot-worker-mode': 'run in that permission mode',
   'autopilot-merge': 'merge PRs',
-  'merge-hold-routine': 'merge routine changes under a merge hold',
+  'merge-hold-routine': 'merge a PR under a merge hold once its check passes',
   'autopilot-reclaim': 'reclaim stuck work',
   'worktree-remove': 'remove worktrees',
   'branch-delete': 'delete branches',

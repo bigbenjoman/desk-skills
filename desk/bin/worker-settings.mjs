@@ -76,7 +76,7 @@ import * as E from './desk-env.mjs';
 import { grantPush } from './batch-state.mjs';
 import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
-import { wrappersFile } from './desk-lines.mjs';
+import { envFileRels, wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
 import { parseRecipe } from './preview-db.mjs';
@@ -249,13 +249,20 @@ const READ_DENY = [
 const CREDS = E.credsDir();
 const credForms = !CREDS ? [] : [CREDS, ...(tilde(CREDS) ? [tilde(CREDS), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${CREDS.slice(E.HOME.length)}`)] : [])];
 const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMap((b) => bash(b, ...credForms.map((c) => ` *${c}*`)))];
+// The user's cloud and tool credential files, which an SDK reads when no profile or path is set: denied
+// to the Read tool, and to every read command by an argument naming one, as the env files are.
+const CLOUD_FILES = ['.aws', '.config/gcloud', '.azure', '.kube', '.docker/config.json', '.netrc', '.config/gh/hosts.yml'];
+const CLOUD_DENY = [
+  ...CLOUD_FILES.flatMap((f) => [`Read(${abs(join(E.HOME, f))})`, `Read(${abs(join(E.HOME, f))}/**)`]),
+  ...READS.flatMap((b) => bash(b, ...CLOUD_FILES.map((f) => ` */${f}*`))),
+];
 // The product's env files, where its keys live in the main checkout: the dotenv names that hold them
 // and each §4 Env files path, denied to the Read tool (and so to Grep and Glob) in the main checkout,
 // in the given worktrees and anywhere, and to every read command by an argument naming one. A
 // worktree's copy holds no key already (copy-env.sh). A Bash read outside the directories a worker is
 // granted, the main checkout included, is refused by Claude Code itself, a recursive one too.
 // `.env.example` and the like stay readable to the Read tool: they hold no values.
-const ENV_FILES = cfgList('env-files').map((p) => p.trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
+const ENV_FILES = envFileRels(cfgList('env-files'));
 const envDeny = (dirs) => [
   ...ENV_FILE_NAMES.flatMap((n) => [`Read(${abs(`/**/${n}`)})`, ...dirs.flatMap((d) => [`Read(${abs(`${d}/${n}`)})`, `Read(${abs(`${d}/**/${n}`)})`])]),
   ...ENV_FILES.flatMap((rel) => dirs.map((d) => `Read(${abs(`${d}/${rel}`)})`)),
@@ -329,7 +336,7 @@ if (mode === 'triage') {
     `Edit(${abs(STATE)}/triage/${T}.json)`, `Edit(${abs(STATE)}/triage/${T}.challenge.json)`,
   );
   deny.push(
-    ...READ_DENY, ...CREDS_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
+    ...READ_DENY, ...CREDS_DENY, ...CLOUD_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
     ...READS.flatMap((b) => bash(b)),
     // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
     ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*',
@@ -452,6 +459,10 @@ if (mode === 'triage') {
     // canvases directory, so the worker commits it on its branch, and `copies` names where each linked
     // claude.ai artifact's copy is. Not `write`, which takes any folder.
     ...BIN_FORMS.flatMap((b) => [' save', ' status', ' check', ' copies'].flatMap((s) => [`Bash(${b}/desk-design.mjs${s}:*)`, `Bash(node ${b}/desk-design.mjs${s}:*)`])),
+    // A review try's saved finding checks (fix-tries.mjs --verify), settled in this worktree before any
+    // model review: it reads each text assertion's file and runs no command, listing each test or command
+    // check for the worker to run in a form these rules allow.
+    ...BIN_FORMS.map((b) => `Bash(node ${b}/fix-tries.mjs --verify:*)`),
     // Its own handoff briefing, written as JSON from flags, for this ticket only. Run bare, since
     // `node *..*` below refuses a criterion or a git range holding `..`.
     ...BIN_FORMS.map((b) => `Bash(${b}/handoff.mjs write ${T} *)`),
@@ -839,7 +850,7 @@ if (mode === 'triage') {
   // stay unreadable: the directory is never granted, and CREDS_DENY covers the spellings it lists.
   const configPath = E.configPathOrNull();
   if (configPath && existsSync(configPath)) allow.push(`Read(${abs(configPath)})`);
-  deny.push(...CREDS_DENY, ...envDeny([...new Set([MAIN_ROOT, ...WTS].filter(Boolean))]));
+  deny.push(...CREDS_DENY, ...CLOUD_DENY, ...envDeny([...new Set([MAIN_ROOT, ...WTS].filter(Boolean))]));
   // The user's subagent definitions, which workers list and read when a skill names an agent.
   const agents = join(E.HOME, '.claude', 'agents');
   if (existsSync(agents)) dirs.add(agents);
