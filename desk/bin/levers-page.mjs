@@ -338,7 +338,7 @@ function verdictCard(s) {
     const lead = v.lead;
     const leadText = !lead ? '' : lead.ready
       ? `${lead.lever} is ready to decide: ${plural(lead.on, 'ticket')} with it on, ${lead.off} with it off. desk decides at the next check.`
-      : `${lead.lever} is nearest a decision: ${lead.n} of ${lead.min} tickets on its smaller side.`;
+      : `${lead.lever} is nearest a decision: ${lead.n} of ${lead.min} merged tickets on its smaller side.`;
     const more = v.testing - (lead ? 1 : 0);
     const counts = [
       ...(more > 0 ? [`${more}${lead ? ' more' : ''} ${more === 1 ? 'lever is' : 'levers are'} being tested`] : []),
@@ -503,7 +503,7 @@ function seesWords(r) {
   if (r.group === 'testing') {
     if (r.ready) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} desk decides at the next check.`;
     const side = c.on != null && c.off != null ? (c.on <= c.off ? 'with it on' : 'with it off') : 'on the smaller side';
-    return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} ${side}.`;
+    return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} merged tickets ${side}.`;
   }
   if (r.group === 'kept') return `Kept${c?.repo ? ` in ${c.repo}` : ''}.${so.length ? ` ${cap(so.join(' and '))} with it on.` : ''}`;
   const reason = r.cells.map((x) => x.reason).find(Boolean);
@@ -729,7 +729,7 @@ function benchTable(lever, p) {
 function leverHeadline(s, r) {
   const c = r.main;
   const keepRule = `keeping ${s.lever} only if tickets with it cost less and nothing got worse`;
-  if (r.group === 'testing') return r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} tickets on the smaller side so far.`;
+  if (r.group === 'testing') return r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`;
   if (r.group === 'kept') return `desk kept ${s.lever}${c?.repo ? ` in ${c.repo}` : ''}.`;
   if (r.group === 'pinned') return 'On by hand, so desk shows before and after, not a test.';
   return sentence(seesWords(r));

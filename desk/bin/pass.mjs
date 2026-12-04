@@ -1436,10 +1436,11 @@ const kindArgs = (a) => (a.kind ? ['--kind', a.kind] : []);
 // before the worker starts, and refused for a ticket done since (a withdrawn fix try). Refused, nothing may start, since the queue would still read the ticket as
 // waiting and the next pass would start a second worker on it.
 // Every session start restarts the progress clock: an earlier session's progress_at, hours old after a
-// park, a handoff or a usage limit, would read as a stall the pass it starts (pass/deadlines.mjs).
+// park, a handoff or a usage limit, would read as a stall the pass it starts (pass/deadlines.mjs). So does
+// its output clock (output_at), which the restart check reads.
 const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
-  const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', '--unless', 'state=done'];
+  const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', '--unless', 'state=done'];
   const r = qRun(args);
   if (r.ok) return true;
   report.failed.push(refusedLine(args, `not recorded, so ${what}`, r.out));
@@ -3036,11 +3037,13 @@ const ADVANCE_HANDLERS = {
     return { head, pushed: /^[0-9a-f]{40}$/.test(pushed) ? pushed : null };
   },
   // With a session id, every process of that session and its groups, so a hung child goes too; else the pid.
+  // -> { read (the session's processes were read), left (those still alive once it was stopped) }.
   kill: (a) => {
     let target = null;
     if (a.sid) { try { target = workerProcs(a.sid, processRows()); } catch { /* ps unreadable: the pid alone */ } }
-    if (target && (target.groups.length || target.pids.length)) endProcs(target, { graceMs: 5000 });
-    else if (a.pid) sh('kill', [String(a.pid)], { tolerant: true });
+    if (target && (target.groups.length || target.pids.length)) return { read: true, left: endProcs(target, { graceMs: 5000 }).left };
+    if (a.pid) sh('kill', [String(a.pid)], { tolerant: true });
+    return { read: !!target, left: [] };
   },
   park: (a) => {
     const lacks = a.from ? parkLacks(STATE, a.key, a.from) : null;
@@ -10170,6 +10173,11 @@ runPhase({
 // mid-pass, low memory or its own memory share refused, the repo's shared cap unlocked, or the test-lock
 // queue holding it for the next pass.
 const HANDOFF_REQUEUE = (() => { try { return handoffRequeueOn(E.configValue('handoff-requeue')); } catch { return false; } })();
+// Config §3b "Restart a hung worker": off, shadow or on, read as every off/shadow/on row is; unset is
+// shadow. A hung worker is restarted once per head at on, and only said at shadow (pass/deadlines.mjs).
+const STALL_RESTART = (() => { try { return revertFirstMode(E.configValue('stall-restart')); } catch { return 'shadow'; } })();
+const STALL_RESTART_LOG = join(STATE, 'stall-restart.jsonl');
+const logRestart = (entry) => { try { appendFileSync(STALL_RESTART_LOG, `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its line is still said */ } };
 // Pacing holds no fix try, which stays spawnable under it.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
@@ -10201,7 +10209,7 @@ runPhase({
     // Every open test run record on this computer, each with whether its process still runs.
     let testRuns = [];
     try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, handoffHolds, mergeAnswers, testRuns };
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns };
   },
   decide: decideDeadlines,
   handlers: {
@@ -10222,6 +10230,37 @@ runPhase({
       }
       else sayWait('rerun', `${a.key}: HANDOFF NOT STARTED — past its deadline with nothing holding it, but its requeue was refused (${lastLine(rq.out)}), so the next pass tries it again; or requeue it yourself once that is settled: queue.mjs requeue ${a.key}`);
     },
+    // A hung worker at stall-restart on: every process of its session ended (the advance step's kill),
+    // parked as wedged with its stage as its last round and its restart kept, its stop row written, then
+    // requeued, so its next session resumes at that stage. Not the session the check read (it ended or
+    // moved on since): nothing is done. Its processes unread, or one still alive after the stop: it is
+    // neither parked nor requeued, so no second worker starts beside it, and the next pass tries again.
+    restart: (a) => {
+      const t = queue().tickets[a.key];
+      if (t?.state !== 'running' || (t.session_id ?? null) !== a.sid) return;
+      let stop = { read: false, left: [] };
+      if (a.sid) { try { stop = ADVANCE_HANDLERS.kill({ sid: a.sid }); } catch { /* ps unreadable mid-stop */ } }
+      if (!stop.read || stop.left.length) {
+        sayWait('step', `${a.key}: NOT PROGRESSING — stall-restart read its worker as hung but could not stop it (${stop.read ? `pid ${stop.left.join(', ')} still alive` : 'its processes could not be read'}), ` +
+          `so it is neither parked nor requeued, and the next pass tries again; or stop it yourself: queue.mjs stop ${a.key}`);
+        return;
+      }
+      q('park', a.key, a.question);
+      q('set', a.key, ...a.sets);
+      recordStopRow(t, advanceLog(t), [{ type: 'kill', key: a.key }]);
+      const rq = qRun(['requeue', a.key]);
+      if (!rq.ok) {
+        sayWait('step', `${a.key}: NOT PROGRESSING — stall-restart stopped its hung worker and parked it as wedged, but its requeue was refused (${lastLine(rq.out)}): requeue it yourself once that is settled: queue.mjs requeue ${a.key}`);
+        return;
+      }
+      report.recovered.push(a.line);
+      if (a.then) PHASE_HANDLERS.set(a.then);
+      logRestart(a.entry);
+      // Its one line for the check-in digest, under Checked instead of asking.
+      const check = { kind: 'check', question: `Restart ${a.key}, its worker hung past twice its progress deadline?`, checked: 'its output and progress clocks, its test-run records and its restarts at this head', showed: a.line };
+      appendDecisions([decisionEntry({ decision: check, ticket: a.key, run: `stall-restart:${PASS_AT}`, repo: GH_REPO, pr: null, source: 'pass' })], STATE);
+    },
+    'restart-log': (a) => logRestart(a.entry),
   },
   report,
 });
