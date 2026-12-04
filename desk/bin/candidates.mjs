@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { jiraSearch } from './jira-search.mjs';
-import { blockersFact } from './desk-q-eta.mjs';
+import { blockersFact, MERGED_WINDOW } from './desk-q-eta.mjs';
 import { keyPattern } from './batch-state.mjs';
 import { lintTicket } from './ticket-lint.mjs';
 import { mergedNaming, prNames } from './recoveries.mjs';
@@ -54,7 +54,6 @@ export const OVERLAP_DAYS = 7;
 const OPEN_MAX = 200;
 // Merged PRs read a listing: the newest MERGED_WINDOW for the PRs naming each candidate, and the newest
 // RECENT_MAX, with their files, for those merged in the last OVERLAP_DAYS.
-const MERGED_WINDOW = 1000;
 const RECENT_MAX = 100;
 export const CANDIDATES_EVERY_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;

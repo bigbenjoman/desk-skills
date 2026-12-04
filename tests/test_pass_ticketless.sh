@@ -17,7 +17,7 @@ export DESK_CONFIG="$T/config-tl.md" DESK_QUEUE="$T/queue-tl.json" DESK_AUTOPILO
 mkdir -p "$T/state-tl/logs"
 # Every open PR, any author and any base, answered to the one open-PR list a pass sends (DS-1334 AC5):
 # the pass keeps the handle's PRs into main itself. A search (--author, --search) is refused, as GitHub
-# refused them for over 40 minutes on 2026-12-02. Each pr list is logged to $T/tl-lists.
+# refuses searches long before ordinary reads. Each pr list is logged to $T/tl-lists.
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in

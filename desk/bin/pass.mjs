@@ -341,6 +341,7 @@ import {
   logBreaks,
 } from './desk-q-audit.mjs';
 import {
+  MERGED_WINDOW,
   MIN_HISTORY,
   buildHistory,
   describe as describeHistory,
@@ -3533,25 +3534,24 @@ const statusPr = (t, here) => {
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
 // The repo's PR lists the pass shares, each read once a pass for every ticket and step and matched here,
-// never by a GitHub search (--search, --author): searches have a far tighter limit than ordinary reads,
-// and GitHub refused them for over 40 minutes on 2026-12-02 and 2026-12-03 while ordinary reads worked.
+// never by a GitHub search (--search, --author): searches have a far tighter limit than ordinary reads.
 // Function declarations with their memo made on first use, as a phase may call them before the module's
 // later constants are declared. Each throws where GitHub cannot be read, and a later call throws again.
 //
-// The newest 1000 merged PRs (gh lists them newest-created first, so a PR opened before them is not
-// seen), as many as the searches they replaced returned: [{ number, title, headRefName, mergedAt, url,
-// createdAt }]. shippedElsewhere, the duplicate check and a cloud ticket's PR read it.
+// The newest MERGED_WINDOW merged PRs (gh lists them newest-created first, so a PR opened before them is
+// not seen): [{ number, title, headRefName, mergedAt, url, createdAt }]. shippedElsewhere, the duplicate
+// check and a cloud ticket's PR read it.
 function mergedPrList() {
   return (mergedPrList.read ??= memo())('merged', () => {
     const prs = JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
-      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', '1000', '--json', 'number,title,headRefName,mergedAt,url,createdAt'],
+      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,title,headRefName,mergedAt,url,createdAt'],
       { maxBuffer: 64 << 20 }) || '[]');
     return Array.isArray(prs) ? prs : [];
   });
 }
 // Every open PR on the repo, by anyone and into any base: { prs: [{ number, title, url, headRefName,
 // baseRefName, body, createdAt, author, reviewRequests }], reviewsUnread }. The one open-PR list a pass
-// sends (DS-1334): the ticketless step, the tracker Done step and a cloud ticket's PR read each filter it.
+// sends: the ticketless step, the tracker Done step and a cloud ticket's PR read each filter it.
 // gh pages through PRs up to --limit, and a list that fills it may have left some out, so it is read again
 // at twice the limit until one comes back short. The pending review requests are asked for in the same
 // read; a token that cannot read a team reviewer fails that read (DS-1235), so it is then read once more

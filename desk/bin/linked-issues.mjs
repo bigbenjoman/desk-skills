@@ -13,6 +13,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { keyPattern } from './batch-state.mjs';
+import { MERGED_WINDOW } from './desk-q-eta.mjs';
 
 // The number of the issue a web link names in <repo> (owner/name), or null.
 export function issueOf(url, repo) {
@@ -27,9 +28,6 @@ export const linkedIssues = (links, repo) => [...new Set((Array.isArray(links) ?
 export const issueJql = (project, ticket, repo, n) =>
   `project = "${project}" AND key != ${ticket} AND (text ~ "\\"https://github.com/${repo}/issues/${n}\\"" OR text ~ "\\"#${n}\\"")`;
 export const SEARCH_MAX = 100;
-// How many of the newest merged PRs are read for the PRs naming each linking ticket: a PR opened before
-// them is not named.
-export const MERGED_WINDOW = 1000;
 
 // Runs a command -> {ok, out, err}; why() is its last line of error or output, parse() its JSON or
 // undefined. issue-close.mjs shares them.
