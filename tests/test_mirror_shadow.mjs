@@ -120,6 +120,12 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC2 no copy at all: skipped as missing', pick(rec(root, 9, gateView(9))), { result: 'skipped', skip: 'missing', age_s: null, mismatches: [] });
   const stale = mirror('ac2-stale', { 1: { node: node(1, { draft: true }), fetchedAgo: 30000 } }, { reconciled: false });
   t('AC2 a repo the daemon has not reconciled since it started: skipped as stale', pick(rec(stale, 1, gateView(1))).skip, 'stale');
+  // A write asked for a newer copy after the mirror fetched this one, 30s ago.
+  const asked = mirror('ac2-asked', { 1: { node: node(1, { draft: true }), fetchedAgo: 30000 } });
+  S.writeRequest(SLUG, 1, { at: iso(NOW - 10000), why: 'pushed' }, asked);
+  const ar = rec(asked, 1, gateView(1));
+  t('AC2 a fresh copy a write has asked to replace: skipped as stale, no mismatch, saying why', [pick(ar), /asked at .* \(pushed\)/.test(ar.why)],
+    [{ result: 'skipped', skip: 'stale', age_s: 30, mismatches: [] }, true]);
   t('AC2 a copy exactly 120s old is still compared', pick(rec(mirror('ac2-edge', { 1: { node: node(1), fetchedAgo: 120000 } }), 1, gateView(1))).result, 'compared');
   t('AC2 one 120.4s old, which rounds to 120s, is skipped as old', pick(rec(mirror('ac2-edge2', { 1: { node: node(1), fetchedAgo: 120400 } }), 1, gateView(1))).skip, 'old');
 }

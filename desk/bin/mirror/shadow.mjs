@@ -9,7 +9,8 @@
 //   { at, repo, pr, reader, result: 'skipped', skip: 'missing'|'old'|'stale', why, age_s }
 //
 // A copy fetched at most FRESH_S ago is compared; an older one, one the mirror marks stale (its repo not
-// reconciled since the daemon started), or none at all, is logged as skipped. With no mirror daemon
+// reconciled since the daemon started, or a write asking for a newer copy), or none at all, is logged as
+// skipped. With no mirror daemon
 // running, or the machine profile's github-mirror row off, nothing is logged: the read is today's.
 // Comparing reads files only, never GitHub, and never throws.
 //
@@ -140,6 +141,8 @@ export function shadowRecord({ slug, n, reader, view, normalise, root = S.mirror
   if (r.stale && S.repoStale(slug, { root, now, ...(live ? { live } : {}) })) return { ...base, result: 'skipped', skip: 'stale', why: r.why, age_s: r.age_s };
   // On the exact time since the fetch: age_s is rounded, so 120.4s would read as 120.
   if (!(now - Date.parse(r.fetched_at) <= FRESH_S * 1000)) return { ...base, result: 'skipped', skip: 'old', why: `fetched ${r.age_s}s ago, over ${FRESH_S}s`, age_s: r.age_s };
+  // A fresh copy the mirror still marks stale: a write has asked for a newer one, so no reader would use it.
+  if (r.stale) return { ...base, result: 'skipped', skip: 'stale', why: r.why, age_s: r.age_s };
   const { fields, mismatches } = compareFields(liveFields(view, normalise), r.value ?? {}, r.fetched_at, normalise);
   return { ...base, result: 'compared', fetched_at: r.fetched_at, age_s: r.age_s, fields, mismatches };
 }
