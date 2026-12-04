@@ -116,14 +116,17 @@ function Group({ id, label, state, empty, rows, extra, shut, toggle, row }) {
   );
 }
 
-// A ticket waiting to start has a place in the spawn order the person can change; one running or merging
-// keeps its place.
-const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting') && x.pos != null;
-const keepsPlace = (x) => !x.kind && (x.group === 'running' || x.group === 'merging');
+// A ticket waiting to start has a place in the spawn order the person can change; one running, finishing
+// or merging keeps its place.
+const keepsPlace = (x) => !x.kind && (x.group === 'running' || x.group === 'merging' || x.state === 'finishing');
+const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting') && x.pos != null && !keepsPlace(x);
+// A row a dragged ticket may be dropped on: any with a place in the same batch's spawn order, a running
+// one included, so a drop on the row at 1 puts the ticket first.
+const dropsOn = (x, from) => from && from.key !== x.key && !x.kind && x.pos != null && (x.batch ?? null) === from.batch;
 
 function List({ q, name, open, known, mover }) {
   const [toggled, setToggled] = useState({});
-  // The key being dragged: read by the drop in the same event turn as the drag's start, so not state.
+  // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
   const by = (g) => q.rows.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
@@ -136,25 +139,25 @@ function List({ q, name, open, known, mover }) {
     if (busy) return;
     const up = e.key === 'ArrowUp';
     const to = e.shiftKey ? (up ? 1 : 'last') : x.pos + (up ? -1 : 1);
-    if (to === 'last' || (to >= 1 && to !== x.pos)) move(x.key, to);
+    if (to === 'last' || (to >= 1 && to !== x.pos)) move(x.key, to, x);
   };
   const drop = (x) => (e) => {
     e.preventDefault();
-    const key = dragging.current;
+    const from = dragging.current;
     dragging.current = null;
-    if (key && key !== x.key && !busy) move(key, x.pos);
+    if (dropsOn(x, from) && !busy) move(from.key, x.pos, from);
   };
   const row = (x, i) => {
     const can = movable(x);
     const moving = pending?.key === x.key && !x.kind;
     return (
     <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} data-moving={moving || undefined} tabIndex={can ? 0 : undefined}
-      onKeyDown={can ? keys(x) : undefined} onDragOver={can ? (e) => { if (dragging.current && dragging.current !== x.key) e.preventDefault(); } : undefined}
-      onDrop={can ? drop(x) : undefined}
+      onKeyDown={can ? keys(x) : undefined} onDragOver={(e) => { if (dropsOn(x, dragging.current)) e.preventDefault(); }}
+      onDrop={drop(x)}
       className={`group border-b border-faint align-top hover:bg-muted ${moving ? 'border-l-2 border-l-run' : ''}`}>
       <td className="w-10 px-2 py-2 text-right font-mono text-xs whitespace-nowrap text-muted-fg tabular-nums" title={keepsPlace(x) ? KEEP_PLACE : undefined}>
         <GripCell movable={can} moving={moving} busy={busy}
-          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); dragging.current = x.key; }} onDragEnd={() => { dragging.current = null; }} />
+          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); dragging.current = { key: x.key, batch: x.batch ?? null }; }} onDragEnd={() => { dragging.current = null; }} />
         {moving ? null : x.pos ?? '–'}
       </td>
       <td className="px-3 py-2 whitespace-nowrap"><Key x={x} browse={q.jira_browse} /></td>
@@ -254,7 +257,7 @@ function Header({ q, name, view, setView, go, now, get, id, sup, off }) {
       </div>
       <p className="m-0 flex items-center gap-2 text-[12.5px] text-muted-fg">
         <span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{line.text.slice(0, 1)}</span>{line.text.slice(1)}</span>
-        {q.passes && !off && sup.phase?.kind !== 'running' && (
+        {q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running' && (
           <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
         )}
       </p>
@@ -266,11 +269,16 @@ function Header({ q, name, view, setView, go, now, get, id, sup, off }) {
   );
 }
 
-// /repos/<id>: <id> is the snapshot's repos[].id, or a named batch's <slug>:<batch>.
-export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = Date.now() }) {
-  const raw = path.slice('/repos/'.length);
+// /repos/<id>: <id> is the snapshot's repos[].id, or a named batch's <slug>:<batch>. Each Queue is drawn
+// afresh, so a write still running on the one left can't change the next one's state.
+export function Queue(props) {
+  const raw = props.path.slice('/repos/'.length);
   let id = raw;
   try { id = decodeURIComponent(raw); } catch { /* keep it as it came */ }
+  return <QueueOf key={id} {...props} id={id} raw={raw} />;
+}
+
+function QueueOf({ id, raw, go, snapshot, get = (u, o) => fetch(u, o), now = Date.now() }) {
   const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, snapshot);
   const [view, setView] = useState('list');
   useEffect(() => {

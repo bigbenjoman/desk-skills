@@ -55,7 +55,7 @@ describe('moving a ticket', () => {
     const { posts } = await open(queue(), () => answer.p);
     expect(rowsIn('ready')).toEqual(['DS-660', 'DS-615']);
     await act(async () => { drag('DS-615', 'DS-640'); });
-    expect(posts).toEqual([['move', { key: 'DS-615', to: 1 }]]);
+    expect(posts).toEqual([['move', { key: 'DS-615', to: 1, batch: null }]]);
     expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
     expect(rowOf('DS-615').dataset.moving).toBe('true');
     expect(rowOf('DS-615').children[0].textContent).toBe('Moving…');
@@ -127,6 +127,38 @@ describe('moving a ticket', () => {
     // Without ⌥ the arrows move nothing.
     await act(async () => { fireEvent.keyDown(rowOf('DS-615'), { key: 'ArrowUp', shiftKey: true }); });
     expect(posts.length).toBe(4);
+  });
+
+  it('AC1 a drag onto the running row at position 1 puts the ticket first', async () => {
+    const first = row('DS-676', 'running', { pos: 1, starts: 'running' });
+    const { posts } = await open({ ...queue(), rows: [first, row('DS-660', 'ready', { pos: 2 }), { ...DS615, pos: 3 }] });
+    await act(async () => { drag('DS-615', 'DS-676'); });
+    expect(posts).toEqual([['move', { key: 'DS-615', to: 1, batch: null }]]);
+  });
+
+  it("a drag onto another batch's row moves nothing, since each batch counts its own places", async () => {
+    const epic = row('DS-700', 'ready', { pos: 1, batch: 'ds-691' });
+    const { posts } = await open({ ...queue(), rows: [...ROWS, epic] });
+    await act(async () => { drag('DS-615', 'DS-700'); });
+    expect(posts).toEqual([]);
+    await act(async () => { drag('DS-700', 'DS-640'); });
+    expect(posts).toEqual([]);
+  });
+
+  it('a move down is drawn where queue.mjs puts it, after the row it was dropped on', async () => {
+    const answer = deferred();
+    const { posts } = await open(queue(), () => answer.p);
+    await act(async () => { drag('DS-660', 'DS-615'); });
+    expect(posts).toEqual([['move', { key: 'DS-660', to: 6, batch: null }]]);
+    expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
+  });
+
+  it('a finishing row keeps its place: no drag handle, no keys', async () => {
+    const { posts } = await open({ ...queue(), rows: [...ROWS, row('DS-680', 'waiting', { state: 'finishing', pos: 3 })] });
+    expect(rowOf('DS-680').querySelector('[data-grip]')).toBeNull();
+    expect(rowOf('DS-680').children[0].title).toBe('Running tickets keep their place');
+    await act(async () => { fireEvent.keyDown(rowOf('DS-680'), { altKey: true, shiftKey: true, key: 'ArrowUp' }); });
+    expect(posts).toEqual([]);
   });
 
   it('says where a moved ticket went when it waits on nothing, or on a blocker', () => {
@@ -215,7 +247,7 @@ describe('the supervisor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Turn off…' }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('heading').textContent).toBe('Turn off the supervisor for studia-web?');
-    expect(dialog.querySelector('#typed-confirm-body').textContent).toBe('No passes will run for studia-web. Running workers finish, but nothing new starts, nothing merges and no one checks PRs until you turn it back on. 14 items already wait for you here.');
+    expect(dialog.querySelector('#typed-confirm-body').textContent).toBe('No passes will run for studia-web. Running workers finish, but nothing new starts and no one checks PRs until you turn it back on. A merge driver it started keeps merging green PRs until it is stopped. 14 items already wait for you here.');
     expect(within(dialog).getByText('Type studia-web to confirm')).toBeTruthy();
     const off = within(dialog).getByRole('button', { name: 'Turn off supervisor' });
     expect(off.disabled).toBe(true);
@@ -246,6 +278,26 @@ describe('the supervisor', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.querySelector('[data-supervisor-note]').textContent).toBe('Supervisor on. The first pass runs within 3 min.');
     expect(document.querySelector('[data-banner="supervisor-off"]')).toBeNull();
+  });
+
+  it('a Queue a session runs offers no Turn off…, since no supervisor runs its passes', async () => {
+    await open(sw({ run_by: 'session' }));
+    expect(screen.queryByRole('button', { name: 'Turn off…' })).toBeNull();
+  });
+
+  it("a supervisor write still running when the Queue changes leaves the next Queue's state alone", async () => {
+    const answer = deferred();
+    const get = vi.fn(async (url, o) => (o?.method === 'POST' ? answer.p : json(url.includes('acme__studia-web') ? sw() : queue())));
+    const { rerender } = render(<Queue path="/repos/acme__studia-web" go={vi.fn()} snapshot={{ at: new Date(NOW).toISOString(), repos: [] }} get={get} />);
+    await screen.findByRole('heading', { name: 'studia-web', level: 1 });
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off…' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'studia-web' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Turn off supervisor' })); });
+    rerender(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: new Date(NOW).toISOString(), repos: [] }} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await act(async () => { answer.resolve(json({ exit: 0, stdout: '', stderr: '' })); });
+    expect(document.querySelector('[data-banner="supervisor-off"]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Turn off…' })).toBeTruthy();
   });
 
   it("a refusal says desk's reason and leaves the supervisor as it was", async () => {

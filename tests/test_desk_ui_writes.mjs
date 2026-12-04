@@ -402,10 +402,10 @@ for (const [name, slug, key, body, status] of [
 t('DS-743 AC5 no command ran for any of them', calls().length - before743, 0);
 t('DS-743 a stop read with GET is refused', (await call('GET', '/api/repos/acme__studia-web/tickets/SV-3846/stop', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).status, 405);
 
-// ---- DS-740: a move, the workers count and the supervisor, each one of desk's own commands
+// ---- the Queue's writes: a move, the workers count and the supervisor, each one of desk's own commands
 const queueOf = (slug) => post(`/api/repos/${slug}/move`, {});
 const move = (slug, body) => post(`/api/repos/${slug}/move`, body);
-const m0 = await move('acme__studia-web', { key: 'SV-3846', to: 1 });
+const m0 = await move('acme__studia-web', { key: 'SV-3846', to: 1, batch: null });
 t('DS-740 AC1 a move runs queue.mjs move SV-3846 1 on studia-web\'s queue', [m0.status, last()?.file, last()?.argv, realpathSync(last()?.queue ?? T)],
   [200, 'queue.mjs', ['move', 'SV-3846', '1'], realpathSync(SW_QUEUE)]);
 t('DS-740 AC2 a move that took answers with the ticket\'s Queue row, read after it', [m0.json?.row?.key, m0.json?.lock], ['SV-3846', false]);
@@ -425,6 +425,8 @@ for (const [name, slug, body, status] of [
   ['a move with another field', 'acme__studia-web', { key: 'SV-3846', to: 1, force: true }, 400],
   ['a move of a key that is a flag', 'acme__studia-web', { key: '--all', to: 1 }, 400],
   ['a move of a ticket in no batch of the repo', 'acme__studia-web', { key: 'SV-9999', to: 1 }, 409],
+  ['a move counted in a batch that does not hold the ticket', 'acme__studia-web', { key: 'SV-3846', to: 1, batch: 'other' }, 409],
+  ['a move whose batch is not text', 'acme__studia-web', { key: 'SV-3846', to: 1, batch: 3 }, 400],
   ['a move on a batch the repo does not have', 'acme__studia-web:nope', { key: 'SV-3846', to: 1 }, 404],
   ['a move on a repo that is not configured', 'nope', { key: 'SV-3846', to: 1 }, 400],
 ]) t(`DS-740 ${name} is refused with ${status}`, (await move(slug, body)).status, status);

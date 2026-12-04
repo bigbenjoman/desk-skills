@@ -40,8 +40,9 @@ export function movedText(key, row) {
   return `${at} It still waits for ${waits}${/\d/.test(row.starts ?? '') ? `, so it starts at ${row.starts}` : ''}.`;
 }
 
-// A move to `to` (a position, or 'last'), drawn at once: { pending, note, alert, move, busy }. A refusal
-// puts the row back; one because a pass held the queue lock is tried again RETRIES times first.
+// A move to `to` (a position, or 'last', counted in the batch of `row`, the row moved or dropped on),
+// drawn at once: { pending, note, alert, move, busy }. A refusal puts the row back; one because a pass
+// held the queue lock is tried again RETRIES times first.
 export function useMove(get, id) {
   const [pending, setPending] = useState(null);
   const [note, setNote] = useState(null);
@@ -51,10 +52,10 @@ export function useMove(get, id) {
   const live = useRef(true);
   useEffect(() => () => { live.current = false; timers.current.forEach(clearTimeout); }, []);
   const later = (fn, ms) => { timers.current.push(setTimeout(fn, ms)); };
-  const move = async (key, to, tries = 0) => {
+  const move = async (key, to, row, tries = 0) => {
     setWaiting(false); setAlert(null); setNote(null);
     setPending({ key, to });
-    const res = await postJson(get, `/api/repos/${encodeURIComponent(id)}/move`, { key, to });
+    const res = await postJson(get, `/api/repos/${encodeURIComponent(id)}/move`, { key, to, batch: row?.batch ?? null });
     if (!live.current) return;
     setPending(null);
     if (res.ok) {
@@ -66,20 +67,26 @@ export function useMove(get, id) {
     if (res.body?.lock && tries < RETRIES) {
       setWaiting(true);
       setAlert({ text: `Couldn't move ${key}: a pass holds the queue lock. Trying again in ${RETRY_MS / 1000} s.` });
-      later(() => move(key, to, tries + 1), RETRY_MS);
+      later(() => move(key, to, row, tries + 1), RETRY_MS);
       return;
     }
     const why = res.body?.lock ? 'a pass holds the queue lock.' : refusalOf(res);
-    setAlert({ text: `Couldn't move ${key}: ${why}`, again: () => move(key, to) });
+    setAlert({ text: `Couldn't move ${key}: ${why}`, again: () => move(key, to, row) });
   };
   return { pending, note, alert, move, busy: !!pending || waiting };
 }
 
-// Rows as drawn while a move is pending: the moved one among its group's rows at the place it is going.
+// Rows as drawn while a move is pending: the moved one among its group's rows of its own batch, where
+// queue.mjs move puts it (taken out of the order, then put in at `to`, so up and down alike).
 export function placed(rows, pending) {
-  if (!pending) return rows;
-  const at = (x) => (x.key === pending.key && !x.kind ? (pending.to === 'last' ? Infinity : pending.to - 0.5) : x.pos ?? Infinity);
-  return [...rows].sort((a, b) => (a.group === b.group ? at(a) - at(b) : 0));
+  const i = pending ? rows.findIndex((x) => x.key === pending.key && !x.kind) : -1;
+  if (i < 0) return rows;
+  const moved = rows[i];
+  const rest = rows.filter((_, j) => j !== i);
+  const peers = rest.filter((x) => !x.kind && x.group === moved.group && x.pos != null && (x.batch ?? null) === (moved.batch ?? null));
+  const before = pending.to === 'last' ? null : peers.find((x) => (x.pos > moved.pos ? x.pos - 1 : x.pos) >= pending.to);
+  const at = before ? rest.indexOf(before) : peers.length ? rest.indexOf(peers.at(-1)) + 1 : i;
+  return [...rest.slice(0, at), moved, ...rest.slice(at)];
 }
 
 // The workers line under the header once desk has set the count.
@@ -175,7 +182,7 @@ export function useSupervisor(get, slug, repo, needsYou, done = () => {}) {
   const waiting = needsYou ? ` ${needsYou === 1 ? '1 item already waits' : `${needsYou} items already wait`} for you here.` : '';
   const confirm = asking ? (
     <TypedConfirm title={`Turn off the supervisor for ${repo}?`} word={repo} keep="Keep it running" confirm="Turn off supervisor"
-      body={`No passes will run for ${repo}. Running workers finish, but nothing new starts, nothing merges and no one checks PRs until you turn it back on.${waiting}`}
+      body={`No passes will run for ${repo}. Running workers finish, but nothing new starts and no one checks PRs until you turn it back on. A merge driver it started keeps merging green PRs until it is stopped.${waiting}`}
       runs="node ~/.claude/desk/bin/supervisor.mjs uninstall" onClose={() => setAsking(false)}
       onConfirm={(typed) => { setAsking(false); send(false, typed); }} />
   ) : null;

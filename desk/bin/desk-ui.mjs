@@ -50,8 +50,9 @@
 //                                 repo's checkout, only while that batch records <KEY> running (409 and
 //                                 nothing runs otherwise). The body adds `before` and `after`, the ticket's
 //                                 { state, held, stage, at } read just before the command and just after
-//   POST /api/repos/<id>/move {key, to}           queue.mjs move <KEY> <to> on the batch of the Queue <id>
-//                                 holding <KEY>, to a position from 1 or `last`. The body adds `row`, <KEY>'s
+//   POST /api/repos/<id>/move {key, to, batch?}   queue.mjs move <KEY> <to> on the batch of the Queue <id>
+//                                 holding <KEY>, to a position from 1 or `last` within that batch; `batch`
+//                                 (null for the standing one), when sent, must be it. The body adds `row`, <KEY>'s
 //                                 Queue row read after a move that took, and `lock`, true when queue.mjs
 //                                 refused because another process (a pass) held the queue's lock
 //   POST /api/repos/<id>/workers {n}              queue.mjs set-batch concurrency=<n> concurrency_by=user on
@@ -267,11 +268,11 @@ const typedRefusal = (confirm, repo, what) => (confirm === repo ? null
 const STATUS = { 0: 200, 10: 202, 11: 409 };
 // desk-env's subscription writes refuse with exit 1 or 4 (a DeskConfigError) and leave every file as it
 // was, so those are 409, shown as written; a usage error (2) or anything else is 500.
-const MOVE_FIELDS = new Set(['key', 'to']);
+const MOVE_FIELDS = new Set(['key', 'to', 'batch']);
 const WORKERS_FIELDS = new Set(['n']);
 const SUPERVISOR_FIELDS = new Set(['on', 'confirm']);
 // queue.mjs's refusal when another process held the queue's lock past its wait (queue.mjs lock()).
-export const LOCK_HELD = /\bthe queue is locked by pid\b/;
+const LOCK_HELD = /\bthe queue is locked by pid\b/;
 const SUB_STATUS = { 0: 200, 1: 409, 4: 409 };
 const SUB_FIELDS = new Set(['to']);
 const LOGIN_FIELDS = new Set(['op', 'tool', 'name', 'rule']);
@@ -725,12 +726,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
-        return { ran: p.readBack ? { ...ran, ...p.readBack(ran) } : ran };
+        return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
     return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
   }
+
+  // A write run on one batch's queue and state, from outside any repo's checkout.
+  const batchEnv = (r) => ({ env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } });
 
   // POST …/batch/approve: a grant for one batch, only once the repo's name is typed as confirm. The
   // window's own check is not trusted: the typed text is checked here, against desk's state read in turn.
@@ -752,7 +756,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const { state, why } = mergeGrantState(r);
       if (state !== 'ask') return { refuse: [409, 'grant', state === 'off' ? `A batch grant would not let desk merge here: ${why}. Nothing ran.` : `${r.name} merges its green PRs already: ${why}. Nothing ran.`] };
       const args = ['set-batch', `approved.${grant}=true`];
-      return { args, shown: args, at: { env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } }, extra: { batch: r.word } };
+      return { args, shown: args, at: batchEnv(r), extra: { batch: r.word } };
     });
   }
 
@@ -903,11 +907,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return id && id.length <= 300 ? { id, slug: id.split(':')[0] } : null;
   };
   // One Queue as the page shows it, read again after a write: what it says about the change.
-  const queueNow = (Q, id, now = clock()) => {
-    E.forgetReads();
-    const all = Q.loadRepos(now);
+  const queueNow = async (id, now = clock()) => {
+    const { Q, all } = await loadAll(now);
     const place = Q.repoPlace(all, id);
-    return { all, page: place ? Q.queuePageJson(place, { now }) : null };
+    return { Q, all, page: place ? Q.queuePageJson(place, { now }) : null };
   };
   // What the Queue's workers control sets: its own batch's worker count, cap and workers running, which
   // on a repo's merged row (its standing batch beside an epic's) are not the row's totals. null with no batch.
@@ -916,27 +919,32 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const w = (own === place ? page : Q.queuePageJson(own, { now })).figures?.workers;
     return w ? { workers: own.workers ?? 0, cap: own.cap, running: w.running } : null;
   };
-  const batchEnv = (r) => ({ env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } });
 
-  // POST /api/repos/<id>/move {key, to}: queue.mjs move on the batch holding <KEY>. A refusal because a
-  // pass held the queue's lock is told apart from any other by queue.mjs's own words, as `lock`.
+  // POST /api/repos/<id>/move {key, to, batch?}: queue.mjs move on the batch holding <KEY>. A position
+  // counts within that batch, so `batch` (the batch of the row it was dropped on, null for the standing
+  // one) must be it. A refusal because a pass held the queue's lock is told apart from any other by
+  // queue.mjs's own words, as `lock`.
   async function moveTicket(req, res, path, idPart, query) {
     const body = await jsonOnly(req, res, query, MOVE_FIELDS);
     if (!body) return;
     const q = queueId(idPart);
     if (!q) return refuse(res, 400, 'repo', 'That is not a repo.');
-    const { key, to } = body;
+    const { key, to, batch } = body;
     if (typeof key !== 'string' || !E.SAFE_ID.test(key) || key.includes('..') || key.startsWith('-')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     if (!(to === 'last' || (Number.isInteger(to) && to >= 1 && to <= 100000))) return refuse(res, 400, 'to', 'to is a position from 1, or last.');
-    return runPlanned(res, path, q.slug, 'move', 'queue.mjs', ({ Q, all }) => {
+    if (!(batch === undefined || batch === null || (typeof batch === 'string' && batch.length <= 200))) return refuse(res, 400, 'batch', 'batch is the batch of the row it was dropped on, or null.');
+    return runPlanned(res, path, q.slug, 'move', 'queue.mjs', async ({ all }) => {
       const place = all.find((r) => r.id === q.id && r.slug === q.slug);
       if (!place) return { refuse: [404, 'repo', 'That is not a configured repo or batch.'] };
-      const r = [place, ...all.filter((b) => b.slug === q.slug)].find((b) => b.q?.tickets?.[key]);
-      if (!r) return { refuse: [409, 'ticket', `${key} is in no batch of ${place.repo ?? place.name}, so nothing moved.`] };
+      const h = await holding(all, q.slug, key);
+      if (h.refuse) return { refuse: h.refuse[0] === 404 ? [409, 'ticket', `${key} is in no batch of ${place.repo ?? place.name}, so nothing moved.`] : h.refuse };
+      const { r } = h;
+      if (place.batch != null && r !== place) return { refuse: [409, 'ticket', `${key} is not in ${place.name}, so nothing moved.`] };
+      if (batch !== undefined && (r.batch ?? null) !== batch) return { refuse: [409, 'batch', `${key} is in another batch, whose places are counted apart, so nothing moved.`] };
       const args = ['move', key, String(to)];
       return { args, shown: args, extra: { batch: r.word ?? null }, at: batchEnv(r), changed: true,
-        readBack: (ran) => (ran.exit === 0
-          ? { row: queueNow(Q, q.id).page?.rows.find((x) => x.key === key && !x.kind) ?? null, lock: false }
+        readBack: async (ran) => (ran.exit === 0
+          ? { row: (await queueNow(q.id)).page?.rows.find((x) => x.key === key && !x.kind) ?? null, lock: false }
           : { lock: LOCK_HELD.test(ran.stderr) }) };
     });
   }
@@ -951,20 +959,22 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!q) return refuse(res, 400, 'repo', 'That is not a repo.');
     const { n } = body;
     if (!(Number.isInteger(n) && n >= 0 && n <= 1000)) return refuse(res, 400, 'n', 'n is a whole number of workers from 0.');
-    return runPlanned(res, path, q.slug, 'workers', 'queue.mjs', ({ Q, all }) => {
+    return runPlanned(res, path, q.slug, 'workers', 'queue.mjs', ({ all }) => {
       const r = all.find((b) => b.id === q.id && b.slug === q.slug);
       if (!r) return { refuse: [404, 'repo', 'That is not a configured repo or batch.'] };
       if (!r.q) return { refuse: [409, 'batch', `${r.name} has no batch yet, so it has no workers to set.`] };
       if (n > r.cap) return { refuse: [400, 'n', `${r.cap} is this repo's cap. Change the cap in /desk-setup.`] };
       const args = ['set-batch', `concurrency=${n}`, 'concurrency_by=user'];
       return { args, shown: args, extra: { batch: r.word ?? null }, at: batchEnv(r), changed: true,
-        readBack: (ran) => {
+        readBack: async (ran) => {
           if (ran.exit !== 0) return {};
           const now = clock();
-          const { all: after } = queueNow(Q, q.id, now);
-          const c = controlsOf(Q, after.find((b) => b.id === q.id), null, null, now);
+          const { Q, all: after } = await loadAll(now);
+          // The batch whose count was set: its workers, and its own next pass, not a sibling batch's.
+          const own = after.filter((b) => b.id === q.id);
+          const c = controlsOf(Q, own[0], null, null, now);
           return { n, running: c?.running ?? 0, room: Q.homeJson(after, { all: true, now }).machine.room,
-            next_pass_at: nextPassAt(after.filter((b) => b.slug === q.slug), now) };
+            next_pass_at: nextPassAt(own, now) };
         } };
     });
   }
@@ -1062,11 +1072,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // One repo's or named batch's Queue (desk-q-model.mjs queuePageJson): <id> is the snapshot's repos[].id
   // or one of its batches[].id (<slug>:<batch>).
   async function queueRead(res, idPart) {
-    let id;
-    try { id = decodeURIComponent(idPart); } catch { return refuse(res, 400, 'repo', 'That is not a repo.'); }
     // Only ever compared with the loaded repos' and batches' ids, which desk made (a remote-less repo's
     // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
-    if (!id || id.length > 300) return refuse(res, 400, 'repo', 'That is not a repo.');
+    const id = queueId(idPart)?.id;
+    if (!id) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
