@@ -283,10 +283,12 @@ t('DS-1276 AC1 the monthly window counts the month\'s, not older', JSON.stringif
 t('DS-1276 AC1 a second subscription reads only the lines spent on its own key', JSON.stringify([readB.five_hour.used, readB.seven_day.used, readB.monthly.used]), JSON.stringify([100, 40, 20]));
 // The bench key's allowance guard counts only the bench key's spend: a repo's own subscription key fills
 // its own windows, never the bench's for the same model.
-const benchSide = Q.benchLines([...goLines, spent('a4', 1, 0.5, { keyFile: keyA })], keyA);
-t('DS-1277 the bench guard reads the lines with no key file and those on the bench key, not another subscription\'s', benchSide.map((e) => e.id).join(' '), 'a1 a2 a3 old a4');
-t('DS-1277 so a second subscription\'s spend leaves the bench key\'s 5-hour window as it was', Q.goUse(benchSide, goAccount, 15, now).windows[0].used, 0.8);
-t('DS-1277 with no bench key, only the lines naming no key file are the bench\'s', Q.benchLines(goLines, null).map((e) => e.id).join(' '), 'a1 a2 a3 old');
+const subLines = [...goLines, spent('s1', 1, 2, { keyFile: keyB, subscription: true }), spent('s2', 1, 0.5, { keyFile: keyA, subscription: true })];
+const benchSide = Q.benchLines(subLines, keyA);
+t('DS-1277 the bench guard reads every line but a subscription worker\'s on another key', benchSide.map((e) => e.id).join(' '), 'a1 a2 a3 b1 old s2');
+t('DS-1277 so a second subscription\'s spend leaves the bench key\'s 5-hour window as it was', Q.goUse(benchSide, goAccount, 15, now).windows[0].used, 3.8);
+t('DS-1277 a lever worker\'s line on the key its providers file names is counted, whatever the default file names', Q.benchLines([spent('l1', 1, 1, { keyFile: join(T, 'other.key') })], keyA).length, 1);
+t('DS-1277 with no bench key, a subscription worker\'s line is not the bench\'s', Q.benchLines(subLines, null).map((e) => e.id).join(' '), 'a1 a2 a3 b1 old');
 t('DS-1276 AC2 the row carries the subscription\'s account and plan', JSON.stringify([readA.account, readA.plan, readB.account, readB.plan]), JSON.stringify(['a@example.com', 'Go Plus', 'b@example.com', 'Go']));
 const fakeFetch = (status) => async (url, o) => ({ status, ok: status >= 200 && status < 300, url, auth: o.headers.Authorization });
 writeFileSync(keyA, 'k-plus\n');

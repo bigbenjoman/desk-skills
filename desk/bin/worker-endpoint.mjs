@@ -135,9 +135,11 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (reach) return refuse(reach);
   const allowanceFile = `${dir}.allowance.json`;
   const started = now();
-  // keyFile names the Go subscription the spend is on (go-usage.mjs).
+  // keyFile names the Go subscription the spend is on (go-usage.mjs); `subscription` marks a start on a
+  // repo's own subscription key, whose spend the bench key's guard counts only where it is that key
+  // (bench-quota.mjs benchLines).
   const entry = { id: `worker:${ticket}:${session}:${started}`, account: a.account.key, name: a.account.name, model: a.account.model,
-    ticket, session, worker: true, keyFile: ep.endpoint.keyFile, limit: a.limit, at: new Date(started).toISOString(), points: null };
+    ticket, session, worker: true, keyFile: ep.endpoint.keyFile, ...(keyFile ? { subscription: true } : {}), limit: a.limit, at: new Date(started).toISOString(), points: null };
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);

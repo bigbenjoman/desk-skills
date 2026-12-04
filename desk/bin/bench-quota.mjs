@@ -342,13 +342,13 @@ export function goUse(entries, account, limit, at = Date.now()) {
   return { windows, unknown };
 }
 
-// The ledger lines spent on the bench's own key (bench-providers.json's opencode-go key_file): a line
-// naming no key file, or naming that one. A worker on a repo's own OpenCode Go subscription writes its
-// key file on its lines (worker-endpoint.mjs), and that spend is its subscription's (go-usage.mjs
-// subscriptionLines), never the bench key's allowance.
+// The ledger lines the bench key's allowance guard counts: every line but those a worker on a repo's own
+// OpenCode Go subscription wrote (worker-endpoint.mjs marks them `subscription`) on a key file that is
+// not the bench's (bench-providers.json's opencode-go key_file). That spend is its subscription's
+// (go-usage.mjs subscriptionLines), never the bench key's allowance.
 export function benchLines(entries, benchKey = benchGoKeyFile()) {
   const bench = benchKey ? resolve(benchKey) : null;
-  return entries.filter((e) => !e.keyFile || resolve(e.keyFile) === bench);
+  return entries.filter((e) => !e.subscription || !e.keyFile || resolve(e.keyFile) === bench);
 }
 
 export const unknownWhy = (e) => `run ${e.id}${e.task ? ` (task ${e.task}, arm ${e.arm})` : ''} has no allowance recorded: ${e.why ?? 'it never finished'}`;
