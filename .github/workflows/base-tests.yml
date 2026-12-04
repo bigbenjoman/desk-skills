@@ -1,6 +1,7 @@
 name: base tests
 
-# The full suite on each push to a feature base (feat/**), the branch a batch's PRs merge into before
+# The suites its change from main reaches (every suite where that cannot be read) on each push to a
+# feature base (feat/**), the branch a batch's PRs merge into before
 # its promotion PR takes them to main. tests.yml runs on pull requests, which GitHub does not run while
 # the promotion PR conflicts, and on pushes to main only, so without this a fix pushed to a red feature
 # base is never checked. Its checks are named after this job (`base tests / tests`, the one the merge

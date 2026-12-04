@@ -215,7 +215,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@29 bash32=self-hosted@95 shard=self-hosted@124 bash32_shard=self-hosted@190 tests=self-hosted@239 record=self-hosted@295');
+t('own workflow classifies', placed(own), 'plan=self-hosted@30 bash32=self-hosted@98 shard=self-hosted@127 bash32_shard=self-hosted@193 tests=self-hosted@242 record=self-hosted@298');
 t('own workflow lints clean', linted(own), '');
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
@@ -229,6 +229,10 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
   const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
+  // DS-1364: a push plans with --push <its ref> (scope_sections.mjs: every suite on main, a feature base's
+  // change from main otherwise), and a feature base's checkout fetches the history its merge base needs.
+  t('DS-1364 a push plans its suites with --push and the pushed ref', /--push "\$REF"/.test(own) && /REF: \$\{\{ github\.ref \}\}/.test(own), true);
+  t('DS-1364 a push to a feature base checks out full history, others two commits', own.includes("fetch-depth: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && '0' || '2' }}"), true);
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
