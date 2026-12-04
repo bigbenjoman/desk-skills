@@ -1,16 +1,19 @@
 // One repo's or named batch's Queue (screen-spec §5), at /repos/<id>: the header with its counts and who
 // runs the passes, then every row grouped as Needs you, For a session, Running, Merging, Ready,
-// Waiting, Put off and Done, as a list or (v) a board. Read only. The rows come from the server's queue
+// Waiting, Put off and Done, as a list or (v) a board. The rows come from the server's queue
 // read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
 // ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
-// It reads again whenever the snapshot changes.
+// It reads again whenever the snapshot changes. A ready or waiting row is moved by dragging it or with
+// ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
+// (queue-writes.jsx).
 import { useEffect, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { useRead } from './connection.jsx';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
-import { clock } from './system.jsx';
+import { clock, WriteButton } from './system.jsx';
+import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
 
 // Above this many, the Waiting group starts collapsed behind "Show all <n> waiting".
 export const WAITING_SHOWN = 20;
@@ -113,14 +116,46 @@ function Group({ id, label, state, empty, rows, extra, shut, toggle, row }) {
   );
 }
 
-function List({ q, name, open, known }) {
+// A ticket waiting to start has a place in the spawn order the person can change; one running or merging
+// keeps its place.
+const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting') && x.pos != null;
+const keepsPlace = (x) => !x.kind && (x.group === 'running' || x.group === 'merging');
+
+function List({ q, name, open, known, mover }) {
   const [toggled, setToggled] = useState({});
+  const [dragging, setDragging] = useState(null);
   const by = (g) => q.rows.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
   const noSlot = q.figures?.workers?.ready_no_place ?? 0;
-  const row = (x, i) => (
-    <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} className="border-b border-faint align-top hover:bg-muted">
-      <td className="w-10 px-2 py-2 text-right font-mono text-xs text-muted-fg tabular-nums">{x.pos ?? '–'}</td>
+  const { pending, busy, move } = mover;
+  // ⌥↑ ⌥↓ one place, ⌥⇧↑ to the top and ⌥⇧↓ to the bottom, as a drag there would.
+  const keys = (x) => (e) => {
+    if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    if (busy) return;
+    const up = e.key === 'ArrowUp';
+    const to = e.shiftKey ? (up ? 1 : 'last') : x.pos + (up ? -1 : 1);
+    if (to === 'last' || (to >= 1 && to !== x.pos)) move(x.key, to);
+  };
+  const drop = (x) => (e) => {
+    e.preventDefault();
+    const key = dragging;
+    setDragging(null);
+    if (key && key !== x.key && !busy) move(key, x.pos);
+  };
+  const row = (x, i) => {
+    const can = movable(x);
+    const moving = pending?.key === x.key && !x.kind;
+    return (
+    <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} data-moving={moving || undefined} tabIndex={can ? 0 : undefined}
+      onKeyDown={can ? keys(x) : undefined} onDragOver={can && dragging && dragging !== x.key ? (e) => e.preventDefault() : undefined}
+      onDrop={can ? drop(x) : undefined}
+      className={`group border-b border-faint align-top hover:bg-muted ${moving ? 'border-l-2 border-l-run' : ''}`}>
+      <td className="w-10 px-2 py-2 text-right font-mono text-xs whitespace-nowrap text-muted-fg tabular-nums" title={keepsPlace(x) ? KEEP_PLACE : undefined}>
+        <GripCell movable={can} moving={moving} busy={busy}
+          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); setDragging(x.key); }} onDragEnd={() => setDragging(null)} />
+        {moving ? null : x.pos ?? '–'}
+      </td>
       <td className="px-3 py-2 whitespace-nowrap"><Key x={x} browse={q.jira_browse} /></td>
       <td className="px-3 py-2"><State x={x} /></td>
       <td className="max-w-[44ch] px-3 py-2" data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
@@ -128,7 +163,8 @@ function List({ q, name, open, known }) {
       <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.ships}</td>
       <td className="max-w-0 truncate px-3 py-2 text-muted-fg" title={x.title ?? ''}>{x.title ?? ''}</td>
     </tr>
-  );
+    );
+  };
   return (
     <table className="w-full border-collapse text-[13px]">
       <thead className="sticky top-0 z-10 bg-background">
@@ -181,9 +217,9 @@ function Board({ q, open, known }) {
   );
 }
 
-function Header({ q, name, view, setView, go, now }) {
+function Header({ q, name, view, setView, go, now, get, id, sup, off }) {
   const f = q.figures ?? {};
-  const line = passLine(q.passes ?? {}, f.last_pass, now);
+  const line = passLine({ ...(q.passes ?? {}), supervisor_off: off }, f.last_pass, now);
   const counts = [
     ['needs', f.needs_you ? `${f.needs_you} needs you` : 'nothing needs you'], ['running', `${f.running ?? 0} running`], ['ready', `${f.ready ?? 0} ready`],
     ['merging', `${f.merging ?? 0} merging`], ['waiting', `${f.waiting ?? 0} waiting`], ['done', `${f.done ?? 0} done`],
@@ -210,11 +246,21 @@ function Header({ q, name, view, setView, go, now }) {
             {counts.map(([s, text]) => <span key={s} className={TEXT[STATE[s][2]]}><span aria-hidden="true">{STATE[s][0]}</span> <span className="text-foreground">{text}</span></span>)}
           </p>
         </div>
-        <span className="ml-auto inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
+        <div className="ml-auto flex items-start gap-4">
+          {q.controls && <Workers key={id} get={get} id={id} controls={q.controls} />}
+          <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
+        </div>
       </div>
-      <p className="m-0 text-[12.5px] text-muted-fg" data-passes="" title={line.title ?? undefined}>
-        <span className={TEXT[line.tone]}>{line.text.slice(0, 1)}</span>{line.text.slice(1)}
+      <p className="m-0 flex items-center gap-2 text-[12.5px] text-muted-fg">
+        <span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{line.text.slice(0, 1)}</span>{line.text.slice(1)}</span>
+        {q.passes && !off && sup.phase?.kind !== 'running' && (
+          <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
+        )}
       </p>
+      {sup.phase?.text && (
+        <p role={sup.phase.kind === 'failed' ? 'alert' : 'status'} data-supervisor-note=""
+          className={`m-0 text-[12.5px] ${sup.phase.kind === 'failed' ? 'text-fail' : 'text-muted-fg'}`}>{sup.phase.text}</p>
+      )}
     </header>
   );
 }
@@ -236,18 +282,35 @@ export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = D
   }, []);
   const q = read?.body;
   const name = q?.name ?? queueName(raw);
+  const mover = useMove(get, id);
+  // What a supervisor write that took left it as, until the queue read again says otherwise.
+  const [turned, setTurned] = useState(null);
+  const readOff = q?.passes?.supervisor_off;
+  useEffect(() => { setTurned(null); }, [readOff]);
+  const sup = useSupervisor(get, q?.slug, q?.repo ?? name, q?.figures?.needs_you ?? 0, (on) => setTurned({ off: !on }));
   if (!read) return <p className="p-5 text-sm text-muted-fg">Reading {name}'s queue…</p>;
   if (read.error) return <p role="alert" className="p-5 text-sm">{read.error}</p>;
   if (q.error) return <p role="alert" className="p-5 text-sm">desk can't read {name}'s queue: {q.error}</p>;
   const open = (key) => go(ticketPath(q.repo, key));
   const known = new Set(q.rows.flatMap((x) => [x.key, ...(x.behind ?? []), ...(x.holders ?? [])]));
+  const off = turned ? turned.off : !!readOff;
+  const shown = { ...q, rows: placed(q.rows, mover.pending) };
   return (
     <div className="flex min-h-full flex-col">
-      <Header q={q} name={name} view={view} setView={setView} go={go} now={now} />
-      {q.passes?.supervisor_off && (
+      <Header q={q} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} off={off} />
+      {sup.confirm}
+      {mover.note && <p role="status" data-moved="" className="m-0 border-b border-border px-5 py-2 text-[13px]">{mover.note}</p>}
+      {mover.alert && (
+        <div role="alert" data-move-alert="" className="flex min-h-10 items-center gap-2.5 border-b border-b-fail-bd bg-fail-bg px-5 py-1.5 text-[13px]">
+          <span className="text-fail" aria-hidden="true">▲</span><span>{mover.alert.text}</span>
+          {mover.alert.again && <span className="ml-auto"><WriteButton variant="outline" onClick={mover.alert.again}>Try again</WriteButton></span>}
+        </div>
+      )}
+      {off && (
         <div role="status" data-banner="supervisor-off" className="flex min-h-12 items-center gap-2.5 border-b border-b-needs-bd bg-needs-bg px-5 text-[13px]">
           <span className="text-needs"><Icon name="pause" size={14} /></span>
           <span className="font-medium">The supervisor is off for {name}, so nothing moves.</span>
+          <WriteButton variant="outline" disabled={sup.phase?.kind === 'running'} onClick={sup.on}>Turn on</WriteButton>
           <span className="ml-auto text-[12.5px] text-muted-fg">Or run /desk-autopilot in a session.</span>
         </div>
       )}
@@ -256,7 +319,7 @@ export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = D
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {view === 'board' ? <Board q={q} open={open} known={known} /> : <List q={q} name={name} open={open} known={known} />}
+      {view === 'board' ? <Board q={q} open={open} known={known} /> : <List q={shown} name={name} open={open} known={known} mover={mover} />}
     </div>
   );
 }

@@ -72,7 +72,7 @@ writeFileSync(E1_QUEUE, JSON.stringify({ version: 1, batch: 'E-1', concurrency: 
 mkdirSync(STUBS, { recursive: true });
 const stub = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 const argv = process.argv.slice(2);
-const key = argv[0] === 'record' ? argv[2] : argv[0] === 'stop' ? argv[1] : argv[0];
+const key = argv[0] === 'record' ? argv[2] : ['stop', 'move'].includes(argv[0]) ? argv[1] : argv[0];
 const dir = process.env.DESK_UI_STUB_DIR;
 let c = {};
 try { c = JSON.parse(readFileSync(dir + '/ctl.json', 'utf8'))[key] ?? {}; } catch {}
@@ -85,7 +85,7 @@ process.stdout.write(c.stdout ?? 'recorded\\n');
 process.stderr.write(c.stderr ?? '');
 process.exit(c.exit ?? 0);
 `;
-for (const f of ['needs-you.mjs', 'answer.mjs', 'not-now.mjs', 'queue.mjs']) writeFileSync(join(STUBS, f), stub);
+for (const f of ['needs-you.mjs', 'answer.mjs', 'not-now.mjs', 'queue.mjs', 'supervisor.mjs']) writeFileSync(join(STUBS, f), stub);
 const ctl = (o) => writeFileSync(join(T, 'ctl.json'), JSON.stringify(o));
 const calls = () => (existsSync(join(T, 'calls.jsonl')) ? readFileSync(join(T, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 ctl({});
@@ -401,6 +401,69 @@ for (const [name, slug, key, body, status] of [
 ]) t(`DS-743 ${name} is refused with ${status}`, (await stop(slug, key, body)).status, status);
 t('DS-743 AC5 no command ran for any of them', calls().length - before743, 0);
 t('DS-743 a stop read with GET is refused', (await call('GET', '/api/repos/acme__studia-web/tickets/SV-3846/stop', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).status, 405);
+
+// ---- DS-740: a move, the workers count and the supervisor, each one of desk's own commands
+const queueOf = (slug) => post(`/api/repos/${slug}/move`, {});
+const move = (slug, body) => post(`/api/repos/${slug}/move`, body);
+const m0 = await move('acme__studia-web', { key: 'SV-3846', to: 1 });
+t('DS-740 AC1 a move runs queue.mjs move SV-3846 1 on studia-web\'s queue', [m0.status, last()?.file, last()?.argv, realpathSync(last()?.queue ?? T)],
+  [200, 'queue.mjs', ['move', 'SV-3846', '1'], realpathSync(SW_QUEUE)]);
+t('DS-740 AC2 a move that took answers with the ticket\'s Queue row, read after it', [m0.json?.row?.key, m0.json?.lock], ['SV-3846', false]);
+t('DS-740 a move to the bottom runs move SV-3846 last', [(await move('acme__studia-web', { key: 'SV-3846', to: 'last' })).status, last()?.argv], [200, ['move', 'SV-3846', 'last']]);
+ctl({ 'SV-3846': { exit: 11, stdout: '', stderr: 'queue: the queue is locked by pid 42, which has held it past the 10s wait: nothing was changed. Run this again once that process finishes\n' } });
+const mLock = await move('acme__studia-web', { key: 'SV-3846', to: 1 });
+t('DS-740 AC4 refused for the queue lock, it is 409 with lock true', [mLock.status, mLock.json?.exit, mLock.json?.lock], [409, 11, true]);
+ctl({ 'SV-3846': { exit: 11, stdout: '', stderr: 'queue: position 9 is out of range: give 1 to 3 (the unfinished tickets), or last\n' } });
+const mOther = await move('acme__studia-web', { key: 'SV-3846', to: 9 });
+t('DS-740 AC3 any other refusal is 409 with lock false and desk\'s words', [mOther.status, mOther.json?.lock, mOther.json?.stderr.startsWith('queue: position 9')], [409, false, true]);
+ctl({});
+const before740 = calls().length;
+for (const [name, slug, body, status] of [
+  ['a move with no ticket', 'acme__studia-web', { to: 1 }, 400],
+  ['a move to position 0', 'acme__studia-web', { key: 'SV-3846', to: 0 }, 400],
+  ['a move to a position given as text', 'acme__studia-web', { key: 'SV-3846', to: '1' }, 400],
+  ['a move with another field', 'acme__studia-web', { key: 'SV-3846', to: 1, force: true }, 400],
+  ['a move of a key that is a flag', 'acme__studia-web', { key: '--all', to: 1 }, 400],
+  ['a move of a ticket in no batch of the repo', 'acme__studia-web', { key: 'SV-9999', to: 1 }, 409],
+  ['a move on a batch the repo does not have', 'acme__studia-web:nope', { key: 'SV-3846', to: 1 }, 404],
+  ['a move on a repo that is not configured', 'nope', { key: 'SV-3846', to: 1 }, 400],
+]) t(`DS-740 ${name} is refused with ${status}`, (await move(slug, body)).status, status);
+t('DS-740 an empty move body is refused too', (await queueOf('acme__studia-web')).status, 400);
+
+const workers = (slug, body) => post(`/api/repos/${slug}/workers`, body);
+for (const [name, body, status] of [
+  ['workers above the repo\'s cap of 3', { n: 4 }, 400],
+  ['a negative count', { n: -1 }, 400],
+  ['a count given as text', { n: '2' }, 400],
+  ['a fraction', { n: 1.5 }, 400],
+]) t(`DS-740 ${name} is refused with ${status}`, (await workers('acme__studia-web', body)).status, status);
+const capped = await workers('acme__studia-web', { n: 4 });
+t('DS-740 AC8 above the cap says where the cap changes', capped.json?.error?.message, "3 is this repo's cap. Change the cap in /desk-setup.");
+
+const sup = (body) => post('/api/repos/acme__studia-web/supervisor', body);
+for (const [name, body] of [
+  ['turning it off with nothing typed', { on: false }],
+  ['turning it off with another name typed', { on: false, confirm: 'studia' }],
+  ['turning it on with a name typed', { on: true, confirm: 'studia-web' }],
+  ['on given as text', { on: 'false', confirm: 'studia-web' }],
+]) t(`DS-740 AC11 ${name} is refused with 400`, (await sup(body)).status, 400);
+t('DS-740 none of the refused writes ran a command', calls().length - before740, 0);
+
+const w3 = await workers('acme__studia-web', { n: 3 });
+t('DS-740 AC7 workers 3 runs queue.mjs set-batch concurrency=3 concurrency_by=user on studia-web\'s queue', [w3.status, last()?.file, last()?.argv, realpathSync(last()?.queue ?? T)],
+  [200, 'queue.mjs', ['set-batch', 'concurrency=3', 'concurrency_by=user'], realpathSync(SW_QUEUE)]);
+t('DS-740 AC7 AC9 it answers with the count, the workers running and the machine\'s room', [w3.json?.n, typeof w3.json?.running, typeof w3.json?.room, 'next_pass_at' in (w3.json ?? {})], [3, 'number', 'number', true]);
+const w0 = await workers('acme__studia-web', { n: 0 });
+t('DS-740 AC10 0 workers is set as asked', [w0.status, last()?.argv], [200, ['set-batch', 'concurrency=0', 'concurrency_by=user']]);
+
+const sOff = await sup({ on: false, confirm: 'studia-web' });
+t('DS-740 AC12 with studia-web typed it runs supervisor.mjs uninstall in studia-web\'s checkout', [sOff.status, last()?.file, last()?.argv, realpathSync(last()?.cwd ?? T)],
+  [200, 'supervisor.mjs', ['uninstall'], realpathSync(SW_ROOT)]);
+const sOn = await sup({ on: true });
+t('DS-740 AC13 turning it on runs supervisor.mjs install, with no typing', [sOn.status, last()?.file, last()?.argv], [200, 'supervisor.mjs', ['install']]);
+const qRead = await call('GET', '/api/repos/acme__studia-web', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } });
+t('DS-740 the Queue read names its own batch\'s workers and cap for the stepper', [qRead.status, qRead.json?.controls?.cap, typeof qRead.json?.controls?.workers, typeof qRead.json?.controls?.running], [200, 3, 'number', 'number']);
+t('DS-740 a workers write read with GET is refused', (await call('GET', '/api/repos/acme__studia-web/workers', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).status, 405);
 
 // ---- any text the length limit allows gets an HTTP answer, however many bytes it takes
 const wide = '漢'.repeat(2000);
