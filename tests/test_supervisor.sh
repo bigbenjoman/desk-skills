@@ -531,7 +531,7 @@ notified=$(count "$T/notify.calls")
 echo '{"status":"sent","push":{"key":"digest:2026-10-23T17:00","text":"Check-in 17:00: 1 question(s)"}}' > "$T/checkin.json"
 out=$(tick); out=$(tick)
 check "DS-140: an idle batch still pushes the check-in, once, and runs no pass" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Check-in 17:00: 1 question(s)|$" && [ "$(count "$T/pass.calls")" = 2 ]'
-# DS-1356 AC3: a check-in Settings · Notifications holds back still counts as told for the repo.
+# A check-in Settings · Notifications holds back still counts as told for the repo.
 PREFS="$HOME/Library/Application Support/Desk/preferences.json"; mkdir -p "$(dirname "$PREFS")"
 printf '{"notifications":{"off":["digest"],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
 notified=$(count "$T/notify.calls")
@@ -1005,7 +1005,7 @@ printf '%s\n' "$NOTHING" > "$T/verdict.X-1.json"; verdict "$(pv "$RF")"; notifie
 out=$(mtick)
 pv "$RF" > "$T/verdict.X-1.json"; out=$(mtick)
 check "DS-309: a failed release another batch sent on an earlier tick goes out once" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|desk: acme__widgets|main tests check failed on def|$"'
-# DS-1356: a failed release Settings · Notifications held back counts as told for the repo. The standing
+# A failed release Settings · Notifications held back counts as told for the repo. The standing
 # batch's pass pushes it while the repo is muted; on the next tick, unmuted, the standing batch has
 # dropped it and X-1 pushes it: only once-pushed.json still knows it went.
 RH='{"key":"release-failed-ghi","text":"main tests check failed on ghi"}'
