@@ -162,7 +162,7 @@ const old = sweepEntry('0022bb', LIMITED, now1351 - 60000);
 const later = sweepEntry('0033cc', LIMITED, now1351 + 1000);
 t('dropRateLimitAnswers reads only what was written since the last sweep began', [dropRateLimitAnswers(SWEEP, now1351 + 2000), existsSync(old)], [[later], true]);
 t('dropRateLimitAnswers: no cache folder deletes nothing', dropRateLimitAnswers(join(T, 'no-cache')), []);
-t('ghCacheDir: GH_CACHE_DIR, else XDG_CACHE_HOME, else ~/.cache', [ghCacheDir({ GH_CACHE_DIR: '/g', XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ HOME: '/h' })], ['/g', '/x/gh', '/h/.cache/gh']);
+t('ghCacheDir: XDG_CACHE_HOME, else ~/.cache, as gh finds it; GH_CACHE_DIR is not gh\'s', [ghCacheDir({ GH_CACHE_DIR: '/g', XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ HOME: '/h' })], ['/x/gh', '/x/gh', '/h/.cache/gh']);
 t('rateLimitAnswer', [
   LIMITED, OK,
   http('429 Too Many Requests', ['Retry-After: 60'], '{}'),

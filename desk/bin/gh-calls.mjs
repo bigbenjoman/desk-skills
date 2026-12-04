@@ -52,10 +52,11 @@ export function shimmedPath(path, on, dir = SHIM_DIR) {
 // wrapper is also what drops gh's cached rate-limit answers.
 export const ghCallPath = (path) => shimmedPath(path, true);
 
-// gh's response cache: $GH_CACHE_DIR, else $XDG_CACHE_HOME/gh, else ~/.cache/gh. Each answer is one
+// gh's response cache, as go-gh's config.CacheDir finds it: $XDG_CACHE_HOME/gh, else ~/.cache/gh (gh
+// reads no variable naming the folder itself). Each answer is one
 // file named by its request's SHA-256, `<2 hex>/<2 hex>/<the rest>`, holding the HTTP response as gh
 // read it; gh serves it while it is younger than the call's TTL, and stores any answer below 500, a refusal included.
-export const ghCacheDir = (env = process.env) => env.GH_CACHE_DIR || join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), '.cache'), 'gh');
+export const ghCacheDir = (env = process.env) => join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), '.cache'), 'gh');
 const CACHE_ENTRY = /^[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]+$/;
 // When the last sweep began, in ms, kept in the cache folder so it goes with the entries it covers.
 export const SWEPT_FILE = '.desk-rate-limit-sweep';
@@ -65,16 +66,18 @@ const HEAD_BYTES = 8192;
 
 // An HTTP response as gh prints it (`gh api -i`) or caches it: the status line, the headers, a blank
 // line, the body. -> { status, head, body }, status null where there is no status line.
-function splitHttp(out) {
+export function splitHttp(out) {
   const s = String(out ?? ''), cut = /\r?\n\r?\n/.exec(s);
   const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
   return { status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null, head, body };
 }
+// The value of header `name` in splitHttp's head, any case, trimmed. -> the value, or null.
+export const httpHeader = (head, name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(head)?.[1] ?? null;
 // What `gh api -i` printed. gh exits non-zero on a 304, so the status is read from here rather than
 // from its exit code. -> { status, etag, body }.
 export function parseHttp(out) {
   const { status, head, body } = splitHttp(out);
-  return { status, etag: /^etag:[ \t]*(.+?)[ \t]*$/im.exec(head)?.[1] ?? null, body };
+  return { status, etag: httpHeader(head, 'etag'), body };
 }
 
 // -> true when an HTTP response, as gh caches it, is GitHub refusing for a rate limit: a 429; a 403
