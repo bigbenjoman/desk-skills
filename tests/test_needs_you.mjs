@@ -4094,6 +4094,13 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1112 AC2 a not-now with no owner on an item holding none is taken, as today',
     `${free.ok} ${N.collect({ word: 'ds600a' }).items.some((i) => i.t.key === 'O-1')}`, 'true false');
 
+  // A PR's resume hands a worker an instruction and puts nothing off, so one starting "not now" is not refused.
+  put('ds1112p', { port: 4659, beat: 1, supervised: true, tickets: { 'P-1': readyPr(97, { branch: 'fix/P-1-x' }), 'H-1': behind('H-1', 'P-1') } });
+  onGitHub(97, { state: 'OPEN', isDraft: false, headRefOid: 'live97' });
+  const prResumed = N.record({ word: 'ds1112p', ticket: 'P-1', action: 'resume', text: 'not now the title, fix the failing test first' });
+  t('DS-1112 AC1 a PR\'s resume starting "not now" is an instruction, not a put-off, and is not refused for an owner',
+    /names who owns it/.test(prResumed.line), false);
+
   put('ds600b', { port: 4651, beat: 1, supervised: true, tickets: { 'O-1': parked('A', 300, 'Older question?'), 'P-1': parked('A', 60, 'Which price?'), 'H-1': behind('H-1', 'P-1') } });
   const off3 = N.record({ word: 'ds600b', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   const b = N.collect({ word: 'ds600b' });
