@@ -123,6 +123,17 @@ t('DS-1308 AC3 at most 4 slots a day, every day', slots.length >= 1 && slots.len
 t('DS-1308 AC3 about 6 h apart', gaps.every((g) => g >= 5 && g <= 7), true);
 t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${WF.on.value || '(block)'} ${Object.keys(triggers).join()}`, '(block) schedule,workflow_dispatch');
 
+// The alarm starts only for main's runs, so another branch's run never replaces main's waiting one in
+// its concurrency group; the job's condition still keeps only main's own runs.
+{
+  const red = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'ci-main-red.yml'), 'utf8'));
+  const on = mapping(red.on.block), run = mapping(on.workflow_run?.block ?? []);
+  t('DS-1361 AC1 a completed run starts the alarm only on main', `${run.workflows?.value} ${run.types?.value} ${run.branches?.value}`, '[tests, macOS] [completed] [main]');
+  t('DS-1361 AC4 the daily schedule still runs it', `${Object.keys(on).join()} ${(on.schedule?.block ?? []).map(keyOf).map((kv) => kv && unquote(kv.value)).join()}`, "workflow_run,schedule 47 6 * * *");
+  const cond = red.jobs.find((j) => j.id === 'track')?.keys.if?.block.map((l) => l.text).join(' ') ?? '';
+  t('DS-1361 AC2 AC3 the job still keeps only main\'s own push, schedule and dispatch runs', ['github.event_name == \'schedule\'', 'head_branch == \'main\'', 'head_repository.full_name == github.repository', 'event == \'push\'', 'event == \'schedule\'', 'event == \'workflow_dispatch\''].every((s) => cond.includes(s)), true);
+}
+
 // The slow and flaky suites in the shard result files.
 const shards = ['rc=0\nfailed=\nflaked=test_b.sh\nslow=test_a.mjs=41.250/30\n', 'rc=0\nfailed=\nflaked=test_b.sh test_c.mjs\nslow=\n', 'rc=0\nfailed=\nflaked=\n'];
 t('DS-927 AC8 AC9 each slow and flaked suite once, across shards', JSON.stringify(shardFindings(shards)), JSON.stringify({ slow: ['test_a.mjs=41.250/30'], flaked: ['test_b.sh', 'test_c.mjs'] }));
