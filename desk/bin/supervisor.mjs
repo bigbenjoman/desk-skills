@@ -971,8 +971,10 @@ function configRefused(state, s, log, intake) {
 // One notification for the pushes whose keys have not gone out, from this batch or another this tick:
 // -> { sent, line }. sent is false only when the notification failed, so the caller records nothing
 // and the next run tries again; line is what the log says, null with nothing to push. named(pushes)
-// names them in the log, and `again` is what tries again.
-function pushFresh(state, s, pushes, named, again) {
+// names them in the log, and `again` is what tries again. A `keep` push (report.mjs heldGreenPushes),
+// which the pass's verdict lists under `push_keep` and never in `push`, is never sent.
+function pushFresh(state, s, all, named, again) {
+  const pushes = all.filter((p) => !p.keep);
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
   const { err, said } = notify(title(), fresh.map((p) => p.text).join(' · '));
@@ -1155,7 +1157,10 @@ function runPass(state, q, s, log, stamp, intake = []) {
   const asks = due.push;
   const pushes = [...passPush.push, ...asks];
   for (const l of [...passPush.left, ...due.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
-  const items = pushes.map((p) => p.key);
+  // A key in the verdict's `push_keep` (report.mjs verdictPushes) is never sent, and stays among the keys
+  // sent only once it was sent, so green again at that head sends nothing.
+  const kept = (Array.isArray(v.push_keep) ? v.push_keep : []).filter((k) => typeof k === 'string' && s.notified.includes(k));
+  const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...kept])];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
   if (sent) out.push(...markPushed(state, asks, { queue: qf }));
