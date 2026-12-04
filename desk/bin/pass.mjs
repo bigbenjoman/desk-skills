@@ -18,6 +18,7 @@ import {
   markLogged,
   pruneAsks,
   readAsks,
+  removeAsk,
   settleDrift,
   unlogged,
 } from './asks.mjs';
@@ -4368,7 +4369,11 @@ const baseReranFile = () => { try { return JSON.parse(readFileSync(BASE_RERAN_FI
 const baseReran = () => { const v = baseReranFile(); return Array.isArray(v.runs) ? v.runs.map(String) : []; };
 const baseTimeouts = () => { const v = baseReranFile(); return Array.isArray(v.timeouts) ? v.timeouts : []; };
 const ghRun = (id, fields) => { const r = shOut('gh', ['run', 'view', String(id), '--repo', GH_REPO, '--json', fields]); try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; } };
+// What became of the spell's repair: { key, state | line | first, needs?, dead? } or { off, needs? }.
+// A repair is live (baseRedLive) where it names a key, needs nobody and has not stalled with nothing
+// replacing it: the red base's escalation then waits BASE_RED_REPAIR_MS (pass/deadlines.mjs).
 let baseRedRepair = null;
+const baseRedLive = () => !!(baseRedRepair?.key && !baseRedRepair.needs && !baseRedRepair.off && !baseRedRepair.dead);
 // The repair key the live spell is on (base-red.mjs repairAfter), which may follow the spell's own.
 let baseRedRepairKey = null;
 // That key and whether it waits or is capped, kept on the batch's base_red so a change mid-spell is said.
@@ -4400,7 +4405,8 @@ if (BASE_RED) {
   else if (chain.cap && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (chain.cap) baseRedRepair = { key, line: capRepairs(chain), needs: true };
   else if (had) {
-    baseRedRepair = { key, state: had.state };
+    // Without the push grant a stalled repair is never replaced, so it holds no repair live (`dead`).
+    baseRedRepair = { key, state: had.state, ...(!BASE_PUSH.ok && repairStall(had, Date.now(), willPushFix, redOnFix) ? { dead: true } : {}) };
     // A repair that stalled is followed by an open PR that fixes the red, else a second repair.
     if (BASE_PUSH.ok) {
       const nextKey = repairScope().secondKey;
@@ -4496,7 +4502,8 @@ function noteOnOpen(open, key) {
         appendFileSync(join(STATE, 'tickets', `${open.key}.md`), `\n${BASE_RED.branch} went red again since this ticket was made: ${BASE_RED.checks.map((c) => `${c.name}${c.url ? ` (run ${c.url})` : ''}`).join(', ')} at ${String(BASE_RED.sha).slice(0, 12)}, since ${BASE_RED.since}. Fix it with this repair; no second repair ticket is made while this one is open.\n`);
       } catch {}
   }
-  baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}` };
+  baseRedRepair = { key: open.key, state: `${open.state}, the repair of an earlier red, so no second repair is admitted: this red (${checks}) is ${DRY ? 'to be noted on it (dry run)' : 'noted on it'}`,
+    ...(repairStall(open, Date.now(), willPushFix, redOnFix) ? { dead: true } : {}) };
 }
 // An earlier spell's repair that stalled (replaceStalled) no longer holds this one back.
 function admitBaseRepair(key, was, closed, qB, note, after = null) {
@@ -10428,11 +10435,21 @@ let baseRedNotice = null;
       recorded: queue().base_red ?? null, red: BASE_RED, known: !!BASE_RED || BASE_GREEN_NOW || !existsSync(baseRedPath(STATE)) || (kept != null && kept.branch !== DEFAULT_BRANCH),
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
+      liveRepair: !!BASE_RED && baseRedLive(),
+      capAsks: Object.values(queue().tickets).filter((t) => t.cap_asked != null).map((t) => ({ key: t.key, id: t.cap_asked })),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
-    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), notice: (a) => { baseRedNotice = a.line; } },
+    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => q('set-batch', ...a.fields), notice: (a) => { baseRedNotice = a.line; },
+      // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it,
+      // so a later red past the cap asks again.
+      'drop-cap-ask': (a) => {
+        let gone;
+        try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
+        qTry(['set', a.key, 'cap_asked=null']);
+        if (gone) report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} (on ${a.key}) is taken off needs-you, as ${DEFAULT_BRANCH} reads green`);
+      } },
     report,
   });
 }

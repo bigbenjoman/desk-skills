@@ -117,6 +117,16 @@ step 2026-10-27T09:09:00Z
 check "AC3 a pass that cannot take the release lock still returns the push, so its key is kept" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$new" <<< "$out" && grep -q "release: skipped" <<< "$out"'
 kill "$(cat "$T/holder")"; rm -r "$T/maint/release.lock.d"
 
+# ---- DS-1126 AC4: a later head that fails in the same red spell keeps the spell's push key -------
+# A head still pending drops the push; the next head failing, with no pass between, brings back the
+# same key (the supervisor has it as sent), its text naming the new head.
+spell=$new; upstream two-b; new=$(originhead); echo pending > "$T/check.$new"; refetch
+step 2026-10-27T09:10:00Z
+check "DS-1126 AC4 while main's newest head is pending the push drops out" '[ "$(pushes)" = 0 ]'
+upstream two-c; new=$(originhead); refetch
+step 2026-10-27T09:11:00Z
+check "DS-1126 AC4 a later head failing with no pass between keeps the first failure's key, naming the new head" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$spell" <<< "$out" && ! grep -q "release-failed-$new" <<< "$out" && grep -q "check failed (failure) on ${new:0:12}" <<< "$out"'
+
 # ---- AC4: a worker at Stage 7 ------------------------------------------------------------------
 upstream three; new=$(originhead); echo success > "$T/check.state"
 mkdir -p "$T/desk/repos/other"
