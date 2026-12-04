@@ -1721,21 +1721,24 @@ export const baseFixKey = (base) => `base-${String(base).replace(/[^A-Za-z0-9._-
 // spell's repair is a ticket of its own and an earlier one's row, steps and worktree are left as they are.
 // A branch name too long to fit beside the spell within a ticket id's 100 characters (SAFE_ID) is cut,
 // with a hash of the whole name kept so two long branches sharing a start still get two keys.
-export const baseRedKey = (branch, since = null) => {
+// `n` above 1 is a later repair of the same spell, started when an earlier one stalled, suffixed `-<n>`.
+export const baseRedKey = (branch, since = null, n = 1) => {
   const slug = String(branch).replace(/[^A-Za-z0-9._-]/g, '-');
   const t = Date.parse(since ?? '');
   if (!Number.isFinite(t)) return `base-red-${slug}`;
   const spell = new Date(t).toISOString().replace(/\D/g, '').slice(0, 14);
-  const k = `base-red-${slug}-${spell}`;
+  const rep = n > 1 ? `-${n}` : '';
+  const k = `base-red-${slug}-${spell}${rep}`;
   if (k.length <= 100) return k;
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - 2)}-${h}-${spell}`;
+  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`;
 };
-// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's.
+// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
 export const isBaseRedKey = (k, branch) => {
   if (k === baseRedKey(branch)) return true;
-  const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(k);
-  return !!m && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`);
+  const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:-([1-9]\d{0,2}))?$/.exec(k);
+  const n = Number(m?.[7] ?? 1);
+  return !!m && (m[7] == null || n > 1) && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n);
 };
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
