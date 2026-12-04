@@ -51,16 +51,27 @@ export function plist(job) {
 }
 // Writes launchd job `job` to `file` and loads it in place of any loaded copy, or leaves it as it is
 // when the file already holds that definition and `loaded()` says it is loaded (unless `reload`).
+// `bootout` of a running job returns before launchd has torn it down, and a `bootstrap` then fails, so
+// it waits for the label to go (waitFor, up to WAIT_MS) and retries a failed bootstrap with back-off.
 //   -> { changed } | { error }
+const BOOTSTRAP_BACKOFF_MS = Number(process.env.DESK_BOOTSTRAP_BACKOFF_MS) || 500;
+const BOOTSTRAP_TRIES = 4;
 export function loadLaunchd(job, file, { loaded, reload = false }) {
   const text = plist(job);
   if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded()) return { changed: false };
   mkdirSync(AGENTS, { recursive: true });
-  if (loaded()) spawnSync('launchctl', ['bootout', `${launchdDomain()}/${job.Label}`], { encoding: 'utf8' });
+  if (loaded()) {
+    spawnSync('launchctl', ['bootout', `${launchdDomain()}/${job.Label}`], { encoding: 'utf8' });
+    waitFor(() => !loaded());
+  }
   writeFileSync(file, text);
-  const r = spawnSync('launchctl', ['bootstrap', launchdDomain(), file], { encoding: 'utf8' });
-  if (r.status !== 0) return { error: `launchctl bootstrap ${launchdDomain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}` };
-  return { changed: true };
+  let r;
+  for (let i = 0; i < BOOTSTRAP_TRIES; i++) {
+    if (i) sleep(BOOTSTRAP_BACKOFF_MS * 2 ** (i - 1));
+    r = spawnSync('launchctl', ['bootstrap', launchdDomain(), file], { encoding: 'utf8' });
+    if (r.status === 0) return { changed: true };
+  }
+  return { error: `launchctl bootstrap ${launchdDomain()} ${file} failed ${BOOTSTRAP_TRIES} times: ${(r.stderr || r.stdout || '').trim().replace(/\s*\n\s*/g, ' ')}` };
 }
 // A value inside a systemd unit's double quotes: systemd reads C escapes there and % as a specifier.
 export const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
@@ -418,7 +429,7 @@ function loadedAgents(dir, units) {
   if (backend() === 'systemd') {
     for (const f of existsSync(units) ? readdirSync(units).sort() : []) {
       const label = UNIT.exec(f)?.[1];
-      if (!label || systemctl('is-active', '--quiet', `${label}.timer`).status !== 0) continue;
+      if (!label || !agentLoaded(label)) continue;
       const timer = join(units, `${label}.timer`);
       found.push({ label, ...readUnit(readFileSync(join(units, f), 'utf8'), existsSync(timer) ? readFileSync(timer, 'utf8') : '') });
     }
@@ -433,14 +444,28 @@ function loadedAgents(dir, units) {
   }
   return found;
 }
+const agentLoaded = (label) => (backend() === 'systemd'
+  ? systemctl('is-active', '--quiet', `${label}.timer`).status === 0
+  : spawnSync('launchctl', ['print', `${launchdDomain()}/${label}`]).status === 0);
+// The repo's name as desk-q shows it: owner/name where another configured repo shares its name. An
+// unreadable config elsewhere must not stop the other agents' reloads, so that falls back to the slug.
+const repoWord = (slug) => {
+  let slugs;
+  try { slugs = E.configuredRepos().map((r) => r.slug); } catch { return slug.replace('__', '/'); }
+  return slugs.includes(slug) ? E.shownNames(slugs)[slugs.indexOf(slug)] : E.shortName(slug);
+};
+// install.sh counts each `could not be reloaded` line as a warning.
 function reloadAgents(dir, units) {
   const lines = [];
   for (const { label, ...p } of loadedAgents(dir, units)) {
     if (!p.cwd || !existsSync(p.cwd)) { lines.push(`supervisor ${label}: not reloaded, its working directory ${p.cwd ?? '(none)'} is gone`); continue; }
     const env = { ...process.env, ...p.env, PATH: process.env.PATH };
     const r = spawnSync(process.execPath, [join(HERE, 'supervisor.mjs'), 'install', '--reload', ...(p.every ? ['--interval', String(p.every)] : [])], { cwd: p.cwd, env, encoding: 'utf8' });
-    lines.push(r.status === 0 ? `supervisor ${label}: rewritten with node ${process.execPath} and reloaded`
-      : `supervisor ${label}: could not be reloaded: ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').pop()}`);
+    if (r.status === 0) { lines.push(`supervisor ${label}: rewritten with node ${process.execPath} and reloaded`); continue; }
+    const why = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').pop();
+    const off = agentLoaded(label) ? ''
+      : `. It is off now, so no passes run. Turn it back on: desk-q ${repoWord(label.slice(supervisorLabel('').length))} supervisor on`;
+    lines.push(`supervisor ${label}: could not be reloaded: ${off ? why.replace(/\.$/, '') : why}${off}`);
   }
   return lines;
 }
