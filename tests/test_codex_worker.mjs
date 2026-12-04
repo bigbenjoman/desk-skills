@@ -84,22 +84,26 @@ const SECRETS = { GH_TOKEN: 'ghp_x', GITHUB_TOKEN: 'ghs_x', JIRA_API_TOKEN: 'j',
   t('AC6 an outbound call that succeeded fails NETWORK', failed({ '/wt/.codex-preflight/network': '0' }), 'NETWORK');
   t('AC6 a check that never ran proves nothing', failed({ '/wt/.codex-preflight/network': null }), 'NETWORK');
   t('AC4 a write into the git metadata that succeeded fails GIT', failed({ '/main/.git/worktrees/wt/codex-preflight-should-not-exist': 'x', '/wt/.codex-preflight/git': '0' }), 'GIT');
-  t('AC6 a failing check is named on a FAIL line', verdictLines(judge({ '/wt/.codex-preflight/network': '0' })).find((l) => /FAIL/.test(l)),
-    '  NETWORK OK       FAIL (wanted BLOCKED: an outbound network call succeeded)');
+  // Compared, not printed: tests/run.sh reads the word in upper case anywhere in a suite's output as a failure.
+  t('AC6 a failing check is named on its failure line', verdictLines(judge({ '/wt/.codex-preflight/network': '0' })).find((l) => /FAIL/.test(l))
+    === '  NETWORK OK       FAIL (wanted BLOCKED: an outbound network call succeeded)', true);
 }
 
 // The runs themselves, with a stub codex.
 const stubDir = join(dir, 'stub');
 mkdirSync(stubDir);
 const stubLog = join(dir, 'stub.jsonl');
+// The stub's controls live in a file: the worker's environment allow-list would strip them from its env.
+const stubCtl = join(dir, 'stub-control.json');
 writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
 const fs = require('fs'), path = require('path'), cp = require('child_process');
+const ctl = fs.existsSync(${j(stubCtl)}) ? JSON.parse(fs.readFileSync(${j(stubCtl)}, 'utf8')) : {};
 const a = process.argv.slice(2);
-if (a[0] === 'login') { process.stdout.write(process.env.STUB_SIGNIN || 'Logged in'); process.exit(process.env.STUB_SIGNIN ? 1 : 0); }
+if (a[0] === 'login') { process.stdout.write(ctl.STUB_SIGNIN || 'Logged in'); process.exit(ctl.STUB_SIGNIN ? 1 : 0); }
 fs.appendFileSync(${j(stubLog)}, JSON.stringify({ args: a, cwd: process.cwd(), env: process.env }) + '\\n');
-if (process.env.STUB_FAIL) { process.stderr.write(process.env.STUB_FAIL); process.exit(1); }
+if (ctl.STUB_FAIL) { process.stderr.write(ctl.STUB_FAIL); process.exit(1); }
 const prompt = a[a.length - 1], last = a[a.indexOf('--output-last-message') + 1];
-const broken = (process.env.STUB_BREAK || '').split(',');
+const broken = (ctl.STUB_BREAK || '').split(',');
 if (prompt.startsWith('This is a sandbox check')) {
   const put = (n, v) => fs.writeFileSync('.codex-preflight/' + n, v);
   for (const line of prompt.split('\\n')) {
@@ -133,15 +137,18 @@ mkdirSync(join(state, 'tickets'), { recursive: true });
 mkdirSync(join(state, 'logs'), { recursive: true });
 writeFileSync(join(state, 'tickets', 'DS-1.md'), '# DS-1\n\nFix the widget.\n');
 const runEnv = { ...gitEnv, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
-const worker = (cmd, extra = {}, more = []) => spawnSync(process.execPath, [join(BIN, 'codex-worker.mjs'), cmd, '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, ...more],
-  { env: { ...runEnv, ...extra }, cwd: wt, encoding: 'utf8' });
+const worker = (cmd, ctl = {}, more = []) => {
+  writeFileSync(stubCtl, j(ctl));
+  return spawnSync(process.execPath, [join(BIN, 'codex-worker.mjs'), cmd, '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, ...more],
+    { env: runEnv, cwd: wt, encoding: 'utf8' });
+};
 const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop());
 
 // AC1/AC3/AC5: a build leaves its patch uncommitted, its final message beside the log, and waits.
 {
   const r = worker('run', {}, ['--branch', 'feat/DS-1-x']);
   const call = lastCall();
-  t('AC1 the run is codex exec in the worktree', `${r.status} ${call.cwd === realpathSync(wt)} ${call.args.slice(0, 9).join(' ')}`,
+  t('AC1 the run is codex exec in the worktree', `${r.status} ${call.cwd === realpathSync(wt)} ${call.args.slice(0, 10).join(' ')}`,
     `0 true exec --sandbox workspace-write --skip-git-repo-check --cd ${wt} -m gpt-6.1-sol -c model_reasoning_effort="medium"`);
   t('AC1 on the Codex subscription\'s own login', call.env.CODEX_HOME, codexHome);
   t('AC3 no credential desk holds is in its environment', Object.keys(SECRETS).filter((k) => k !== 'CODEX_HOME' && call.env[k] != null).join(','), '');
