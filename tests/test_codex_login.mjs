@@ -203,7 +203,8 @@ t('DS-1279 AC1 its tools may not read the login\'s own credentials', JSON.parse(
 t('DS-1279 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
 r = codex('finder', '--base', 'HEAD', 'Find bugs');
 t('DS-1279 AC1 a finder there, with no shell, is given the diff from --base as a file to Read',
-  [r.status, /^You have no shell here, so you cannot run git\. The output of `git diff HEAD\.\.\.HEAD` is saved at \S+branch\.diff: Read it/m.test(claudeArgv().at(-1))], [0, true]);
+  [r.status, claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff HEAD\.\.\.HEAD`/.test(l)), claudeArgv().some((l) => /^- \S+commits\.patch: each commit of `HEAD\.\.HEAD`/.test(l)),
+    claudeArgv().at(-1).startsWith('Where the brief names a range `<sha>..HEAD`, read only the commits after <sha>')], [0, true, true, true]);
 // DS-1279 AC3: the Claude reviewer cannot start: the review waits, and nothing runs on Codex.
 writeFileSync(join(CL, 'at-limit'), '');
 r = codex('refuter', 'x');

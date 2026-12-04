@@ -137,15 +137,24 @@ const runAt = (at) => (pick.runner !== 'claude' ? at
 // quoted into a finding.
 const credentialDenies = () => (pick.sub.tool === GO ? keyDenies(pick.sub.dir) : secretDenies([join(pick.login.dir, '.credentials.json')]));
 // A finder on claude has no shell, so it cannot run the git diff its brief names: the branch's diff
-// from `base` is saved for it to Read, and the prompt says where.   -> { prompt, dir }
+// from `base`, and each of its commits with its patch, are saved for it to Read, so a round from 2 on
+// still reads only its brief's fix range, and the prompt says where.   -> { prompt, dir }
 function withDiff(prompt, cd, base) {
   const noGit = 'You have no shell here, so you cannot run git';
-  if (!base) return { prompt: `${prompt}\n\n${noGit}: read the changed files themselves.`, dir: null };
+  const bare = { prompt: `${prompt}\n\n${noGit}: read the changed files themselves.`, dir: null };
+  if (!base) return bare;
   const dir = mkdtempSync(join(tmpdir(), 'review-diff-'));
-  const file = join(dir, 'branch.diff');
-  try { writeFileSync(file, execFileSync('git', ['diff', `${base}...HEAD`], { cwd: cd ?? undefined, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })); }
-  catch (e) { rmSync(dir, { recursive: true, force: true }); say(`the diff from ${base} could not be saved for the finder: ${e.message.split('\n')[0]}`); return { prompt: `${prompt}\n\n${noGit}: read the changed files themselves.`, dir: null }; }
-  return { prompt: `${prompt}\n\n${noGit}. The output of \`git diff ${base}...HEAD\` is saved at ${file}: Read it in place of any git diff the brief names, then Read or Grep the files themselves.`, dir };
+  const branch = join(dir, 'branch.diff');
+  const commits = join(dir, 'commits.patch');
+  const git = (...a) => execFileSync('git', a, { cwd: cd ?? undefined, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    writeFileSync(branch, git('diff', `${base}...HEAD`));
+    writeFileSync(commits, git('log', '-p', '--reverse', '--format=commit %H%n%n    %s%n', `${base}..HEAD`));
+  } catch (e) { rmSync(dir, { recursive: true, force: true }); say(`the diff from ${base} could not be saved for the finder: ${e.message.split('\n')[0]}`); return bare; }
+  return { prompt: `${prompt}\n\n${noGit}. Saved for you in place of the git commands the brief names:\n`
+    + `- ${branch}: the output of \`git diff ${base}...HEAD\`, the whole branch.\n`
+    + `- ${commits}: each commit of \`${base}..HEAD\`, oldest first, as \`commit <full SHA>\` and its patch.\n`
+    + 'Where the brief names a range `<sha>..HEAD`, read only the commits after <sha> in the second file; otherwise read the first. Then Read or Grep the files themselves.', dir };
 }
 
 // The last probe result, per repo, in the state directory a worker is granted, and the Codex login it
