@@ -282,6 +282,9 @@ check "DS-1360 AC1/AC2 a push plans no bash 3.2 shards: the tests job passes on 
 out=$(cd "$RT/job" && PLAN=success BASH32=failure SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=skipped BASH32_MATRIX='' EVENT=push bash -e -c "$tests_body" 2>&1); trc=$?
 check "DS-1360 AC4 on a push, a failed bash 3.2 static scan still fails the tests job" \
   '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 check: failure"'
+# Whatever a push's scope plans (DS-1364 scopes a feature base push by its change), only a pull request plans bash 3.2 shards.
+check "DS-1360 AC1/AC2 the bash 3.2 shard plan runs only on a pull request" \
+  'grep -A2 -x "      - name: Plan the bash 3.2 shards" "$W" | grep -qxF "        if: github.event_name == '"'"'pull_request'"'"' && steps.scope.outputs.bash32 != '"''"'"'
 # AC7: the same under bash 3.2.
 case "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" in
   3) [ "$(/bin/bash -c 'echo "$BASH_VERSION"')" = "$BASH_VERSION" ] || checks /bin/bash ;;
