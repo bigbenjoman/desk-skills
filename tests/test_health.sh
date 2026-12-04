@@ -548,7 +548,7 @@ cat > "$T/stub/docker" <<EOF
 echo "\$@" >> "$T/calls.docker"
 [ "\$1 \$2" = "context show" ] && { cat "$T/ctx.docker" 2>/dev/null || echo orbstack; exit 0; }
 m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
-[ "\$m" = hang ] && { sleep 5; exit 0; }
+[ "\$m" = hang ] && { sleep 30; exit 0; }
 [ "\$1" = ps ] && exit 0
 [ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
 case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
@@ -568,12 +568,14 @@ pj
 check "DS-589 AC1 the container not answering holds the spawn" '[ "$(field H-7 state)" = triaged ] && [ "$(calls docker)" = 2 ] && grep -q "health: 1 check(s) failing — database — holding new spawns" <<< "$out"'
 check "DS-589 AC1 one item naming the container, told at once" 'grep -qF "health: local database (docker exec acme-pg pg_isready) failed:" <<< "$out" && grep -qF "start Docker and the container acme-pg" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]]'
 check "DS-1028 AC2 docker answering with no container: no Docker-not-responding hint" 'grep -q "^ps -q$" "$T/calls.docker" && ! grep -q "Docker not responding" <<< "$json"'
-# DS-1028: the engine itself hangs, pg_isready and docker ps both, past a 500 ms timeout.
+# DS-1028: the engine itself hangs, pg_isready and docker ps both, past a 500 ms timeout. A hang lasts
+# 30 s and the pass must end within 20, so one probe left running fails it while a loaded runner's slow
+# pass does not.
 mode docker hang
 t0=$(date +%s)
 DESK_HEALTH_TIMEOUT_MS=500 pj
 t1=$(date +%s)
-check "DS-1028 AC3 the hung probe is ended at its timeout and the pass carries on" '[ $((t1 - t0)) -lt 5 ] && [ "$(field H-7 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns" <<< "$out"'
+check "DS-1028 AC3 the hung probe is ended at its timeout and the pass carries on" '[ $((t1 - t0)) -lt 20 ] && [ "$(field H-7 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns" <<< "$out"'
 check "DS-1028 AC1 the health line names the engine"  'grep -q "health: 1 check(s) failing — database — .*Docker not responding: restart OrbStack" <<< "$out"'
 check "DS-1028 AC1 the stall and the alert name it"    'grep -qF "fix: Docker not responding: restart OrbStack (docker ps timed out)" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Fix: Docker not responding: restart OrbStack"* ]] && ! grep -qF "start Docker and the container" <<< "$json"'
 echo colima > "$T/ctx.docker"
