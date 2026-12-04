@@ -8,7 +8,8 @@
 #            a §4 Ticket key pattern key, a §4 Other work id patterns id, or with §4 Tracker `none`
 #            `issue-<n>` or a lower-case kebab slug. Case-sensitive as written. These are the starting
 #            set: every loop also takes in each ticket in the queue (`queue.mjs admit`, a requeue), so a
-#            ticket that joins the batch mid-run is merged with no restart.
+#            ticket that joins the batch mid-run is merged with no restart. Only the standing batch's
+#            loop in an --all-batches sweep may pass it empty, for an empty standing queue.
 # --deps     space-separated succ:pred[,pred] — succ is released (state=triaged, moved to the front of
 #            the spawn order) once EVERY pred's PR has merged. Chain only real file collisions.
 # --log      append stdout and stderr to <state>/merge-driver.log (no value: the file is fixed).
@@ -315,7 +316,12 @@ for t in $(printf '%s' "$TICKETS" | tr ',\n\t' '   '); do
   is_key "$t" || { echo "FAIL: --tickets entry: $(key_error "$t")" >&2; exit 2; }
   KEY_LIST+=("$t")
 done
-[ "${#KEY_LIST[@]}" -gt 0 ] || [ -n "$BASE_ONLY" ] || { echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2; }
+# The loops with no ticket are a base's light loop (--base), and the standing batch's in a sweep
+# (merge-driver-repo.sh covers an empty standing queue): it still merges the PRs a loop takes in beside
+# its tickets, such as the desk PRs no ticket owns, and every loop takes in tickets that join the queue later.
+if [ "${#KEY_LIST[@]}" -eq 0 ] && [ -z "$BASE_ONLY" ] && { [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "${DESK_BATCH:-}" ]; }; then
+  echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2
+fi
 DEP_LIST=()
 for pair in $(printf '%s' "$DEPS" | tr '\n\t' '  '); do
   succ=${pair%%:*}; preds=${pair#*:}
@@ -556,7 +562,7 @@ prs(){
   local st="$1"; shift
   local base="${PRS_BASE-$BASE_BRANCH}" any="${PRS_ANY:-}" author="$AUTHOR"
   [ -n "$any" ] && author=""
-  local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map "${KEY_LIST[@]}")"; fi || return 1
+  local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map ${KEY_LIST[@]+"${KEY_LIST[@]}"})"; fi || return 1
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
   else
@@ -718,7 +724,7 @@ approval_clear(){ blocked_clear "$1" "approval:"; }
 # KEY_LIST, checked as a --tickets entry is. A refused id is logged once and never retried.
 REFUSED_KEYS=" "
 join_queue_tickets(){
-  local k keys known=" ${KEY_LIST[*]} "
+  local k keys known=" ${KEY_LIST[*]:-} "
   keys=$(node - "$DESK_QUEUE" <<'NODE'
 const fs = require('fs');
 try { for (const k of Object.keys(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).tickets || {})) console.log(k); }
@@ -1390,11 +1396,12 @@ base_prs(){
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   # With each PR's head and checks, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_RAW" 2>/dev/null || true
-  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" <<'NODE'
+  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" \
+      "${MERGE_DRIVER_STANDING_LOOP:-}" "$DESK_QUEUE" <<'NODE'
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [bin, file, handle, base, home] = process.argv.slice(2);
+const [bin, file, handle, base, home, standingLoop, standingQueue] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const { ticketlessPrs, repoOwners } = await at('pass/ticketless-prs.mjs');
 const { listBatches } = await at('batches.mjs');
@@ -1403,7 +1410,16 @@ const { tickets, heads, unread } = repoOwners(listBatches().filter((b) => exists
 // A queue that cannot be read hides which PRs its tickets own, so nothing here is judged unowned.
 if (unread.length) { console.error(`the queue ${unread.join(', ')} cannot be read, so which PRs its tickets own is unknown`); process.exit(3); }
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
-for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
+// An empty standing batch on this base runs its own loop this sweep too (merge-driver-repo.sh), which tries
+// the PRs its queue records as unowned: those are left to it, so no PR is tried twice in one sweep.
+let theirs = new Set();
+if (standingLoop) {
+  const q = readQueue(standingQueue);
+  if ((typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home) === base) {
+    theirs = new Set((q.ticketless_prs ?? []).filter((p) => p?.pr != null).map((p) => String(p.pr)));
+  }
+}
+for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
 NODE
 ) || { log "could not judge the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"
@@ -2186,7 +2202,7 @@ EOF_RESOLVE
 
 if [ -n "$BASE_ONLY" ]; then
   [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR light loop: no live batch owns this base, so desk-fenced PRs into it merge under the standing batch's grant (merge-by=$GRANT_BY) and the rest are listed only"
-elif [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "$SWEEP_FIRST" ]; then log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"; fi
+elif [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "$SWEEP_FIRST" ]; then log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]:-}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"; fi
 # One release pass and out: for tests, and for checking by hand what would be released now.
 if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 0; fi
 # pause <secs> [<one-loop exit code>]: the wait between loops (merge-driver-lib.sh pause_for), or the

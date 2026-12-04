@@ -7,7 +7,7 @@
 // recommendation it did not run is unobserved, never a counterfactual. A ticket's merge is the historical
 // outcome of the ticket, kept apart from sandbox acceptance.
 //
-// The paired half reads two files trial preparation writes in these shapes (PLAN_VERSION):
+// The paired half reads two files trial preparation (model-router-trial.mjs) writes in these shapes (PLAN_VERSION):
 //   plan.json  {"v": 1, "digest": "<planDigest of the rest>", "seed": <int>, "rubric": "<name>",
 //     "shared_cost": "control" | "jev" | "split",
 //     "thresholds": {"min_pairs": <int>, "cost_coverage_min": <0..1>, "acceptance_min_diff": <n> | null,
@@ -48,10 +48,10 @@ import { leverOf, parseRoute } from './model-router.mjs';
 import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
 import { seededRandom } from './seeded-random.mjs';
 
-const PLAN_VERSION = 1;
+export const PLAN_VERSION = 1;
 const MIN_INTERVAL_PAIRS = 5;
 const DRAWS = 2000;
-const ARMS = ['control', 'jev'];
+export const ARMS = ['control', 'jev'];
 const PHASES = ['classifier', 'preflight', 'build', 'review'];
 const SHARED = ['control', 'jev', 'split'];
 const DIGEST = /^[0-9a-f]{16,64}$/;
@@ -69,6 +69,14 @@ function sameRoute(model, route, fallback) {
   return !!parts && !!m && (m === leverOf(parts) || m === parts.model);
 }
 const completenessOf = (p) => (!p?.of || p.known === 0 ? 'none' : p.known < p.of ? 'partial' : 'complete');
+
+// How a start's two recommendations compare: null when it was not observed, else 'jev_skipped',
+// 'no_route', 'agree' or 'disagree'. Trial preparation selects the 'disagree' starts by this too.
+export function agreementOf(row) {
+  const rec = row.observation === 'observed' ? row.recommendations : null;
+  if (!rec) return null;
+  return rec.jev.status === 'skipped' ? 'jev_skipped' : !rec.control.route || !rec.jev.route ? 'no_route' : rec.control.route === rec.jev.route ? 'agree' : 'disagree';
+}
 
 // What the observed starts' recommendations were, set beside what ran.
 //   rows: auditJoin's; opts: selected (shadow attempt ids a plan selected), outcomes (ticket -> 'merged' |
@@ -88,15 +96,15 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
     tier.starts += 1;
     if (!r.projection?.of || r.projection.known < r.projection.of) tier.projection_incomplete += 1;
     if (r.launch_fallback) tier.launch_fallback += 1;
-    const rec = r.observation === 'observed' ? r.recommendations : null;
-    if (!rec) continue;
+    const cls = agreementOf(r);
+    if (!cls) continue;
+    const rec = r.recommendations;
     tier.observed += 1;
     const status = r.assessment?.status ?? 'absent';
     count(tier.assessment, status);
     if (r.assessment?.cached) tier.reused += 1;
     if (rec.jev.status === 'fallback') tier.policy_fallback += 1;
     if (rec.jev.reason === 'below_threshold') tier.low_confidence += 1;
-    const cls = rec.jev.status === 'skipped' ? 'jev_skipped' : !rec.control.route || !rec.jev.route ? 'no_route' : rec.control.route === rec.jev.route ? 'agree' : 'disagree';
     out.agreement[cls] += 1;
     for (const arm of ARMS) {
       const route = rec[arm].route;
@@ -140,7 +148,7 @@ export function planDigest(plan) {
 
 const threshold = (v) => v === null || num(v);
 // A plan checked.  -> null | why it is invalid
-function planInvalid(p) {
+export function planInvalid(p) {
   if (!plain(p) || p.v !== PLAN_VERSION) return 'plan_version';
   if (!Number.isInteger(p.seed)) return 'seed';
   if (typeof p.rubric !== 'string' || !p.rubric) return 'rubric';
