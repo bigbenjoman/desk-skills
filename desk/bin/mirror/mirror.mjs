@@ -54,8 +54,8 @@ const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub answers 502 or 504 (the query took too long) is asked again at half as many
 // PRs, down to MIN_PAGE. One that still fails there backs the repo off: no snapshot for BACKOFF_MS,
 // doubling after each further failure up to MAX_BACKOFF_MS.
-export const MIN_PAGE = 10;
-export const BACKOFF_MS = 2 * 60 * 1000, MAX_BACKOFF_MS = 30 * 60 * 1000;
+const MIN_PAGE = 10;
+const BACKOFF_MS = 2 * 60 * 1000, MAX_BACKOFF_MS = 30 * 60 * 1000;
 const TOO_SLOW = new Set([502, 504]);
 
 const ghRun = (args, env) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
