@@ -112,7 +112,10 @@ review. An `unshared:` or
 `check:` line is told to the user as above.
 
 `save` refuses, saving nothing, on `missing: <file>` (read that file too; `missing: asset <id>` is a
-`/_blob/<id>` still to read). A `remote:` line is a file loaded from the network that will not render
+`/_blob/<id>` still to read). It keeps every file the snapshot holds and every image a board
+loads, at any size, but no rendered screenshot: a png, jpg or webp a `source.json` lists as
+rendered, or one under a `screens/`, `png/` or `screenshots/` folder that no text file names, is
+left out, each printed as a `dropped:` line. A `remote:` line is a file loaded from the network that will not render
 offline: tell the user. Once saved, make the ticket's Design section carry both the artifact URL and
 the repo path (the `design:` line `save` prints) with `desk-jira`, under §3 `jira-edit`.
 

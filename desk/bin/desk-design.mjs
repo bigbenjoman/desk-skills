@@ -10,9 +10,12 @@
 //                               [--shared yes|no|unknown]
 //       copies canvas.json, every board's HTML and the local files they reference (support.js,
 //       fonts, CSS, images, and each /_blob/<id> asset as assets/<id><ext>, which the boards are
-//       pointed at) from <src> into <design dir>/<EPIC or KEY>/ of the current checkout, or into the
-//       folder that already holds the same artifact, then writes source.json and README. It saves
-//       no screenshots (render draws them on demand) and removes a screens/ the folder holds. A
+//       pointed at), and every other file in <src>, from <src> into <design dir>/<EPIC or KEY>/ of
+//       the current checkout, or into the folder that already holds the same artifact, then writes
+//       source.json and README. It saves no rendered screenshot (render draws them on demand): a
+//       png, jpg or webp a source.json lists as rendered, or one under screens/, png/ or
+//       screenshots/ that no text file names, is left out and printed as dropped:, and what an
+//       earlier render wrote into the folder's screens/ is removed. A
 //       support.js the snapshot lacks is copied from its dc-runtime.js, which the artifact serves
 //       in its place. A Slides deck (deck.json and slides/<id>.html) is saved the same way, with an
 //       index.html beside it that shows every slide in order offline. source.json records the
@@ -246,7 +249,41 @@ export function collect(src) {
     if (extname(f).toLowerCase() !== '.js') continue;
     for (const u of scriptLoads(readFileSync(join(src, copyFrom[f] ?? f), 'utf8'))) if (!remote.includes(u)) remote.push(u);
   }
-  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, remote, blobs, copyFrom };
+  const dropped = keepRest(src, all, files, copyFrom);
+  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, remote, blobs, copyFrom, dropped };
+}
+
+// The keep rule. Every other file in the snapshot is kept too (scripts, styles, fonts, canvas and
+// deck data, written specs), and so is every other image, unless it is a rendered screenshot: a
+// png, jpg or webp a source.json lists as rendered, or one under a screens/, png/ or screenshots/
+// folder that no text file in the snapshot names. A file a board loads is already in `files`, so
+// it is kept whatever. Adds the kept files to `files`; returns the dropped ones, which save prints.
+// source.json and the README are save's own, written afresh, and an asset or support.js is kept
+// under the name the boards load it by, not the snapshot's.
+const SHOT_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const SHOT_DIRS = new Set(['screens', 'png', 'screenshots']);
+const NAMING = new Set(['.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.json', '.md', '.txt', '.svg', '.xml', '.yml', '.yaml']);
+function keepRest(src, all, files, copyFrom) {
+  const record = readJson(join(src, 'source.json'));
+  const rendered = [...(record?.screens?.images ?? []), ...(readJson(join(src, SCREENS, 'screens.json'))?.images ?? [])];
+  const renders = new Set(rendered.map((s) => s?.file).filter((f) => typeof f === 'string').map((f) => normalize(f)));
+  const renderRecords = [join(SCREENS, 'screens.json'), join(SCREENS, '.gitignore')];
+  const renamed = new Set(Object.values(copyFrom));
+  const rest = all.filter((f) => !files.has(f) && !renamed.has(f) && f !== 'source.json' && f !== 'README.md' && basename(f) !== '.DS_Store');
+  const isShot = (f) => SHOT_EXT.has(extname(f) ? extname(f).toLowerCase() : assetExt(join(src, f)));
+  let texts = null;
+  const named = (f) => {
+    texts ??= [...files, ...rest].filter((t) => !renderRecords.includes(t) && NAMING.has(extname(t).toLowerCase()))
+      .map((t) => readFileSync(join(src, copyFrom[t] ?? t), 'utf8'));
+    return texts.some((t) => t.includes(basename(f)));
+  };
+  const dropped = [];
+  for (const f of rest) {
+    const shot = renderRecords.includes(f)
+      || (isShot(f) && (renders.has(f) || (dirname(f).split(sep).some((d) => SHOT_DIRS.has(d.toLowerCase())) && !named(f))));
+    if (shot) dropped.push(f); else files.add(f);
+  }
+  return dropped.sort();
 }
 
 // ---- a Slides deck ---------------------------------------------------------------------------
@@ -509,7 +546,7 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
   const prev = readJson(join(dest, 'source.json'));
   if (prev?.url && canonicalUrl(prev.url) !== canonicalUrl(url)) fail(`${destRel} already holds ${prev.url}: pass --epic to save this canvas elsewhere`);
 
-  const { canvas, deck, kind, slides, home, files, missing, remote, blobs, copyFrom } = collect(src);
+  const { canvas, deck, kind, slides, home, files, missing, remote, blobs, copyFrom, dropped } = collect(src);
   if (missing.length) fail(`not saved: the snapshot lacks files the boards reference; read them from the artifact too:\n${missing.map((m) => `missing: ${m}`).join('\n')}`, 4);
   const boards = canvas ? parseBoards(readJson(join(src, canvas)) ?? {}) : [];
   // A batch snapshot lists every ticket sharing the canvas, so parallel workers write identical files.
@@ -520,12 +557,12 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
   const saved = viewer ? [...new Set([...files, viewer])].sort() : files;
 
   // A re-save replaces the old version's files, so none outlive it. Screens are never saved: render
-  // draws them on demand, so any left in the folder go.
+  // draws them on demand, so what an earlier render left in the folder goes.
   for (const f of prev?.files ?? []) {
     const p = normalize(join(dest, f));
     if (!saved.includes(f) && p.startsWith(dest + sep) && existsSync(p)) rmSync(p);
   }
-  rmSync(join(dest, SCREENS), { recursive: true, force: true });
+  clearRenders(dest, prev?.screens, renderedScreens(dest));
   for (const f of files) {
     mkdirSync(dirname(join(dest, f)), { recursive: true });
     const from = join(src, copyFrom[f] ?? f);
@@ -545,7 +582,7 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
     url, version, fetched_at: fetchedAt ?? meta?.fetched_at ?? now, dir: name, kind, tickets: all, boards, files: saved,
     home: home.split(sep).join('/'), remote, ...(deck ? { slides } : {}), ...fromExport,
   });
-  return { path: destRel, source, files: saved, remote, reused: !!existing, previous: prev?.version ?? null };
+  return { path: destRel, source, files: saved, remote, dropped, reused: !!existing, previous: prev?.version ?? null };
 }
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
@@ -783,6 +820,20 @@ async function launch(chromium, url) {
 // What render last wrote into <dir>/screens/, or null when nothing is rendered there.
 export const renderedScreens = (dir) => readJson(join(dir, SCREENS, 'screens.json'));
 
+// Removes what a render wrote into <dir>/screens/: the images each record lists (screens.json, or an
+// older source.json's screens), the record and its .gitignore, then the folder once it is empty. An
+// image of the design's own that save kept there stays.
+function clearRenders(dir, ...records) {
+  const out = join(dir, SCREENS);
+  if (!existsSync(out)) return;
+  const listed = records.flatMap((r) => r?.images ?? []).map((s) => s?.file).filter((f) => typeof f === 'string');
+  for (const f of [...listed, join(SCREENS, 'screens.json'), join(SCREENS, '.gitignore')]) {
+    const p = normalize(join(dir, f));
+    if (p.startsWith(out + sep) && existsSync(p) && !lstatSync(p).isDirectory()) rmSync(p);
+  }
+  if (!readdirSync(out).length) rmSync(out, { recursive: true });
+}
+
 // Renders each board from disk, at the width it was drawn for and at each of `widths`, all or
 // nothing: a board that fails to load a file, or paints nothing, fails the render naming the board
 // and the file, and no image is written. The images replace whatever screens/ held, beside a
@@ -822,9 +873,10 @@ export async function render(dir, { chromium, widths = [], now = new Date().toIS
   }
   // Every board rendered: replace the previous screens.
   const out = join(dir, SCREENS);
-  rmSync(out, { recursive: true, force: true });
+  clearRenders(dir, source.screens, renderedScreens(dir));
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, '.gitignore'), '*\n');
+  // Ignores what render wrote, by name, so an image of the design's own kept in screens/ stays tracked.
+  writeFileSync(join(out, '.gitignore'), `${['.gitignore', 'screens.json', ...images.map((s) => basename(s.file))].map((f) => `/${f}`).join('\n')}\n`);
   for (const s of images) writeFileSync(join(dir, s.file), s.png);
   const screens = {
     version: String(source.version), rendered_at: now, asked: widths, widths: plan.widths,
@@ -1347,6 +1399,7 @@ if (isMain) {
       });
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`saved: ${r.path} (${r.files.length} files, version ${r.source.version}${was}${r.reused ? ', the folder already holding this artifact' : ''})`);
+      for (const d of r.dropped) console.log(`dropped: ${d} (a rendered screenshot: desk-design render draws them on demand)`);
       for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       console.log(`design: ${r.source.url} · ${r.path}`);
       const share = sharingLine(shared, r.source.url);
