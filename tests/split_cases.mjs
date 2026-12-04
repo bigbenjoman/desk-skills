@@ -333,6 +333,8 @@ export const SPLITS = [
       ['DS-857', 'heartbeating into your log so the orchestrator cannot see the stall', 1],
       // its last sentence repeated the paragraph's first; cut to fit the DESK_FINDING pointer in the core's cap
       ['issue-1592', 'so echoing one from Bash records', 1],
+      // shortened to fit the with-lock.sh exit-76 park in the Stage 4 file's cap; batch-notes-header keeps the why
+      ['DS-1149', 'This rule lives here as well as in `batch-notes.md` because that file gets reset', 1],
     ],
   },
 ];

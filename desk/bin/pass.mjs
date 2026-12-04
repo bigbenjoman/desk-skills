@@ -753,7 +753,10 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import { scanSession } from './pass/key-scan.mjs';
-import { decideLockRequests, lockFree } from './pass/lock-requests.mjs';
+import {
+  decideLockRequests,
+  lockFree,
+} from './pass/lock-requests.mjs';
 import {
   decideClears,
   decideDateHolds,
