@@ -267,7 +267,7 @@ b32_body=$(step_body "Run the suites under bash 3.2")
 res=$(cat "$RT/result/bash32-1.txt" 2>/dev/null)
 check "DS-1312 AC1 the bash 3.2 shard step writes a failed suite into its result file, and fails" \
   '[ $src -ne 0 ] && printf "%s\n" "$res" | grep -qx "failed=test_broken.sh" && printf "%s\n" "$res" | grep -qx "rc=1"'
-tests_b32(){ out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=$1 BASH32_MATRIX=$2 bash -e -c "$tests_body" 2>&1); trc=$?; }
+tests_b32(){ out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=$1 BASH32_MATRIX=$2 EVENT=${3:-pull_request} bash -e -c "$tests_body" 2>&1); trc=$?; }
 tests_b32 failure '{"include":[{"shard":1},{"shard":2}]}'
 check "DS-1312 AC1 a failed bash 3.2 shard fails the tests job naming its suite, and one with no result file is named" \
   '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shard 1/2 failed: test_broken.sh" && printf "%s\n" "$out" | grep -q "^bash 3.2 shard 2/2 did not finish" && printf "%s\n" "$out" | grep -qx "shard 1/1 passed"'
@@ -276,6 +276,12 @@ check "DS-1312 AC2 no bash 3.2 shards planned: the tests job passes with the job
   '[ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shards: skipped, the change touches no shell script"'
 tests_b32 success ''
 check "DS-1312 AC2 bash 3.2 shards that ran with none planned fail the tests job" '[ $trc -ne 0 ]'
+tests_b32 skipped '' push
+check "DS-1360 AC1/AC2 a push plans no bash 3.2 shards: the tests job passes on the Linux shards, and leaves bash 3.2 to the macOS lane" \
+  '[ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "shard 1/1 passed" && printf "%s\n" "$out" | grep -qx "bash 3.2 shards: not run on a push, the bash 3.2 run is left to the macOS lane (nightly-macos.yml)"'
+out=$(cd "$RT/job" && PLAN=success BASH32=failure SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=skipped BASH32_MATRIX='' EVENT=push bash -e -c "$tests_body" 2>&1); trc=$?
+check "DS-1360 AC4 on a push, a failed bash 3.2 static scan still fails the tests job" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 check: failure"'
 # AC7: the same under bash 3.2.
 case "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" in
   3) [ "$(/bin/bash -c 'echo "$BASH_VERSION"')" = "$BASH_VERSION" ] || checks /bin/bash ;;
