@@ -147,7 +147,8 @@ cat > "$T/fakes/gh" <<EOF
 case "\$*" in
   "pr list "*"--head "*) [ -f "$T/promos.fails" ] && exit 1
     node -e 'const a = process.argv, h = a[a.indexOf("--head") + 1], b = a[a.indexOf("--base") + 1], s = a[a.indexOf("--state") + 1]; let v = []; try { v = JSON.parse(require("fs").readFileSync("$T/promos.json", "utf8")); } catch {} console.log(JSON.stringify(v.filter((p) => p.headRefName === h && p.baseRefName === b && (!p.state || p.state === s))))' -- "\$@" ;;
-  "pr list "*) cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
+  "pr list "*"--search"*|"pr list "*"--author"*) echo "\$*" >> "$T/search.calls"; echo "GraphQL: API rate limit exceeded for search" >&2; exit 1 ;;
+  "pr list "*) echo "\$*" >> "$T/prlist.calls"; cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
   "issue view "*"--json assignees"*) cat "$T/issues/\$3.assignees" 2>/dev/null || echo '{"assignees":[{"login":"someone"}]}' ;;
   "issue edit "*"--add-assignee @me"*) echo "\$*" >> "$T/assign.calls"; echo '{"assignees":[{"login":"me"}]}' > "$T/issues/\$3.assignees" ;;
   "issue view "*) cat "$T/issues/\$3.md" ;;
@@ -509,8 +510,10 @@ check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget
 # reads as done. desk's own PRs, and a merged PR that only mentions it in its body, do not count.
 pr_json(){ printf '{"number":%s,"state":"%s","title":"%s","headRefName":"%s","body":"%s","author":{"login":"%s"},"baseRefName":"main"}' "$@"; }
 printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E "Children: O-2, O-9" alice)" \
-  "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" > "$T/prs.json"
-rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; n=$(count "$T/triage.calls")
+  "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" \
+  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(JSON.parse(process.argv[1])); console.log(JSON.stringify(a))' \
+    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" > "$T/prs.json"
+rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
 out=$(DESK_GITHUB_HANDLE=me admit O-1 O-2); rc=$?
 check "admit: a ticket another person has an open PR for is refused, naming the PR and its author" '[ $rc -eq 11 ] && grep -qx "not admitted O-1: already in progress by alice in #41" <<< "$out"'
 check "admit: so is one an open PR of theirs names in its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
@@ -519,6 +522,16 @@ out=$(DESK_GITHUB_HANDLE=me admit O-3); rc=$?
 check "admit: one another person's merged PR names reads as done, not admitted" '[ $rc -eq 0 ] && grep -qx "O-3 is already done by bob in #43 (merged): nothing triaged or admitted" <<< "$out" && [ "$(qget tickets.O-3)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)
 check "admit: desk's own PR, or another person's merged PR only mentioning it, is no refusal" '! grep -q "already in progress\|already done by" <<< "$out" && [ "$(qget tickets.O-4.state)" = triaged ] && [ "$(qget tickets.O-5.state)" = triaged ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-6); rc=$?
+check "DS-1332 AC2: a PR whose branch alone names the ticket is still found, read with no GitHub search" \
+  '[ $rc -eq 11 ] && grep -qx "not admitted O-6: already in progress by carol in #47" <<< "$out" && [ ! -s "$T/search.calls" ] && grep -q -- "--state open" "$T/prlist.calls" && grep -q -- "--state merged" "$T/prlist.calls"'
+# An open list that reaches its limit may have left out the one PR that matters, however old: unread.
+cp "$T/prs.json" "$T/prs.few.json"
+node -e 'const a = []; for (let n = 1; n <= 1000; n++) a.push({ number: 5000 + n, state: "OPEN", title: "other", headRefName: `x/${n}`, body: "", author: { login: "dave" } }); console.log(JSON.stringify(a))' > "$T/prs.json"
+rec O-7 A; out=$(DESK_GITHUB_HANDLE=me admit O-7); rc=$?
+check "DS-1332 AC2: an open PR list that reaches its limit is unread, so the admit is refused, never taken as no PR" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted O-7: whether another person already has a PR for it could not be read" <<< "$out" && [ "$(qget tickets.O-7)" = undefined ]'
+cp "$T/prs.few.json" "$T/prs.json"
 config yes; search O-9; rec O-9 A; n=$(count "$T/triage.calls")
 out=$(DESK_GITHUB_HANDLE=me intake)
 config yes '`none`'
