@@ -128,7 +128,7 @@ import { outAt, pushClaim } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
-import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
+import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -170,24 +170,7 @@ const domain = launchdDomain;
 const launchctl = (...args) => spawnSync('launchctl', args, { encoding: 'utf8' });
 const loaded = supervisorLoaded;
 
-const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function plistValue(v, pad) {
-  if (typeof v === 'boolean') return `${pad}<${v}/>`;
-  if (typeof v === 'number') return `${pad}<integer>${v}</integer>`;
-  if (Array.isArray(v)) return `${pad}<array>\n${v.map((x) => plistValue(x, `${pad}\t`)).join('\n')}\n${pad}</array>`;
-  if (v && typeof v === 'object') {
-    const rows = Object.entries(v).map(([k, x]) => `${pad}\t<key>${xml(k)}</key>\n${plistValue(x, `${pad}\t`)}`);
-    return `${pad}<dict>\n${rows.join('\n')}\n${pad}</dict>`;
-  }
-  return `${pad}<string>${xml(v)}</string>`;
-}
-function plist(job) {
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
-}
-
 // ---- systemd -----------------------------------------------------------------------------------
-// A value inside a unit's double quotes: systemd reads C escapes there and % as a specifier.
-const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 // The service runs one tick; the timer runs it at once when started (at install and at login) and an
 // interval after each run, the path unit whenever an entry in the exits folder changes, and systemd
 // starts no second run while one is still active. The tick returns at once, so a burst of exits (and the
@@ -281,17 +264,12 @@ function install(interval, reload = false) {
     // The tick leaves the merge driver behind it; launchd would otherwise kill it when the tick exits.
     AbandonProcessGroup: true,
   };
-  const text = plist(job);
-  const file = plistPath(slug);
-  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded(slug)) {
+  const r = loadLaunchd(job, plistPath(slug), { loaded: () => loaded(slug), reload });
+  if (r.error) die(r.error);
+  if (!r.changed) {
     console.log(`supervisor: ${label(slug)} is already installed and loaded, unchanged (every ${interval}s, log ${join(state, 'supervisor.log')})`);
     return;
   }
-  mkdirSync(AGENTS, { recursive: true });
-  if (loaded(slug)) launchctl('bootout', `${domain()}/${label(slug)}`);
-  writeFileSync(file, text);
-  const r = launchctl('bootstrap', domain(), file);
-  if (r.status !== 0) die(`launchctl bootstrap ${domain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}`);
   console.log(`supervisor: installed ${label(slug)}: a pass every ${interval}s and at login for a batch handed over at Stage 4 (queue.mjs set-batch supervised=true); log ${join(state, 'supervisor.log')}`);
 }
 

@@ -43,6 +43,24 @@ vp 201 "$SHA201" "$CLEAN"
 rvloop; rvloop
 check "DS-433 AC2: once a clean verdict is posted at the head, it merges with no other answer" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log"'
 
+# ---- DS-1247: a PR's review threads are read once in a loop, and afresh on the next -----------------
+# threads_reads <n>: how many times gh.log sent PR #n's review-threads query.
+threads_reads(){ grep -cF -- "-F n=$1 -f query=" "$T/gh.log"; }
+vp 201 "$SHA202" "$CLEAN"
+rv_prs reads "201|feat/T-201|$SHA201|feat(rail): T-201 live classes|"
+rvloop
+check "DS-1247 AC1: a green PR's feedback and verdict reads send its review-threads query once in the loop" '[ "$(threads_reads 201)" = 1 ] && echo "$out" | grep -q "#201 green at d20111111, HELD with no clean review at its head: its review verdict is for d20222222"'
+# One driver process loops three times: the thread holding it in loop 1 is gone by loop 2, so loop 2 reads
+# it afresh, marks the PR green on its clean verdict, and loop 3 merges it. A read kept from loop 1 would hold it.
+vp 201 "$SHA201" "$CLEAN"
+jq --arg n 201 '.[$n].extra = [{ id: "X", isResolved: false, path: "src/a.txt", line: 1, comments: { nodes: [{ author: { login: "someone" }, body: "a comment", pullRequestReview: null }] } }]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+printf '#!/bin/sh\njq %s "%s/prs.json" > "%s/prs.tmp" && mv "%s/prs.tmp" "%s/prs.json"\n' "'del(.[\"201\"].extra)'" "$T" "$T" "$T" "$T" >"$T/between.1"; chmod +x "$T/between.1"
+: > "$T/gh.log"; rm -f "$T/sleeps"
+out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=3 FAKE_BETWEEN="$T/between" DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
+rm -f "$T/between.1" "$T/sleeps"
+check "DS-1247 AC2: in one driver, a thread open in loop 1 holds it" 'echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)"'
+check "DS-1247 AC2: loop 2 reads the threads afresh, so once the thread is gone it merges, with one threads read a loop" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log" && [ "$(threads_reads 201)" = 3 ]'
+
 vp 201 "$SHA201" -
 vp 202 "$SHA202" 'p0=0 p1=0 p2=1 deferred=0 gaps=0 unrefuted=0 partial=0'
 vp 203 "$SHA203" 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0' '<!-- desk-review:carried v=1 p2=2 since=d200000000000000000000000000000000000000 -->'

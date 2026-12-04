@@ -2146,6 +2146,202 @@ const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1,
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
 
+// ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
+// a browser write is asked per action, as today
+const BR_READ = 'No worker has a browser: open the Zendesk ticket SV-2295 in Chrome and read what the customer asked.';
+const BR_WRITE = 'No worker has a browser: click Publish on the help-centre article in Chrome, once you approve.';
+t('DS-1170 a park asking for a page read in a browser is a read; one to click or post is a write; one naming no browser is neither',
+  [BR_READ, BR_WRITE, 'Use the long copy or the short one?', 'The browser profile needs you to sign in to GitHub again', 'Check the page in Chrome, then save the setting'].map((q) => BS.browserStep(q)).join(),
+  'read,write,,write,write');
+t('DS-1170 a design snapshot park is a read', BS.browserStep(artPark([ART1])), 'read');
+t('DS-1170 AC3 it fails closed: a write in a sentence naming no browser, a setting, a confirmation, or no read word at all is not a read', [
+  'Open the Stripe dashboard in Chrome. Click Delete on the old webhook endpoint.',
+  'Open the Zendesk article in Chrome. May I publish it?',
+  'Open the GitHub settings in Chrome and add the deploy key.',
+  'Open Vercel in the browser and set the webhook secret.',
+  'Use the browser to confirm the plan upgrade on the billing page.',
+  'No worker has a browser, so it needs you.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write,write,none');
+t('DS-1170 AC3 a request opening with a verb that is no read is never a read, and a tail that asks is still read for writes', [
+  'Open the Stripe dashboard in Chrome and refund the duplicate charge.',
+  'Open the PR in Chrome and close it.',
+  'Use the signed-in profile in Chrome to look at the Jira board and mark DS-12 as done.',
+  'Open the Stripe dashboard in Chrome. Not reached: the Jira transition, so click Confirm in Chrome.',
+  'No worker has a browser: open https://example.com/a.b/c in Chrome and say what it shows.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,write,read');
+t('DS-1170 AC3 a request is read whole, not by its first word: a write after a preposition, pronoun, modal or "where you", or "open" making something, is never a read', [
+  'No worker has a browser: in Chrome refund the duplicate charge on the Stripe dashboard.',
+  'Open the Stripe dashboard in Chrome; it needs refunding.',
+  'Open the PR in Chrome; you should close it.',
+  'Check the dashboard in Chrome where you refund the charge.',
+  'Open the Stripe dashboard in Chrome. Could you refund the duplicate charge?',
+  'Open a pull request from the feature branch in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none');
+t('DS-1170 AC3 a read verb takes only its own endings, and a write after a connective, an -ing verb or a capital AND is never a read', [
+  'Open the DocuSign envelope in Chrome and countersign the contract.',
+  'Open the Stripe dashboard in Chrome and seed the staging database.',
+  'In Chrome, checkout the cart with the company card.',
+  'Open the PR in Chrome before closing it.',
+  'Open the Stripe dashboard in Chrome after refunding the duplicate charge.',
+  'Check the Stripe dashboard in Chrome before refunding the duplicate charge.',
+  'Open the Stripe dashboard in Chrome for a refund of the duplicate charge.',
+  'Open the spam account in Chrome and report it.',
+  'Open the repo in Chrome and watch it.',
+  'Open the Stripe dashboard in Chrome AND refund the duplicate charge.',
+  'Open the Stripe dashboard in Chrome TO REFUND the duplicate charge.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a read\'s object is one noun phrase: a dash, "&" or bracket joining an action, a capital verb after "to", a verb with its object, "check … in" or "open two" is never a read', [
+  'Open the duplicate charge in Chrome — refund it.',
+  'Open the duplicate charge in Chrome & refund it.',
+  'Open the duplicate charge in Chrome (refund it if it is a duplicate).',
+  'Open the Stripe invoice in Chrome to Void it.',
+  'Open the Stripe dashboard in Chrome to Refund the duplicate charge.',
+  'Check the guest in on the hotel dashboard in Chrome.',
+  'Open the GitHub dashboard in Chrome AND please open two pull requests from the release branches.',
+  'Open the Stripe invoice in Chrome, the duplicate one void it.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a copy with a destination, "open" without a definite object, and an arrow joining an action are never a read', [
+  'No worker has a browser: copy the webhook secret from the Stripe dashboard to the Vercel environment variables in Chrome.',
+  'Copy the Google Drive spreadsheet to the Finance folder in Chrome.',
+  'Copy the invoice in Chrome into the Finance folder.',
+  'Open the GitHub dashboard in Chrome and open draft pull requests from the release branches.',
+  'Open the duplicate charge in Chrome → refund $25.',
+  'Open the duplicate charge in Chrome => refund $25.',
+  'Open the duplicate charge in Chrome -> refund $25.',
+  'Open the duplicate charge in Chrome ~ refund it.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a copy is never a read, and a read\'s object holds only listed words, a verb-noun only as its head', [
+  'Copy the Google Drive spreadsheet as Budget-2027 in Chrome.',
+  'No worker has a browser: copy the Stripe webhook secret in Chrome as STRIPE_WEBHOOK_SECRET in the Vercel project settings.',
+  'Copy the error message from the Sentry issue in Chrome.',
+  'Open the pull request from the feature branch in Chrome.',
+  'Open the duplicate charge in Chrome↪refund $25.',
+  'Open the duplicate charge in Chrome refund $25.',
+  'Open the Stripe dashboard in Chrome email customers.',
+  'Open the Stripe dashboard email customers in Chrome.',
+  'Open the Zendesk ticket in Chrome answer.',
+  'Open the Stripe dashboard duplicate charges in Chrome.',
+  'Open the Vercel dashboard in Chrome and go live with the latest deployment.',
+  'Open https://dashboard.stripe.com/charges/ch_1↪refund in Chrome.',
+  'No worker has a browser: https://dashboard.stripe.com/charges/ch_1↪refund in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC1 "open" with a possessive, a URL or a ticket key is a read, as is a verb-noun heading its phrase', [
+  "Open Stripe's dashboard in Chrome and read the last charge.",
+  'Open SV-2295 in Chrome and read what the customer asked.',
+  'Open https://example.com/a in Chrome and say what it shows.',
+  'Read the duplicate charge on the Stripe dashboard in Chrome.',
+  'Read the Zendesk help centre article in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,read,read');
+t('DS-1170 AC1 "ticket" is no tick, and a place after "to" is no request', [
+  'Open the Zendesk ticket in Chrome and read what the customer asked.',
+  'No worker has a browser: go to the Stripe dashboard in Chrome and read the last charge.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+  'Untick the box in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read,write');
+t('DS-1170 AC3 a capture moves money, so it is a write in every form', [
+  'In Chrome, capture the Stripe charge.',
+  'Open the Stripe dashboard in Chrome and capture the authorised charge.',
+  'Capture the Shopify order in Chrome.',
+  'No worker has a browser: the charge needs capturing in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'write,write,write,write');
+t('DS-1170 AC3 "say" or "tell us" naming a place is a post there, never a read; answering here still is', [
+  'Read the Zendesk ticket in Chrome and tell us in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and say on the ticket what it shows.',
+  'Read the Zendesk ticket in Chrome and tell desk via email what the customer asked.',
+  'Read the Zendesk ticket in Chrome and summarise in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and show us in Slack what the customer asked.',
+  'Read the Zendesk ticket in Chrome and describe on the ticket what it shows.',
+  'Read the Zendesk ticket in Chrome and tell us what the customer asked.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,read');
+t('DS-1170 AC3 a screenshot, snapshot or render makes a file that goes somewhere, and a read sending its object to a place writes it there: never a read', [
+  'Read the Zendesk ticket in Chrome and screenshot it to the Slack thread.',
+  'Snapshot the Figma board in Chrome to the Notion page.',
+  'Render the Storybook story in Chrome to the Figma board.',
+  'Find the Stripe invoice in Chrome to the customer.',
+  'Screenshot the Zendesk ticket in Chrome onto the Jira ticket.',
+  'Read the Zendesk ticket in Chrome and screenshot it in the Slack thread.',
+  'Read the Zendesk ticket in Chrome and screenshot it on the Jira ticket.',
+  'Screenshot the Zendesk ticket in Chrome via Slack.',
+  'Screenshot the Zendesk ticket in Chrome.',
+  'Screenshot the Zendesk ticket in Chrome to DS-1170.',
+  'Find the Zendesk ticket in Chrome to DS-1170.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170.',
+  'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x.',
+  'Find the Zendesk ticket in Chrome, into DS-1170.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 in Chrome.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 via the browser.',
+  'Read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked, on DS-1170 for the workers.',
+  'Read the Zendesk ticket in Chrome and tell us what it shows, via https://hooks.slack.com/x in Chrome.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none,none');
+t('DS-1170 AC3 a statement stands only before the first read request, never after one', [
+  'No worker has a browser: read the Zendesk ticket in Chrome.',
+  'Read the Zendesk ticket in Chrome. No worker has a browser.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
+t('DS-1170 AC3 a read after "to" counts as the first read, and a statement naming a key or URL is a destination wherever it sits', [
+  'Use Chrome to read the Zendesk ticket SV-2295 to summarise what the customer asked, on DS-1170 in Chrome.',
+  'Use Chrome to read the Zendesk ticket and use Chrome to summarise what the customer asked, on DS-1170 in Chrome.',
+  'No worker has a browser to read the Zendesk ticket SV-2295 to summarise what the customer asked, on DS-1170 for the workers.',
+  'On DS-1170 in Chrome: read the Zendesk ticket SV-2295 and summarise what the customer asked.',
+  'Via https://hooks.slack.com/x in Chrome: read the Zendesk ticket and tell us what it shows.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read');
+t('DS-1170 AC3 a statement says something with a verb, so a piece that is only a place, or names a channel, is where a later request writes', [
+  'In #desk: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'In desk: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'In @desk via Chrome: read the Zendesk ticket and tell us what it shows.',
+  'No #desk worker has a browser: read the Zendesk ticket in Chrome.',
+  'No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,read');
+t('DS-1170 AC3 a statement is one of an exact list of shapes: a place carrying "use" or "using" is still where a later request writes', [
+  'In desk using Chrome: read the Zendesk ticket SV-2295 in Chrome and summarise what the customer asked.',
+  'On the board in Chrome use: read the Zendesk ticket and say what it shows.',
+  'In the Slack thread, use Chrome: read the Zendesk ticket and tell us what it shows.',
+  'Using Chrome in desk: read the Zendesk ticket in Chrome and say what the customer asked.',
+  'Desk workers use the browser in the Slack thread: read the Zendesk ticket in Chrome.',
+  'Workers cannot use the browser: read the Zendesk ticket in Chrome.',
+  'Only an interactive session has Chrome: read the Zendesk ticket in Chrome.',
+  'Using the signed-in profile in Chrome: read the Zendesk ticket.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none,none,none,read,read,read');
+t('DS-1170 AC1 moving to a page, a "to" inside a URL and a read after "to" still read', [
+  'Navigate to the Stripe dashboard in Chrome and read the last charge.',
+  'Open https://example.com/how-to-read-invoices in Chrome and say what it shows.',
+  'Use the signed-in profile in Chrome to look at ticket SV-12 and tell me its status.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,read,read');
+t('DS-1170 AC3 a request in another script is a word, never trimmed away into a statement', [
+  'Read the Stripe dashboard in Chrome and 返金して。',
+  'No worker has a browser: 返金して in Chrome.',
+  'Read the Stripe dashboard in Chrome, затем верни деньги.',
+].map((q) => BS.browserStep(q) ?? 'none').join(), 'none,none,none');
+t('DS-1170 the not-reached tail is not read for write words', BS.browserStep('No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked. Not reached: the PR, post the review comment, the Jira transition.'), 'read');
+const laneDGap = { lane: 'D', lane_reason: 'a new screen', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: null, snapshot: null }] } };
+t('DS-1170 AC1 a lane D park waiting only on its canvas being saved or snapshotted is a design snapshot; one asking to confirm its lane is not',
+  [BS.lanePark(laneDGap), BS.lanePark({ ...laneDGap, lane_challenge: { verdict: 'INCONCLUSIVE' } })].map((q) => BS.browserStep(q) ?? 'none').join(), 'read,none');
+put('br', { port: 5500, beat: 1, supervised: true, tickets: {
+  'BR-1': parked('A', 40, BR_READ),
+  'BR-2': parked('A', 30, BR_WRITE),
+  'BR-3': parked('A', 20, artPark([ART1])),
+  'BR-4': parked('D', 10, BS.lanePark(laneDGap)),
+} });
+const brLaneD = N.collect({ word: 'br' }).items.find((i) => i.t.key === 'BR-4');
+t('DS-1170 AC1 the lane D canvas park stays a session item, and is queued', `${brLaneD?.kind} ${brLaneD?.queued} ${brLaneD?.need.startsWith('queued for your next interactive session')}`, 'session browser-read true');
+const br = () => N.collect({ word: 'br' }).items;
+const brRead = br().find((i) => i.t.key === 'BR-1');
+t('DS-1170 AC1 a browser read is queued for the next interactive session, its need says so, and resume takes it',
+  `${brRead?.queued} ${brRead?.need.startsWith('queued for your next interactive session, a browser read no worker can do: ')} ${brRead?.actions.map((x) => x[0]).join()}`, 'browser-read true resume,drop,not-now');
+const brWrite = br().find((i) => i.t.key === 'BR-2');
+t('DS-1170 AC3 a browser write is an ordinary park, asked as today', `${brWrite?.kind} ${brWrite?.queued} ${brWrite?.need.startsWith('queued')}`, 'parked undefined false');
+t('DS-1170 AC1 the design snapshot park is still the artifacts item, queued too', br().find((i) => i.kind === 'artifacts')?.queued, 'browser-read');
+const { openQuestions: brQuestions } = await import('../desk/bin/digest.mjs');
+const brState = join(env.HOME, '.desk-autopilot', 'acme__br');
+t('DS-1170 AC1 the check-in digest asks only the browser write, so neither read is pushed',
+  brQuestions({ slug: 'acme__br', state: brState, queue: join(env.DESK_HOME, 'repos', 'acme__br', 'queue.json') }).map((q) => q.ticket).join(), 'BR-2');
+const brLeft = N.queuedText({ word: 'br', repos: loadRepos(Date.now(), 'br') });
+t('DS-1170 AC2 the queued items no session took are listed, the write not among them',
+  [brLeft.split('\n')[0], brLeft.includes('- br BR-1: queued for your next interactive session'), brLeft.includes('- br artifacts: A ticket (BR-3)'), brLeft.includes('- br BR-4: queued for your next interactive session'), brLeft.includes('BR-2')].join('|'),
+  'desk: 3 items queued for an interactive session were not taken in this one, so they wait for the next; /desk-needs-you lists them:|true|true|true|false');
+t('DS-1170 AC2 the queued command lists them end to end', cli('queued', 'br').out.split('\n')[0].startsWith('desk: 3 items queued'), true);
+t('DS-1170 AC2 with nothing queued it prints nothing', cli('queued', 'beta').out, '');
+
 // ---- DS-577 AC8: the repo's failing reviewer check is one item, naming every PR the pass holds on it
 const rvWhy = 'the review gate counts agent-pullbot; desk posts verdicts as bigbenjoman';
 const gated = (pr) => redPr(pr, { gate_hold: { item: 'health:acme__rv:reviewer', head: `h${pr}`, why: rvWhy, at: minsAgo(30 + pr - 300) } });
@@ -5212,7 +5408,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-929 AC1: every in-process collect and refresh above ran on injected repos and reads, and started
 // no gh, git, desk-jira or launchctl process.
 t('DS-929 AC1 no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
-t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,record');
+t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().join(), 'ask,ask-status,claim,left,list,queued,record');
 
 // DS-1164: the standing promotion item, as the pass left it in the standing batch's promotion.json.
 {

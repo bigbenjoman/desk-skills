@@ -115,6 +115,20 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
+**Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
+(`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
+and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
+projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-evidence.mjs <KEY>`
+prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
+and starts from before the evidence existed as historical, their routes `unknown`.
+`DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
+`node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
+lines and records the model router's assessment and both recommendations beside each fresh local build,
+once `model-router.json` has an `observe` block naming its activation and retention. Every other
+start gets a skip, and so does every start while it is off, before its activation or past its window.
+`--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
+init confirmed one.
+
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
 passed. On, `spawn-worker.sh` passes the effort the row names for how the session starts: `0`, `3` to
@@ -344,9 +358,11 @@ suite under the test lock, or waiting for it (a `with-lock.sh test|tsc` working 
 it as quiet, "running its suite" or "waiting on the test lock", until it has been held that way for
 30 minutes, and then stops and parks it as wedged, naming the ceiling. A worker at a usage limit (5-hour, weekly
 or any other) is not stalled: the pass reports it as paused, holds the repo's spawns and resumes
-until its subscription's reset (no running work moves to another subscription; other subscriptions' work
-carries on, and a repo following the default starts new work on a `fallback` login meanwhile), and resumes it in its own session on the login it started on once the limit lifts, at
-its reset or sooner when a probe call succeeds (orchestrator-recovery.md). Log growth
+until its subscription's reset (no running session moves to another subscription; other subscriptions' work
+carries on, and a repo following the default starts new work on a `fallback` login meanwhile, requeuing
+each worker paused on the default as a fresh session there), and otherwise resumes it in its own session
+on the login it started on once the limit lifts, at its reset, or, for a limit that names none, when a
+probe call succeeds; a known reset is never probed before it (orchestrator-recovery.md). Log growth
 alone can lie (a hung `codex exec` heartbeats into the log until the harness moves it to the
 background at 600s), so on a batch that has gone
 quiet, check the log tail's newest `tool_progress` `elapsed_time_seconds` too. So the pass also keeps
