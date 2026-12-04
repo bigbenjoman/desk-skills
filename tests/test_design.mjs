@@ -169,13 +169,13 @@ t('save: README written', read(join(r1, DIR, 'DS-50/README.md')).includes('| DS-
 // screens/, png/ or screenshots/ and no text file names it.
 const rKeep = repo('rKeep');
 const sKeep = snapshot(join(T, 'sKeep'));
-const big = Buffer.alloc(3 * 1024 * 1024, 7); big.write('\x89PNG', 0, 'latin1');
+const bigLogo = Buffer.alloc(3 * 1024 * 1024, 7); bigLogo.write('\x89PNG', 0, 'latin1');
 put(join(sKeep, 'project/admin-1280.dc.html'), '<script src="support.js"></script><img src="img/logo.png"><img src="screens/loaded.png"><img srcset="screens/Wide%20hero.png 2x, x.png 1x" src="x.png">');
 put(join(sKeep, 'project/x.png'), 'PNG');
 put(join(sKeep, 'project/screens/Wide hero.png'), 'PNG');
 put(join(sKeep, 'project/screenshots/Named shot.png'), 'PNG');
 put(join(sKeep, 'project/notes.txt'), 'See screenshots/Named%20shot.png.');
-put(join(sKeep, 'project/img/logo.png'), big);
+put(join(sKeep, 'project/img/logo.png'), bigLogo);
 put(join(sKeep, 'project/screens/loaded.png'), 'PNG');
 put(join(sKeep, 'project/icons/loose.png'), 'PNG');
 put(join(sKeep, 'project/png/hero.png'), 'PNG');
@@ -190,7 +190,7 @@ put(join(sKeep, 'project/logo.gif'), 'GIF');
 put(join(sKeep, 'source.json'), JSON.stringify({ url: URL1, version: '7', screens: { images: [{ file: 'project/listed.png' }, { file: 'project/screens/loaded.png' }] } }));
 const kept = save(sKeep, { root: rKeep, dir: DIR, tickets: [{ key: 'DS-90', boards: [] }] });
 const dKeep = join(rKeep, DIR, 'DS-90');
-t('AC2 save: an image a board loads is kept, at any size', readFileSync(join(dKeep, 'project/img/logo.png')).length, big.length);
+t('AC2 save: an image a board loads is kept, at any size', readFileSync(join(dKeep, 'project/img/logo.png')).length, bigLogo.length);
 t('AC2 save: an image a board loads is kept even where a source.json lists it as rendered', existsSync(join(dKeep, 'project/screens/loaded.png')), true);
 t('AC1 save: every non-image file is kept', ['spec.md', 'deck-data.json', 'app.js', 'unrelated.txt'].every((f) => existsSync(join(dKeep, 'project', f))), true);
 t('AC1 save: an image outside screens/, png/ and screenshots/ is kept, and a gif anywhere', `${existsSync(join(dKeep, 'project/icons/loose.png'))} ${existsSync(join(dKeep, 'project/logo.gif'))}`, 'true true');
@@ -624,7 +624,8 @@ const d7 = join(r7, DIR, 'DS-52');
 t('AC1 save: no screens/ folder and no screens record', `${existsSync(join(d7, 'screens'))} ${s7.files.some((f) => f.startsWith('screens'))} ${'screens' in json(join(d7, 'source.json'))}`, 'false false false');
 t('AC1 save: the boards\' HTML and source.json', `${s7.files.some((f) => /\.html$/.test(f))} ${existsSync(join(d7, 'source.json'))}`, 'true true');
 put(join(d7, 'screens/admin-390@390.png'), 'PNG');
-writeRecord(d7, { ...json(join(d7, 'source.json')), screens: { version: '7', images: [{ board: 'Admin 390', screen: 'admin-390', width: 390, file: 'screens/admin-390@390.png', drawn: true }] } });
+// A folder an older desk-design rendered into lists its screens in source.json; writeRecord drops that field, so the record is written directly.
+put(join(d7, 'source.json'), JSON.stringify({ ...json(join(d7, 'source.json')), screens: { version: '7', images: [{ board: 'Admin 390', screen: 'admin-390', width: 390, file: 'screens/admin-390@390.png', drawn: true }] } }));
 save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
 t('AC1 re-save, same version: old screens removed', `${existsSync(join(d7, 'screens'))} ${'screens' in json(join(d7, 'source.json'))}`, 'false false');
 
