@@ -1004,8 +1004,15 @@ function platformReds(prs, lists) {
   for (const { t, s } of prs ?? []) {
     const checks = s?.checks ?? [];
     const gate = evaluateGate(checks, { required: lists?.required ?? [], advisory: lists?.advisory ?? [] });
-    for (const name of new Set(gate.failing.map((f) => f.name).filter((n) => !gates.has(n)))) {
-      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x));
+    const seen = new Set();
+    for (const f of gate.failing) {
+      const name = f.name;
+      if (gates.has(name) || seen.has(name)) continue;
+      seen.add(name);
+      // The failing check the gate counted, by its run: never a same-named one in an advisory workflow,
+      // and a required check is kept whatever workflow reports it.
+      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x) && (f.runId == null || String(x.runId) === String(f.runId)));
+      if (!c) continue;
       const text = outageText(c);
       if (text == null) continue;
       const running = c.runId != null && checks.some((x) => String(x.runId) === String(c.runId) && x.status !== 'completed');

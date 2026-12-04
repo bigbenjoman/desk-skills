@@ -62,10 +62,10 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
 
 // A repair whose worker exited, failed or recorded done, with no PR, while the base is still red: what it
 // committed and left unpushed is the fix, pushed and opened as its PR (push-fix) rather than asked about.
-// Only the live red spell's own repair (repairKey): one from an earlier spell fixed another failure. Not
-// one this step closed itself (closed_superseded, cleared by a requeue), whose commits it judged needless.
-// A handoff's next session pushes its own.
-export const unpushedRepair = (t, s) => s.isRepair(t.key) && s.repairKey != null && t.key === s.repairKey
+// Only the live red spell's own repair (repairKey, or its second, secondKey): one from an earlier spell
+// fixed another failure. Not one this step closed itself (closed_superseded, cleared by a requeue),
+// whose commits it judged needless. A handoff's next session pushes its own.
+export const unpushedRepair = (t, s) => s.isRepair(t.key) && s.repairKey != null && (t.key === s.repairKey || (s.secondKey != null && t.key === s.secondKey))
   && !t.closed_superseded && !t.merged_at && !t.done_by && !t.handoff
   && (t.state === 'failed' || t.state === 'done') && t.result?.pr == null && t.draft_pr == null;
 
@@ -110,6 +110,10 @@ export function* decideSupersededRepairs(s) {
     // A pending fix try is cleared too, so no worker is spawned on it.
     const fields = [...(by ? doneByFields(t, by.pr, { why: `it fixed the red ${s.base} this repair was for`, at: by.at }, `(it fixed the red ${s.base} this repair was for): ${how}${closedOwn}`)
       : ['state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null', `result.summary=closed unmerged: ${how}${closedOwn}`]), 'fix=null', 'closed_superseded=yes',
+      // When, and the base tip it was closed on, which holds its fix where its changes were on the base: a
+      // red check failing on that tip or later shows the red outlived the fix (base-repair-stalled.mjs).
+      `closed_at=${new Date(s.now ?? Date.now()).toISOString()}`,
+      ...(r.tip ? [`closed_tip=${r.tip}`] : []),
       // The green read it was closed on, so a requeue is not closed again on that same read.
       ...(r.mark ? [`closed_green=${r.mark}`] : [])];
     if (!(yield { type: 'write', key: t.key, fields })) continue;
