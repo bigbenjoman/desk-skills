@@ -5,7 +5,9 @@
 //   <root>/mirror.json             { pid, started_at, cycle_at, on, commit }: the daemon now running,
 //                                  rewritten every cycle (its heartbeat)
 //   <root>/buckets.json            { <resource>: { limit, remaining, reset, at, resume_at } } from the
-//                                  rate-limit headers of the mirror's own answers
+//                                  rate-limit headers of the mirror's own answers: its gate on its reads
+//   <root>/budget.json             the machine's budget per token identity, which every process reads
+//                                  (gh-budget.mjs, which owns it and its log)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, snapshot_at, snapshot_cost,
 //                                    snapshot_calls, running, synced_at }
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }

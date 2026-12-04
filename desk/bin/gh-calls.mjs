@@ -16,6 +16,8 @@
 // The machine profile's `gh-call-log` behaviour (off unless set on) decides whether desk puts the
 // wrapper on PATH at all (shimmedPath), and the wrapper reads it again after each call, so a process
 // started while it was on stops logging once it is set off. The report is `desk-gh calls` (desk-gh.mjs).
+// Beside each call the wrapper reads the machine's GitHub budget figure for the bucket it spends from,
+// and keeps a `gh api -i` answer's rate-limit headers as a reading for it (gh-budget.mjs).
 import { spawn } from 'node:child_process';
 import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
@@ -113,6 +115,15 @@ export function apiOf(args) {
   if (cmd === 'auth') return sub === 'status' ? 'rest' : 'none';
   if (cmd === 'label') return sub === 'list' || sub === 'clone' ? 'graphql' : 'rest';
   return GRAPHQL_CMDS.has(cmd) ? 'graphql' : 'rest';
+}
+
+// The rate-limit bucket a call spends from, as the budget (gh-budget.mjs) files it: graphql, search for
+// `gh api search/...`, else core; null for a call that makes none.
+export function bucketOf(args) {
+  const api = apiOf(args);
+  if (api === 'none') return null;
+  if (api === 'graphql') return 'graphql';
+  return args[0] === 'api' && /^\/?search\//.test(String(apiParts(args.slice(1)).endpoint ?? '')) ? 'search' : 'core';
 }
 
 // The owner/name a call is about: its --repo, its api path or GraphQL repository, GH_REPO, else
@@ -233,6 +244,32 @@ async function logCall(args, { exit, head, env }) {
   appendRecord(record({ args, exit, status, env, gitRemote }));
 }
 
+// The machine's budget figure for the bucket a call spends from (gh-budget.mjs ensure), read beside the
+// call rather than before it, so the call never waits on it: a figure past its minute is refreshed while
+// a mirror daemon runs, and a missing one is logged. Nothing is refused or held here. -> a promise that
+// never rejects.
+function budgetCheck(args, env) {
+  const resource = bucketOf(args);
+  if (!resource) return Promise.resolve(null);
+  return (async () => {
+    const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
+    const clean = { ...env, PATH: shimmedPath(env.PATH, false) };
+    return B.ensure({ identity: identityOf(env), resource, root: S.mirrorRoot(env), env: clean, gh: realGh(env) });
+  })().catch(() => null);
+}
+// Keeps a `gh api -i` answer's rate-limit headers as a reading for the machine's budget, a refused
+// one logged with its headers and request id. Never throws.
+async function budgetAnswer(args, text, env) {
+  try {
+    const cut = /\r?\n\r?\n/.exec(text);
+    const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
+    const got = B.readingOf(text, { body: cut ? text.slice(cut.index + cut[0].length) : '', resource: bucketOf(args), source: 'wrapper' });
+    if (got) B.record(identityOf(env), { answers: [got], root: S.mirrorRoot(env) });
+  } catch { /* the call stands */ }
+}
+// What of a `gh api -i` answer the wrapper keeps: its head and the start of its body.
+const HEAD_MAX = 64 * 1024;
+
 // Runs the real gh with `args` as gh-shim/gh's process, then logs it (logCall). -> resolves when gh is
 // done, with process.exitCode gh's exit code, or for a gh ended by a signal the shell's 128 + its
 // number, the signal raised on this process too where Node would not ignore it.
@@ -247,6 +284,7 @@ export function wrap(args, env = process.env) {
   const include = args[0] === 'api' && apiParts(args.slice(1)).include;
   return new Promise((done) => {
     const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', 'inherit'], env: { ...env, PATH: shimmedPath(env.PATH, false) } });
+    const budget = budgetCheck(args, env);
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
     for (const s of SIGNALS) process.on(s, forward);
@@ -256,7 +294,7 @@ export function wrap(args, env = process.env) {
       // blocked on a pipe nobody drains, and the wrapper exits as a write to it would (141), even
       // where gh had already finished.
       process.stdout.on('error', () => { broken = true; child.stdout.unpipe(process.stdout); child.stdout.resume(); forward('SIGPIPE'); });
-      child.stdout.on('data', (c) => { if (head.length < 512) head += c.toString('latin1'); });
+      child.stdout.on('data', (c) => { if (head.length < HEAD_MAX) head += c.toString('latin1'); });
       child.stdout.pipe(process.stdout);
     }
     let over = false;
@@ -272,6 +310,8 @@ export function wrap(args, env = process.env) {
       if (over) return;
       finish();
       try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, env }); } catch { /* the call stands */ }
+      if (include && head) await budgetAnswer(args, head, env);
+      await budget;
       if (signal) {
         process.exitCode = 128 + (osConstants.signals[signal] ?? 0);
         if (signal !== 'SIGPIPE') try { process.kill(process.pid, signal); } catch { /* the exit code says it */ }
