@@ -88,4 +88,16 @@ DESK_CONFIG="$T/config-adv.md" dloop; DESK_CONFIG="$T/config-adv.md" dloop
 check "DS-1213 AC1: with §4 Advisory checks naming the check, the ordinary PR merges" '[ "$(merged)" = 1302 ]'
 check "DS-1213 AC2: a loop with no check on an offline runner removes the record" '[ ! -e "$T/state/offline-runners.json" ]'
 
+# ---- DS-1157 AC5: the repair held for a person by a §4 Merge hold, green but for the offline-runner check --
+# Its state is settled before the holds, so it records its head for the person's one urgent push.
+sed 's/| Merge holds | `none` |/| Merge holds | `db\/**: apply the migration first` |/' "$T/config.md" > "$T/config-hold.md"
+SHAH=1305130513051305130513051305130513051305; RKEY=base-red-main-20261121090000
+q init offline-hold; q add "$RKEY" Bug A; q set "$RKEY" "branch=fix/$RKEY" state=done result.pr=1305
+pr_with 1305 "fix/$RKEY" "$SHAH" 9302
+jq '."1305".files = ["db/up.sql"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+red_main; : > "$T/merges.log"; TICKETS="$RKEY"
+DESK_CONFIG="$T/config-hold.md" dloop; all="$out"; DESK_CONFIG="$T/config-hold.md" dloop; all="$all$out"
+check "DS-1157 AC5: a repair held for a person, green but for a check on an offline runner, records its head for the push" \
+  '[ -z "$(merged)" ] && echo "$all" | grep -q "#1305 HELD by §4 Merge holds" && [ "$(qf "$RKEY" .hold_green.head)" = "$SHAH" ]'
+
 finish offline

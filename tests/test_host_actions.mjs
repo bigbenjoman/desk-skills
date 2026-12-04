@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
-  runHandler, handleRequest, logFile, actionRecord, hostFixtureName, hostFixtureHead, LOCK_ENV,
+  runHandler, handleRequest, logFile, actionRecord, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV,
 } from '../desk/bin/host-actions.mjs';
 import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
@@ -203,6 +203,31 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   const parked = { key: 'HA-8', state: 'parked', park: { question: 'host action fixture-echo {"text":"x"}', clears_when: { kind: 'host-action', handler: 'fixture-echo', params: { text: 'x' }, head: 'h8' } } };
   t('a host action park waits on the pass, not the person', waitingOnRead(parked), true);
   t('its condition reads as the handler finishing', describeCond(parked.park.clears_when), 'host action fixture-echo finished');
+}
+
+// Merge hold checks: a handler marked `hold`, which the merge driver runs for the §4 Merge holds item naming it.
+{
+  const hold = { id: 'fixture-hold', capability: 'read', hold: true, bins: ['node'], params: { pr: { type: 'integer' }, head: { type: 'string' } },
+    run: (p) => ({ bin: 'node', args: [join(code, 'echo.mjs'), String(p.pr), p.head] }) };
+  const hreg = createRegistry([echo, hold]);
+  t('a hold check takes only the PR\'s repo, number and head, each as typed', (() => { try { createRegistry([{ ...hold, params: { text: { type: 'string' } } }]); return 'made'; } catch (e) { return e.message.includes('takes text, which is not one of repo (string), pr (integer), head (string)'); } })(), true);
+  t('a hold check is never a host action a worker may switch on', parseHostActions(['fixture-hold'], hreg).errors[0]?.startsWith('`fixture-hold` (a merge hold check'), true);
+  t('holdCheckIds lists only the hold checks', j(holdCheckIds(hreg)), '["fixture-hold"]');
+  const dir = join(scratch('hold-run-'), 'run');
+  const r = runHoldCheck('fixture-hold', { repo: 'o/r', pr: 7, head: 'abc' }, { dir, registry: hreg, deskCode: code });
+  t('runHoldCheck gives the handler only the values its schema names', `${r.code} ${r.out.trim()}`, '0 ["7","abc"]');
+  t('runHoldCheck refuses a handler that is no hold check', runHoldCheck('fixture-echo', { repo: 'o/r', pr: 7, head: 'abc' }, { dir, registry: hreg, deskCode: code }).error, 'desk has no merge hold check fixture-echo');
+  t('runHoldCheck refuses a value its schema refuses', runHoldCheck('fixture-hold', { repo: 'o/r', pr: 'seven', head: 'abc' }, { dir, registry: hreg, deskCode: code }).error, 'handler fixture-hold parameter pr is not a whole number');
+  // The CLI the merge driver calls, against stub handlers named by DESK_HOST_ACTIONS_REGISTRY.
+  const stubs = join(scratch('hold-stubs-'), 'stubs.mjs');
+  writeFileSync(stubs, `export const handlers = [{ id: 'sh-hold', capability: 'read', hold: true, bins: ['sh'], params: { pr: { type: 'integer' } }, run: (p) => ({ bin: 'sh', args: ['-c', 'echo checking; [ "$0" = 1 ] || { echo "plan drifted" >&2; exit 4; }', String(p.pr)] }) }];\n`);
+  const cli = (pr, d) => spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/host-actions.mjs', import.meta.url)), 'hold-check', 'sh-hold', '--repo', 'o/r', '--pr', String(pr), '--head', 'h', '--dir', d],
+    { encoding: 'utf8', env: { ...process.env, DESK_HOST_ACTIONS_REGISTRY: stubs } });
+  const okDir = join(scratch('hold-cli-'), 'ok'), badDir = join(scratch('hold-cli-'), 'bad');
+  const ok = cli(1, okDir), bad = cli(2, badDir);
+  t('the hold-check CLI exits 0 on a pass, keeping what it printed', `${ok.status} ${readFileSync(join(okDir, 'output'), 'utf8').trim()}`, '0 checking');
+  t('the hold-check CLI exits 1 on a failure, saying why', `${bad.status} ${bad.stdout.trim()}`, '1 handler sh-hold exited 4: plan drifted');
+  t('with no stub module named, desk ships no hold check', j(holdCheckIds()), '[]');
 }
 
 // DS-1144 AC5: a handler's secret resolves only as it runs, from the reference its definition names, and
