@@ -531,9 +531,9 @@ function advanceAway(store, log, env, t, caps = null, outside = null) {
 }
 // The resumable wants of `store` as the pass reads them.
 const requestRows = (store) => (store.wants ?? []).filter((w) => w.resumable).map((w) => ({ want: w.want, pool: w.pool, repo: w.resumable.repo, ticket: w.resumable.ticket,
-  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, ...(w.requeued ? { requeued: w.requeued } : {}) }));
+  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, idle: w.idle ?? null, ...(w.requeued ? { requeued: w.requeued } : {}) }));
 // The resumable requests in the queue, read without the store lock and changing nothing:
-// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, requeued? }]. Throws
+// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, idle, requeued? }]. Throws
 // LeaseStoreError when the store cannot be read.
 export const resumableRequests = ({ dir = leaseDir() } = {}) => requestRows(readStore(storeFile(dir)));
 // Under the store lock: lapses what has lapsed, keeps or drops wants whose owner exited as

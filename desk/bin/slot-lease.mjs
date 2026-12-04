@@ -3,8 +3,9 @@
 // runs under `tsc`, is told apart and holds a `lint` slot.
 //
 //   node slot-lease.mjs mode                                  # off, shadow or on: the slot kind's mode
-//   node slot-lease.mjs take <class> --pid <owner> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] -- <command...>
-//   node slot-lease.mjs note <queued|grant|gave-up> <class> --pid <wrapper pid> --waited <s> [--lane express]
+//   node slot-lease.mjs exit-mode <class>                     # off, or shadow|on <repo slug>:<ticket>: lock-exit-resume for this run
+//   node slot-lease.mjs take <class> --pid <owner> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] [--would-queue <repo slug>:<ticket>] -- <command...>
+//   node slot-lease.mjs note <queued|grant|gave-up|would-queue> <class> --pid <wrapper pid> --waited <s> [--lane express] [--resumable <repo slug>:<ticket>]
 //   node slot-lease.mjs holders [--light]                     # who holds the test (or light) lock, one line
 //   node slot-lease.mjs in-slot <pid>                         # exit 0 when <pid> runs inside a test or light slot
 //
@@ -23,6 +24,13 @@
 // the run exits or gives up (leases.mjs, the queue). `note` logs a run's wait on the lock
 // files where no lease line carries it; `--lane express` names the express lane on a grant line.
 //
+// `exit-mode` is the machine profile's lock-exit-resume lever for this run: `off` unless an autopilot
+// worker (DESK_AUTOPILOT_WORKER=1, its ticket in DESK_EXIT_KEY) runs a test, tsc or light run in a
+// repo; `on <slug>:<ticket>` only with the slot kind on and lock-durable-requests on, else `shadow`. In
+// `on`, with-lock.sh takes with --timeout 0 --resumable, and a refusal leaves the request away in the
+// queue while the worker ends parked on `lock <class> free`; in `shadow` it waits as before, and a run
+// that would have queued and exited logs a would-queue line (take --would-queue, or note would-queue).
+//
 // Exit codes: 0 granted (or nothing to take), 10 took the express lane, 75 gave up waiting, 4 the lease
 // store is unreadable, 1 the broker failed otherwise. The wrapper falls back to its legacy lock on 4 and 1.
 import { execFileSync } from 'node:child_process';
@@ -36,6 +44,7 @@ import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
 import { alive, tryLock } from './dir-lock.mjs';
 import { tilde } from './logins.mjs';
 import { callerClass, priorityMode } from './lock-priority.mjs';
+import { LOCK_DURABLE_KEY, LOCK_EXIT_KEY, lockDurableOn, lockExitMode } from './machine.mjs';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
 import * as TR from './test-runs.mjs';
 
@@ -101,6 +110,26 @@ const waitNow = (cls, pid, waited, broker = brokerMode()) => waitFields({ cls, w
 const recordQueued = (cls, pid, words, report) => TR.queueWait({ cls, pid, cmd: words.join(' '), worktree: worktree(), report, startsOf });
 const recordGaveUp = (cls, pid, waited) => TR.gaveUp({ cls, pid, secs: waited });
 
+// `<repo slug>:<ticket>` -> { repo, ticket }, or null where it is not that.
+const resumableOf = (s) => { const m = /^([^:\s]+):([^:\s]+)$/.exec(String(s ?? '')); return m ? { repo: m[1], ticket: m[2] } : null; };
+
+// The lock-exit-resume lever for a run of class `cls` (the header): `off`, or `<mode> <slug>:<ticket>`.
+// `env` is the process environment, `read` desk-env's exports. Anything that does not read is off.
+export function exitMode(cls, { env = process.env, read = E } = {}) {
+  if (env.DESK_AUTOPILOT_WORKER !== '1' || !['test', 'tsc', 'light'].includes(cls)) return 'off';
+  const ticket = String(env.DESK_EXIT_KEY ?? '').trim();
+  if (!/^[^:\s]+$/.test(ticket)) return 'off';
+  try {
+    const mode = lockExitMode(read.machineValue(LOCK_EXIT_KEY));
+    if (mode === 'off') return 'off';
+    const slug = read.repoSlug();
+    if (!/^[^:\s]+$/.test(String(slug ?? ''))) return 'off';
+    // `on` needs a lease queue that keeps a request whose owner left: else the run waits, as in shadow.
+    const acts = mode === 'on' && kindMode('slot', read).mode === 'on' && lockDurableOn(read.machineValue(LOCK_DURABLE_KEY));
+    return `${acts ? 'on' : 'shadow'} ${slug}:${ticket}`;
+  } catch { return 'off'; }
+}
+
 // Logs a queued, grant or gave-up line for a run that waited on the lock files, not a lease: the slot
 // kind is off, or a shadow lease failed. A grant line names `release`, the release this runs from. A
 // queued or gave-up line also queues or closes the run's record; a queued one's command follows `--`.
@@ -110,13 +139,14 @@ function note(rest, release, report) {
   const [event, cls, ...more] = sep < 0 ? rest : rest.slice(0, sep);
   const words = sep < 0 ? [] : rest.slice(sep + 1);
   const opt = (n) => { const i = more.indexOf(`--${n}`); return i < 0 ? null : more[i + 1]; };
-  const pid = Number(opt('pid')), waited = opt('waited'), lane = opt('lane');
-  if (!['queued', 'grant', 'gave-up'].includes(event) || !LOCK_OF[cls] || !Number.isInteger(pid) || pid <= 0 || !/^\d+$/.test(waited ?? '')
-    || (lane != null && !(lane === 'express' && cls === 'light' && event === 'grant'))) {
-    console.error('usage: slot-lease.mjs note <queued|grant|gave-up> <class> --pid <wrapper pid> --waited <s> [--lane express] [-- <command...>]'); return 2;
+  const pid = Number(opt('pid')), waited = opt('waited'), lane = opt('lane'), res = opt('resumable');
+  const resumable = res == null ? null : resumableOf(res);
+  if (!['queued', 'grant', 'gave-up', 'would-queue'].includes(event) || !LOCK_OF[cls] || !Number.isInteger(pid) || pid <= 0 || !/^\d+$/.test(waited ?? '')
+    || (lane != null && !(lane === 'express' && cls === 'light' && event === 'grant')) || (res != null && !(resumable && event === 'would-queue'))) {
+    console.error('usage: slot-lease.mjs note <queued|grant|gave-up|would-queue> <class> --pid <wrapper pid> --waited <s> [--lane express] [--resumable <repo slug>:<ticket>] [-- <command...>]'); return 2;
   }
   // The lock files carried this wait, so the broker was off for it whatever the slot kind's mode.
-  logEvent({ event, kind: 'slot', key: cls, ...(lane ? { lane } : {}), ...waitNow(cls, pid, Number(waited), 'off'), ...(event === 'grant' ? { release } : {}) });
+  logEvent({ event, kind: 'slot', key: cls, ...(lane ? { lane } : {}), ...(resumable ? { resumable } : {}), ...waitNow(cls, pid, Number(waited), 'off'), ...(event === 'grant' ? { release } : {}) });
   if (event === 'queued') recordQueued(cls, pid, words, report);
   if (event === 'gave-up') recordGaveUp(cls, pid, Number(waited));
   return 0;
@@ -175,7 +205,7 @@ const commandHash =(words, cwd = process.cwd()) => createHash('sha256').update([
 // release it runs from (`release`). A run that waits is queued in its record (test-runs.mjs), its
 // deadline from gate-report.mjs's exports `report`, and closed there if it gives up. -> the exit code,
 // EXIT_LANE for the lane.
-function take({ cls, pid, timeout, words, waited = 0, express = null, resumable = null, outside, release, report = null }) {
+function take({ cls, pid, timeout, words, waited = 0, express = null, resumable = null, wouldQueue = null, outside, release, report = null }) {
   const say = (s) => console.error(s);
   const key = cls === 'tsc' && isLint(words) ? 'lint' : cls;
   const s = `${key} ${tilde(process.cwd())}: ${words.join(' ')}`;
@@ -199,6 +229,8 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, resumable 
         enqueue(key, pid);
         recordQueued(key, pid, words, report);
         logEvent({ event: 'queued', kind: 'slot', key, label, ...placeFields(at), ...waitNow(key, pid, sofar()) });
+        // lock-exit-resume in shadow: in `on` this run would have left its request and ended parked here.
+        if (wouldQueue) logEvent({ event: 'would-queue', kind: 'slot', key, label, resumable: wouldQueue, ...placeFields(at), ...waitNow(key, pid, sofar()) });
         const where = placeText(at);
         if (look(at) == null) say(`with-lock.sh: waiting for ${what}${where ? `, ${where}` : ''}: ${why}`);
         else if (where) say(`with-lock.sh: waiting for ${what}, ${where}`);
@@ -245,25 +277,31 @@ async function cli(argv) {
     try { console.log(kindMode('slot', E).mode); } catch { console.log('off'); }
     return 0;
   }
+  if (sub === 'exit-mode') {
+    if (rest.length !== 1) { console.error('usage: slot-lease.mjs exit-mode <class>'); return 2; }
+    console.log(exitMode(rest[0]));
+    return 0;
+  }
   if (sub === 'holders') return holders(rest);
   if (sub === 'in-slot') return inSlot(rest);
   if (sub === 'note') return note(rest, rest[0] === 'grant' ? await runningRelease() : null, rest[0] === 'queued' ? await TR.gateReport() : null);
-  if (sub !== 'take') { console.error('usage: slot-lease.mjs mode | holders [--light] | in-slot <pid> | note <queued|grant|gave-up> <class> --pid <pid> --waited <s> [--lane express] | take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] -- <command...>'); return 2; }
+  if (sub !== 'take') { console.error('usage: slot-lease.mjs mode | exit-mode <class> | holders [--light] | in-slot <pid> | note <queued|grant|gave-up> <class> --pid <pid> --waited <s> [--lane express] | take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] -- <command...>'); return 2; }
   const at = rest.indexOf('--');
   const head = at < 0 ? rest : rest.slice(0, at);
   const words = at < 0 ? [] : rest.slice(at + 1);
   const [cls] = head;
   const opt = (n) => { const i = head.indexOf(`--${n}`); return i < 0 ? null : head[i + 1]; };
   const pid = Number(opt('pid'));
-  const timeout = opt('timeout'), waited = opt('waited'), express = opt('express'), resume = opt('resumable');
-  const resumable = resume == null ? null : /^([^:\s]+):([^:\s]+)$/.exec(resume);
+  const timeout = opt('timeout'), waited = opt('waited'), express = opt('express'), resume = opt('resumable'), would = opt('would-queue');
+  const resumable = resume == null ? null : resumableOf(resume);
+  const wouldQueue = would == null ? null : resumableOf(would);
   if (!cls || !Number.isInteger(pid) || pid <= 0 || !words.length || (timeout != null && !/^\d+$/.test(timeout)) || (waited != null && !/^\d+$/.test(waited))
-    || (express != null && (cls !== 'light' || !express)) || (resume != null && !resumable)) {
-    console.error('usage: slot-lease.mjs take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] -- <command...>'); return 2;
+    || (express != null && (cls !== 'light' || !express)) || (resume != null && !resumable) || (would != null && !wouldQueue)) {
+    console.error('usage: slot-lease.mjs take <class> --pid <pid> [--timeout <s>] [--waited <s>] [--express <dir>] [--resumable <repo slug>:<ticket>] [--would-queue <repo slug>:<ticket>] -- <command...>'); return 2;
   }
   const { lockFileRuns } = await import('./suite-wait.mjs');
   return take({ cls, pid, timeout: timeout == null ? null : Number(timeout), words, waited: waited == null ? 0 : Number(waited), express,
-    resumable: resumable ? { repo: resumable[1], ticket: resumable[2] } : null, outside: lockFileRuns(E.lockDir(), pid), release: await runningRelease(),
+    resumable, wouldQueue, outside: lockFileRuns(E.lockDir(), pid), release: await runningRelease(),
     // Only `on` waits for a lease, so only it can queue a record.
     report: (() => { try { return kindMode('slot', E).mode === 'on'; } catch { return false; } })() ? await TR.gateReport() : null });
 }

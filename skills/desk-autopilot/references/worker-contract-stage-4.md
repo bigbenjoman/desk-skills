@@ -7,8 +7,7 @@ typecheck, lint or build you run at any stage. It binds exactly as the core does
 
 ### First: every suite is locked and capped, because you are sharing one machine
 
-This rule lives here as well as in `batch-notes.md` because that file gets reset and this one does
-not. Where the two disagree, the stricter wins.
+Where this and `batch-notes.md` (which gets reset) disagree, the stricter wins.
 
 **Cap it and lock it every time. Never the bare §4 Unit tests command.** Each item of
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
@@ -36,7 +35,8 @@ including on a crash: **do not add a timeout and do not work around a wait; wait
 feature.** If `with-lock.sh` is refused, check headroom, drop to the lower cap, and **say in your
 output that you ran unlocked**.
 
-**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Give each
+**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park**, unless
+`with-lock.sh` exits 76: then park at once, as it prints. Give each
 run the Bash `timeout` 600000. One it backgrounds, wait on in one call, never a `ps`,
 `tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`, same
 `timeout`. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its

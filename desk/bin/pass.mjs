@@ -753,7 +753,7 @@ import {
   followAwaits,
 } from './pass/follow-steps.mjs';
 import { scanSession } from './pass/key-scan.mjs';
-import { decideLockRequests } from './pass/lock-requests.mjs';
+import { decideLockRequests, lockFree } from './pass/lock-requests.mjs';
 import {
   decideClears,
   decideDateHolds,
@@ -3662,15 +3662,30 @@ runPhase({
   handlers: PHASE_HANDLERS,
   report,
 });
+// The queue's resumable lock requests, for a `lock <class> free` park (pass/lock-requests.mjs lockFree):
+// read once a pass, having moved its handoffs on (leases.mjs advanceRequests), so a slot that freed
+// since the last pass is offered to the request it is held for before the park is checked. A dry run
+// only reads. Null where the store could not be read.
+const lockRequestRows = (() => {
+  let rows;
+  return () => {
+    if (rows !== undefined) return rows;
+    try { rows = DRY ? resumableRequests() : advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch { rows = null; }
+    return rows;
+  };
+})();
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
+  // A park cleared on its lock (pass/parks.mjs requeueCleared) goes first, as it holds a slot.
+  front: (a) => { q('front', a.key); },
   'merge-park': (a, s) => {
     const m = mergeParkOf(s.tickets[a.key], a.cond, { grantedOnly: true });
     return m?.call === 'done' ? { ...m, grant: E.mergeGrant(queue()).why } : m;
   },
   check: (a, s) => {
     const t = s.tickets[a.key];
-    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })) });
+    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
+      lock: (pool) => lockFree(lockRequestRows(), { repo: E.repoSlug(), ticket: t.key, pool }) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
@@ -5103,7 +5118,10 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
+// A resume whose lock park cleared (lock_resume, pass/parks.mjs requeueCleared) is never held: the slot
+// it is offered waits for it alone, so it joins no queue.
 const lockQueueHolds = (r) => {
+  if (r.lock_resume) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -7699,8 +7717,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
     // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
     'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
-    'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
+    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
+    // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
+    // exit for the lock counts as no handoff.
+    ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
     // The round the upload queue's jobs belong to: the last round's job was dropped before setup
     // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
     // handoff's session is the same round.

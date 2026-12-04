@@ -41,12 +41,15 @@
 //                          (`Z` or an offset); one harvest records is at most AFTER_CAP_MS away (capAfter)
 //   row <key> yes          the repo's config §3 row reads `yes`, read from the config again each pass:
 //                          what needs-you's done on a gap item arms (config-gaps.mjs)
+//   lock <class> free      the ticket's resumable lock request for that class's pool (test, tsc, lint
+//                          or light) is offered a slot, or no longer waits: what with-lock.sh tells a
+//                          worker to park on under lock-exit-resume (pass/lock-requests.mjs lockFree)
 //   none                   nothing a script can read; the park waits for a person
 // Stored on the park as {kind, pr | ticket | name | run | branch | login | path | repo | at}: kind is
 // pr-merged (with repo: <owner/name> for another repo's PR), pr-ready, ticket-done, variable-set,
 // run-completed, push-ok (with lease: <sha> for a lease push), base-contains, pr-reviewed {pr, login},
 // file-exists {path, root: abs | worktree | state, person?}, ticket-queued {ticket, repo}, checks-pass
-// {pr, checks}, commit-on {sha, branch}, after {at: an ISO time in UTC}, row-granted {row} or none. A file-exists is read against its park's question as it
+// {pr, checks}, commit-on {sha, branch}, after {at: an ISO time in UTC}, row-granted {row}, lock {pool: the class} or none. A file-exists is read against its park's question as it
 // is recorded (withQuestion): it looks where the question says, and is person where the question asks
 // the person to make the file, so that park is still put to them (personClears) while a pass checks it.
 // A worker's line that reads as none of them is stored as unreadable {text, why, at}: the decider
@@ -101,6 +104,8 @@ const FORMS = [
   }],
   [new RegExp(`^after\\s+(${ISO_TIME})$`, 'i'), (m) => afterCond(m[1])],
   [/^(?:config\s+)?(?:§3\s+)?row\s+`?([a-z][a-z0-9-]*)`?\s+(?:is\s+|reads\s+)?`?yes`?$/i, (m) => ({ kind: 'row-granted', row: m[1].toLowerCase() })],
+  // The kind is pass/lock-requests.mjs LOCK_PARK_KIND, which keeps a parked ticket's request in the queue.
+  [/^(?:the\s+)?(test|tsc|lint|light)\s+lock\s+(?:slot\s+)?(?:is\s+)?free$|^lock\s+(test|tsc|lint|light)\s+(?:is\s+)?free$/i, (m) => ({ kind: 'lock', pool: (m[1] ?? m[2]).toLowerCase() })],
   [/^none$/i, () => ({ kind: 'none' })],
 ];
 // Each form a pass reads, beside a line written in it: the one list of them. The table of forms in
@@ -112,7 +117,7 @@ export const CLEARS_WHEN_EXAMPLES = [
   ['pr <n> reviewed by <login> at head', 'pr 812 reviewed by octocat at head'], ['file <path> exists', 'file docs/exports/ABC-42.csv exists'],
   ['ticket <KEY> in <repo> batch', 'ticket ABC-43 in acme/web batch'], ['check "<name>" on pr <n> passes', 'check "e2e" on pr 812 passes'],
   ['commit <sha> on <branch>', 'commit 4f2a9c1 on main'], ['gh pr view <n> [--repo <owner/name>] reports MERGED', 'gh pr view 812 --repo acme/web reports MERGED'],
-  ['after <ISO time>', 'after 2026-12-01T10:00:00Z'], ['none', 'none'],
+  ['after <ISO time>', 'after 2026-12-01T10:00:00Z'], ['lock <class> free', 'lock test free'], ['none', 'none'],
 ];
 const FORM_LIST = CLEARS_WHEN_EXAMPLES.map(([f]) => f).filter((f) => f !== 'none');
 export const CLEARS_WHEN_FORMS = `${FORM_LIST.join(', ')}, or none`;
@@ -531,6 +536,7 @@ export function describeCond(c) {
     case 'commit-on': return `commit ${c.sha} on origin/${c.branch}`;
     case 'after': return `${c.at} passed`;
     case 'row-granted': return `config §3 ${c.row} reads yes`;
+    case 'lock': return `a ${c.pool} lock slot free for its request`;
     case UNREADABLE: return `"${c.text}", for the decider to restate as a form a pass reads`;
     case 'live-read': return `live read ${(c.reads ?? []).join(', ')} finished`;
     case 'host-action': return `host action ${c.handler} finished`;
@@ -631,6 +637,7 @@ export function checkCond(c, read) {
       }
       case 'links-made': return { holds: (c.links ?? []).length > 0 && c.links.every((l) => read.link(l) === true) };
       case 'row-granted': { const v = read.row(c.row); return v === 'yes' ? { holds: true } : { holds: false, note: `§3 ${c.row} is still ${v}` }; }
+      case 'lock': return read.lock(c.pool);
       default: return { holds: false };
     }
   } catch (e) { return { error: String(e?.message ?? e).trim().split('\n').pop() || 'the check failed' }; }
