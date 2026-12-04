@@ -158,8 +158,8 @@ node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<FOLDER>
 
 - `saved: … no PR needed`: the base already holds it.
 - `committed: <path> on <branch> in <worktree> (…, base <base>)`: render it there (desk-ticket
-  `design-canvas.md`: `with-lock.sh browser … render <worktree>/<path>`), commit the screens in that
-  worktree, then open its PR with `desk-pr` against `<base>`, title `docs(design): <FOLDER> design
+  `design-canvas.md`: `with-lock.sh browser … render <worktree>/<path>`; the screens stay out of
+  git), then open its PR with `desk-pr` against `<base>`, title `docs(design): <FOLDER> design
   canvas`. It is reviewed as normal and never merged on its own; until it merges, the tickets run
   from the snapshot, and after, every later ticket on the canvas reads the committed copy.
 - `unchanged: …`: its branch already holds this version, so its PR needs nothing more.

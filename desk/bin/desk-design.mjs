@@ -116,6 +116,7 @@ export function references(text) {
   const add = (r) => { if (r && !refs.includes(r)) refs.push(r); };
   const tags = text.replace(DC_IMPORT, '');
   for (const m of tags.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) add(m[1] ?? m[2]);
+  for (const m of tags.matchAll(/\b(?:image)?srcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) candidates(m[1] ?? m[2]).forEach(add);
   for (const m of text.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi)) add(m[1] ?? m[2] ?? m[3]);
   for (const m of text.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) add(m[1] ?? m[2]);
   return refs.map((r) => r.trim()).filter((r) => r && !r.includes('{{'));
@@ -265,21 +266,21 @@ const SHOT_DIRS = new Set(['screens', 'png', 'screenshots']);
 const NAMING = new Set(['.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.json', '.md', '.txt', '.svg', '.xml', '.yml', '.yaml']);
 function keepRest(src, all, files, copyFrom) {
   const record = readJson(join(src, 'source.json'));
-  const rendered = [...(record?.screens?.images ?? []), ...(readJson(join(src, SCREENS, 'screens.json'))?.images ?? [])];
+  const rendered = [...(record?.screens?.images ?? []), ...(renderedScreens(src)?.images ?? [])];
   const renders = new Set(rendered.map((s) => s?.file).filter((f) => typeof f === 'string').map((f) => normalize(f)));
-  const renderRecords = [join(SCREENS, 'screens.json'), join(SCREENS, '.gitignore')];
   const renamed = new Set(Object.values(copyFrom));
   const rest = all.filter((f) => !files.has(f) && !renamed.has(f) && f !== 'source.json' && f !== 'README.md' && basename(f) !== '.DS_Store');
-  const isShot = (f) => SHOT_EXT.has(extname(f) ? extname(f).toLowerCase() : assetExt(join(src, f)));
+  const isShot = (f) => SHOT_EXT.has(assetExt(join(src, f)));
   let texts = null;
   const named = (f) => {
-    texts ??= [...files, ...rest].filter((t) => !renderRecords.includes(t) && NAMING.has(extname(t).toLowerCase()))
+    texts ??= [...files, ...rest].filter((t) => !RENDER_RECORDS.includes(t) && NAMING.has(extname(t).toLowerCase()))
       .map((t) => readFileSync(join(src, copyFrom[t] ?? t), 'utf8'));
-    return texts.some((t) => t.includes(basename(f)));
+    const name = basename(f); const encoded = encodeURIComponent(name);
+    return texts.some((t) => t.includes(name) || t.includes(encoded));
   };
   const dropped = [];
   for (const f of rest) {
-    const shot = renderRecords.includes(f)
+    const shot = RENDER_RECORDS.includes(f)
       || (isShot(f) && (renders.has(f) || (dirname(f).split(sep).some((d) => SHOT_DIRS.has(d.toLowerCase())) && !named(f))));
     if (shot) dropped.push(f); else files.add(f);
   }
@@ -695,6 +696,8 @@ export function status(target, version, { root, dir } = {}) {
 
 // Where render writes, inside the saved folder: never saved, and ignored by git wherever it sits.
 export const SCREENS = 'screens';
+// What render writes into screens/ besides the images: the record listing them and its .gitignore.
+const RENDER_RECORDS = ['screens.json', '.gitignore'].map((f) => join(SCREENS, f));
 export const NOT_DRAWN = 'not drawn by the designer';
 // A single page names no width of its own: with no width asked for, it renders at this one.
 export const PAGE_WIDTH = 1280;
@@ -827,7 +830,7 @@ function clearRenders(dir, ...records) {
   const out = join(dir, SCREENS);
   if (!existsSync(out)) return;
   const listed = records.flatMap((r) => r?.images ?? []).map((s) => s?.file).filter((f) => typeof f === 'string');
-  for (const f of [...listed, join(SCREENS, 'screens.json'), join(SCREENS, '.gitignore')]) {
+  for (const f of [...listed, ...RENDER_RECORDS]) {
     const p = normalize(join(dir, f));
     if (p.startsWith(out + sep) && existsSync(p) && !lstatSync(p).isDirectory()) rmSync(p);
   }
@@ -851,6 +854,10 @@ export async function render(dir, { chromium, widths = [], now = new Date().toIS
   const plan = renderPlan(boards, widths);
   const names = screenNames(boards);
   const pages = new Map(boards.map((b, i) => [names[i], boardFile(dir, home, b, 'not rendered')]));
+  // A screen is never written over a file of the design's own, such as an image a board loads.
+  const own = new Set(files);
+  const clash = plan.shots.find((s) => own.has(normalize(s.file)));
+  if (clash) fail(`not rendered: board "${clash.board}" at ${clash.width}px would be written over ${clash.file}, a file of the design's own: rename that file in the design and save it again`);
   const { server, origin } = await serve(dir);
   const images = [];
   let browser = null;

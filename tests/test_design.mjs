@@ -77,6 +77,7 @@ function snapshotV3(dir, { second = true } = {}) {
 const v3 = snapshotV3(join(T, 'v3'));
 t('v3 parseBoards: boards keyed by file, sized by w', parseBoards(json(join(v3, 'project/canvas.json'))).map((x) => `${x.name}@${x.width}:${x.file}`).join(' '), 'Home@1440:A-Home.dc.html Landscape@390:Landscape.dc.html');
 t('references: a {{…}} binding names no file', references(`<img src="{{janeSrc}}"><img src='{{ s.src }}'><a href="x.html">`).join(' '), 'x.html');
+t('references: each srcset and imagesrcset candidate names a file', references(`<img srcset="a.png 1x, b%20c.png 2x"><link rel="preload" imagesrcset='d.png 100w'>`).join(' '), 'a.png b%20c.png d.png');
 t('references: a <dc-import> prop names no file', references(`<dc-import name="BdValue" src="sstl.co.uk/about-us" label="a > b"></dc-import><img src="x.png">`).join(' '), 'x.png');
 t('blobIds: an id in a script string', blobIds(`const items = [{ src: '/_blob/${B2}' }]`).join(' '), B2);
 const cv3 = collect(v3);
@@ -163,13 +164,17 @@ t('AC1 save: a file no board references is kept too', read(join(r1, DIR, 'DS-50/
 t('save: source.json records the files', json(join(r1, DIR, 'DS-50/source.json')).files.length, 7);
 t('save: README written', read(join(r1, DIR, 'DS-50/README.md')).includes('| DS-51 |'), true);
 
-// AC1/AC2 and the 2026-12-04 keep rule: every non-image file and every image a board loads is kept, at
+// AC1/AC2 and the keep rule: every non-image file and every image a board loads is kept, at
 // any size; a png, jpg or webp is dropped only when a source.json lists it as rendered, or it sits under
 // screens/, png/ or screenshots/ and no text file names it.
 const rKeep = repo('rKeep');
 const sKeep = snapshot(join(T, 'sKeep'));
 const big = Buffer.alloc(3 * 1024 * 1024, 7); big.write('\x89PNG', 0, 'latin1');
-put(join(sKeep, 'project/admin-1280.dc.html'), '<script src="support.js"></script><img src="img/logo.png"><img src="screens/loaded.png">');
+put(join(sKeep, 'project/admin-1280.dc.html'), '<script src="support.js"></script><img src="img/logo.png"><img src="screens/loaded.png"><img srcset="screens/Wide%20hero.png 2x, x.png 1x" src="x.png">');
+put(join(sKeep, 'project/x.png'), 'PNG');
+put(join(sKeep, 'project/screens/Wide hero.png'), 'PNG');
+put(join(sKeep, 'project/screenshots/Named shot.png'), 'PNG');
+put(join(sKeep, 'project/notes.txt'), 'See screenshots/Named%20shot.png.');
 put(join(sKeep, 'project/img/logo.png'), big);
 put(join(sKeep, 'project/screens/loaded.png'), 'PNG');
 put(join(sKeep, 'project/icons/loose.png'), 'PNG');
@@ -190,6 +195,8 @@ t('AC2 save: an image a board loads is kept even where a source.json lists it as
 t('AC1 save: every non-image file is kept', ['spec.md', 'deck-data.json', 'app.js', 'unrelated.txt'].every((f) => existsSync(join(dKeep, 'project', f))), true);
 t('AC1 save: an image outside screens/, png/ and screenshots/ is kept, and a gif anywhere', `${existsSync(join(dKeep, 'project/icons/loose.png'))} ${existsSync(join(dKeep, 'project/logo.gif'))}`, 'true true');
 t('AC1 save: an image under png/ a text file names is kept', existsSync(join(dKeep, 'project/png/hero.png')), true);
+t('AC2 save: an image a board loads through srcset, URL-encoded, is kept', existsSync(join(dKeep, 'project/screens/Wide hero.png')), true);
+t('AC1 save: an image under screenshots/ a text file names URL-encoded is kept', existsSync(join(dKeep, 'project/screenshots/Named shot.png')), true);
 t('AC1 save: the rendered screenshots are dropped and listed', kept.dropped.join(' '), 'project/boards/PNG/admin.jpg project/listed.png project/png/admin@390.png project/screenshots/admin.webp');
 t('AC1 save: nothing dropped is on disk or in source.json', kept.dropped.some((f) => existsSync(join(dKeep, f)) || kept.files.includes(f)), false);
 {
@@ -627,6 +634,17 @@ const nb = await render(d7, { chromium: noBrowser }).then(() => 'no error', (e) 
 t('AC5 render: no browser exits 6', nb.split(':')[0], '6');
 t('AC5 render: names the missing browser and the Claude Design link, and says not to guess', [nb.includes("Executable doesn't exist at /pw/chromium/chrome"), nb.includes(`park naming the missing browser and the Claude Design link ${URL1}`), nb.includes('do not build from a guess')].join(' '), 'true true true');
 t('AC5 render: nothing written', existsSync(join(d7, 'screens')), false);
+
+// A screen is never written over an image the design loads under the same name.
+const rClash = repo('rClash');
+const sClash = snapshot(join(T, 'sClash'));
+put(join(sClash, 'project/admin-390.dc.html'), '<script src="support.js"></script><img src="../screens/admin-390@390.png">');
+put(join(sClash, 'screens/admin-390@390.png'), 'PNG');
+save(sClash, { root: rClash, dir: DIR, tickets: [{ key: 'DS-91', boards: [] }], url: URL1, version: '1' });
+const dClash = join(rClash, DIR, 'DS-91');
+const clash = await render(dClash, { chromium: noBrowser }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+t('AC3 render: refuses to write a screen over a file of the design\'s own, naming it', `${clash.split(':')[0]} ${clash.includes('would be written over screens/admin-390@390.png')}`, '2 true');
+t('AC3 render: and the design\'s file is untouched', readFileSync(join(dClash, 'screens/admin-390@390.png'), 'utf8'), 'PNG');
 
 // ---- a Slides deck: deck.json and slides/<id>.html (fixtures/design-pm2, from the Prana Motion deck) ----
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'design-pm2');
