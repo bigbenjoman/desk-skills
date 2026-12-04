@@ -431,9 +431,11 @@ function loadedAgents(dir, units) {
 const agentLoaded = (label) => (backend() === 'systemd'
   ? systemctl('is-active', '--quiet', `${label}.timer`).status === 0
   : spawnSync('launchctl', ['print', `${launchdDomain()}/${label}`]).status === 0);
-// The repo's name as desk-q shows it: owner/name where another configured repo shares its name.
+// The repo's name as desk-q shows it: owner/name where another configured repo shares its name. An
+// unreadable config elsewhere must not stop the other agents' reloads, so that falls back to the slug.
 const repoWord = (slug) => {
-  const slugs = E.configuredRepos().map((r) => r.slug);
+  let slugs;
+  try { slugs = E.configuredRepos().map((r) => r.slug); } catch { return slug.replace('__', '/'); }
   return slugs.includes(slug) ? E.shownNames(slugs)[slugs.indexOf(slug)] : E.shortName(slug);
 };
 // install.sh counts each `could not be reloaded` line as a warning.
