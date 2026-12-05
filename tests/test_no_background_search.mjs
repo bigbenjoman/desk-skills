@@ -7,11 +7,11 @@
 // filters the author or key itself. This test fails naming each `gh pr list` call under desk/bin that
 // passes either flag, unless EXEMPT names it with why. DS-1334: it also runs the shared PR-list readers
 // against a recorded list through a gh that refuses every search.
-import { readFileSync, readdirSync, statSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -121,7 +121,7 @@ t('in a file with a wrapper, a call holding its own flag on one line is seen onc
 const { prsNaming, ownOpenNaming } = await import('../desk/bin/recoveries.mjs');
 const { mergedPrs } = await import('../desk/bin/scope-precision.mjs');
 const { MERGED_WINDOW } = await import('../desk/bin/desk-q-eta.mjs');
-const stubDir = mkdtempSync(join(tmpdir(), 'nbs-gh-'));
+const stubDir = scratch('nbs-gh-');
 const RECORDED = join(stubDir, 'prs.json');
 const LOG = join(stubDir, 'gh.log');
 writeFileSync(join(stubDir, 'gh'), `#!${process.execPath}
@@ -171,7 +171,6 @@ t('DS-1334 AC3 scope precision\'s mergedPrs keeps the recorded merged PRs since 
   mergedPrs('acme/widgets', '2026-11-15'), [{ number: 30, headRefName: 'fix/DS-7', files: ['a.mjs'] }]);
 t(`DS-1334 AC3 and reads them as one merged list at ${MERGED_WINDOW}, with no search`,
   calls(), [`pr list --repo acme/widgets --state merged --limit ${MERGED_WINDOW} --json number,headRefName,files,mergedAt`]);
-rmSync(stubDir, { recursive: true, force: true });
 
 // DS-1334 AC5: a handoff's unrecorded PR is matched in the pass's one open-PR list, never a list of its own.
 const open = [
