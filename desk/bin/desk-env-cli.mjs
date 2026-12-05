@@ -140,8 +140,9 @@
 //                                             why it could not be read (PERMREAD); exit 1 if any
 //   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
-//                                             value (a list row: one span per value); prints ADDED, and a
-//                                             §3 row's perm read back
+//                                             value (a list row: one span per value), and the row's
+//                                             template subsection or section where the config lacks it; prints
+//                                             ADDED, and a §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
