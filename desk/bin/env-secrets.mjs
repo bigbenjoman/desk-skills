@@ -20,9 +20,10 @@
 // and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
-import { readFileSync, writeFileSync, statSync, lstatSync, renameSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeTextAtomic } from './dir-lock.mjs';
 
 // A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
 const STRONG_NAME = /(_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE/i;
@@ -297,8 +298,7 @@ function cli([cmd, ...args]) {
     if (was?.isFile() && was.nlink === 1 && resolve(src) === resolve(dest) && text === before) return 0;
     // Written beside it and moved over it, so it is never seen part-written either. A link, symbolic or
     // hard, is replaced so, not written through: a hard link shares the original's contents.
-    const tmp = `${dest}.desk-strip-${process.pid}`;
-    try { writeFileSync(tmp, text, { mode }); renameSync(tmp, dest); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+    writeTextAtomic(dest, text, { mode });
     for (const n of removed) console.log(n);
     return 0;
   }
