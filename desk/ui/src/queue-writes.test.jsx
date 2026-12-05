@@ -85,7 +85,7 @@ describe('moving a ticket', () => {
     await act(async () => { drag('DS-615', 'DS-640'); });
     expect(rowsIn('ready')).toEqual(['DS-660', 'DS-615']);
     expect(rowOf('DS-615').children[0].textContent).toBe('6');
-    expect(document.querySelector('[data-move-alert]').textContent).toBe('▲Couldn\'t move DS-615: DS-615 is running: its worker has started');
+    expect(document.querySelector('[data-move-alert]').textContent).toBe('▲Couldn\'t move DS-615: DS-615 is running: its worker has startedTry again');
   });
 
   it('AC4 refused for the queue lock, it says so, tries twice more 3 s apart, then offers Try again', async () => {
