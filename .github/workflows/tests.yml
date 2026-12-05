@@ -6,8 +6,10 @@ name: tests
 # caller's job (`base tests / tests`), so that run never writes a `tests` check either.
 # The full suite on macOS (the stock bash 3.2) runs on main's head every 6 h, when it has moved, from nightly-macos.yml under
 # another name, and ci-main-red.yml opens an issue while main or the macOS lane is red or stale.
+# A draft PR runs no job and its `tests` reads skipped; marking it ready runs them on its head.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_call:
@@ -31,6 +33,7 @@ jobs:
   # tests/suite_durations.json.
   plan:
     name: plan
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -242,11 +245,11 @@ jobs:
           retention-days: 3
 
   # The check branch protection and auto-release read. It runs whatever happened above, so a failed,
-  # cancelled or skipped shard turns it red rather than leaving it skipped.
+  # cancelled or skipped shard turns it red rather than leaving it skipped, except on a draft PR.
   tests:
     name: tests
     needs: [plan, shard, bash32_shard]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
