@@ -95,6 +95,30 @@ t('Merge on green\'s meaning follows mergeGrant: both rows, and a batch\'s Stage
   'Desk asks you before each merge.',
   'A person merges each PR.',
 ]);
+// A standing row, where set, decides over the legacy rows Settings shows (standing.mjs answerOf).
+const rows3 = (o) => (id) => o[id] ?? null;
+t('Merge on green\'s meaning names standing-merge where it is set, whatever pr-merge-green says', [
+  S.mergeMeaning('yes', rows3({ 'standing-merge': 'no', 'pr-merge-green': 'yes', 'autopilot-merge': 'yes' })),
+  S.mergeMeaning('no', rows3({ 'standing-merge': 'yes', 'pr-merge-green': 'no' })),
+  S.mergeMeaning('yes', rows3({ 'standing-merge': 'tap', 'pr-merge-green': 'yes' })),
+  S.mergeMeaning('yes', rows3({ 'standing-merge': 'ask', 'pr-merge-green': 'yes', 'autopilot-merge': 'yes' })),
+], [
+  'A person merges each PR (standing-merge is "no", which decides over this row).',
+  'Workers merge a PR once its checks pass (standing-merge is "yes", which decides over this row).',
+  'Workers merge a PR once its checks pass and you have approved its head in the batch (standing-merge is "tap", which decides over this row).',
+  'Desk asks you before each merge (standing-merge is "ask", which decides over this row).',
+]);
+t('Undraft PRs\' meaning follows standing-undraft where set, else pr-ready', [
+  S.undraftMeaning('yes', rows3({ 'pr-ready': 'yes' })),
+  S.undraftMeaning('no', rows3({ 'pr-ready': 'no' })),
+  S.undraftMeaning('yes', rows3({ 'standing-undraft': 'no', 'pr-ready': 'yes' })),
+  S.undraftMeaning(null, rows3({ 'standing-undraft': 'yes' })),
+], [
+  'Workers take PRs out of draft when checks pass.',
+  'PRs stay in draft until a person undrafts them.',
+  'PRs stay in draft until a person undrafts them (standing-undraft is "no", which decides over this row).',
+  'Workers take PRs out of draft when checks pass (standing-undraft is "yes", which decides over this row).',
+]);
 t('AC1 the Jira site row reads Not set, and why it matters', row('jira-site'),
   { group: 'People', id: 'jira-site', label: 'Jira site', value: 'Not set', meaning: "Desk can't use this until it's set.", set: false });
 t('AC1 rows come in §9.3\'s groups, in order', [...new Set(web.rows.map((r) => r.group))], ['Autonomy (§3)', 'Capacity (§3b)', 'Spend', 'Checks (§4)', 'People']);
