@@ -130,7 +130,8 @@ rm -f "\$DESK_AUTOPILOT_STATE/triage/\$1.calls"
 [ -f "$T/recs/\$1.limit" ] && { echo "[triage] reading \$1" >&2; echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.limit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
 [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchlimit" ] && { echo "USAGE LIMIT: \$1 \$(cat "$T/recs/\$1.batchlimit") (log: \$DESK_AUTOPILOT_STATE/triage/\$1.log)" >&2; exit 3; }
 echo "\$1 \${DESK_TRIAGE_ADMISSION:-unset} \${DESK_TRIAGE_PEERS:-} fills=\${DESK_TRIAGE_FILLS:-0}" >> "$T/triage.admission"
-echo "\$1 \${DESK_BATCH:-standing} base=\${DESK_TRIAGE_BASE:-none}" >> "$T/triage.base"
+echo "\$1 \${DESK_BATCH:-standing} base=\${DESK_TRIAGE_BASE:-none} free=\${DESK_TRIAGE_FREE_ON_BASE:-0}" >> "$T/triage.base"
+[ -z "\${DESK_BATCH:-}" ] && [ -z "\${DESK_TRIAGE_BASE:-}" ] && [ -f "$T/recs/\$1.standingrules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.standingrules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 [ -n "\${DESK_BATCH:-}" ] && [ -f "$T/recs/\$1.batchrules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.batchrules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 [ -f "$T/recs/\$1.rules.json" ] && { mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.rules.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.rules.json"; echo "SETTLED BY RULE: \$1" >&2; exit 4; }
 mkdir -p "\$DESK_AUTOPILOT_STATE/triage"; cp "$T/recs/\$1.json" "\$DESK_AUTOPILOT_STATE/triage/\$1.json"
@@ -846,6 +847,17 @@ rec Z-9 A
 out=$(admit Z-9 --by pass --into X-1); rc=$?
 check "DS-569: admit --into joins the named live batch, wherever the ticket's record would place it" \
   '[ $rc -eq 0 ] && [ "$(qget tickets.Z-9)" = undefined ] && [ "$(nget tickets.Z-9.admitted_by)" = pass ] && grep -q "^admitted Z-9 by pass into feature batch X-1 (lane A, size S)" <<< "$out"'
+check "DS-1136: admit --into triages its rules on the named batch's base, not the standing base, freeing no open blocker (only --base does)" \
+  '[ "$(nget base)" != undefined ] && grep -qx "Z-9 standing base=$(nget base) free=0" "$T/triage.base"'
+# A rule hold read on the standing base would refuse Z-2 before it joins: --into reads its blocker's landing
+# on X-1's base, where it has landed, so the ticket is placed there, not held.
+rec Z-2 A '"blockers":[{"key":"H-1","category":"done"}]'
+printf '{"ticket":"Z-2","mode":"on","verdict":"hold","why":"blocked by H-1, outside any batch, not yet landed: held until it lands","until":["H-1"],"base":"main","settles":true,"hard_lane":null,"model_calls":0}\n' > "$T/recs/Z-2.standingrules.json"
+out=$(admit Z-2 --by pass --into X-1); rc=$?
+check "DS-1136: admit --into a batch whose base holds a Done blocker is placed there, not held on the standing base" \
+  '[ $rc -eq 0 ] && [ "$(nget tickets.Z-2.admitted_by)" = pass ] && ! grep -q "Z-2.*blocked by H-1" <<< "$out" && grep -qx "Z-2 standing base=$(nget base) free=0" "$T/triage.base"'
+rm -f "$T/recs/Z-2.standingrules.json"
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["Z-2"]; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
 node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["Z-9"]; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
 rec E-2 A '"type":"Epic"'
 config ask; out=$(admit E-2); rc=$?; config yes
@@ -1071,7 +1083,7 @@ check "DS-1319 AC1: its triage runs in that batch, on its base" 'grep -qx "S-1 f
 check "DS-1319 AC2: it is not held behind a blocker whose code is already on the branch, only behind one whose PR is still open" \
   '[ "$(fget tickets.S-1.held_outside)" = H-5 ] && grep -qx "admitted S-1 by hand into feature batch feat-x (lane A, size S), waiting for H-5, outside the batch, until it is Done and on feat/x, not held behind H-1, whose code is already on feat/x" <<< "$out"'
 check "DS-1136: each triage of admit --base reads its blockers' landing on that branch (DESK_TRIAGE_BASE), not the standing base" \
-  'grep -qx "S-1 standing base=feat/x" "$T/triage.base" && grep -qx "S-1 feat-x base=feat/x" "$T/triage.base"'
+  'grep -qx "S-1 standing base=feat/x free=1" "$T/triage.base" && grep -qx "S-1 feat-x base=feat/x free=1" "$T/triage.base"'
 rec S-2 A
 out=$(admit S-2 --base feat/x); rc=$?
 check "DS-1319 AC1: a second ticket onto the same branch joins the batch running there, starting none" \
@@ -2061,7 +2073,7 @@ check "DS-1136 AC5 by hand: the hold is registered on its typed condition, for i
 check "DS-1136 AC4: a by-hand admission, which fills what triage drafted, says so to its triage (DESK_TRIAGE_FILLS)" \
   'grep -q "^RH-3 1 .* fills=1$" "$T/triage.admission" && grep -q "^RH-2 1 .* fills=0$" "$T/triage.admission"'
 check "DS-1136: an admission naming no base leaves its triage on the batch's own base (no DESK_TRIAGE_BASE)" \
-  'grep -qx "RH-3 standing base=none" "$T/triage.base" && grep -qx "RH-2 standing base=none" "$T/triage.base"'
+  'grep -qx "RH-3 standing base=none free=0" "$T/triage.base" && grep -qx "RH-2 standing base=none free=0" "$T/triage.base"'
 
 out=$(cat "$T/gate.timeouts" 2>/dev/null)
 check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'

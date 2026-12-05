@@ -344,12 +344,25 @@ rm -f "$STUB_LOG".* "$FX" "$FXR"
 out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
 check "DS-1136 AC5: at on, an admission blocked by a ticket not landed is held on it with no model call" \
   '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FX" ] && [ "$(jq -r .verdict "$FXR")" = hold ] && [ "$(jq -c .until "$FXR")" = "[\"X-1\"]" ] && [ "$(jq -r .model_calls "$FXR")" = 0 ] && [[ "$out" == *"SETTLED BY RULE: FIX-1 (hold): blocked by X-1"* ]]'
-# Admitted onto a named base (admit --base), the open blocker's code may already be on it: the rule leaves
-# it to intake's holdsFor and settles nothing, so the ticket is not held here.
+# Joining a named batch's base (admit --into: DESK_TRIAGE_BASE without DESK_TRIAGE_FREE_ON_BASE), the
+# open blocker still holds, on that base, with no model call.
 rm -f "$STUB_LOG".* "$FX" "$FXR"
-out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_BASE=feat/x DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" STUB_TICKET=FIX-1 STUB_LANE=A STUB_BRANCH=fix/FIX-1-it STUB_EXTRA=',"blocker_needs":{"X-1":{"needs":"build","why":"builds on it"}}' bash "$B/triage.sh" FIX-1 2>&1); rc=$?
-check "DS-1136 AC5: at on, an admission onto a named base is not held by the rule on an open blocker" \
-  '[ $rc -eq 0 ] && [ "$(jq -r .verdict "$FXR")" = null ] && [ "$(jq -r .settles "$FXR")" = false ] && [[ "$out" != *"SETTLED BY RULE"* ]]'
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_BASE=feat/x DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
+check "DS-1136 AC5: at on, an admission into a named batch's base is held on an open blocker there, with no model call" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(jq -r .verdict "$FXR")" = hold ] && [ "$(jq -r .base "$FXR")" = feat/x ] && [ "$(jq -r .model_calls "$FXR")" = 0 ]'
+# Onto a base admit --base names (ontoBase), an open blocker is freed only where its code is already on
+# that base with no PR of it left open (holdsFor's freeOnBase): one not there is held with no model call,
+# one whose reading fails settles nothing, and an epic is never read so.
+rv(){ node -e '
+import(process.argv[1]).then(({ rulesVerdict }) => {
+  const [type, on] = process.argv.slice(2); const asked = [];
+  const v = rulesVerdict({ blockers: [{ key: "X-1", category: "new", type }] }, { ontoBase: true, onBase: (k) => { asked.push(k); return JSON.parse(on); } });
+  console.log(`${v?.verdict ?? "none"} ${(v?.until ?? []).join(",")} asked=${asked.join(",")}`);
+});' "$B/triage-rules.mjs" "$1" "$2"; }
+check "DS-1136 AC5: onto a named base, an open blocker not on it is held by the rule, no model needed" '[ "$(rv Task false)" = "hold X-1 asked=X-1" ]'
+check "DS-1136 AC5: onto a named base, an open blocker whose code is already on it holds nothing" '[ "$(rv Task true)" = "none  asked=X-1" ]'
+check "DS-1136 AC5: onto a named base, an open blocker whose landing cannot be read settles nothing" '[ "$(rv Task null)" = "none  asked=X-1" ]'
+check "DS-1136 AC5: onto a named base, an open epic blocker is held without reading its code, as holdsFor does" '[ "$(rv Epic true)" = "hold X-1 asked=" ]'
 # AC3: §4 Field defaults are filled before the model reads the ticket: written at on where §3 jira-edit
 # is yes, a dry run otherwise.
 defaults_cfg(){ awk -v edit="$2" '{print} /^\| `autopilot-workers` \|/ && edit {print "| `jira-edit` | Edit tickets | `yes` | `yes` |"} /^\| Other work id patterns \|/{print "| Field defaults | `customfield_10209 = Tech Debt` |"}' "$T/config-jira-$1.md"; }

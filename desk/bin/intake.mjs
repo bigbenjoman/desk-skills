@@ -517,16 +517,24 @@ function triageLeft(key, state, t) {
 // are waited for here, so no rule holds a ticket on one. With `fills` (a by-hand admission, which runs
 // fillTicket on what triage drafted), DESK_TRIAGE_FILLS leaves the lint findings it fills to the model;
 // elsewhere nothing fills them, so a rule refuses on them before any model call. With `base` (admit
-// --base), DESK_TRIAGE_BASE is the branch a blocker's landing is read on, and an open blocker is left to
-// joinFeature's holdsFor, which frees one whose code is already there.
-const withPeers = (env, keys, { fills = false, base = null } = {}) => {
+// --base's branch, or the base of the batch admit --into names), DESK_TRIAGE_BASE is the branch a
+// blocker's landing is read on. With `free` too (admit --base), DESK_TRIAGE_FREE_ON_BASE frees an open
+// blocker whose code is already there, as joinFeature's holdsFor does with freeOnBase.
+const withPeers = (env, keys, { fills = false, base = null, free = false } = {}) => {
   const out = { ...env, DESK_TRIAGE_ADMISSION: '1', DESK_TRIAGE_PEERS: [...keys].join(',') };
   if (fills) out.DESK_TRIAGE_FILLS = '1';
   else delete out.DESK_TRIAGE_FILLS;
   if (base) out.DESK_TRIAGE_BASE = base;
   else delete out.DESK_TRIAGE_BASE;
+  if (base && free) out.DESK_TRIAGE_FREE_ON_BASE = '1';
+  else delete out.DESK_TRIAGE_FREE_ON_BASE;
   return out;
 };
+// The base of live named batch `name`, or null where it is not live or names none.
+function featureBase(name) {
+  const b = name ? liveFeatureBatches().find((x) => x.name === name) : null;
+  try { return b ? readQueueAt(b.queue).base ?? null : null; } catch { return null; }
+}
 // Run triage.sh for one ticket, in the batch `env` names, and wait for it.
 const triage = (key, state, env = process.env) =>
   triageOutcome(key, state, spawnSync(join(HERE, 'triage.sh'), [key], { encoding: 'utf8', env, maxBuffer: 64 << 20 }));
@@ -1077,7 +1085,7 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }
   // Admitted onto that base by name (freeOnBase), its rules leave an open blocker to holdsFor below.
   let onBase = null;
   if (freeOnBase) try { onBase = readQueueAt(b.queue).base ?? null; } catch { /* read again below, which says so */ }
-  const t = await triageLater(key, b.state, withPeers(batchEnv(b), [key], { base: onBase }));
+  const t = await triageLater(key, b.state, withPeers(batchEnv(b), [key], { base: onBase, free: freeOnBase }));
   say(triageDone(key, t.rec, Date.now() - began));
   say(callsLine(key, t));
   // A rule settled it there with no model call: routed to its own repo, or kept out with the rule's reason.
@@ -1383,13 +1391,16 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
 
   const toTriage = [...order];
   const inFlight = new Map();
+  // The branch a blocker's landing is read on: --base's, or the base of the batch --into names, which
+  // the ticket joins; an open blocker is freed there only onto --base's (holdsFor's freeOnBase).
+  const triageBase = onto ? base : into ? featureBase(into) : null;
   for (;;) {
     while (!limit && inFlight.size < k && toTriage.length) {
       const key = toTriage.shift();
       if (taken(key)) { unsettled.delete(key); continue; }
       const start = Date.now();
       // Said here, not below, which may be busy starting an epic or joining a ticket to a batch.
-      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links), { fills: true, base: onto ? base : null })).then((t) => {
+      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links), { fills: true, base: triageBase, free: !!onto })).then((t) => {
         say(t.rule ? `triage: done ${key} settled by rule (${elapsed(Date.now() - start)})` : triageDone(key, t.rec, Date.now() - start));
         say(callsLine(key, t));
         return [key, t];
