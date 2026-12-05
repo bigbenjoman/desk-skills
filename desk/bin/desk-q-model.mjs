@@ -3301,6 +3301,9 @@ export function goNameRefusal(name) {
   const why = Logins.goNameWhy(listedSubs() ?? {}, name);
   return why ? `${why[0].toUpperCase()}${why.slice(1)}. Choose another name.` : null;
 }
+// The newest key check of each OpenCode Go subscription, by its key file (go-usage.mjs checkGoKey), which
+// desk-q fills as it checks: an accepted key's check carries OpenCode's own windows, which its row shows.
+export const goChecks = new Map();
 // Every row of the one table, in `desk-env subscription list`'s order: each Claude and Codex row given its
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
 // subscription as a row of its own with its reading (go-usage.mjs), and each row's `pins`, the repos
@@ -3316,7 +3319,8 @@ function numberRows(repos, claude, codex, now) {
   const pinnedTo = (n, role) => (n == null ? [] : roles.repos.filter((r) => r[role].pinned && r[role].sub?.n === n).map((r) => repoName(repos, r.slug)));
   let readings = [];
   const goSubs = list.filter((s) => s.tool === GO);
-  if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, now }); } catch { /* an unreadable ledger: no data */ }
+  const checks = Object.fromEntries(goSubs.filter((s) => goChecks.has(s.dir)).map((s) => [s.name, goChecks.get(s.dir)]));
+  if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, checks, now }); } catch { /* an unreadable ledger: no data */ }
   const readingOf = (s) => readings.find((g) => g.login.dir === s.dir)?.reading ?? null;
   // Its plan is its row's, else the plan table's that its reading names (go-usage.mjs goReading).
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
@@ -3409,7 +3413,9 @@ function windowRead(x, k, now) {
   if (x.tool === GO) {
     if (!w) return null;
     const passed = w.resetsAt != null && w.resetsAt * 1000 <= now;
-    return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000 };
+    // OpenCode's status for the window, where its usage response gave one other than ok, is said before its use.
+    return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000,
+      status: !passed && w.status && w.status !== 'ok' ? w.status : null, limited: !passed && !!w.limited };
   }
   const { reset, pct } = windowUse(w ?? { utilization: 0, resetsAt: 0 }, now);
   return { pct, at: reset || !w ? null : w.resetsAt * 1000 };
@@ -3421,7 +3427,7 @@ function windowCell(x, k, now) {
   const u = windowRead(x, k, now);
   if (!u) return [['no data', GREY]];
   const off = x.login.rule === 'off';
-  return [[`${u.pct}%`, off ? GREY : u.pct >= 100 ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
+  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;

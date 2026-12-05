@@ -255,9 +255,11 @@ t('esc removes the folder desk made, which held only its label', `${existsSync(C
 C.done();
 
 // ---- DS-1281: kind 3 adds an OpenCode Go subscription once OpenCode accepts the key saved for it.
-// OpenCode's answer is a status code alone (go-usage.mjs checkGoKey): 200 takes the key, 401 refuses it.
+// OpenCode's answer (go-usage.mjs checkGoKey): 200 takes the key, with its usage response's windows as
+// recorded in fixtures/opencode-go-usage.json, and 401 refuses it.
+const GO_USAGE = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-usage.json', import.meta.url), 'utf8'));
 let goStatus = 200;
-const goFetch = async () => ({ status: goStatus, ok: goStatus === 200 });
+const goFetch = async () => ({ status: goStatus, ok: goStatus === 200, json: async () => GO_USAGE.body });
 const KEY = join(H, '.config', 'desk', 'opencode-logins', 'work-kimi.key');
 const G = open({ goKeyWith: (s) => checkGoKey(s, { fetch: goFetch }) });
 await sleep(20);
@@ -299,6 +301,9 @@ f = await G.until((x) => has(x, 'work-kimi is added'));
 t('DS-1281 AC3 the file lists it', /^\| `opencode-go` \| `work-kimi` \|/m.test(subsText()), true);
 t('DS-1281 AC3 its row: name, plan, no model yet, unused for coding and reviews', head(rowOf(f, 'work-kimi')),
   `${cellPad('work-kimi', 25)}${cellPad('Go', 14)}${cellPad('not set', 15)}${cellPad('○', 10)}${cellPad('○', 10)}`);
+t('DS-1281 AC3 its windows are OpenCode\'s: 5-hour 0%, 7-day 24%, monthly 12%, each with its reset',
+  (rowOf(f, 'work-kimi')?.slice(79).match(/\d+%/g) ?? []).join(' '), '0% 24% 12%');
+t('DS-1281 AC3 each window names its reset', (rowOf(f, 'work-kimi')?.slice(79).match(/% \S/g) ?? []).length, 3);
 t('DS-1281 AC3 with the number the panel gave it', rowOf(f, 'work-kimi')?.slice(2, 5).trim(), goN);
 t('DS-1281 AC3 selected, and the footer says it is added', `${rowOf(f, 'work-kimi')?.[0]} ${has(f, 'work-kimi is added, unused for coding and reviews.')}`, '› true');
 t('DS-1281 AC3 the wait is over', has(f, 'Add #'), false);

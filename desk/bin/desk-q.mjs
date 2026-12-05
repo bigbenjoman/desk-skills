@@ -133,6 +133,7 @@ import {
   forecastOf,
   forgetLogins,
   freeTextAction,
+  goChecks,
   goNameRefusal,
   hhmm,
   isCommand,
@@ -187,7 +188,7 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
-import { checkGoKey } from './go-usage.mjs';
+import { checkGoKey, goSubscriptions } from './go-usage.mjs';
 import {
   currentRelease,
   readInstalled,
@@ -947,10 +948,29 @@ export function interactive({
     Promise.resolve().then(() => goKeyWith(a.login)).catch((e) => ({ state: 'error', why: describeCrash(e) })).then((c) => {
       goChecking = false;
       if (done || adding?.tool !== GO || adding.login.dir !== a.login.dir) return;
+      // Kept, so the row it is saved as shows the windows OpenCode's answer gave at once.
+      goChecks.set(a.login.dir, c);
       adding = { ...adding, key: c.state, keyWhy: c.why ?? null, checkedAt: clock(), exists: existsSync(a.login.dir) };
       if (c.state === 'accepted' && !saving) saveGo(adding);
       if (usageTab()) draw();
     });
+  }
+  // On each probe tick, every saved OpenCode Go subscription's key is checked again, one at a time, so its
+  // row shows OpenCode's windows as they are now (goChecks). One still running skips the tick.
+  let goUsageChecking = false;
+  function goUsageCheck() {
+    if (goUsageChecking) return;
+    let subs = [];
+    try { subs = goSubscriptions(); } catch { return; }
+    if (!subs.length) return;
+    goUsageChecking = true;
+    (async () => {
+      for (const s of subs) {
+        const c = await Promise.resolve().then(() => goKeyWith(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
+        // A check that failed keeps the last answer OpenCode gave, rather than blanking the row.
+        if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
+      }
+    })().finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
   }
   function saveGo(a) {
     saveStarted();
@@ -1500,6 +1520,7 @@ export function interactive({
     const due = probesDue(repos, { now });
     (async () => { for (const p of due) await probeWith({ now, ...p, done: () => { if (!done) draw(); } }).catch(() => {}); })();
     costCheck(costWith, now);
+    goUsageCheck();
   }, probeMs);
   // Opened on Costs, the check runs at once rather than at the timer's first tick.
   if (start?.kind === 'costs') costCheck(costWith, clock());
