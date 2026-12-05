@@ -1469,7 +1469,7 @@ export function reviewAccount() {
 // and token file are all set and not `none`, and the token file is a non-empty regular file of yours
 // that nobody else can read. Each reason it is off is in problems, which never hold the token.
 //   -> { on, org, projects, environment, tokenFile, rule: { query, events, users } | null, perDay, labels, problems }
-function sentryConfig() {
+export function sentryConfig() {
   const problems = [];
   const row = (id) => { const r = CONFIG_ROWS[id]; return `§${r.section} "${r.row}"`; };
   const one = (id) => {

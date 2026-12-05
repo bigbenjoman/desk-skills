@@ -50,6 +50,9 @@
 //     every 15 minutes: it admits the new tickets a worker can take, starting a batch handed over at
 //     once if none is live, and its lines go into the tick's report, after those of any ticket a
 //     producer pushed since the last tick (intake.mjs push, which starts a tick at once);
+//   - then, where config §3 sentry-read is `yes`, runs the Sentry watcher (sentry-watch.mjs) at most
+//     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
+//     one investigator at a time, or hands the issue to the check-in digest; its lines follow intake's;
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -114,6 +117,7 @@ import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
+import { handedBySentry } from './sentry-watch.mjs';
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -622,7 +626,7 @@ function intervalRound(named) {
   if (!named) enterBatch(null);
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
-  const intake = [...takePushed(E.stateDir()), ...runIntake()];
+  const intake = [...takePushed(E.stateDir()), ...runIntake(), ...runSentryWatch()];
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
   batches.forEach((b, i) => {
@@ -811,8 +815,8 @@ function batchInterval(intake) {
   noteCode(state);
   if (!existsSync(E.queueFile())) {
     if (intake.length) log([`== ${stamp()} intake`, ...intake]);
-    // With no batch there is no pass, but what intake handed on still goes out at each check-in.
-    if (handedByIntake(state).length) idleCheckin(state, readState(state), log, stamp, { maintenance: false });
+    // With no batch there is no pass, but what intake or the Sentry watcher handed on still goes out at each check-in.
+    if (handedByIntake(state).length || handedBySentry(state).length) idleCheckin(state, readState(state), log, stamp, { maintenance: false });
     return;
   }
   let q;
@@ -1033,6 +1037,17 @@ function runIntake() {
   const r =spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
     return [`intake: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  }
+}
+
+// The Sentry watcher (sentry-watch.mjs), where §3 sentry-read is `yes`: the lines for the report,
+// empty when no poll was due. Each Sentry call has its own minute; this bounds the whole poll.
+const SENTRY_TIMEOUT_MS = 5 * 60 * 1000;
+function runSentryWatch() {
+  if (E.permission('sentry-read') !== 'yes') return [];
+  const r = spawnSync(process.execPath, [join(HERE, 'sentry-watch.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: SENTRY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
+    return [`sentry: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
   }
 }
 
