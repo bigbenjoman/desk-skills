@@ -78,7 +78,7 @@ const SECRETS = { GH_TOKEN: 'ghp_x', GITHUB_TOKEN: 'ghs_x', JIRA_API_TOKEN: 'j',
   const reg = { live: [{ sessionId: 'claude-1' }] };
   const rows = () => [{ pid: 7, args: 'bash -c x desk-worker node /d/codex-worker.mjs run --ticket DS-1 --session-id cx-1 --branch b' },
     { pid: 8, args: 'node /d/codex-worker.mjs run --ticket DS-1 --session-id cx-1' }, { pid: 9, args: 'node /d/codex-worker.mjs preflight --ticket DS-2' }];
-  t('a running Codex worker joins the live sessions, once', j(withCodexSessions(reg, rows).live.map((a) => a.sessionId)), j(['claude-1', 'cx-1']));
+  t('a running Codex worker joins the live sessions, once, by its node process\'s pid', j(withCodexSessions(reg, rows).live.map((a) => `${a.sessionId}:${a.pid ?? ''}`)), j(['claude-1:', 'cx-1:8']));
   t('an unread registry stays unread', withCodexSessions({ live: null, why: 'x' }, rows).live, null);
   t('an unreadable process table leaves the registry as it was', withCodexSessions(reg, () => { throw new Error('ps'); }), reg);
 }
@@ -171,7 +171,8 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
   t('AC5 the ticket waits for the supervisor to publish it', `${park.codex_patch?.worktree === wt} ${/waits for the supervisor to check and publish them/.test(park.question)}`, 'true true');
   const said = workerMarkers(r.stdout);
-  t('AC5 its stage and park reach the pass as markers harvest reads', `${said[0]?.join(': ')} ${said.some(([k, v]) => k === 'AUTOPILOT_PARK' && v.startsWith('codex patch: DS-1'))}`, 'AUTOPILOT_STAGE: 3/9 implement true');
+  t('AC5 its park reaches the pass as the one marker harvest reads, with no stage that would make a requeue a Claude resume',
+    `${said.length} ${said[0]?.[0]} ${said[0]?.[1].startsWith('codex patch: DS-1')}`, '1 AUTOPILOT_PARK true');
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
   git(wt, 'checkout', '--', 'src.txt');
 }

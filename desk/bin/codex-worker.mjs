@@ -41,6 +41,7 @@ export const CODEX_EFFORT = 'medium';
 // A run's ceiling: codex is ended with its process group past it.
 export const RUN_TIMEOUT_S = 3 * 60 * 60;
 export const PREFLIGHT_TIMEOUT_S = 300;
+const PROGRESS_MS = 60_000;
 // The only variables a Codex worker inherits: none holds a key, and a test run still finds its tools.
 const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|DESK_DEFAULT_BRANCH)$/;
 
@@ -187,7 +188,8 @@ export function withCodexSessions(registry, rows = processRows) {
   const have = new Set(registry.live.map((a) => a.sessionId));
   const add = [];
   for (const r of running) {
-    const sid = /codex-worker\.mjs run .*--session-id (\S+)/.exec(r.args)?.[1];
+    // The node process, not the bash wrapper spawn-worker.sh runs it under: its pid is the one to stop.
+    const sid = /^\S*node \S*codex-worker\.mjs run .*--session-id (\S+)/.exec(r.args)?.[1];
     if (sid && !have.has(sid)) { have.add(sid); add.push({ sessionId: sid, pid: r.pid, runner: 'codex' }); }
   }
   return add.length ? { ...registry, live: [...registry.live, ...add] } : registry;
@@ -217,7 +219,8 @@ async function run(o) {
   const label = subName(sub);
   const final = join(o.state, 'logs', `${o.ticket}.codex-final.md`);
   rmSync(final, { force: true });
-  console.log(markerLine('AUTOPILOT_STAGE: 3/9 implement'));
+  // No stage marker: a stage recorded on the ticket would make its next start a Claude resume at that
+  // stage (pass.mjs), where a Codex build that waited starts again as a fresh Codex build.
   let ticket;
   try { ticket = ticketText(o.state, o.ticket, jiraOut); } catch (e) {
     console.log(`[codex-worker] FAILED: ${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
@@ -227,8 +230,12 @@ async function run(o) {
   const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
   const before = head();
   console.log(`[codex-worker] ${o.ticket}: codex exec on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}, sandbox workspace-write in ${o.wt}`);
+  // Codex writes nothing to the log while it runs, so a progress event each minute keeps the pass's
+  // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
+  const started = Date.now();
+  const beat = setInterval(() => console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) })), PROGRESS_MS);
   const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief }) }),
-    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S });
+    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S }).finally(() => clearInterval(beat));
   const after = head();
   const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
     state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
