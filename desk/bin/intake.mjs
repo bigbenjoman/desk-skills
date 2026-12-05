@@ -1252,7 +1252,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       if (s.refuse) return refuse(key, s.refuse);
       const reg = readIntake(state);
       if (s.hold) {
-        reg.tickets[key] = { at: now.toISOString(), outcome: 'held', until: s.hold, ...(s.base ? { base: s.base } : {}), by, text: s.text };
+        // Read on a named batch's base (--into's, or --base's batch), the hold names that batch too, so once
+        // it is no longer live holdBase reads it on the standing base, as ruleSettle's join hold does.
+        reg.tickets[key] = { at: now.toISOString(), outcome: 'held', until: s.hold, ...(s.base ? { base: s.base, ...(into ? { batch: into } : {}) } : {}), by, text: s.text };
         writeIntake(state, reg);
         return refuse(key, `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed`);
       }

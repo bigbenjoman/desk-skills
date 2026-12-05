@@ -858,6 +858,17 @@ out=$(admit ZD-1 --by pass --into X-1); rc=$?
 check "DS-1136: admit --into a batch whose base holds a Done blocker is placed there, not held on the standing base" \
   '[ $rc -eq 0 ] && [ "$(nget tickets.ZD-1.admitted_by)" = pass ] && ! grep -q "blocked by H-1" <<< "$out" && grep -qx "ZD-1 standing base=feat/X-1 free=0" "$T/triage.base"'
 rm -f "$T/recs/ZD-1.standingrules.json"
+# A by-hand --into hold is read on X-1's base, so it names X-1 too: once X-1 is no longer live, standing
+# intake reads it on the standing base rather than on a branch nothing syncs any more.
+rec ZH-1 A '"blockers":[{"key":"H-9","category":"indeterminate"}]'
+printf '{"ticket":"ZH-1","mode":"on","verdict":"hold","why":"blocked by H-9, outside any batch, not yet landed: held until it lands","until":["H-9"],"base":"feat/X-1","settles":true,"hard_lane":null,"model_calls":0}\n' > "$T/recs/ZH-1.rules.json"
+out=$(admit ZH-1 --by pass --into X-1); rc=$?
+check "DS-1136: a by-hand --into hold records the batch whose base it was read on, beside that base" \
+  '[ $rc -eq 11 ] && [ "$(jget "$T/state/intake.json" tickets.ZH-1.outcome)" = held ] && [ "$(jget "$T/state/intake.json" tickets.ZH-1.base)" = feat/X-1 ] && [ "$(jget "$T/state/intake.json" tickets.ZH-1.batch)" = X-1 ] && [ "$(nget tickets.ZH-1)" = undefined ]'
+check "DS-1136: once that batch has finished, the hold is read on the standing base" \
+  '[ "$(node --input-type=module -e "import { holdBase } from \"$B/intake.mjs\"; import { readFileSync } from \"node:fs\"; const e = JSON.parse(readFileSync(\"$T/state/intake.json\", \"utf8\")).tickets[\"ZH-1\"]; console.log(holdBase(e, \"main\", new Set([\"X-1\"])), holdBase(e, \"main\", new Set()))")" = "feat/X-1 main" ]'
+rm -f "$T/recs/ZH-1.rules.json"
+node -e 'const f=require("fs"),p=process.argv[1],r=JSON.parse(f.readFileSync(p,"utf8")); delete r.tickets["ZH-1"]; f.writeFileSync(p,JSON.stringify(r))' "$T/state/intake.json"
 node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["ZD-1"]; delete q.base; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
 node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["Z-9"]; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
 rec E-2 A '"type":"Epic"'
