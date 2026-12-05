@@ -443,16 +443,24 @@ function withConfigFileRows(parsed) {
 // Every table row of a config file's text, in order: the line it is on, its section, its table's
 // header (normalised) and the header's line, its cells and its label. `declared` marks a row of a
 // Key, Field or Role table: the rule ledger (§3c) and the review asks (§4) hold the user's own rows,
-// so they are not declared rows. parseConfigFile reads values from it; addTemplateRow places rows by it.
+// so they are not declared rows. `heads` holds every `##` and `###` heading: its line, level, and a key
+// that matches the same heading in another copy (a `##` by its section number, an unnumbered one by
+// its title, a `###` by its section and title). parseConfigFile reads values from it; addTemplateRow
+// places rows by it.
 function tableLines(text) {
-  const out = { sections: [], rows: [] };
-  let section = null, sub = null, header = null, table = null;
+  const out = { sections: [], rows: [], heads: [] };
+  let section = null, sub = null, header = null, table = null, hsec = null;
   text.split('\n').forEach((raw, i) => {
     const line = raw.trim();
-    const h = /^##\s+(\d+[a-z]?)[.)]?\s/i.exec(line);
-    if (h) { section = h[1].toLowerCase(); sub = null; header = null; out.sections.push(section); return; }
+    const g = /^##\s+(.+)$/.exec(line);
+    if (g) {
+      const n = /^(\d+[a-z]?)[.)]?\s/i.exec(g[1])?.[1]?.toLowerCase();
+      hsec = n ?? `#${norm(g[1])}`;
+      out.heads.push({ i, level: 2, key: hsec });
+      if (n) { section = n; sub = null; header = null; out.sections.push(section); return; }
+    }
     const s = /^###\s+(.+)$/.exec(line);
-    if (s) sub = norm(s[1]);
+    if (s) { sub = norm(s[1]); out.heads.push({ i, level: 3, key: `${hsec}/${sub}` }); }
     if (!section || !line.startsWith('|')) { header = null; return; }
     const cells = splitRow(line);
     if (cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) return; // separator row
@@ -2993,11 +3001,33 @@ export function templateRowLine({ section, row, value, template = templatePath()
   return t ? withSetting(t, `\`${value}\``) : null;
 }
 
+// Where the config has no row of template row `t`'s table (whose rows are `peers`): the template's
+// `###` subsection holding it, from its heading to the line before the next heading, with `line` in t's
+// place and the table's other rows left out, and the config line it goes before: the first heading
+// after it in the template that the config has, else the end of its section. Null where the table has
+// no `###` heading of its own or the config already has that heading.  -> { at, block } | null
+function templateSubsection(tText, t, peers, line, text) {
+  const tHeads = tableLines(tText).heads;
+  const cHeads = tableLines(text).heads;
+  const start = tHeads.filter((h) => h.i < t.table).at(-1);
+  if (!start || start.level !== 3 || cHeads.some((h) => h.key === start.key)) return null;
+  const tLines = tText.split('\n');
+  const end = tHeads.find((h) => h.i > start.i)?.i ?? tLines.length;
+  const drop = new Set(peers.map((r) => r.i));
+  const block = tLines.slice(start.i, end).flatMap((l, j) => (start.i + j === t.i ? [line] : drop.has(start.i + j) ? [] : [l]));
+  const next = tHeads.filter((h) => h.i > start.i).map((h) => cHeads.find((c) => c.key === h.key)).find(Boolean);
+  if (next) return { at: next.i, block };
+  const sec = cHeads.findIndex((h) => h.level === 2 && h.key === start.key.split('/')[0]);
+  if (sec < 0) return null;
+  return { at: cHeads.slice(sec + 1).find((h) => h.level === 2)?.i ?? text.split('\n').length, block };
+}
+
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
 // `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
 // placed after the nearest row above it in the
-// template's table that the config has (else before the nearest below). Only a row `drift` names as
-// MISSING: one the config has is refused, never overwritten. -> { section, label, line }
+// template's table that the config has (else before the nearest below). Where the config has no row
+// of that table, the template's subsection for it comes too (templateSubsection). Only a row `drift`
+// names as MISSING: one the config has is refused, never overwritten. -> { section, label, line }
 export function addTemplateRow({ config, section, row, value, note = '', template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
   const id = norm(String(row).replace(/^"(.*)"$/, '$1'));
@@ -3006,7 +3036,8 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const v = vs[0];
   if (!existsSync(template)) throw new DeskConfigError(`desk-env add-row: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env add-row: no config at ${config ?? configPathHint()}: run /desk-setup`);
-  const tRows = tableRows(readFileSync(template, 'utf8'));
+  const tText = readFileSync(template, 'utf8');
+  const tRows = tableRows(tText);
   const t = tRows.find((r) => r.section === sec && r.id === id);
   if (!t) throw new DeskConfigError(`desk-env add-row: the template has no §${sec} row "${row}"`);
   const text = readFileSync(config, 'utf8');
@@ -3026,9 +3057,11 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
   const below = above ? null : peers.slice(k + 1).map(at).find(Boolean);
-  if (!above && !below) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
+  const sub = above || below ? null : templateSubsection(tText, t, peers, line, text);
+  if (!above && !below && !sub) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
   const lines = text.split('\n');
-  lines.splice(above ? above.i + 1 : below.i, 0, line);
+  if (sub) lines.splice(sub.at, 0, ...sub.block);
+  else lines.splice(above ? above.i + 1 : below.i, 0, line);
   const tmp = `${config}.tmp-${process.pid}`;
   writeFileSync(tmp, lines.join('\n'));
   renameSync(tmp, config);
