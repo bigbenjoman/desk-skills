@@ -133,7 +133,6 @@ import {
   forecastOf,
   forgetLogins,
   freeTextAction,
-  goModelCommand,
   goNameRefusal,
   hhmm,
   isCommand,
@@ -202,6 +201,8 @@ import {
   defaultLogin,
   dropNewFolder,
   goKeyPath,
+  goKeysFolder,
+  goModelCommand,
   login as makeLogin,
   makeLabelledFolder,
   multiAccount,
@@ -231,6 +232,7 @@ import {
 } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
 } from 'node:fs';
@@ -927,9 +929,11 @@ export function interactive({
     return draw();
   }
   // OpenCode Go subscription `name`: its row waits while its key file is checked with OpenCode now and
-  // every addCheckMs; desk-env subscription add writes it once OpenCode accepts the key.
+  // every addCheckMs; desk-env subscription add writes it once OpenCode accepts the key. The keys' folder
+  // is made here, open to you only, so the path step 2 gives can be saved to on a first add.
   function startGo(name) {
     const dir = goKeyPath(name);
+    try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch { /* the check says what it finds */ }
     adding = { tool: GO, login: { tool: GO, name, dir, folder: tilde(dir) }, label: name, n: nextNumber(), key: null, keyWhy: null, checkedAt: null, exists: false };
     selId = 'adding';
     msg = '';
@@ -955,7 +959,10 @@ export function interactive({
       if (adding?.tool === GO && adding.login.dir === a.login.dir) stopAdding();
       if (r.code === 0) {
         selId = `sub ${GO} ${a.login.dir}`;
-        msg = `${a.label} is added, unused for coding and reviews.${CODES_ON.includes(GO) ? ` To code with it, give it a benched model (${goModelCommand(a.n)}), then press c on it.` : ''}`;
+        // The number desk-env gave it ("#5 opencode-go work-kimi: added…"): another add or removal during
+        // the wait moves it off the one the panel showed.
+        const n = /^#(\d+) /m.exec(r.out ?? '')?.[1] ?? null;
+        msg = `${a.label} is added, unused for coding and reviews.${CODES_ON.includes(GO) ? ` To code with it, give it a benched model (${goModelCommand(n)}), then press c on it.` : ''}`;
       } else msg = notSaved(r);
       saveEnded();
       if (!done) draw();

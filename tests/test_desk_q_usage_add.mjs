@@ -6,7 +6,7 @@
 // codex binaries the account check (desk-env logins check) calls and a fake OpenCode answer for the Go key
 // check. A test signs a new folder in partway through the wait by writing what the fake binary reads.
 // Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -284,7 +284,8 @@ t('DS-1281 nothing is written while the key is awaited', subsText().includes('wo
 
 // ---- DS-1281 AC4: a key OpenCode refuses: the row says so and the panel stays
 goStatus = 401;
-mkdirSync(dirname(KEY), { recursive: true });
+// desk-q made the keys' folder, open to you only, so step 2's path can be saved to on a first add.
+t('DS-1281 AC2 the keys folder is made, owner only', existsSync(dirname(KEY)) && (statSync(dirname(KEY)).mode & 0o777).toString(8), '700');
 writeFileSync(KEY, ['sk', 'refused'].join('-'), { mode: 0o600 });
 f = await G.until((x) => has(x, '◆ key refused'));
 t('DS-1281 AC4 the row reads key refused', f.find((l) => l.includes('◆ key refused'))?.includes("◆ key refused: desk won't use it"), true);

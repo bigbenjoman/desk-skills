@@ -1085,6 +1085,8 @@ export function planOf(s) {
 export const subscriptionJson = (s) => ({ n: s.n, kind: s.tool, name: s.name, account: accountOf(s), plan: planOf(s), model: s.tool === GO ? s.model ?? null : null,
   coding: s.coding ?? null, reviews: s.reviews ?? null, coding_repos: s.codingRepos ?? [], reviews_repos: s.reviewsRepos ?? [], rule: ruleWord(s), folder: s.folder, source: s.source });
 
+// The command that gives OpenCode Go subscription number `n` the model it codes with.
+export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} <model>`;
 // Why subscription `s` (numbered) may not take `role`, as a default or a pin, or null: its kind cannot
 // do that work yet, it is off, or it is not signed in (`check`, checkLogin's form). An OpenCode Go row
 // codes only once it has an OpenCode Go model, and only with a key file readKey reads.
@@ -1092,8 +1094,8 @@ export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
   if (s.tool === GO) {
-    if (!s.model) return `${subLabel(s)} codes with no model yet: choose a benched one first (desk-env subscription model ${s.n} <model>)`;
-    if (!isGoModel(s.model)) return `${subLabel(s)} codes with ${s.model}, which is not an OpenCode Go model: choose one (desk-env subscription model ${s.n} <model>)`;
+    if (!s.model) return `${subLabel(s)} codes with no model yet: choose a benched one first (${goModelCommand(s.n)})`;
+    if (!isGoModel(s.model)) return `${subLabel(s)} codes with ${s.model}, which is not an OpenCode Go model: choose one (${goModelCommand(s.n)})`;
     const k = readKey(s.dir);
     return k.why ? `${subLabel(s)} has no key desk can use: ${k.why}` : null;
   }

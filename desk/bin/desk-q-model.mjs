@@ -293,6 +293,7 @@ import {
   defaultLogin,
   defaultOf,
   fallbackOf,
+  goModelCommand,
   loginLabelOf,
   migrateLogins,
   multiAccount,
@@ -3630,8 +3631,6 @@ function pickPanel(p, w) {
     : `Type a name for it, then press enter. ${p.kind === GO ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
   return [...kindLines(p.kind, p.name, true), '', ...leadLines('  ', [[next, GREY]], w)];
 }
-// The command that gives OpenCode Go subscription number `n` the model it codes with (logins.mjs takeRefusal).
-export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} <model>`;
 // A wall-clock time with its seconds, as "Last checked" says it.
 const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
 // How to give the OpenCode Go subscription being added its key, and what the last key check found.
