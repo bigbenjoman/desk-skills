@@ -228,6 +228,23 @@ rows). `investigator-run` is read by the Sentry watcher once it ships.
 | `machine-reboot` | ask ("ready to reboot" goes in the next check-in; nothing restarts) | the §3b Maintenance window restarts the computer once it has drained, updated desk-skills and the reboot check found no blocker; the supervisor brings passes back at login and stopped workers resume | the computer restarts while you are away: an interactive session mid-command is cut off, though its transcript resumes; uncommitted work stays on disk | yes · no | — (the script reads the row; unset is `ask`; skip it while §3b Maintenance window is `none`. Before asking, run `node ~/.claude/desk/bin/reboot-check.mjs --filevault`; where it prints `filevault: on` or `filevault: unknown`, say in one line: "FileVault is on, so an unattended restart would wait at the unlock screen: at `yes` the window will not restart itself, it puts \"ready to reboot\" in the check-in and waits for you") |
 | `desk-file-findings` | ask (needs-you gives you the command to file them) | the defects in desk that workers, passes and batch sessions meet reach desk's home repo without a session to carry them: once a day, the findings log is grouped by cause in one headless model call, each group is matched against the home repo's issues, and a match gets a comment while anything else is filed as a new issue in desk-skills' format | issues and comments in desk's home repo (the origin of the checkout desk installs from), under your `gh` login, while you are away. The home repo is public: what is posted is only the model's rewrite of each finding in desk's own terms, scrubbed of this repo's name, its ticket keys, secrets, emails, absolute paths and outside links, plus the evidence that names desk's own files; a worker's own words are never posted. `desk-findings.mjs file --dry-run` prints what a run would post. One run a day at most | yes · no (findings are still logged; nothing is filed) | — (the script reads the row and runs `gh issue create` and `gh issue comment` itself) |
 
+## Round 9a — standing answers (`standing.mjs`; unset, each class reads the rows it read before)
+
+Say first: each row is one routine action class; `yes` takes it and lists it under "Taken for you" in
+the check-in digest, `tap` raises one item with one action when it is due, `ask` leaves each one to
+you, `no` never takes it. Set, a row alone decides its class, so offer the value its older rows give
+today (named beside it) as well as the recommendation.
+
+| Key | Recommended | Unlocks | Exposes | Other options | Rules |
+|---|---|---|---|---|---|
+| `standing-merge` | ask (today: `autopilot-merge` and `pr-merge-green`) | at `yes` the merge driver merges each green PR; at `tap` it merges a batch's green PRs on one tap in needs-you, each only at the head and into the target the item showed, and asks again for one whose head moved | PRs merge while you are away (`yes`), or on a tap you gave for exactly what you saw (`tap`) | yes · tap · no | — (the merge driver reads the row) |
+| `standing-undraft` | ask (today: `pr-ready`) | a clean draft leaves draft without you | a PR out of draft, so reviewers and the merge driver see it | yes · no | — (the pass reads the row) |
+| `standing-base-push` | ask (today: `batch-base-push`) | a batch base kept current with the default branch | pushes to a shared branch while you are away; `tap` is the batch's one base-push item | yes · tap · no | — (the pass reads the row) |
+| `standing-ci-rerun` | ask (today: `ci-rerun`) | a cancelled or flaky CI run is rerun without you | CI minutes; at most two reruns per check per head | yes · no | — (the merge driver and the pass read the row) |
+| `standing-upload` | ask (today: `pr-images`) | a PR's screenshots uploaded through the signed-in browser | the shared browser profile drives GitHub as you | yes · no | — (`upload-images.mjs` reads the row) |
+| `standing-prod-deploy` | ask (unset is ask; `yes` is refused) | a production deploy you approve runs holding the prod lease, one at a time per repo (`merge-lease.mjs prod`) | a live environment changes, only on your approval | no | — (`merge-lease.mjs prod` reads the row) |
+| `standing-prod-migration` | ask (unset is ask; `yes` is refused) | a production migration you approve runs holding the prod lease, one at a time per repo | a production database changes, only on your approval | no | — (`merge-lease.mjs prod` reads the row) |
+
 ## Round 9b — what an autopilot worker may run (skip when `autopilot-workers` is `no`)
 
 These write no harness rule: `worker-settings.mjs` reads them when each worker spawns, and anything
