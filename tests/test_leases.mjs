@@ -327,6 +327,15 @@ try {
     const releaseOf = (pid) => (pid === old.pid ? 'a1b2c3d' : null);
     const older = olderWaiters({ dir: locks, releaseOf });
     t('DS-919 AC5: the untagged waiter is named with its release and pid, the tagged one is not', older, [{ pid: old.pid, release: 'a1b2c3d' }]);
+    // A run of this release granted while the markers are read takes its marker out, then its tag.
+    const leaving = owner();
+    writeFileSync(join(wdir, `${leaving.pid}.lease`), ''); writeFileSync(join(wdir, String(leaving.pid)), '');
+    const granting = (pid) => {
+      if (pid === leaving.pid) for (const f of [String(pid), `${pid}.lease`]) rmSync(join(wdir, f), { force: true });
+      return true;
+    };
+    t('DS-919 AC5: a run of this release leaving the queue as it is read is never named older', olderWaiters({ dir: locks, isAlive: granting, releaseOf }).map((w) => w.pid), [old.pid]);
+    leaving.kill(); await exited(leaving);
     const m = kindMode('slot', envOf(null), { waiters: older });
     t('DS-919 AC5: the slot kind stays in shadow while it waits', m.mode, 'shadow');
     t('DS-919 AC5: and the problem names that release and its pid', m.problem, `\`lease-kinds\` leaves slot on by default, but a lock wrapper waits on the lock files alone (release a1b2c3d, pid ${old.pid}): slot stays in shadow until it is gone`);
@@ -554,7 +563,10 @@ try {
     t('DS-919 AC3: and so does one set to a mode that is not a word', kindMode('port', { machineValue: () => 'port=off port=off!' }).mode, 'on');
     t('DS-919 AC3: the profile check names the entries and says they read as on', profileProblems({ sizing: { 'lease-kinds': { value: 'port=shadow sockets=on slot=maybe' } } }),
       ['`lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on']);
-    t('DS-908 AC17: the entries it does not know are named', r.err, 'desk-env lease: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on');
+    t('DS-908 AC17: the entries it does not know are named, and what they read as', r.err, 'desk-env lease: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on');
+    const w = spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'mode'], { encoding: 'utf8', env: env({ DESK_LEASE_DIR: d, DESK_MACHINE: bad }) });
+    t('DS-919 AC3: a lock wrapper\'s start reads the slot mode and names the entries on stderr', `${w.stdout.trim()} | ${w.stderr.trim()}`,
+      'on | with-lock.sh: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on');
   }
 
   // ---- DS-912: a PR's preview build takes a unit of its Vercel team's preview-build lease.

@@ -47,6 +47,8 @@
 #           oldest first, the run told its place as it starts to wait and as it gives up, and a run
 #           that gave up taking its place back when it asks again soon after with the same command.
 #           A slot whose lock file a live run holds with no lease (an older wrapper) counts as held.
+#           Once granted, the run also holds the first free lock file, without waiting, so an older
+#           wrapper waiting on the lock files alone queues behind it.
 #           An unreadable store or a failing broker falls back to the lock files, saying so once.
 # In every mode the grant line names the commit of the release that took the slot (`release`).
 # The lease is owned by this script's pid, which execs into the command (for test, tsc and light into
@@ -374,8 +376,9 @@ say_waiting() {
   echo "with-lock.sh: waiting for $name lock ($1)${by:+: $by}" >&2
 }
 
-# The slot lease. Anything but shadow or on, a failing node included, is off.
-lease_mode="$(node "$here/slot-lease.mjs" mode 2>/dev/null)" || lease_mode=off
+# The slot lease. Anything but shadow or on, a failing node included, is off. Its stderr names a
+# lease-kinds row the machine profile check cannot read. The mode read here holds for the whole run.
+lease_mode="$(node "$here/slot-lease.mjs" mode)" || lease_mode=off
 [ "$name" = install ] && lease_mode=off
 # The light lock's express lane: one slot of its own, a lock file outside light-lock-max and never
 # gated on headroom, for a run its caller says is small (DESK_LIGHT_SMALL=1, as tests/related.sh does)
@@ -401,7 +404,7 @@ granted() {
     node "$here/admission.mjs" express "$name" --pid "$owner" </dev/null >/dev/null 2>&1 || true
     note grant; return 0
   fi
-  if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
+  if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --mode shadow --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
   note grant
 }
 t0=$SECONDS
@@ -409,12 +412,12 @@ if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
-  else node "$here/slot-lease.mjs" take "$name" --pid "$$" ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
+  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
+  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
   rc=$?
   unwatch
   case $rc in
-    0) export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))"; watch_caller; run_cmd "$@" ;;
+    0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
     10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
     75) exit 75 ;;
     *) lease_mode=off; t0=$SECONDS ;;   # it said why: the lock files below, as with the kind off
@@ -492,6 +495,35 @@ slot_order() {
 # suite from a wedged one. The file outlives the holder; a reader checks the pid is still there.
 holder() { echo "$$" > "$(slot_path "$1").pid" 2>/dev/null || true; }
 held_text() { if [ -n "$express" ]; then echo "all $slots slots and the express lane held"; else echo "all $slots slots held"; fi; }
+
+# A run granted its lease with the slot kind on also takes the first free lock file of its lock, without
+# waiting, and holds it while the command runs, so a wrapper of an older release, which waits on the lock
+# files alone, queues behind it rather than taking the same slot. None free: the lease alone.
+if [ -n "${on_granted:-}" ]; then
+  if command -v flock >/dev/null 2>&1; then
+    i=1
+    while [ "$i" -le "$ceiling" ]; do
+      if exec 9>>"$(slot_path "$i")"; then
+        flock -n 9 && { holder "$i"; break; }
+        exec 9>&-
+      fi
+      i=$((i + 1))
+    done
+  elif [ -d "$dir" ] && [ -w "$dir" ]; then
+    i=1
+    while [ "$i" -le "$ceiling" ]; do
+      d="$(slot_path "$i").d"
+      # A directory whose holders have all exited is taken over, as the mkdir path below does.
+      if [ -d "$d" ] && p="$(cat "$d/pid" 2>/dev/null)" && [ -n "$p" ]; then
+        live=""; for x in $p; do kill -0 "$x" 2>/dev/null && live=1; done
+        [ -n "$live" ] || { mv "$d" "$d.stale.$$" 2>/dev/null && rm -rf "$d.stale.$$" 2>/dev/null; }
+      fi
+      mkdir "$d" 2>/dev/null && { echo "$$" > "$d/pid"; break; }
+      i=$((i + 1))
+    done
+  fi
+  export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$on_granted"; watch_caller; run_cmd "$@"
+fi
 
 if command -v flock >/dev/null 2>&1; then
   if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ]; then

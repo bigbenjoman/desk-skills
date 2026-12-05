@@ -47,8 +47,8 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsProblem, lockDurableOn, lockOrderMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
-import { liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockOrderMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
+import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -119,37 +119,42 @@ export const capacities = (env) => {
 const offCaps = (caps) => ({ ...caps, mem: caps.mem ?? Infinity });
 
 // A kind's mode from the machine profile's lease-kinds row: off, shadow or on. -> { mode, problem },
-// `problem` naming any entry the row holds that it does not know (null when none).
-// The slot kind on only by default stays in shadow while a lock wrapper of an older release waits
-// (olderWaiters, read where `env` has lockDir, as desk-env's exports do; `waiters` gives them), and
-// the result names each as `older` and in `problem`.
+// `problem` naming any entry the row holds that it does not know and what such a kind reads as (null
+// when none). The slot kind on only by default stays in shadow while a lock wrapper of an older release
+// waits (olderWaiters, read where `env` has lockDir, as desk-env's exports do; `waiters` gives them),
+// and `problem` names each.
 export function kindMode(kind, env, { waiters = null } = {}) {
   // The prod kind is always on (merge-lease.mjs prod): a production action run twice at once cannot be
   // undone, so no row turns it to shadow or off, and the lease trial never asks about it.
   if (kind === 'prod') return { mode: 'on', problem: null };
   const raw = env.machineValue('lease-kinds');
-  const problem = raw == null ? null : leaseKindsProblem(raw);
+  const problem = leaseKindsLine(raw);
   const mode = (raw == null ? null : parseLeaseKinds(raw).modes[kind]) ?? DEFAULT_LEASE_MODE;
   if (kind === 'slot' && mode === 'on' && (raw == null || !slotNamed(raw)) && (waiters || typeof env.lockDir === 'function')) {
     let older = waiters ?? [];
     if (!waiters) try { older = olderWaiters({ dir: env.lockDir(), psRows: env.psRows }); } catch { /* unread: as on */ }
     const said = olderWaitersProblem(older);
-    if (said) return { mode: 'shadow', problem: problem ? `${problem}; ${said}` : said, older };
+    if (said) return { mode: 'shadow', problem: problem ? `${problem}; ${said}` : said };
   }
   return { mode, problem };
 }
 
-// ---- lock wrappers of an older release (DS-919) ---------------------------------------------------
+// ---- lock wrappers of an older release -------------------------------------------------------------
 // A lock run of this release that waits (with-lock.sh queue, slot-lease.mjs enqueue) writes
 // `<pid>.lease` beside its waiting marker `<pid>`: it reads a slot kind the lease-kinds row does not name
 // as on, so with the kind on it waits for a lease. A wrapper of an older release reads it as shadow and
-// waits on the lock files alone, which the broker's leases do not hold, and its marker has no tag.
+// waits on the lock files alone, and its marker has no tag. (With the kind on, a run granted its lease
+// also holds a free lock file, with-lock.sh, so such a wrapper queues behind it rather than beside it.)
 export const LEASE_TAG = '.lease';
-const WAIT_CLASSES = Object.freeze(['test', 'light', 'browser']);
+// The lock classes with a waiting directory of their own.
+const WAIT_CLASSES = Object.freeze([...new Set(Object.values(LOCK_OF))]);
 // The runs waiting for a lock in lock directory `dir` whose marker has no LEASE_TAG, as
 // [{ pid, release }], `release` the name of the release folder its script runs from (releaseOfPid), or
 // null where that does not read. A marker whose run has exited (admit-ledger.mjs liveWaiters, its start
-// time checked where `psRows` is given) is removed, and so is a tag whose run has exited.
+// time checked where `psRows` is given) is removed, and so is a tag whose run has exited. The tag goes in
+// before the marker and comes out after it, so a run is named only where, after the markers were read,
+// its tag is missing and then its marker still there: a run of this release leaving the queue between
+// those reads never reads as older.
 export function olderWaiters({ dir, psRows = null, isAlive = alive, releaseOf = releaseOfPid } = {}) {
   const out = [];
   for (const cls of WAIT_CLASSES) {
@@ -159,7 +164,8 @@ export function olderWaiters({ dir, psRows = null, isAlive = alive, releaseOf = 
     let names = [];
     try { names = readdirSync(wdir); } catch { continue; }
     const tagged = new Set(names.filter((n) => /^\d+\.lease$/.test(n)).map((n) => Number(n.slice(0, -LEASE_TAG.length))));
-    for (const pid of live) if (!tagged.has(pid) && !out.some((w) => w.pid === pid)) out.push({ pid, release: releaseOf(pid) });
+    const untagged = (pid) => !existsSync(join(wdir, `${pid}${LEASE_TAG}`)) && existsSync(join(wdir, String(pid)));
+    for (const pid of live) if (!tagged.has(pid) && untagged(pid) && !out.some((w) => w.pid === pid)) out.push({ pid, release: releaseOf(pid) });
     for (const pid of tagged) if (!isAlive(pid)) try { unlinkSync(join(wdir, `${pid}${LEASE_TAG}`)); } catch { /* gone already */ }
   }
   return out;

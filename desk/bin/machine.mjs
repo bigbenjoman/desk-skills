@@ -255,7 +255,7 @@ const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
 // the modes the lease-kinds row sets each to: off takes nothing, shadow grants and logs what it
 // would have refused, on refuses. A kind the row does not name, or names wrongly, reads as
-// DEFAULT_LEASE_MODE, on, the protected state, so a typo never loosens the guard (DS-919).
+// DEFAULT_LEASE_MODE, on, the protected state, so a typo never loosens the guard.
 export const LEASE_KINDS = Object.freeze(['port', 'slot', 'preview-build', 'merge', 'mem']);
 export const LEASE_MODES = Object.freeze(['off', 'shadow', 'on']);
 export const DEFAULT_LEASE_MODE = 'on';
@@ -293,6 +293,12 @@ export function leaseKindsProblem(raw) {
   if (unknown.length) return `\`lease-kinds\` names ${unknown.length === 1 ? 'an entry' : 'entries'} it does not know: ${unknown.map((e) => `"${e}"`).join(', ')}: want ${want}`;
   return Object.keys(modes).length ? null : `\`lease-kinds\` is empty: want ${want}`;
 }
+// The machine profile check's line for a lease-kinds value: its problem and what a kind it names
+// wrongly reads as, or null.
+export function leaseKindsLine(raw) {
+  const p = raw == null ? null : leaseKindsProblem(raw);
+  return p ? `${p}; a kind it names wrongly reads as ${DEFAULT_LEASE_MODE}` : null;
+}
 // The checks on Sizing rows a person may have edited by hand, one line each: lease-kinds, the
 // admission rows, whose problems end with the locks granting as with lock-admission off, and the
 // express lane's and job tokens' rows.
@@ -301,8 +307,7 @@ export const profileValue = (profile, k) => profile?.sizing?.[k]?.value ?? profi
 // `olderWaiters` is leases.mjs olderWaiters's, the lock wrappers of an older release waiting now.
 export function profileProblems(profile, { olderWaiters = [] } = {}) {
   const v = profile?.sizing?.['lease-kinds']?.value;
-  const p = v == null ? null : leaseKindsProblem(v);
-  const bad = p ? `${p}; a kind it names wrongly reads as ${DEFAULT_LEASE_MODE}` : null;
+  const bad = leaseKindsLine(v);
   const older = v != null && slotNamed(v) ? null : olderWaitersProblem(olderWaiters);
   const admit = admissionRows((k) => profileValue(profile, k)).problems.map((p) => `${p}; the locks grant as with \`lock-admission\` off`);
   const levers = LEVER_ROWS.flatMap(([k, off]) => {
