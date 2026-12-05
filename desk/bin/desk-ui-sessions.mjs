@@ -263,7 +263,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   }
 
   const list = () => items.map((e) => ({ id: e.id, purpose: e.purpose, repo: e.slug, ticket: e.ticket, mode: 'chat', state: e.state,
-    turns: e.turns ?? 0, subscription: e.subscription, startedAt: new Date(e.startedAt).toISOString(), lastActiveAt: new Date(e.lastActiveAt).toISOString() }));
+    turns: e.turns ?? 0, subscription: e.subscription, startedAt: new Date(e.startedAt).toISOString(), lastActiveAt: new Date(e.lastActiveAt).toISOString(),
+    endedAt: e.endedAt == null ? null : new Date(e.endedAt).toISOString() }));
 
   const timer = setInterval(check, checkMs);
   timer.unref();

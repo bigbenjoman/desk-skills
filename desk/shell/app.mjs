@@ -142,7 +142,7 @@ export async function externalUrl(raw, sites = async () => []) {
 // unreadable file reads as nothing, which the window shows as the defaults, with no error.
 // Settings · Notifications is kept the same way, as the window sends it: an object, whose fields its
 // readers (the window, and the supervisor's desk/bin/notify-sender.mjs) check for themselves.
-export const PREF_KEYS = ['theme', 'density', 'openAtLogin', 'dockBadge', 'notifications'];
+export const PREF_KEYS = ['theme', 'density', 'openAtLogin', 'dockBadge', 'conversations', 'notifications'];
 const word = (v) => typeof v === 'string' && /^[a-z][a-z-]{0,31}$/.test(v);
 const NOTIFY_MAX = 16 * 1024;
 // Settings · Notifications -> the value kept, or null for one that is not a small plain object.

@@ -5,7 +5,7 @@
 // three Claude logins signed in to their accounts and a stub `claude` first on PATH that records its
 // argv, its login folder and every stream-json line it reads, and answers each message with a result.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -113,7 +113,7 @@ const jira = async (args, at) => { jiraCalls.push({ args, cwd: at.cwd }); return
 // ---- the server, in this process, with a clock the test moves; its seed is read by its own readers
 const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
 const { claimLock, heldFolders, makeBroker, userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
-const { tryLock, unlock } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
+const { isHeld, tryLock, unlock } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
 const { machineBudget, otherQueues } = await import(pathToFileURL(join(BIN, 'borrow.mjs')).href);
 let NOW = Date.now();
 const chat = { now: () => NOW, checkMs: 3_600_000 };
@@ -403,6 +403,11 @@ const swBefore = readFileSync(SW, 'utf8');
 const swState = (state) => writeFileSync(SW, JSON.stringify({ ...JSON.parse(swBefore), tickets: { 'SV-3844': { key: 'SV-3844', state, ...(state === 'parked' ? { park: { question: 'Which colour?' } } : {}) } } }));
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 const held = () => heldFolders(REG).map((c) => real(c.cwd));
+const plan = async (q) => (await call('GET', `/api/sessions/start?${q}`, { headers: auth })).json;
+const p0 = await plan('repo=acme__studia-web&ticket=SV-3844');
+t('DS-745 with nobody in it, the Start sheet reads that a conversation on SV-3844 runs in its worktree', [real(p0?.folder ?? ''), p0?.copy, p0?.busy, p0?.worker], [real(WT), false, null, false]);
+t('DS-745 the Start sheet\'s read refuses a ticket that is not a key, and a repo not configured',
+  [(await call('GET', '/api/sessions/start?repo=acme__studia-web&ticket=sv%3Brm', { headers: auth })).status, (await call('GET', '/api/sessions/start?repo=nope__x', { headers: auth })).status], [400, 400]);
 const nW = starts().length;
 const w1 = await start({ purpose: 'park', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 1);
@@ -414,9 +419,14 @@ process.kill(sw1.pid, 'SIGTERM');
 await until(() => heldFolders(REG).length === 0);
 t('DS-744 AC3 once its child is gone, the claim is gone', held(), []);
 swState('running');
+const p1 = await plan('repo=acme__studia-web&ticket=SV-3844');
+t('DS-745 AC5 AC6 with its worker running there, the Start sheet reads a fresh copy of the repo on the worktree\'s branch, made under desk\'s copies folder, and the worker running',
+  [p1?.copy, p1?.busy, p1?.branch, p1?.worker, real(p1?.folder ?? '') !== real(WT), String(p1?.copies).endsWith('/.desk-autopilot/ui/copies')], [true, 'worker', 'feat/SV-3844', true, true, true]);
+t('DS-745 reading the Start sheet started nothing', starts().length, nW + 1);
 t('DS-744 a conversation whose child is gone does not start again in a worktree a worker now runs in',
   [(await message(w1.json.id, 'still there?')).json?.error?.code, starts().length], ['folder', nW + 1]);
 await call('DELETE', `/api/sessions/${w1.json.id}`, { headers: auth });
+t('DS-745 an ended conversation is listed with the time it ended', typeof (await item(w1.json.id))?.endedAt, 'string');
 const w4 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 2);
 const sw4 = starts()[nW + 1];
@@ -444,6 +454,13 @@ const before = claimLock(H, join(LINKED, 'SV-1'));
 mkdirSync(join(T, 'real-worktrees', 'SV-1'));
 t('DS-744 a worktree not yet made under a symlinked folder has the claim lock it has once made', [before, claimLock(H, join(LINKED, 'SV-1'))], [claimLock(H, join(real(join(T, 'real-worktrees')), 'SV-1')), before]);
 t('DS-744 the test holds the claim lock, as the pass would', tryLock(CL), true);
+const p2 = await plan('repo=acme__studia-web&ticket=SV-3844');
+t('DS-745 while the claim lock is held, the Start sheet reads a fresh copy, as the start makes one', [p2?.copy, p2?.busy], [true, 'worker']);
+const PIDLESS = join(T, 'pidless-lock');
+mkdirSync(PIDLESS);
+const freshPidless = isHeld(PIDLESS);
+utimesSync(PIDLESS, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+t('a lock with no pid yet is held for a minute, then free, as tryLock judges it, and none is free', [freshPidless, isHeld(PIDLESS), isHeld(join(T, 'no-such-lock'))], [true, false, false]);
 const w5 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });
 await until(() => starts().length === nW + 3);
 const sw5 = starts()[nW + 2];
