@@ -879,6 +879,11 @@ import {
   unpushedIn,
   verdictHandle,
 } from './pass/shared.mjs';
+import {
+  PASS_LIMIT_ENV,
+  softDeadline,
+  softGate,
+} from './pass/soft-deadline.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
 import {
   decisionsRestart,
@@ -1513,6 +1518,10 @@ const PHASE_HANDLERS = {
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
+// The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
+// the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for
+// the work that can wait for the next pass, and says so once, as waiting on the next pass.
+const SOFT = softGate({ deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin), say: (l) => sayWait('rerun', l) });
 // The snapshot every phase starts from, read as the phase starts.
 const baseSnapshot = () => phaseSnapshot({ tickets: queue().tickets, registry: REGISTRY, now: Date.now() });
 
@@ -7575,6 +7584,9 @@ const priorityHeldBy = (t, ahead) => {
   return hold;
 };
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
+  // Past the soft deadline no further ticket is started: each start can take a minute and more (its
+  // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
+  if (SOFT.defer('starting workers: the tickets not yet started stay queued')) break;
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
   for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
   const t = step.item;
@@ -9496,8 +9508,9 @@ const repoGql = (query, vars = {}) => {
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
-// the ledger.
-if (!DRY) {
+// the ledger. Both reads take the merged PRs not yet recorded, so past the soft deadline they are left to
+// the next pass, which reads the same ones.
+if (!DRY && !SOFT.defer('merge stages and review misses: the merged PRs not yet read stay due')) {
   let desk = null, clean = null, outages = [], required = [];
   try { desk = E.verdictLogins(); clean = E.configValue('clean-verdict'); required = E.configValues('required-checks') ?? []; } catch { /* unread: no desk rounds */ }
   try { outages = GR.readRecord(E.repoStateOf(STATE)).outages ?? []; } catch { /* none recorded */ }
@@ -9874,7 +9887,10 @@ function auditMergeCommit(item) {
 // The room the pass counted, less what it has spawned since, within the batch's own number less its base
 // conflict fix, running or started this pass: for a blind audit, and for a shadow review. A higher Batch
 // priority claim's slots are not its room either.
-const reviewRoom = () => (lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
+// Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
+// and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
+const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
+  : lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= reviewSlots() ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
@@ -9971,8 +9987,9 @@ if (!DRY) {
   saveUsage();
 }
 if (auditDue && !baseKeepsLock) borrowLock?.release();
-// The levers are evaluated once a day across every repo, by the first pass to take its lock.
-if (!DRY) {
+// The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
+// soft deadline, by a later one, as the day's evaluation stays due until one records it.
+if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {
   try { const ev = evaluateDue(); if (ev.line) out.push(ev.line); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
@@ -10914,6 +10931,8 @@ if (!DRY) {
       archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
+    // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
+    ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     // `started`: the starts this pass counted against its slots.
     cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts }),

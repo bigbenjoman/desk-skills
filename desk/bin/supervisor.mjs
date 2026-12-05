@@ -143,8 +143,13 @@ import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, prune
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
-// A pass takes seconds; one still going after this is hung, and launchd or systemd starts no tick while one runs.
-const PASS_TIMEOUT_MS = 10 * 60 * 1000;
+// A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
+// does not take seconds: one measured on a standing batch (5 Dec 2026) spent 1m40s on its reads, 7 min
+// starting five workers one after another (about 85 s each, mostly spawn-worker.sh's preflight), and was
+// still on its post-spawn reads when the 10 minutes this was then killed it, so it logged no verdict and
+// wrote no passes.jsonl line. The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that
+// can wait past its soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
+const PASS_TIMEOUT_MS = 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
 const PASS_ON = ['DESK_HOME', 'DESK_CONFIG_ROOT', 'DESK_CONFIG_PREFLIGHT'];
@@ -1148,6 +1153,8 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // The pass reads its time from it, so a read it records is at most the interval before the pass the
   // idle recheck starts (pass/parks.mjs decideOutsideHolds), however long each pass took to reach it.
   env.DESK_PASS_AT = startedAt;
+  // The limit the pass is killed at below, from which it works out its soft deadline (pass/soft-deadline.mjs).
+  env.DESK_PASS_LIMIT_MS = String(PASS_TIMEOUT_MS);
   // Before this batch's quiet pass is due (an exit woke the tick), pass.mjs --woken counts none.
   const passStart = Date.parse(startedAt);
   const woken = passStart - countedAt(state) < countDueMs();
