@@ -12,7 +12,7 @@ import { CODEX_MODEL, SANDBOX_CONFIG, codexExec } from '../desk/bin/codex-exec.m
 import { spawnLine } from '../desk/bin/phase0-report.mjs';
 import { endProcs, processRows, recordExit, startsSession, stopsFile, supersededBy, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
 import { CODEX_EFFORT, exitReason, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
-import { workerMarkers } from '../desk/bin/harvest.mjs';
+import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -197,6 +197,9 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
   const f = worker('run', { STUB_FAIL: 'panic' });
   t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: panic/.test(f.stdout)}`, '1 true');
+  // DS-1274: it closes with a result event, so the pass reads it as ended, not as a worker killed mid-run
+  // that it would start again (harvest.mjs endedNormally, errorSubtype).
+  t('DS-1274 a failed build ends with an error result the pass reads as ended, not killed', `${endedNormally(f.stdout)} ${errorSubtype(f.stdout)}`, 'true codex_failed');
 }
 
 // DS-1315: the attempt's start, exit and stop records.

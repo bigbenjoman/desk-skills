@@ -220,6 +220,16 @@ export function parkQuestion(key, end, { wt, final }) {
 // process group, else the outcome's kind (patch, limit, signed-out, failed).
 export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
 
+// A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
+// reads a log with no result event as a worker killed mid-run (harvest.mjs endedNormally,
+// pass/advance.mjs) and would start the same failing build again, so this one ends as failed.
+//   -> the exit status
+function failed(why) {
+  console.log(`[codex-worker] FAILED: ${why}`);
+  console.log(JSON.stringify({ type: 'result', subtype: 'codex_failed', is_error: true, result: `codex build failed: ${why}` }));
+  return 1;
+}
+
 async function run(o) {
   const sub = codexSubscription(o['codex-home']);
   const label = subName(sub);
@@ -229,8 +239,7 @@ async function run(o) {
   // stage (pass.mjs), where a Codex build that waited starts again as a fresh Codex build.
   let ticket;
   try { ticket = ticketText(o.state, o.ticket, jiraOut); } catch (e) {
-    console.log(`[codex-worker] FAILED: ${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
-    return 1;
+    return failed(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
   }
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
   const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
@@ -264,7 +273,7 @@ async function run(o) {
         subscription: own?.subscription ?? o.subscription ?? sub.name, reason: exitReason(r, end), observed });
     } catch (e) { console.log(`[codex-worker] ${o.ticket}'s exit evidence could not be written: ${e.message}`); }
   }
-  if (end.kind === 'failed') { console.log(`[codex-worker] FAILED: ${end.why}`); return 1; }
+  if (end.kind === 'failed') return failed(end.why);
   const question = parkQuestion(o.ticket, end, { wt: o.wt, final });
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: { worktree: o.wt, final_message: final, subscription: label } } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });

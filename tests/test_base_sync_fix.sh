@@ -159,6 +159,20 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `p
 age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$U/subscriptions.md" node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1274 a Go try resumes on its subscription's key file and model, as the same try" \
   'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window; session $sid port="*" on #1 Go Plus (conflict fix try 1 of 2"* ]] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ]'
+# A base fix try on a repo that codes on the Go subscription (its coding default here) starts there,
+# and the pass records go and model on base_fix itself, so a maintenance stop resumes it there with no
+# hand-written record. The key check goes to a closed local port: a key not checked stops nothing.
+: > "$T/spawns"; fresh bgostart; feature; fixrow yes
+sed 's/| `unused` |$/| `default` |/' "$U/subscriptions.md" > "$T/bgostart-subs.md"
+gopass(){ age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$T/bgostart-subs.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1); rc=$?; }
+conflict; gopass; sid=$(jq -r .base_fix.running "$DESK_QUEUE")
+check "DS-1274 a base fix try on the Go repo starts on the subscription's key file and model" \
+  'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x.* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x port="*" on #1 Go Plus"* ]]'
+check "DS-1274 and the pass records go and model on base_fix itself" \
+  '[ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ] && [ "$(jq -r .base_fix.model "$DESK_QUEUE")" = "$GOEP" ] && [ "$(jq -r .base_fix.go.label "$DESK_QUEUE")" = "#1 Go Plus" ]'
+age_log; node "$B/queue.mjs" set-batch "base_fix=$(jq -c '.base_fix + {resume: "maintenance"}' "$DESK_QUEUE")" >/dev/null; : > "$T/spawns"; gopass
+check "DS-1274 a maintenance stop resumes it on Go from what the pass recorded" \
+  'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns"'
 # The retired autopilot-usage-resume row stops nothing: a worker at the limit is paused whatever it says.
 : > "$T/kills"; fresh bnoresume; feature; fixrow yes; echo '| `autopilot-usage-resume` | Resume across the usage limit | `no` | `no` |' >> "$C/config.md"
 conflict; pass; live; limit_event "$(( $(date +%s) + 3600 ))"; pass

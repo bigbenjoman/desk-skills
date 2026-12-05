@@ -7479,8 +7479,10 @@ const SPAWN_HANDLERS = {
     try { return { ok: true, up: DRY ? UQ.inFlight(UQ.readUploadQueue(), QUEUE_FILE, a.key) : UQ.claimForSpawn(QUEUE_FILE, a.key) }; } catch (e) { return { ok: false, why: e.message }; }
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
-  login: (a) => {
-    const pick = startPick(CTX, a);
+  login: (a, s) => {
+    // A round that resumes at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as
+    // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
+    const pick = startPick(CTX, { ...a, later: resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },

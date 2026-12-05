@@ -922,12 +922,14 @@ export function interactive({
     drop = null;
     msg = '';
     if (o.current) return;
-    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number; one no row
-    // numbers, or an email no login here is signed in to, can't be set again, so it can't be undone.
+    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number. One no row
+    // numbers, one of a kind desk-env sets no coding pin to (a Codex pin written by hand: CODES_ON), or
+    // an email no login here is signed in to, can't be set again, so it can't be undone.
     const pin = d.pin;
     const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
-    const lost = pin ? pin.n == null : d.sub?.source === 'unknown email';
-    const undoes = !lost ? 'u undoes.' : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
+    const unsettable = pin && !CODES_ON.includes(pin.tool);
+    const lost = pin ? pin.n == null || unsettable : d.sub?.source === 'unknown email';
+    const undoes = !lost ? 'u undoes.' : unsettable ? `No undo: desk can't pin coding to ${was} again.` : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
     const said = o.value === 'default'
       ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
       : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
