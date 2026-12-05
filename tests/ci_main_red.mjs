@@ -151,16 +151,50 @@ export function suiteIssue(kind, items, issue, run) {
   return { action: issue == null ? 'create' : 'comment', body };
 }
 
-const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+// A read that GitHub answers with a 5xx (a 502 is a blip) is tried again, 4 attempts in all with the wait
+// doubling from 2 s (2, 4, 8 s); RETRY_WAIT_MS sets the first wait (the tests set it to 0). A 4xx, or any
+// other failure, is not retried. Only reads are: a write that failed with a 5xx may have landed, and
+// repeating it would comment twice.
+const ATTEMPTS = 4;
+const retryable = (args) => args[0] === 'run' || (args[0] === 'api' && !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a)));
+const pause = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+export function gh(args, env = process.env) {
+  const first = Number(env.RETRY_WAIT_MS ?? 2000);
+  for (let n = 1; ; n++) {
+    try {
+      return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      const err = String(e.stderr ?? e.message).trim();
+      const again = retryable(args) && /HTTP 5\d\d/.test(err) && n < ATTEMPTS;
+      if (err) console.error(err);
+      if (!again) {
+        if (n > 1) throw new Error(`gh ${args.join(' ')} failed after ${n} attempts: ${err.split('\n')[0]}`, { cause: e });
+        throw e;
+      }
+      console.error(`gh ${args.join(' ')}: attempt ${n} of ${ATTEMPTS} failed, trying again`);
+      pause(first * 2 ** (n - 1));
+    }
+  }
+}
 const assignTo = (n, owner) => { try { gh(['issue', 'edit', String(n), '--add-assignee', owner]); } catch { console.log(`could not assign issue #${n} to ${owner}`); } };
 // Makes the label where it is missing. -> the number of its open issue (the oldest, where several are),
 // or null when none is open. Read through REST, not `gh issue list`: that answers from search, which
 // lags writes, so it can miss an issue opened seconds earlier.
-const openIssue = (label, color, description) => {
+const openIssueRow = (label, color, description) => {
   try { gh(['label', 'create', label, '--color', color, '--description', description]); } catch { /* it exists */ }
   const open = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=open&sort=created&direction=asc&per_page=100`]));
-  return open.find((i) => !i.pull_request)?.number ?? null;
+  return open.find((i) => !i.pull_request) ?? null;
 };
+const openIssue = (...a) => openIssueRow(...a)?.number ?? null;
+
+// The failed tests push runs on main (`runs`, newest first) the open issue never recorded, oldest first: those
+// newer than the newest run whose URL the issue's body or comments name (the issue's own opening when it names
+// none), and whose URL is in none of them. An alarm run that died on a 5xx left such a run behind.
+export function unrecorded(runs, text, since, skip) {
+  const named = runs.filter((r) => r.url && text.includes(r.url));
+  const cutoff = Math.max(Date.parse(since) || 0, ...named.map(at));
+  return runs.filter((r) => FAILED.has(r.conclusion) && r.databaseId !== skip && !text.includes(r.url) && at(r) > cutoff).reverse();
+}
 // -> the new issue's number, read from the URL gh prints.
 const createIssue = (label, title, body) => gh(['issue', 'create', '--label', label, '--title', title, '--body', body]).trim().replace(/^.*\//, '');
 
@@ -186,6 +220,7 @@ function suites(dir, env) {
     }
   }
 }
+const recordedLate = (r) => `**tests** finished **${r.conclusion}** on main at ${sha7(r)}: ${r.url}\n\nRecorded late: the alarm run for it could not read GitHub, so a later one adds it here.\n`;
 const runList = (wf, more = []) => JSON.parse(gh(['run', 'list', '--workflow', wf, '--branch', 'main', '--status', 'completed', ...more, '--json', FIELDS]));
 const jobsOf = (r) => JSON.parse(gh(['run', 'view', String(r.databaseId), '--json', 'jobs'])).jobs ?? [];
 
@@ -229,7 +264,15 @@ function alarm(env, now) {
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];
   for (const l of lanes) console.log(l.line);
-  const issue = openIssue(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
+  const row = openIssueRow(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
+  const issue = row?.number ?? null;
+  if (issue != null && tests.some((r) => FAILED.has(r.conclusion) && r.databaseId !== trigger?.databaseId)) {
+    const seen = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`])).map((c) => c.body).join('\n');
+    for (const r of unrecorded(tests, `${row.body ?? ''}\n${seen}`, row.created_at, trigger?.databaseId)) {
+      gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
+      console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
+    }
+  }
   const d = decide({ lanes, issue, trigger, replaced });
   const assign = (n) => assignTo(n, env.OWNER);
   if (d.action === 'create') {
