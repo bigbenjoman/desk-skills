@@ -291,6 +291,57 @@ if (process.getuid?.() !== 0) {
   t('--existing: a copy whose keys can be neither taken out nor removed is exit 3, at once', [r3e.status, /may still hold a key/.test(r3e.stderr)], [3, true]);
 }
 
+// ---- DS-1375: webhook signing keys stay out of a worktree and out of what a worker prints -------------
+{
+  const whsec = (n) => `whsec_${'Q7w2E9r4T1y6U3i8O5p0A2s7'.slice(n)}${n}`;
+  const hooks = `CLERK_WEBHOOK_SECRET=${whsec(1)}\nSTRIPE_WEBHOOK_SECRET="${whsec(2)}"\nNEXT_PUBLIC_APP_URL=http://localhost:3000\n`;
+  const prim = join(T, 'hooks-repo'), hwt = join(T, 'hooks-wt'), bwt = join(T, 'hooks-base');
+  execFileSync('git', ['init', '-q', '-b', 'main', prim], { env: base });
+  writeFileSync(join(prim, '.gitignore'), '.env*\n');
+  execFileSync('git', ['-C', prim, 'add', '.gitignore'], { env: base });
+  execFileSync('git', ['-C', prim, 'commit', '-q', '-m', 'init'], { env: base });
+  execFileSync('git', ['-C', prim, 'worktree', 'add', '-q', '-b', 'fix/a', hwt], { env: base });
+  execFileSync('git', ['-C', prim, 'worktree', 'add', '-q', '-b', 'batch/b', bwt], { env: base });
+  writeFileSync(join(prim, '.env.local'), hooks);
+  mkdirSync(join(prim, 'apps/web'), { recursive: true });
+  writeFileSync(join(prim, 'apps/web/.env.local'), hooks);
+  const cfgRow = (row) => { const p = join(T, `hooks-${row.length}.md`); writeFileSync(p, readFileSync(cfg, 'utf8').replace(/\| Env files \|.*\n/, `| Env files | ${row} |\n`).replace(repo, prim)); return p; };
+  const both = cfgRow('`.env.local` `apps/web/.env.local`');
+  const held = (dir) => ['.env.local', 'apps/web/.env.local'].filter((f) => existsSync(join(dir, f)) && readFileSync(join(dir, f), 'utf8').includes('whsec_'));
+  const rn = spawnSync('bash', [join(BIN, 'copy-env.sh')], { cwd: hwt, env: { ...base, DESK_CONFIG: both }, encoding: 'utf8' });
+  t('DS-1375 AC1 a worktree seeded from whsec_ files holds neither webhook key, and keeps the other settings',
+    [rn.status, held(hwt), readFileSync(join(hwt, '.env.local'), 'utf8').includes('NEXT_PUBLIC_APP_URL=http://localhost:3000')], [0, [], true]);
+  t('DS-1375 AC1 it names both as left out', /left out, as keys: CLERK_WEBHOOK_SECRET STRIPE_WEBHOOK_SECRET/.test(rn.stdout), true);
+  // The --base path: a batch base's copies made before keys were left out, one at a path the row no
+  // longer lists.
+  writeFileSync(join(bwt, '.env.local'), hooks);
+  mkdirSync(join(bwt, 'apps/web'), { recursive: true });
+  writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
+  const rb2 = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`.env.local`') }, encoding: 'utf8' });
+  t('DS-1375 AC1 --base takes both webhook keys out of a base\'s copies, one at a path the row does not list included',
+    [rb2.status, held(bwt), readFileSync(join(bwt, 'apps/web/.env.local'), 'utf8').includes('NEXT_PUBLIC_APP_URL=')], [0, [], true]);
+  writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
+  const rnone = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`none`') }, encoding: 'utf8' });
+  t('DS-1375 AC1 --base with §4 Env files none still strips an env file already there', [rnone.status, held(bwt)], [0, []]);
+
+  // AC2: a worker in that worktree loads the env files and prints its environment. Its process starts
+  // with the variables spawn-worker.sh clears (env-secrets.mjs names --keep-worker) taken out of the
+  // orchestrator's, here holding both keys as a shell that sourced the primary's file would.
+  const outer = { ...base, CLERK_WEBHOOK_SECRET: whsec(1), STRIPE_WEBHOOK_SECRET: whsec(2) };
+  const cleared = spawnSync('node', [join(BIN, 'env-secrets.mjs'), 'names', '--keep-worker'], { env: outer, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  const worker = Object.fromEntries(Object.entries(outer).filter(([k]) => !cleared.includes(k)));
+  t('DS-1375 AC2 a worker\'s process starts without either webhook key', ['CLERK_WEBHOOK_SECRET', 'STRIPE_WEBHOOK_SECRET'].filter((k) => !cleared.includes(k)), []);
+  const loadJs = "const fs=require('fs');for(const f of ['.env.local','apps/web/.env.local'])for(const l of fs.readFileSync(f,'utf8').split('\\n')){const m=/^([A-Za-z_][A-Za-z0-9_]*)=\"?([^\"]*)\"?$/.exec(l);if(m)process.env[m[1]]=m[2];}console.log(JSON.stringify(process.env))";
+  const loadPy = "import os,re\nfor f in ['.env.local','apps/web/.env.local']:\n  for l in open(f).read().split('\\n'):\n    m=re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=\"?([^\"]*)\"?$',l)\n    if m: os.environ[m.group(1)]=m.group(2)\nprint(dict(os.environ))";
+  const runs = [['node -e', 'node', ['-e', loadJs]], ['printenv after a dotenv load', 'bash', ['-c', 'set -a; . ./.env.local; . apps/web/.env.local; printenv']]];
+  if (spawnSync('python3', ['--version']).status === 0) runs.push(['python -c', 'python3', ['-c', loadPy]]);
+  for (const [label, cmd, args] of runs) {
+    const o = spawnSync(cmd, args, { cwd: hwt, env: worker, encoding: 'utf8' });
+    t(`DS-1375 AC2 ${label} in the worktree prints the settings and no whsec_ value`,
+      [o.status, o.stdout.includes('http://localhost:3000'), o.stdout.includes('whsec_')], [0, true, false]);
+  }
+}
+
 // ---- with-lock.sh runs a worker's command with no key -----------------------------------------------
 const lockDir = join(T, 'locks'); mkdirSync(lockDir);
 const keyEnv = { OPENAI_API_KEY: 'sk-1', SLACK_BOT_TOKEN: 'xoxb-2', FOO_URL: 'AKIA3', LOG_LEVEL: 'debug', DESK_EXIT_KEY: 'DS-1' };

@@ -1,8 +1,9 @@
 // A key in a finished worker's transcript: workers hold no key, so one in a session's log
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
 // when it finds the worker exited (pass.mjs recordWorkerHead), and a session whose log holds a key
-// gets one security ask on needs-you naming the session, its ticket and each key's prefix only: never
-// more of the key, so the ask itself is safe to show and keep.
+// gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
+// that printed it (transcriptSources): never more of a key than its prefix, so the ask itself is safe
+// to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
@@ -35,8 +36,70 @@ export function transcriptStrings(text) {
 // The prefixes of the keys stream-json text holds, each once (env-secrets.mjs keyPrefixesIn).
 export const transcriptKeys = (text) => [...new Set(transcriptStrings(text).flatMap(keyPrefixesIn))];
 
-// The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`.
-export const securityText = (session, key, prefixes) => `Security: worker session ${session} (${key}) has a key in its transcript, starting ${prefixes.map((p) => `"${p}"`).join(', ')}. Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+// Longest a command is shown in an ask: enough to tell one from another, short enough for needs-you.
+const SHOWN = 120;
+// A tool call as the ask names it, never holding more of a key than its prefix: a Bash command, a
+// file read, a search, else the tool's name. Each word holding a key is cut to its prefix (`whsec_…`);
+// a call holding a private key or service account, whose body is many words, is named by its tool only.
+export function callLabel(name, input) {
+  const tool = String(name || 'a tool');
+  const i = input && typeof input === 'object' ? input : {};
+  const raw = [i.command, i.file_path, i.pattern, i.path, i.url, i.prompt].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return tool;
+  if (keyPrefixesIn(raw).some((p) => p === 'private key' || p === 'service account')) return `${tool} (its input holds a key, not shown)`;
+  // Each run of characters a key can hold is cut at its key's prefix, so a label (`KEY=`) and quotes stay.
+  const cut = raw.replace(/\s+/g, ' ').trim().replace(/[^\s,;"'`()<>[\]{}|]+/g, (w) => {
+    const p = keyPrefixesIn(w)[0];
+    const at = p ? w.indexOf(p) : -1;
+    // What stands before the key is kept only while it holds no key of its own.
+    return !p ? w : at < 0 || keyPrefixesIn(w.slice(0, at)).length ? `${p}…` : `${w.slice(0, at)}${p}…`;
+  });
+  return `${tool} \`${cut.length > SHOWN ? `${cut.slice(0, SHOWN)}…` : cut}\``;
+}
+
+// Where each key in stream-json text was printed: the tool call whose result (or own input) held it,
+// the worker's own text, or a log line of no message. -> [{ prefixes, source }], one per source in the
+// order first seen. A result whose call was in an earlier read (a resumed session) is named by its id.
+export function transcriptSources(text) {
+  const calls = new Map();
+  const found = new Map();
+  const note = (source, strings) => {
+    const prefixes = [...new Set(strings.flatMap(keyPrefixesIn))];
+    if (!prefixes.length) return;
+    const was = found.get(source) ?? [];
+    found.set(source, [...new Set([...was, ...prefixes])]);
+  };
+  const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    let o;
+    try { o = JSON.parse(line); } catch { note('a log line that is not JSON', [line]); continue; }
+    const content = Array.isArray(o?.message?.content) ? o.message.content : [];
+    for (const c of content) if (c?.type === 'tool_use' && c.id) calls.set(c.id, callLabel(c.name, c.input));
+    // A result line's top-level copy of the output (tool_use_result) is the same call's.
+    const results = content.filter((c) => c?.type === 'tool_result');
+    const callOf = (id) => calls.get(id) ?? `a tool call (${id || 'no id'}) from an earlier part of the log`;
+    for (const c of content) {
+      if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input));
+      else if (c?.type === 'tool_result') note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content));
+      else if (o.type === 'assistant') note('the worker\'s own text', strings(c));
+      else note(`a ${o.type || 'log'} message`, strings(c));
+    }
+    const rest = { ...o, message: o.message ? { ...o.message, content: undefined } : undefined };
+    note(results.length === 1 ? `the output of ${callOf(results[0].tool_use_id)}` : `a ${o.type || 'log'} line`, strings(rest));
+  }
+  return [...found].map(([source, prefixes]) => ({ prefixes, source }));
+}
+
+// The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
+// printed where `sources` (transcriptSources) says: the first few, then how many more.
+const SOURCES_SHOWN = 5;
+const quoted = (ps) => ps.map((p) => `"${p}"`).join(', ');
+export const securityText = (session, key, prefixes, sources = []) => {
+  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source} (${quoted(s.prefixes)})`);
+  const more = sources.length > SOURCES_SHOWN ? `; and ${sources.length - SOURCES_SHOWN} more` : '';
+  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : ''} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+};
 
 function readFrom(path, from) {
   const fd = openSync(path, 'r');
@@ -65,12 +128,13 @@ export function scanSession({ stateDir, key, session, log, ask }) {
   } catch { return null; }
   if (read.size === Number(seen[session]?.bytes)) return null;
   const prefixes = transcriptKeys(read.text);
-  const text = prefixes.length ? securityText(session, key, prefixes) : null;
+  const sources = prefixes.length ? transcriptSources(read.text) : [];
+  const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) ask(text);
   delete seen[session];
   seen[session] = { key, bytes: read.size, ...(prefixes.length ? { prefixes } : {}) };
   const names = Object.keys(seen);
   for (const n of names.slice(0, Math.max(0, names.length - KEPT))) delete seen[n];
   writeJsonAtomic(keyScanPath(stateDir), seen);
-  return text ? { prefixes, text } : null;
+  return text ? { prefixes, sources, text } : null;
 }
