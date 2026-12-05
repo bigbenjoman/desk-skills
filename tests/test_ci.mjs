@@ -216,8 +216,33 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@34 bash32=self-hosted@108 shard=self-hosted@137 bash32_shard=self-hosted@203 tests=self-hosted@252 record=self-hosted@308');
+t('own workflow classifies', placed(own), 'plan=self-hosted@34 shard=self-hosted@129 bash32_shard=self-hosted@195 tests=self-hosted@244 record=self-hosted@301');
 t('own workflow lints clean', linted(own), '');
+
+// The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
+// for them; the check fails nothing in the plan, and the tests job fails on it by name.
+{
+  const { jobs } = parseWorkflow(own);
+  const job = (id) => jobs.find((j) => j.id === id);
+  const needs = (id) => (job(id).keys.needs?.value ?? '').replace(/[[\]\s]/g, '');
+  const step = (id, name) => jobSteps(job(id)).find((s) => unquote(s.name?.value ?? '') === name);
+  const outputs = mapping(job('plan').keys.outputs.block);
+  const check = step('plan', 'Shell scripts under bash 3.2');
+  const aggregate = step('tests', 'Every shard passed');
+  t('AC1 the bash 3.2 shards need only the plan', needs('bash32_shard'), 'plan');
+  t('AC1 no job but the plan, the shards and the aggregate', jobs.map((j) => j.id).join(' '), 'plan shard bash32_shard tests record');
+  t('AC1 the plan builds bash 3.2 only when it plans bash 3.2 shards', step('plan', 'Build bash 3.2 for the shards')?.if?.value, "steps.bash32.outputs.matrix != ''");
+  t('AC3 a failed shared build fails nothing in the plan', step('plan', 'Build bash 3.2 for the shards')?.['continue-on-error']?.value, 'true');
+  t('AC3 each bash 3.2 shard still builds or restores its own, on its PATH', jobSteps(job('bash32_shard')).filter((s) => s.uses?.value === './.github/actions/bash32').map((s) => s.with?.block?.length ?? 0).join(), '0');
+  const env = mapping(check.env.block);
+  t('AC2 the check runs on every change', check.if?.value, undefined);
+  t('AC2 over the chosen shells', env.SHELLS?.value, '${{ steps.scope.outputs.shells }}');
+  t('AC5 parsing in Docker only with bash 3.2 shards planned', env.PARSE?.value, "${{ steps.bash32.outputs.matrix != '' }}");
+  t('AC4 the check fails nothing in the plan, and is a plan output', `${check?.['continue-on-error']?.value} ${outputs.bash32_check?.value}`, 'true ${{ steps.bash32_check.outcome }}');
+  t('AC4 the aggregate reads it and fails naming it', `${mapping(aggregate.env.block).BASH32?.value} ${/\[ "\$BASH32" = success \][^\n]*bash 3\.2 check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
+    '${{ needs.plan.outputs.bash32_check }} true');
+  t('AC4 the aggregate needs the plan', needs('tests'), 'plan,shard,bash32_shard');
+}
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
 // The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
@@ -226,9 +251,9 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   const base = parseWorkflow(ownWf('base-tests.yml')), called = parseWorkflow(own);
   const push = mapping(base.on.block).push;
   t('AC1 the base workflow runs on each push to feat/** and on no other event', `${Object.keys(mapping(base.on.block)).join()} ${push && mapping(push.block).branches?.value}`, "push ['feat/**']");
-  t('AC1 its one job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'base=./.github/workflows/tests.yml');
+  t('AC1 its base job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'guard= base=./.github/workflows/tests.yml');
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
-  const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
+  const checks = base.jobs.filter((j) => j.keys.uses).flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
   // The plan's scope step, its script run with a stub node that prints the command it was given.
   const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
@@ -312,6 +337,37 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   // No runId, so a check no workflow read reports would read false: true means its workflow was found.
   const onReady = (name) => runsOnReady({ name, status: 'completed', conclusion: 'skipped', runId: null }, wfs);
   t('DS-1367 AC3 the merge driver reads tests and behaviour change as rerun on marking ready', `${onReady('tests')} ${onReady('behaviour change')}`, 'true true');
+}
+
+// The guard decides whether the pushed feat/** branch is a feature base (any pull request, open or
+// closed, has targeted it) before the suites run. Its step's own script runs here against a stub gh.
+{
+  const jobs = Object.fromEntries(parseWorkflow(ownWf('base-tests.yml')).jobs.map((j) => [j.id, j]));
+  const guard = jobs.guard, base = jobs.base;
+  const [step] = jobSteps(guard);
+  const env = Object.fromEntries(Object.entries(mapping(step.env.block)).map(([k, v]) => [k, v.value]));
+  const script = step.run.block.filter((l) => l.scalar).map((l) => l.text).join('\n');
+  const dir = scratch('desk-ci-guard-'), bin = join(dir, 'bin'), out = join(dir, 'out'), argv = join(dir, 'argv');
+  mkdirSync(bin);
+  // The stub answers `--json number --jq length` with the count it is given, or fails as gh does.
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$*" > "${argv}"\n[ "$GH_FAIL" = 1 ] && { echo 'HTTP 502' >&2; exit 1; }\necho "$GH_COUNT"\n`, { mode: 0o755 });
+  const guardRun = (count, fail = '0') => {
+    writeFileSync(out, '');
+    const log = execFileSync('bash', ['-e', '-c', script], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: `${bin}:${process.env.PATH}`, REPO: 'acme/x', BRANCH: 'feat/DS-9-x', GITHUB_OUTPUT: out, GH_COUNT: String(count), GH_FAIL: fail } });
+    return `${readFileSync(out, 'utf8').trim()} | ${log.trim()}`;
+  };
+  t('DS-1366 AC1 AC2 the guard asks for every PR, open or closed, targeting the pushed branch, with pull-requests: read only',
+    `${(guardRun(0), readFileSync(argv, 'utf8').trim())} | ${env.BRANCH} | ${Object.entries(mapping(guard.keys.permissions.block)).map(([k, v]) => `${k}=${v.value}`).join()}`,
+    'pr list --repo acme/x --base feat/DS-9-x --state all --limit 1 --json number --jq length | ${{ github.ref_name }} | pull-requests=read');
+  t('DS-1366 AC1 a branch no PR has targeted sets base=false and says it is not a feature base', guardRun(0),
+    'base=false | ::notice::feat/DS-9-x is not a feature base: no pull request has ever targeted it, so its suites do not run');
+  t('DS-1366 AC2 a branch a PR has targeted sets base=true', guardRun(1),
+    'base=true | feat/DS-9-x is a feature base: a pull request targets it, so its suites run');
+  t('DS-1366 AC3 a failed lookup sets base=true and says the lookup failed', guardRun(0, '1'),
+    'base=true | ::warning::the lookup of pull requests targeting feat/DS-9-x failed, so its suites run as on a feature base');
+  t('DS-1366 AC1 AC2 AC3 the suites need the guard and skip only on its false, failing open otherwise',
+    `${base.keys.needs?.value} ${unquote(base.keys.if?.value ?? '')}`, "guard ${{ !cancelled() && needs.guard.outputs.base != 'false' }}");
+  t('DS-1366 AC2 the suite check keeps its name', checkNameOf(base), 'base tests');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can

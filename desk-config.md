@@ -488,6 +488,7 @@ such thing.
 | Review bar | `TODO` (`default` for desk-review's built-in bar, or the repo path of this repo's own, e.g. `docs/review-bar.md`) |
 | Review domain experts | `TODO` (skills a `/desk-review` finder loads for matching paths, one span each as `` `<glob>: <skill>` ``, e.g. `` `apps/api/pricing/**: energy-trader` ``; or `none`. A repo with UI starts from the UI default, with its own paths: `` `**/*.{tsx,jsx,vue,svelte,css}: ui-designer` `` `` `**/*.{tsx,jsx,vue,svelte}: ux-designer` `` and `` `<message files, e.g. messages/**>: ux-copywriter` ``) |
 | Project subagents sync | `TODO` (command a fresh worktree needs to link `.claude/agents`, or `none`) |
+| AWS fallback watch home | `bigbenjoman/desk-skills` (the repo, as `` `owner/name` ``, whose workflow `aws-fallback-watch.yml` runs the AWS fallback watchdog and holds its `DESK_AWS_WATCHED_REPOS` variable, e.g. `` `acme/ops` `` for a repo in the watched org that calls desk-skills' watch. `desk-ci.mjs aws-fallback status` reads the watched repos and the watchdog's last run there. Unset reads `bigbenjoman/desk-skills`) |
 
 ### Toolchain
 

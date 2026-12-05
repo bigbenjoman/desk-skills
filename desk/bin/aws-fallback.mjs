@@ -2,7 +2,8 @@
 // A repo's AWS fallback: the repo variable DESK_AWS_FALLBACK, which every AWS job's runs-on reads, so
 // at `on` the repo's CI runs on GitHub-hosted runners. Everything goes through `gh api`.
 //   node aws-fallback.mjs watch
-// The watchdog (.github/workflows/aws-fallback-watch.yml, every 10 minutes). For each repo in
+// The watchdog (.github/workflows/aws-fallback-watch.yml, every 10 minutes here, or called from a
+// workflow in another repo, which is then GITHUB_REPOSITORY and holds the issues). For each repo in
 // DESK_AWS_WATCHED_REPOS (comma-separated owner/name) it reads the AWS runner labels the repo's
 // .github/desk-ci.yml declares at its default branch. A repo with a job queued on one of them for over
 // 15 minutes gets its fallback turned on, an issue in this repo naming it, the time and the oldest
@@ -17,16 +18,19 @@
 // Deletes the repo's DESK_AWS_FALLBACK and reads it back, so its next runs queue for its AWS runners.
 //   node aws-fallback.mjs status [--repo owner/name]
 // Whether each repo's fallback is on and since when (the variable's updated_at), and when the
-// watchdog in HOME_REPO last ran. Without --repo, every repo HOME_REPO watches.
+// watchdog in its home last ran. Without --repo, every repo the home watches. The home is §4 AWS
+// fallback watch home (watchHome), whose aws-fallback-watch.yml runs the watch or calls this repo's.
 // desk-ci.mjs runs off and status as `desk-ci.mjs aws-fallback off|status`.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseCiConfig, CI_CONFIG, ghCall, awsSet } from './desk-ci.mjs';
+import { configValue } from './desk-env.mjs';
+import { ROWS } from './config-schema.mjs';
 
 export const FALLBACK_VAR = 'DESK_AWS_FALLBACK';
 export const WATCHED_VAR = 'DESK_AWS_WATCHED_REPOS';
 const WATCHDOG = 'aws-fallback-watch.yml';
-const HOME_REPO = 'bigbenjoman/desk-skills';
+export const HOME_REPO = ROWS.find((e) => e.id === 'aws-watch-home').default;
 export const STUCK_MS = 15 * 60e3;
 const ISSUE_PAGES = 20;
 const CANCEL_POLLS = 20;
@@ -239,6 +243,16 @@ export function status({ api, repos, home = HOME_REPO, log }) {
   return code;
 }
 
+// The watchdog's home: §4 AWS fallback watch home, read with `read`, else HOME_REPO where the row is
+// unset or there is no config to read. -> owner/name; throws on a value that is not one.
+export function watchHome(read = () => configValue('aws-watch-home')) {
+  let v;
+  try { v = read(); } catch { v = null; }
+  if (v == null || !String(v).trim()) return HOME_REPO;
+  if (!REPO.test(String(v).trim())) throw new Error(`§4 AWS fallback watch home wants owner/name, not ${v}`);
+  return String(v).trim();
+}
+
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const USAGE = 'usage: aws-fallback.mjs watch | off --repo owner/name | status [--repo owner/name]';
 
@@ -254,7 +268,11 @@ export function cli(args, env = process.env) {
     if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
     return off({ api: ghApi(), repo, log });
   }
-  if (cmd === 'status') return status({ api: ghApi(), repos: repo ? [repo] : [], log });
+  if (cmd === 'status') {
+    let home;
+    try { home = watchHome(); } catch (e) { console.error(msg(e)); return 2; }
+    return status({ api: ghApi(), repos: repo ? [repo] : [], home, log });
+  }
   console.error(USAGE);
   return 2;
 }

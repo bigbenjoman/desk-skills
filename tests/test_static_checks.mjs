@@ -234,7 +234,8 @@ t('AC1 on every event, and nothing lets it fail quietly', [step.if, Object.keys(
 t('AC1 before the suites are chosen and the shards planned', si >= 0 && si < steps.findIndex((s) => text(s.run).includes('scope_sections.mjs')), true);
 t('AC1 the shards need the plan job, so none starts until the stage passes', /\bplan\b/.test(job('shard').keys.needs?.value ?? ''), true);
 t('AC1 and the required tests job needs it, so its failure fails `tests`', /\bplan\b/.test(job('tests').keys.needs?.value ?? ''), true);
-t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 10, true);
+// 20, not 10, since the plan also builds bash 3.2 for its shards (up to 8 minutes, DS-1362).
+t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 20, true);
 const gs = steps.find((s) => text(s.run).includes('dead_code_guard.mjs')) ?? {};
 t('the plan job runs the dead-code baseline guard against the base on every pull request', [gs.run?.value, gs.if?.value, Object.keys(gs).sort()],
   ['node tests/dead_code_guard.mjs --base HEAD^1', "github.event_name == 'pull_request'", ['if', 'name', 'run']]);

@@ -781,6 +781,7 @@ import {
   decidePromotion,
   epicPending as epicPendingOf,
   epicState,
+  promotionOpens,
 } from './pass/promotion-pr.mjs';
 import {
   decideSupersededRepairs,
@@ -5885,7 +5886,10 @@ const gateAlive = (g) => {
 // most this many commits behind the default branch, and holds every spawn past it.
 // AUTOPILOT_BASE_BEHIND_MAX overrides it with a whole number.
 const BASE_BEHIND_MAX = /^\d+$/.test(process.env.AUTOPILOT_BASE_BEHIND_MAX ?? '') ? Number(process.env.AUTOPILOT_BASE_BEHIND_MAX) : 20;
-let baseHold = false;
+// A base that is only behind the default branch (nothing else needs it synced) syncs at most once per
+// this many hours, since each sync's push starts the base's CI. AUTOPILOT_BASE_SYNC_HOURS overrides the
+// 4 with a number of hours; 0 syncs it on every pass.
+const BASE_SYNC_MS = (/^\d+(\.\d+)?$/.test(process.env.AUTOPILOT_BASE_SYNC_HOURS ?? '') ? Number(process.env.AUTOPILOT_BASE_SYNC_HOURS) : 4) * 3_600_000;let baseHold = false;
 // Why a base outside feature mode holds, for the pass's verdict.
 let baseLag = null;
 // The base worktree's path, set below.
@@ -6030,7 +6034,10 @@ if (BASE && SOURCE && BASE !== SOURCE) {
     name: 'base sync',
     snapshot: () => ({
       queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', sliceBad: SLICE.bad,
-      behindMax: BASE_BEHIND_MAX, gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null),
+      behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
+      promotionDue: promotionOpens({ promotion: fresh.promotion ?? null, featureMode: fresh.feature === true, epicOn, epicDue: epicDue(fresh), gateBusy },
+        (pr) => promotionMerge(pr)?.state === 'MERGED'),
+      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
       push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
@@ -6155,7 +6162,8 @@ function promotionRed(qx, v) {
 }
 
 // A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
-// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler.
+// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
+// promotionOpens before it (sh answers the second read from the first, unless a push came between).
 function promotionMerge(pr) {
   const raw = sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   try { return JSON.parse(raw); } catch { return null; }
