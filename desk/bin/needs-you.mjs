@@ -3381,9 +3381,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     : '');
   const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${asked(ok)}`, message });
   if (TEXT_ACTIONS[verb] === 'needs' && !text.trim()) return say(false, verb === 'move' ? 'move needs the batch to move it to.' : `${verb} needs the text to record.`);
-  // A file the answer names is copied where the ticket's next worker reads it, before any requeue.
-  if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
-  const ans = (decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
+  const ans =(decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
   // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
   // resume of "not now" puts a park off too, with no owner, so it is refused the same way, but only
   // where answer.mjs would put one off: a parked, unheld ticket with a question. A PR's answer or
@@ -3397,6 +3395,9 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     ? unownedRefusal(heldBehind(r, ticket), owner, verb === 'waiting' ? 'waiting' : 'not-now')
     : null;
   if (unowned) return say(false, unowned);
+  // A file the answer names is copied where the ticket's next worker reads it, before any requeue, and
+  // only once the answer is taken: a refused one copies nothing.
+  if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   const putOff = () => addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: owner, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
   // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
