@@ -225,9 +225,9 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   const base = parseWorkflow(ownWf('base-tests.yml')), called = parseWorkflow(own);
   const push = mapping(base.on.block).push;
   t('AC1 the base workflow runs on each push to feat/** and on no other event', `${Object.keys(mapping(base.on.block)).join()} ${push && mapping(push.block).branches?.value}`, "push ['feat/**']");
-  t('AC1 its one job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'base=./.github/workflows/tests.yml');
+  t('AC1 its base job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'guard= base=./.github/workflows/tests.yml');
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
-  const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
+  const checks = base.jobs.filter((j) => j.keys.uses).flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
   // The plan's scope step, its script run with a stub node that prints the command it was given.
   const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
@@ -291,6 +291,25 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('DS-1359 AC2 a pull request keeps its own group, which cancels the run on its old head',
     [of(pr(7, 201)), of(pr(7, 202)), of(pr(8, 203))].join(' | '), 'tests-7 cancel=true | tests-7 cancel=true | tests-8 cancel=true');
   t('DS-1359 a feature base push calling tests.yml keeps a group of its own', of(push('refs/heads/feat/DS-1305-x', 301)), 'tests-301 cancel=false');
+}
+
+// DS-1366: ticket branches are named feat/DS-NNNN-* too, so a guard job decides whether the pushed
+// branch is a feature base (any pull request, open or closed, has targeted it) before the suites run.
+{
+  const yml = ownWf('base-tests.yml');
+  const jobs = Object.fromEntries(parseWorkflow(yml).jobs.map((j) => [j.id, j]));
+  const guard = jobs.guard, base = jobs.base;
+  const script = yml.slice(yml.indexOf('run: |'), yml.indexOf('\n  base:'));
+  t('DS-1366 AC1 AC2 the guard asks for every PR, open or closed, targeting the pushed branch, with pull-requests: read only',
+    `${script.includes('gh pr list --repo "$REPO" --base "$BRANCH" --state all --limit 1')} ${/BRANCH: \$\{\{ github\.ref_name \}\}/.test(yml)} ${mapping(guard.keys.permissions.block)['pull-requests']?.value} ${Object.keys(mapping(guard.keys.permissions.block)).join()}`,
+    'true true read pull-requests');
+  t('DS-1366 AC1 a branch no PR has targeted sets base=false and says it is not a feature base',
+    /else\n\s+echo "::notice::\$BRANCH is not a feature base[^\n]*"\n\s+echo base=false >> "\$GITHUB_OUTPUT"/.test(script), true);
+  t('DS-1366 AC3 a failed lookup sets base=true and says the lookup failed',
+    /else\n\s+echo "::warning::the lookup of pull requests targeting \$BRANCH failed[^\n]*"\n\s+echo base=true >> "\$GITHUB_OUTPUT"\n\s+fi\s*$/.test(script), true);
+  t('DS-1366 AC1 AC2 AC3 the suites need the guard and skip only on its false, failing open otherwise',
+    `${base.keys.needs?.value} ${unquote(base.keys.if?.value ?? '')}`, "guard ${{ !cancelled() && needs.guard.outputs.base != 'false' }}");
+  t('DS-1366 AC2 the suite check keeps its name', checkNameOf(base), 'base tests');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
