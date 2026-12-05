@@ -410,7 +410,8 @@ granted() {
   note grant
 }
 # How many commands may hold this lock at once. Read before any lease is taken, so a run granted one
-# starts its command at once: the lock file it also holds is bounded by `ceiling`.
+# starts its command at once. The pool may grow while a run waits for its lease, so the lock file a
+# granted run also holds is not bounded by what is read here (below).
 slots=1
 if [ "$name" = test ] || [ "$name" = tsc ]; then
   want="${DESK_TEST_LOCK_SLOTS:-}"
@@ -501,20 +502,21 @@ held_text() { if [ -n "$express" ]; then echo "all $slots slots and the express 
 
 # A run granted its lease with the slot kind on also takes the first free lock file of its lock, without
 # waiting, and holds it while the command runs, so a wrapper of an older release, which waits on the lock
-# files alone, queues behind it rather than taking the same slot. None free: the lease alone.
+# files alone, queues behind it rather than taking the same slot. The pool can have grown past `ceiling`
+# while the run waited, so the scan has no ceiling: each busy file has a live holder, so it ends at a free
+# one, and a file past the pool held by a lease owner is no slot to any reader (suite-wait.mjs
+# lockFileRuns). It stops early only where a file cannot be made: the lease alone.
 if [ -n "${on_granted:-}" ]; then
   if command -v flock >/dev/null 2>&1; then
     i=1
-    while [ "$i" -le "$ceiling" ]; do
-      if exec 9>>"$(slot_path "$i")"; then
-        flock -n 9 && { holder "$i"; break; }
-        exec 9>&-
-      fi
+    while exec 9>>"$(slot_path "$i")"; do
+      flock -n 9 && { holder "$i"; break; }
+      exec 9>&-
       i=$((i + 1))
     done
   elif [ -d "$dir" ] && [ -w "$dir" ]; then
     i=1
-    while [ "$i" -le "$ceiling" ]; do
+    while :; do
       d="$(slot_path "$i").d"
       # A directory whose holders have all exited is taken over, as the mkdir path below does.
       if [ -d "$d" ] && p="$(cat "$d/pid" 2>/dev/null)" && [ -n "$p" ]; then
@@ -522,6 +524,7 @@ if [ -n "${on_granted:-}" ]; then
         [ -n "$live" ] || { mv "$d" "$d.stale.$$" 2>/dev/null && rm -rf "$d.stale.$$" 2>/dev/null; }
       fi
       mkdir "$d" 2>/dev/null && { echo "$$" > "$d/pid"; break; }
+      [ -d "$d" ] || break
       i=$((i + 1))
     done
   fi
