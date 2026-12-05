@@ -331,8 +331,16 @@ await sleep(200);
 t('DS-1280 c on the coding default leaves the subscriptions file unchanged', subsText(), before);
 t('DS-1280 and says it already codes', S.frame().includes('Coding already uses #1 Claude Ultra (me@example.test).'), true);
 await S.press('r');
+f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
+t('DS-1279 AC4 r on a Claude subscription makes it the reviews default, with no coding worker counts',
+  `${subsText() === before} ${said(f).includes('✓ Reviews now use #1 Claude Ultra (me@example.test). u undoes.')}`, 'false true');
+t('DS-1279 AC4 the headline names the Claude reviewer', f[3].startsWith('Coding uses #1 Claude Ultra (me@example.test). Reviews use #1 Claude Ultra (me@example.test).'), true);
+await S.press('u');
+f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
+t('DS-1279 AC4 u: Codex reviews again, the Reviews table gone', `${subsText().includes('## Reviews')} ${said(f).includes('Reviews use #4 Codex (codexmain) again.')} ${f[3].includes('Reviews use #4 Codex (codexmain).')}`, 'false true true');
+// The write gave the file its header: put the fixture back as it was for the byte checks below.
+subscriptions(PINNED);
 await sleep(200);
-t('DS-1280 r on a Claude subscription is refused, the file unchanged', `${subsText() === before} ${said(S.frame()).includes("#1 Claude Ultra (me@example.test) can't be chosen for reviews: desk can't review on Claude yet.")}`, 'true true');
 await S.press('x');
 await sleep(200);
 t('AC9 x on the default does not remove it', subsText(), before);

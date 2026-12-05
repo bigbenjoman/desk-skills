@@ -960,8 +960,9 @@ export function interactive({
     // A found folder with no number goes through its tool's default, which leaves an OpenCode Go coding
     // default in place: it would say coding moved while Go still codes.
     if (coding && s.n == null && was?.tool === GO) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
-    // A count desk does not keep (a Codex or Go row's workers) is left out rather than read as 0.
-    const counts = [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
+    // A count desk does not keep (a Codex or Go row's workers) is left out rather than read as 0. A row's
+    // count is of its coding workers, so reviews name none: a Claude reviewer's would read as reviews.
+    const counts = !coding ? [] : [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
       was?.running != null ? `${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : null].filter(Boolean);
     const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}.${counts.length ? ` ${counts.join('; ')}.` : ''} u undoes.`;
     // A found folder the file does not list has no number yet, so it goes through its tool's default. A
