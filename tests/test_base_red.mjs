@@ -394,6 +394,16 @@ test('DS-989 AC4 a kept red read older than five minutes is read afresh: a rerun
   assert.equal(calls.runs, 2);
 });
 
+test('DS-1384 a kept list holding a cancelled run is read afresh past five minutes: a rerun that failed on the same tip shows', () => {
+  const path = join(scratch('base-red-cache-'), 'base-runs.json');
+  const commits = { [sha('g')]: { parent: sha('f'), runs: [cancelled('u/c')] }, [sha('f')]: { parent: null, runs: [run('tests', 'success')] } };
+  const { read } = counted(commits, { tip: sha('g') });
+  assert.equal(loop(path, read, t0).state, 'green');
+  commits[sha('g')].runs = [run('tests', 'failure', 'u/r')];
+  assert.equal(loop(path, read, t0 + RED_KEEP_MS).state, 'green');
+  assert.equal(loop(path, read, t0 + RED_KEEP_MS + 1).state, 'red');
+});
+
 test('DS-989 a tip read with no parent (git ls-remote) takes it from a commit read, kept for the next loop', () => {
   const path = join(scratch('base-red-cache-'), 'base-runs.json');
   const r = reader(below, { tip: sha('b') }), calls = { commit: 0, runs: 0 };

@@ -464,10 +464,11 @@ export const untestedWords = (r) => `${r.branch}'s last green run tested nothing
 // A list holding a failure is kept only RED_KEEP_MS, not the cache's whole lifetime: a rerun of a red
 // run on the same commit (by hand, or the pass's) changes it (the check-runs read, filter=latest, gives
 // the rerun's newest attempt), and the driver holds every merge until it reads that, while a green list
-// stays as it is.
+// stays as it is. A list holding a cancelled run is kept the same way: the walk passes over that run, and
+// a rerun of it on the same commit can fail.
 const completed = (runs) => Array.isArray(runs) && runs.length > 0 && runs.every((r) => String(r?.status ?? '').toLowerCase() === 'completed');
 export const RED_KEEP_MS = 5 * 60 * 1000;
-const anyFailed = (runs) => runs.some((r) => FAILED.has(String(r?.conclusion ?? '').toLowerCase()));
+const readAgain = (runs) => runs.some((r) => { const c = String(r?.conclusion ?? '').toLowerCase(); return FAILED.has(c) || c === 'cancelled'; });
 export function cachedRead(read, cache, required = [], { now = Date.now() } = {}) {
   let tipSha = null;
   const keep = (c) => { if (c && cache.get(`commit:${c.sha}`) === undefined) cache.set(`commit:${c.sha}`, c.parent ?? null); return c; };
@@ -488,11 +489,11 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
     jobs: read.jobs,
     runs: (sha) => {
       const kept = cache.get(`runs:${sha}`);
-      // A bare list is a green one; one holding a failure was kept before red lists were dated, and is read again.
-      if (Array.isArray(kept) && !anyFailed(kept)) return kept;
+      // A bare list is a green one; one holding a failure or a cancelled run was kept before such lists were dated, and is read again.
+      if (Array.isArray(kept) && !readAgain(kept)) return kept;
       if (kept?.red != null && now - kept.red <= RED_KEEP_MS && Array.isArray(kept.runs)) return kept.runs;
       const runs = read.runs(sha);
-      if (completed(runs) && (sha !== tipSha || required.every((name) => runs.some((r) => r?.name === name)))) cache.set(`runs:${sha}`, anyFailed(runs) ? { red: now, runs } : runs);
+      if (completed(runs) && (sha !== tipSha || required.every((name) => runs.some((r) => r?.name === name)))) cache.set(`runs:${sha}`, readAgain(runs) ? { red: now, runs } : runs);
       return runs;
     },
   };
