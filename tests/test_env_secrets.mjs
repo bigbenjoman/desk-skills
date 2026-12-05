@@ -5,7 +5,7 @@
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
-import { mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -289,6 +289,29 @@ if (process.getuid?.() !== 0) {
   const r3e = existingRun(cfg);
   chmodSync(wt, 0o755); chmodSync(join(wt, '.env'), 0o600);
   t('--existing: a copy whose keys can be neither taken out nor removed is exit 3, at once', [r3e.status, /may still hold a key/.test(r3e.stderr)], [3, true]);
+}
+// An env file read-only for its owner (chmod 400, 440) is stripped in place, kept with its mode, never removed.
+const wtBefore = readFileSync(join(wt, '.env'), 'utf8');
+const tmpLeft = () => readdirSync(wt).filter((f) => f.startsWith('.env.tmp.'));
+for (const m of [0o400, 0o440]) {
+  writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\nLOCAL=1\n'); chmodSync(join(wt, '.env'), m);
+  const rro = existingRun(cfg);
+  const kept = existsSync(join(wt, '.env'));
+  t(`--existing strips an env file of mode ${m.toString(8)} in place and keeps its mode`,
+    [rro.status, rro.stderr, kept && readFileSync(join(wt, '.env'), 'utf8'), kept && (statSync(join(wt, '.env')).mode & 0o777).toString(8), tmpLeft()],
+    [0, '', '# OLD_API_KEY left out by desk: workers hold no keys\nLOCAL=1\n', m.toString(8), []]);
+  if (kept) chmodSync(join(wt, '.env'), 0o600);
+}
+{
+  const roPrim = readFileSync(join(repo, '.env'), 'utf8');
+  chmodSync(join(repo, '.env'), 0o400); rmSync(join(wt, '.env'));
+  const rro = spawnSync('bash', [join(BIN, 'copy-env.sh')], { cwd: wt, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+  chmodSync(join(repo, '.env'), 0o600);
+  t('a copy from a primary env file of mode 400 seeds, stripped, with that mode',
+    [rro.status, rro.stderr, readFileSync(join(wt, '.env'), 'utf8').includes('sk-abc'), (statSync(join(wt, '.env')).mode & 0o777).toString(8), readFileSync(join(repo, '.env'), 'utf8') === roPrim],
+    [0, '', false, '400', true]);
+  t('the copy of a mode 400 file leaves no temporary file', tmpLeft(), []);
+  chmodSync(join(wt, '.env'), 0o600); writeFileSync(join(wt, '.env'), wtBefore);
 }
 
 // ---- DS-1375: webhook signing keys stay out of a worktree and out of what a worker prints -------------
