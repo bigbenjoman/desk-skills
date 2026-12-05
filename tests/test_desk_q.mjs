@@ -2043,11 +2043,17 @@ dated('s685', 5685, { hours: twelveHours, tickets: { 'DS-685': { ...heldBy('OPS-
   const groupOf685 = (key) => { let g = null; for (const l of s685) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
   t('DS-685 AC5 DS-1376 AC3 on the repo screen the ticket held on the person\'s step is under Waiting, not Put off',
     `${groupOf685('DS-685')} ${s685.some((l) => /^ {2}Put off · /.test(l))}`, 'Waiting false');
-  // The header's needs-you count and Waiting count each equal the rows under that heading, as desk-q audit reads them.
+  // The header's needs-you count and Waiting count each equal the rows under that heading, as desk-q audit
+  // reads them: the Queue's rows alone, from its first heading to the blank line before the key.
   const { sectionsOf, headerCounts } = await import('../desk/bin/desk-q-audit.mjs');
-  const sec685 = sectionsOf(s685), head685 = headerCounts(s685.find((l) => l.includes('need you') || l.includes('needs you') || l.includes('nothing needs you')) ?? '');
+  const q685 = s685.slice(s685.findIndex((l) => /^ {2}(Running|Ready|Merging|Waiting|Held by the orchestrator|Needs you|For a session|Put off) · \d+$/.test(l)));
+  const end685 = q685.findIndex((l) => !l.trim());
+  const sec685 = sectionsOf(end685 < 0 ? q685 : q685.slice(0, end685)), head685 = headerCounts(s685.find((l) => l.includes('need you') || l.includes('needs you') || l.includes('nothing needs you')) ?? '');
   t('DS-1376 AC3 the header counts what Needs you and Waiting list',
     ['Needs you', 'Waiting'].map((n) => `${n} ${head685[n]} ${sec685[n]?.rows ?? 0}`).join(' / '), 'Needs you 1 1 / Waiting 2 2');
+  // Waiting holds the step-held row too, which waits on a person's step, not a ticket, so no note says
+  // every waiting row waits on one ticket.
+  t('DS-1376 waitCause names no one ticket while Waiting holds a step-held row', Q.waitCause(r685), null);
 }
 const starts541 = (key) => (lines(Q.repoScreen(r541(), { now: FIXED })).find((x) => new RegExp(`^ +\\d+ {2}${key} `).test(x)) ?? '').slice(83, 96).trim();
 const T541 = Q.forecastOf(r541(), { now: FIXED }).T;

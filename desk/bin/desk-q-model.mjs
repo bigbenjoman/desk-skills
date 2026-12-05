@@ -751,9 +751,10 @@ function blockerHold(q, key, b, ctx, seen) {
 // The walk is the wait graph's, over this queue alone (wait-graph.mjs queueGraph).
 export const waitRoots = (q, t) => queueGraph(q).rootsFrom(q, unmergedBlockers(q, t), t.key);
 // What a repo row's waiting tickets all wait on, where that is one ticket and nothing else of the row is
-// ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise.
-export function waitCause(r) {
-  if (r.error || !r.rows || count(r, 'ready')) return null;
+// ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise, and while Waiting
+// also holds needsCount's stepRows (`nc`, waitingCount), each behind an item Needs you lists, not a ticket.
+export function waitCause(r, nc = countOf(r)) {
+  if (r.error || !r.rows || count(r, 'ready') || nc?.stepRows?.length) return null;
   const waiting = [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'waiting');
   if (!waiting.length) return null;
   const roots = new Map();
@@ -4183,7 +4184,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // What a narrow table left out: merging counts, in cyan, then ready tickets with no free slot.
   const ok = list.filter((r) => !r.error);
   // A row whose WAIT is all behind one ticket says which.
-  for (const r of ok) { const c = waitCause(r); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
+  for (const r of ok) { const c = waitCause(r, needs.get(r)); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
   if (lay.drop.includes('MERGING')) {
     for (const r of ok.filter((x) => count(x, 'merging'))) {
       const m = count(r, 'merging');
@@ -5885,7 +5886,7 @@ function repoFigures(r, needs, now, checkin) {
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: waitingCount(r, needs),
     needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
     workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
-    all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null };
+    all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r, needs) ?? null };
 }
 
 // The Levers line's figures: `state` is the line's (`fault`, `unbuilt`, `stale`, else the view's own),

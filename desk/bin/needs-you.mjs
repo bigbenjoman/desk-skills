@@ -2927,7 +2927,8 @@ function stampItem(r, x, item, by = null) {
 // `shown`, less `putOff`, those put off with unchanged inputs. A row held only by a person's step
 // is in `stepRows`, not `rows`, while a step holding it is not put off: it needs the person, but is
 // counted once, through its step item. A reader that draws "not in rows" as put off draws
-// `stepRows` apart (desk-q under Waiting, behind the item), so only a row whose every step is put off is drawn put off.
+// `stepRows` apart (desk-q under Waiting, behind the item), so a held row is drawn put off only while
+// no item holding it is listed (each put off or dismissed).
 // `items` are the counted items that are not ticket rows (steps, follow-ons, asks, sign-ins, …), each
 // { r, t, item }, so a reader can draw a row for every one it counts; `offItems` those put off.
 // Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
