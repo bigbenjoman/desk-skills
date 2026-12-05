@@ -76,6 +76,28 @@ const CAP = { config: 3, effective: 3, why: null };
   t('AC1 desk-q audit with no repo audits every batch', W.run('audit').out.trim(), 'desk-q audit: shop clean');
 }
 
+// ---- DS-1376 AC1 AC2 AC4: a blocker row naming a PR under a merge hold with a long reason, and a
+// "Never runs with" list of 40 tickets, each fit the audit's 175 columns on the ticket's own screen
+{
+  const why = `run the production migration for the orders table by hand first, ${'then check every replica has caught up before anything else merges, '.repeat(2)}`.trim();
+  const held = { state: 'done', result: { pr: 1384 }, pr_status: { pr: 1384, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', checks: [], at: minsAgo(1) },
+    merge_blocked: `merge hold: ${why} — db/migrations/**, 1 file(s), e.g. db/migrations/0042.sql` };
+  const collides = Array.from({ length: 40 }, (_, i) => `SH-${100 + i}`).join('|');
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': held, 'SH-3': { state: 'parked', held_by: 'SH-2', park: { question: 'held by orchestrator: blocked by SH-2' } },
+    'SH-4': { ...READY, collides_with: collides } }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('DS-1376 AC4 the long blocker row and the long collision list audit with no width break', `${r.code} ${parseBreaks(r.out).filter((b) => b.invariant === 'width').map((b) => b.text).join(' | ')}`, '0 ');
+  const page = (key) => W.run('shop', 'show', key, '--plain').out.split('\n');
+  const blocker = page('SH-3').find((l) => /^ {2}◆ SH-2 /.test(l)) ?? '';
+  // Drawn with no width (--plain) the row is whole, and wider than the audit's 175 columns, so the clean
+  // audit above is the row cut with … at the screen's width.
+  t('DS-1376 AC1 the blocker row names the merge hold, and whole it is wider than the audit\'s screen',
+    `${blocker.includes('#1384: only a person merges it: run the production migration')} ${blocker.length > 175}`, 'true true');
+  const never = page('SH-4').filter((l) => /^(Never runs with| {16}\S)/.test(l));
+  t('DS-1376 AC2 the 40-ticket list wraps onto lines of at most 96 columns, every ticket on them',
+    `${never.length > 1} ${Math.max(...never.map((l) => l.length)) <= 96} ${never.join(' ').match(/SH-1\d\d/g)?.length}`, 'true true 40');
+}
+
 // ---- AC1/AC3: workers running against the live worker sessions
 {
   // issue-1785: a registry with 0 live sessions and 1 stale running row shows 0 running, so the
