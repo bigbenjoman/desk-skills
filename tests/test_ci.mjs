@@ -231,7 +231,11 @@ t('own workflow lints clean', linted(own), '');
   t('AC1 the bash 3.2 shards need only the plan', needs('bash32_shard'), 'plan');
   t('AC1 no job but the plan, the shards and the aggregate', jobs.map((j) => j.id).join(' '), 'plan shard bash32_shard tests record');
   t('AC1 the plan builds bash 3.2 only when it plans bash 3.2 shards', step('plan', 'Build bash 3.2 for the shards')?.if?.value, "steps.bash32.outputs.matrix != ''");
-  t('AC2 the plan runs the bash 3.2 check, the scan always', /--scan-only \$SHELLS/.test(check?.run?.block.map((l) => l.text).join('\n')), true);
+  t('AC3 a failed shared build fails nothing in the plan', step('plan', 'Build bash 3.2 for the shards')?.['continue-on-error']?.value, 'true');
+  t('AC3 each bash 3.2 shard still builds or restores its own, on its PATH', jobSteps(job('bash32_shard')).filter((s) => s.uses?.value === './.github/actions/bash32').map((s) => s.with?.block?.length ?? 0).join(), '0');
+  const env = mapping(check.env.block);
+  t('AC2 AC5 the check runs on every change, over the chosen shells, parsing only with bash 3.2 shards planned',
+    [check.if?.value, env.SHELLS?.value, env.PARSE?.value], [undefined, '${{ steps.scope.outputs.shells }}', "${{ steps.bash32.outputs.matrix != '' }}"]);
   t('AC4 the check fails nothing in the plan, and is a plan output', `${check?.['continue-on-error']?.value} ${outputs.bash32_check?.value}`, 'true ${{ steps.bash32_check.outcome }}');
   t('AC4 the aggregate reads it and fails naming it', `${mapping(aggregate.env.block).BASH32?.value} ${/\[ "\$BASH32" = success \][^\n]*bash 3\.2 check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
     '${{ needs.plan.outputs.bash32_check }} true');

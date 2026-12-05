@@ -267,7 +267,7 @@ b32_body=$(step_body "Run the suites under bash 3.2")
 res=$(cat "$RT/result/bash32-1.txt" 2>/dev/null)
 check "DS-1312 AC1 the bash 3.2 shard step writes a failed suite into its result file, and fails" \
   '[ $src -ne 0 ] && printf "%s\n" "$res" | grep -qx "failed=test_broken.sh" && printf "%s\n" "$res" | grep -qx "rc=1"'
-tests_b32(){ out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=$1 BASH32_MATRIX=$2 bash -e -c "$tests_body" 2>&1); trc=$?; }
+tests_b32(){ out=$(cd "$RT/job" && PLAN=${3:-success} BASH32=${4-success} SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=$1 BASH32_MATRIX=$2 bash -e -c "$tests_body" 2>&1); trc=$?; }
 tests_b32 failure '{"include":[{"shard":1},{"shard":2}]}'
 check "DS-1312 AC1 a failed bash 3.2 shard fails the tests job naming its suite, and one with no result file is named" \
   '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shard 1/2 failed: test_broken.sh" && printf "%s\n" "$out" | grep -q "^bash 3.2 shard 2/2 did not finish" && printf "%s\n" "$out" | grep -qx "shard 1/1 passed"'
@@ -276,6 +276,25 @@ check "DS-1312 AC2 no bash 3.2 shards planned: the tests job passes with the job
   '[ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shards: skipped, the change touches no shell script"'
 tests_b32 success ''
 check "DS-1312 AC2 bash 3.2 shards that ran with none planned fail the tests job" '[ $trc -ne 0 ]'
+# The plan's bash 3.2 check fails nothing there; the tests job fails on it by name, unless the plan
+# itself failed, which it names instead.
+tests_b32 skipped '' success failure
+check "DS-1362 AC4 a failed bash 3.2 check in the plan fails the tests job naming it" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qxF "bash 3.2 check (the plan'"'"'s \"Shell scripts under bash 3.2\" step): failure"'
+tests_b32 skipped '' failure ''
+check "DS-1362 AC4 a failed plan fails the tests job naming the plan, not the check it never reported" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "plan: failure" && ! printf "%s\n" "$out" | grep -q "bash 3.2 check"'
+# The plan's check step itself: the scan always, and Docker's `bash -n` only with bash 3.2 shards planned.
+chk_body=$(step_body "Shell scripts under bash 3.2")
+mkdir -p "$T/dockerbin"; printf '#!/bin/sh\necho "$@" >> "%s/docker.calls"\n' "$T" > "$T/dockerbin/docker"; chmod +x "$T/dockerbin/docker"
+printf '#!/usr/bin/env bash\nv=Ab\necho "${v,,}"\n' > "$T/b4.sh"
+chk_run(){ rm -f "$T/docker.calls"; out=$(cd "$S/.." && PATH="$T/dockerbin:$PATH" SHELLS="$T/b4.sh" PARSE=$1 bash -e -c "$chk_body" 2>&1); crc=$?; }
+chk_run false
+check "DS-1362 AC2 AC5 with no bash 3.2 shards planned the check scans, fails naming the script and line, and runs no Docker" \
+  '[ $crc -ne 0 ] && printf "%s\n" "$out" | grep -qF "$T/b4.sh:3:" && [ ! -e "$T/docker.calls" ]'
+chk_run true
+check "DS-1362 AC2 with bash 3.2 shards planned the check scans and runs bash -n in Docker" \
+  '[ $crc -ne 0 ] && printf "%s\n" "$out" | grep -qF "$T/b4.sh:3:" && grep -q "^run " "$T/docker.calls"'
 # AC7: the same under bash 3.2.
 case "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" in
   3) [ "$(/bin/bash -c 'echo "$BASH_VERSION"')" = "$BASH_VERSION" ] || checks /bin/bash ;;
