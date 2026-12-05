@@ -7,6 +7,7 @@
 //   import { NOW, sixWeeks, writeBuild } from './levers-fixture.mjs'
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 const V = await import('../desk/bin/levers-view.mjs');
@@ -102,4 +103,23 @@ export function writeBuild(dir, view) {
   w(join(dir, 'view.json'), `${JSON.stringify(view)}\n`);
   writeSlices(dir, view);
   V.writeChangesSlices(view, dir, NOW);
+}
+
+// `node tests/levers-fixture.mjs <out>`: for a test that cannot load desk's Node modules itself (the
+// app's, under jsdom), writes the build to <out>/levers, the static pages to <out>/pages/<file>, and
+// desk-ui's answer to each GET /api/levers/<page> to <out>/api/<page>.json as { status, json }: 3 minutes
+// after the build, and as <page>@old.json 30 hours after it.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2]) {
+  const out = process.argv[2];
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const { makeLevers } = await import('../desk/bin/desk-ui-levers.mjs');
+  const view = sixWeeks();
+  const dir = join(out, 'levers');
+  writeBuild(dir, view);
+  for (const [file, html] of Object.entries(renderPages(view))) w(join(out, 'pages', file), html);
+  const names = ['overview', 'levers', 'trends', 'changes', 'ops', ...view.panels.board.levers.map((l) => `lever-${l.lever}`)];
+  for (const [suffix, after] of [['', 3 * MIN], ['@old', 30 * HOUR]]) {
+    const L = makeLevers({ dir: () => dir, now: () => NOW + after });
+    for (const n of names) w(join(out, 'api', `${n}${suffix}.json`), JSON.stringify(n === 'ops' ? L.ops() : L.page(n)));
+  }
 }

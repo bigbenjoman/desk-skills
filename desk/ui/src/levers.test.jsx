@@ -1,7 +1,8 @@
-// The Levers screen over a real Levers build: tests/levers-fixture.mjs writes the slices, desk-ui's own
-// reads (desk/bin/desk-ui-levers.mjs) answer GET /api/levers/<page> from them, and the static pages are
-// rendered from the same view, so the screen and the static page are compared on the same fixture.
+// The Levers screen over a real Levers build: tests/levers-fixture.mjs, run in Node, writes the slices,
+// the static pages rendered from the same view, and desk-ui's own answer (desk/bin/desk-ui-levers.mjs) to
+// each GET /api/levers/<page>, so the screen and the static page are compared on the same fixture.
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,45 +11,41 @@ import { Levers, leversPage, linkTo, RANGE_KEY } from './levers.jsx';
 import { MergeAndParking } from './repos.jsx';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-let F, P, view, pages, levers, DIR;
-const NOW_OFFSET = 3 * 60_000;
+const NOW = Date.parse('2026-12-29T08:07:00.000Z'); // the fixture's build
+const ROOT = `${process.cwd()}/../..`; // the checkout, from desk/ui
+let OUT;
 
-beforeAll(async () => {
-  process.env.HOME = mkdtempSync(join(tmpdir(), 'levers-ui-'));
-  F = await import('../../../tests/levers-fixture.mjs');
-  P = await import('../../bin/levers-page.mjs');
-  const L = await import('../../bin/desk-ui-levers.mjs');
-  view = F.sixWeeks();
-  DIR = mkdtempSync(join(tmpdir(), 'levers-build-'));
-  F.writeBuild(DIR, view);
-  pages = P.renderPages(view);
-  levers = L.makeLevers({ dir: () => DIR, now: () => F.NOW + NOW_OFFSET });
+beforeAll(() => {
+  OUT = mkdtempSync(join(tmpdir(), 'levers-ui-'));
+  execFileSync(process.execPath, [`${ROOT}/tests/levers-fixture.mjs`, OUT], { env: { ...process.env, HOME: join(OUT, 'home') }, stdio: 'pipe' });
 }, 60_000);
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
+// desk-ui's answer to GET /api/levers/<page>, `suffix` '@old' for 30 hours after the build.
+const answer = (page, suffix = '') => { try { return JSON.parse(readFileSync(join(OUT, 'api', `${page}${suffix}.json`), 'utf8')); } catch { return { status: 404, json: { error: { message: 'No such Levers page.' } } }; } };
 // The server's answer to each read, by URL.
-const server = (over = {}) => vi.fn(async (url) => {
+const server = (over = {}, suffix = '') => vi.fn(async (url) => {
   if (over[url]) return over[url]();
   const m = /^\/api\/levers\/([^?]+)$/.exec(url);
   if (!m) return json({ error: { message: 'No such route.' } }, 404);
-  const r = m[1] === 'ops' ? levers.ops() : levers.page(decodeURIComponent(m[1]));
+  const r = answer(decodeURIComponent(m[1]), suffix);
   return json(r.json, r.status);
 });
 const open = async (path, get = server(), go = vi.fn()) => {
-  const r = render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(F.NOW).toISOString() } } }} get={get} />);
+  const r = render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={get} />);
   await waitFor(() => expect(document.querySelector('[data-body], [data-skeleton]')).toBeTruthy());
   return { go, get, ...r };
 };
 const body = () => document.querySelector('[data-body]');
-const staticMain = (file) => pages[file].split('<main id="page-body" class="pb">\n')[1].split('\n</main>')[0];
+const staticMain = (file) => readFileSync(join(OUT, 'pages', file), 'utf8').split('<main id="page-body" class="pb">\n')[1].split('\n</main>')[0];
 const text = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
 
 describe('Levers', () => {
   it('AC1 /levers opens the Overview with the Overview, Levers, Trends and Changes tabs', async () => {
     await open('/levers');
     const tabs = [...document.querySelectorAll('.utabs a')].map((a) => a.textContent);
-    expect(tabs).toEqual(['Overview', `Levers ${view.panels.board.levers.length}`, 'Trends', 'Changes 7 days']);
+    expect(tabs).toEqual(['Overview', `Levers ${answer('overview').json.levers}`, 'Trends', 'Changes 7 days']);
     expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toBe('Overview');
     expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
   });
@@ -123,7 +120,7 @@ describe('Levers', () => {
   });
 
   it('AC13 a slice desk can’t read shows the last good copy and says why', async () => {
-    const r = levers.page('trends');
+    const r = answer('trends');
     const get = server({ '/api/levers/trends': () => json({ ...r.json, kept: { reason: 'trends.json isn’t there, so this is the last copy desk read.' } }) });
     await open('/levers/trends', get);
     expect(screen.getByText('trends.json isn’t there, so this is the last copy desk read.')).toBeTruthy();
@@ -131,10 +128,7 @@ describe('Levers', () => {
   });
 
   it('AC8 (B) out of date: the banner, and the page greyed', async () => {
-    const L = await import('../../bin/desk-ui-levers.mjs');
-    const late = L.makeLevers({ dir: () => DIR, now: () => F.NOW + 30 * 3600_000 });
-    const get = vi.fn(async () => { const r = late.page('overview'); return json(r.json, r.status); });
-    await open('/levers', get);
+    await open('/levers', server({}, '@old'));
     expect(document.querySelector('.banner.crit').textContent).toMatch(/^These numbers are out of date\. Nothing has rebuilt Levers since Tue 29 Dec, 08:07\./);
     expect(document.querySelector('main.lv').getAttribute('data-age')).toBe('old');
   });
@@ -143,14 +137,14 @@ describe('Levers', () => {
     const get = server();
     const { rerender } = await open('/levers', get);
     const reads = get.mock.calls.filter(([u]) => u === '/api/levers/overview').length;
-    rerender(<Levers path="/levers" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(F.NOW + 60_000).toISOString() } } }} get={get} />);
+    rerender(<Levers path="/levers" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW + 60_000).toISOString() } } }} get={get} />);
     await waitFor(() => expect(get.mock.calls.filter(([u]) => u === '/api/levers/overview').length).toBe(reads + 1));
   });
 
   it('every rule of the static page’s styles is in the screen’s', () => {
-    const src = readFileSync(new URL('../../bin/levers-page.mjs', import.meta.url), 'utf8');
+    const src = readFileSync(`${ROOT}/desk/bin/levers-page.mjs`, 'utf8');
     const css = src.split('const CSS = `')[1].split('`;')[0];
-    const mine = readFileSync(new URL('./levers.css', import.meta.url), 'utf8');
+    const mine = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
     const own = /^(:root|@media \(prefers-color-scheme|\*|body|a\{|h1,|\[hidden\]|\[id\]|\.page\{|#age-banner|body\[)/;
     const missing = css.split('\n').filter((l) => l && !own.test(l) && l !== '}' && !l.startsWith('@media (max-width')).filter((l) => !mine.includes(l));
     expect(missing).toEqual([]);

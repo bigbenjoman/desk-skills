@@ -205,8 +205,10 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .more[open]>summary{display:none}
 .empty{padding:12px 16px}
 .pager{display:flex;align-items:center;gap:8px}
-/* The window's own: the loading skeleton (board 2, E). */
+/* The window's own: the loading skeleton (board 2, E), and the tiles 2 × 2 below a 1100px window, where
+   the sidebar is the rail (board 1b). */
 .sk{background:var(--muted);border-radius:6px}
+@media (max-width:1099px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:760px){
 .ph,.utabs,.banner{padding-left:16px;padding-right:16px}
 .pb{padding:16px;gap:20px}
