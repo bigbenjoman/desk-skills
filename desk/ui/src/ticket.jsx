@@ -2,11 +2,12 @@
 // state line, then the Overview, Live, PR & CI, Jira or Cost tab. Read only. The ticket comes from the server's
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { StartPanel } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
-import { TicketLink } from './frame.jsx';
+import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
 import { clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
@@ -72,10 +73,11 @@ export function stateLine(t) {
 
 const external = (url) => () => window.desk?.openExternal?.(url);
 const BTN = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-[13px] font-medium hover:bg-muted';
-const BTN_XS = 'inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
+const BTN_PRIMARY = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-primary bg-primary px-3 text-[13px] font-medium text-primary-fg hover:opacity-90';
+const BTN_XS ='inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
 const LINK = 'rounded-sm text-[12.5px] font-medium text-foreground underline-offset-3 hover:underline';
 
-function Header({ t, tab, go, base, answer }) {
+function Header({ t, tab, go, base, answer, converse }) {
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
@@ -90,6 +92,7 @@ function Header({ t, tab, go, base, answer }) {
         <span className="ml-auto flex gap-2">
           {t.pr?.url && <button type="button" className={BTN} onClick={external(t.pr.url)}>Open PR #{t.pr.number} <Icon name="arrow-up-right" size={12} /></button>}
           {t.jira_browse && <button type="button" className={BTN} onClick={external(`${t.jira_browse}${t.key}`)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button>}
+          {converse && <button type="button" title="Open conversation · o" className={tone === 'needs' ? BTN_PRIMARY : BTN} onClick={converse}>Open conversation</button>}
         </span>
       </div>
       {t.title && <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.title}</h1>}
@@ -382,19 +385,37 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
   const [t] = useRead(get, api, (m, was) => (m === null ? was ?? { error: "The server didn't answer." } : { error: m || `desk can't read ${key}.` }), [key, snapshot?.at]);
+  // Open conversation (the header's button, or o) opens the Start sheet on this ticket beside the page,
+  // once the Conversations route exists; Keep reading or Esc closes it, and another ticket starts shut.
+  const [starting, setStarting] = useState(false);
+  const can = !!(routes.conversations && repo && t?.key === key);
+  useEffect(() => { setStarting(false); }, [name, key]);
+  useEffect(() => {
+    if (!can) return undefined;
+    const press = (e) => {
+      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key === 'o') { e.preventDefault(); setStarting(true); }
+      else if (e.key === 'Escape' && starting) { e.preventDefault(); setStarting(false); }
+    };
+    window.addEventListener('keydown', press);
+    return () => window.removeEventListener('keydown', press);
+  }, [can, starting]);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!t || t.key !== key) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
   const base = ticketPath(name, key);
   // Opens this ticket's item in the Inbox, drawn only once the Inbox route exists.
   const answer = routes.inbox ? () => go(inboxItemPath(repo.slug, key)) : null;
   return (
-    <div className="flex min-h-full flex-col">
-      <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} />
-      {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
-        : tab === 'jira' ? <JiraTab t={t} get={get} base={api} answer={answer} />
-          : tab === 'cost' ? <CostTab ticket={key} get={get} base={api} />
-          : tab === 'live' ? <WorkerLive key={`${repo.slug}/${key}`} embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
-            : <Overview t={t} go={go} />}
+    <div className="flex min-h-full">
+      <div className="flex min-w-0 grow flex-col">
+        <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} converse={can ? () => setStarting(true) : null} />
+        {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
+          : tab === 'jira' ? <JiraTab t={t} get={get} base={api} answer={answer} />
+            : tab === 'cost' ? <CostTab ticket={key} get={get} base={api} />
+            : tab === 'live' ? <WorkerLive key={`${repo.slug}/${key}`} embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
+              : <Overview t={t} go={go} />}
+      </div>
+      {can && starting && <StartPanel slug={repo.slug} ticket={key} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
     </div>
   );
 }

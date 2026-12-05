@@ -235,6 +235,17 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   );
 }
 
+// The Start sheet as the right-side panel (§8): beside an Inbox item, a ticket page or a worker, so what
+// the conversation is about stays in view. Keep reading closes it; a start opens the conversation.
+export function StartPanel({ slug, ticket, snapshot, get, go, onClose }) {
+  return (
+    <aside data-start-panel="" className="flex w-[560px] shrink-0 flex-col overflow-auto border-l border-border bg-background">
+      <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} snapshot={snapshot} get={get} onClose={onClose}
+        onStarted={(c) => go(conversationPath(c.id))} />
+    </aside>
+  );
+}
+
 // ---- the list ------------------------------------------------------------------------------------
 
 const STATE = { starting: 'Starting…', waiting: 'Your turn', running: 'Working…', interrupted: 'Interrupted', exited: 'Stopped' };

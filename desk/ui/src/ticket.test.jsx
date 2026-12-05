@@ -231,3 +231,43 @@ describe('the Jira tab', () => {
     expect(within(tab()).getByRole('button', { name: 'Open in Jira' })).toBeTruthy();
   });
 });
+
+describe('Open conversation on the ticket page (DS-1044)', () => {
+  const DS563 = { ...DS676, key: 'DS-563', title: 'DS-563 title' };
+  const CONV = { conversations: () => null };
+  const sheet = () => document.querySelector('[data-start-panel]');
+
+  it('AC6 Open conversation in DS-563\'s header opens the Start sheet on DS-563, beside the page', async () => {
+    const { get } = open(DS563, { routes: CONV });
+    await screen.findByText(DS563.title);
+    fireEvent.click(screen.getByRole('button', { name: 'Open conversation' }));
+    expect(within(sheet()).getByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
+    expect(screen.getByText(DS563.title)).toBeTruthy();
+    expect(get).toHaveBeenCalledWith('/api/sessions/start?repo=bigbenjoman__desk-skills&ticket=DS-563');
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Keep reading' }));
+    expect(sheet()).toBeNull();
+  });
+
+  it('AC7 o on DS-563\'s ticket page opens the Start sheet on DS-563, and Esc closes it', async () => {
+    open(DS563, { routes: CONV });
+    await screen.findByText(DS563.title);
+    fireEvent.keyDown(window, { key: 'o' });
+    expect(within(sheet()).getByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(sheet()).toBeNull();
+  });
+
+  it('Open conversation is the primary action while the ticket needs Ben', async () => {
+    open({ ...DS563, state: 'needs', question: 'Which payload?' }, { routes: CONV });
+    await screen.findByText(DS563.title);
+    expect(screen.getByRole('button', { name: 'Open conversation' }).className).toContain('bg-primary');
+  });
+
+  it('neither the button nor o opens anything until Conversations exists', async () => {
+    open(DS563);
+    await screen.findByText(DS563.title);
+    expect(screen.queryByRole('button', { name: 'Open conversation' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'o' });
+    expect(sheet()).toBeNull();
+  });
+});
