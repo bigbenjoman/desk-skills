@@ -84,7 +84,7 @@ const dollars = (m) => `$${m % 1e4 ? m / 1e6 : (m / 1e6).toFixed(2)}`;
 const allowance = (usd) => (usd != null && Number.isFinite(Number(usd)) ? Math.floor(Number(usd) * 1e6 + 1e-6) : 0);
 
 // The gate for one park. `fields` is parkFields's; `limits` is { perCallUsd, monthlyUsd, spentUsd }, the
-// repo's §3b rows and what it has spent this month in USD, a limit that is not a number read as no
+// repo's desk-spend.mjs spend row and the ledger's month-to-date spend in USD, a limit that is not a number read as no
 // allowance. Only the capability and the spend classify a park: the worker's claim and its
 // recommendation are logged beside the result, and a park with neither falls back to its words.
 // -> { gate, why, text: textGate's, fallback (no capability or spend, so the text decides),

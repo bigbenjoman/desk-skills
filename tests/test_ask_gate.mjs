@@ -7,8 +7,8 @@ import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
-// Each repo's limits as its config rows give them: the per-call limit, the monthly budget, and what it
-// has spent this month in USD.
+// Each repo's limits as desk-spend.mjs's spend rows and the ledger give them: the per-call limit, the
+// monthly budget, and what it has spent this month in USD.
 const LIMITS = {
   'ai-agents': { perCallUsd: 0.1, monthlyUsd: 5, spentUsd: 1.2 },
   'studia-zendesk': { perCallUsd: 0.25, monthlyUsd: 3, spentUsd: 0 },
@@ -100,7 +100,7 @@ t('AC1 a millionth of a dollar over the per-call limit is over it', gateOf({ que
 t('a spend of a limit written with float noise is still within it', gateOf({ question: 'x', fields: { usd: 0.1 + 0.2 - 0.2, capability: 'none' } }, LIMITS.voicepa).gate, NOT_BEN);
 t('AC1 a sub-cent call is named to the tenth of a cent', gateOf({ question: 'x', fields: { usd: 0.004 } }, LIMITS['desk-skills']).why, '$0.004 on top of $0.00 spent this month passes the monthly budget of $0.00');
 
-// AC1: the limits come from config rows, with these defaults when a repo leaves them unset.
+// AC1: the limits come from desk-spend.mjs's spend rows and the ledger, not config rows.
 const row = (id) => ROWS.find((r) => r.id === id);
 t('AC1 the limits are desk-spend\'s rows, not config rows', [row('test-call-limit'), row('test-spend-month')], [undefined, undefined]);
 {
