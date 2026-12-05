@@ -133,6 +133,7 @@ import {
   forecastOf,
   forgetLogins,
   freeTextAction,
+  goShort,
   hhmm,
   isCommand,
   isWrite,
@@ -947,11 +948,18 @@ export function interactive({
     const d = screen?.drop;
     if (!d) { drop = null; return false; }
     if (/^[1-9]$/.test(str ?? '')) { if (Number(str) <= d.options.length) pickOption(d, Number(str) - 1); return true; }
-    if (key.name === 'up' || key.name === 'down') { drop = { ...drop, at: Math.max(0, Math.min(d.options.length - 1, (d.at ?? d.mark) + (key.name === 'up' ? -1 : 1))) }; return true; }
     // enter before any move keeps the ✓ choice, as picking it does.
-    if (key.name === 'return' || key.name === 'enter') { if (d.at == null) drop = null; else pickOption(d, d.at); return true; }
-    if (key.name === 'escape') { drop = null; return true; }
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { drop = null; return false; }
+    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at }; },
+      choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
+  }
+  // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
+  // of `count`, enter chooses, esc closes, and ←→, tab and q close it and go on to do what they do.
+  // -> true when the key was the list's.
+  function listKey(str, key, { from, count, move, choose, close }) {
+    if (key.name === 'up' || key.name === 'down') { if (count) move(Math.max(0, Math.min(count - 1, from + (key.name === 'up' ? -1 : 1)))); return true; }
+    if (key.name === 'return' || key.name === 'enter') { choose(); return true; }
+    if (key.name === 'escape') { close(); return true; }
+    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { close(); return false; }
     return true;
   }
   // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
@@ -1012,7 +1020,7 @@ export function interactive({
     if (!o.benched) { msg = `${o.label} is not benched, so desk won't run it on tickets. Bench it first: ${benchCommand(o.model)}`; return; }
     menu = null;
     if (!stillNumbered(m.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${m.name}'s model was not changed. Look again, then press m.`; return; }
-    const old = m.model ? m.model.replace(`${GO}/`, '') : null;
+    const old = m.model ? goShort(m.model) : null;
     const said = `✓ ${m.name} now codes with ${o.label}. Running workers finish on ${old ?? 'the model they started with'}; new workers use ${o.label}.${old ? ' u undoes.' : ''}`;
     const back = old ? { args: ['model', String(m.n), m.model], run: subscriptionWith, check: () => stillNumbered(m.sub), said: `${m.name} codes with ${old} again.` } : null;
     saveLogin(['model', String(m.n), o.model], said, back, subscriptionWith);
@@ -1022,11 +1030,8 @@ export function interactive({
   function menuKey(str, key) {
     const m = screen?.menu;
     if (!m) { menu = null; return false; }
-    if (key.name === 'up' || key.name === 'down') { if (m.options.length) menu = { ...menu, at: Math.max(0, Math.min(m.options.length - 1, m.at + (key.name === 'up' ? -1 : 1))) }; return true; }
-    if (key.name === 'return' || key.name === 'enter') { chooseModel(m, m.at); return true; }
-    if (key.name === 'escape') { menu = null; msg = ''; return true; }
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { menu = null; return false; }
-    return true;
+    return listKey(str, key, { from: m.at, count: m.options.length, move: (at) => { menu = { ...menu, at }; },
+      choose: () => chooseModel(m, m.at), close: () => { menu = null; msg = ''; } });
   }
   // x: the login removed from this computer's subscriptions, unless it is the default or a repo runs on it.
   // An OpenCode Go subscription goes by its number (desk-env subscription remove), which refuses one that

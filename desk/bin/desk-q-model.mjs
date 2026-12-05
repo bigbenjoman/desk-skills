@@ -405,6 +405,7 @@ import {
   limitWord,
   usageLimit,
 } from './usage-limit.mjs';
+import { benchedModels } from './usage-files.mjs';
 import {
   WINDOW_LABELS,
   fullWindow,
@@ -3424,8 +3425,10 @@ function planText(x) {
   if (x.tool === 'codex') return KIND_LABEL.codex;
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }
+// A model as the MODEL column names it, without OpenCode Go's prefix.
+export const goShort = (model) => model.replace(`${GO}/`, '');
 // MODEL: the model an OpenCode Go subscription codes with, by OpenCode's own id; n/a for any other.
-const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [x.model.replace(`${GO}/`, ''), null] : ['not set', GREY]);
+const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [goShort(x.model), null] : ['not set', GREY]);
 // What messages and the headline call a subscription: its number, plan and account, as
 // "#6 Go Plus (ben@example.com)"; `parts` gives the first two and the account apart.
 const subAccount = (x) => (x.tool === GO ? x.login.account ?? x.login.name : loginLabel(x.login));
@@ -3512,47 +3515,45 @@ function repoDropdown(x, claude, at, now, all = []) {
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
+// An option box's pieces, shared by the repo dropdown and the model menu: a blue edge `w` wide after
+// `lead`, a row between blue bars, and an option's hues, on the highlight when it is the one ↑↓ is on.
+const boxEdge = (lead, w, l, r) => ({ segs: [lead, [`${l}${'─'.repeat(w)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(w)}${r}` });
+const boxRow = (lead, inner) => { const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]]; return { segs: segs.filter(([s]) => s), line: segText(segs) }; };
+const optHue = (on) => (base) => (!on ? base : base === BOLD ? OPT_BOLD : base === GREY ? OPT_GREY : base === GOOD ? OPT_GOOD : OPT_ON);
+const optFill = (on) => ([s, c]) => [s, c ?? (on ? OPT_ON : null)];
 // The dropdown's lines, boxed in blue under the RUNS ON column, and the line of keys under the box.
 const DROP_IN = 2 + R_REPO, DROP_W = 58;
 export function dropdownRows(d) {
   const lead = [' '.repeat(DROP_IN), null];
-  const edge = (l, r) => ({ segs: [lead, [`${l}${'─'.repeat(DROP_W)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(DROP_W)}${r}` });
+  const edge = (l, r) => boxEdge(lead, DROP_W, l, r);
   const pct = (o, k) => {
     const r = o.reading;
     return r?.at == null || r.none?.includes(k) ? '—' : `${windowUse(r[k] ?? { utilization: 0, resetsAt: 0 }, d.now).pct}%`;
   };
   const option = (o, i) => {
     const on = i === d.at;
-    const k = (base) => (!on ? base : base === BOLD ? OPT_BOLD : base === GREY ? OPT_GREY : OPT_ON);
+    const k = optHue(on);
     const name = [[cut(o.label, 23), k(on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
     const rest = o.value === 'default' ? fitCell([[o.def ? `→ ${o.def}` : '', k(GREY)]], 28)
       : [...fitCell([[o.plan ?? '—', k(o.plan ? null : GREY)]], 9),
         ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [` · ${WINDOW_LABELS[longWindow(o.reading)]} `, k(GREY)], [pct(o, longWindow(o.reading)), k(null)]], 19)];
-    const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]]
-      .map(([s, c]) => [s, c ?? (on ? OPT_ON : null)]);
-    const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]];
-    return { segs: segs.filter(([s]) => s), line: segText(segs), opt: i };
+    const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]].map(optFill(on));
+    return { ...boxRow(lead, inner), opt: i };
   };
   const keys = [lead, [' ✓', GOOD], [' now · ', GREY], [pickKeys(d), BOLD], [' or ', GREY], ['↑↓ enter', BOLD], [' choose · ', GREY], ['esc', BOLD], [' close', GREY]];
   return [edge('┌', '┐'), ...d.options.map(option), edge('└', '┘'), { segs: keys, line: segText(keys) }];
 }
-// A model as the MODEL column names it, without OpenCode Go's prefix.
-const goShort = (model) => model.replace(`${GO}/`, '');
 // The bench run "Bench a model…" shows, on `model` or a placeholder: the frozen task set's Claude baseline
 // beside an endpoint arm on the model, then the report whose results line marks it benched.
 export const benchCommand = (model = `${GO}/<model>`) => 'node ~/.claude/desk/bin/bench.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json'
   + ` --arm opus --arm go=${model} --max-budget-usd <usd>, then node ~/.claude/desk/bin/bench-report.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json`;
-// The models with a bench result on this computer (logins.mjs benchedModels), none with no report yet.
-function benchedHere() {
-  try { return Logins.benchedModels(readFileSync(join(usageDir(), 'bench-results.jsonl'), 'utf8')); } catch { return new Set(); }
-}
 // A Go subscription's model menu (m), from desk-q's `menu`: { n, name, model, at, models, error },
 // `models` null while OpenCode's list is read. Its options are each model OpenCode offers the account,
 // benched or not, ✓ on the one it codes with, then Bench a model…. A list that could not be read lists
 // the current model alone. `at` is the option ↑↓ is on, the ✓ one until moved.
 //   -> { n, name, model, sub, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
 export function modelMenu(menu) {
-  const listed = menu.error ? (menu.model ? [{ model: menu.model, benched: benchedHere().has(menu.model.toLowerCase()), current: true }] : []) : menu.models ?? [];
+  const listed = menu.error ? (menu.model ? [{ model: menu.model, benched: benchedModels(usageDir()).has(menu.model.toLowerCase()), current: true }] : []) : menu.models ?? [];
   const options = menu.models == null && !menu.error ? []
     : [...listed.map((o) => ({ model: o.model, label: goShort(o.model), benched: !!o.benched, current: o.model === menu.model })), { bench: true, label: 'Bench a model…' }];
   const mark = Math.max(0, options.findIndex((o) => o.current));
@@ -3565,15 +3566,15 @@ export function modelMenu(menu) {
 const MENU_W = 74;
 export function modelMenuRows(m, cols = usageCols(null)) {
   const lead = [' '.repeat(2 + U_NO + cols.name + U_PLAN), null];
-  const edge = (l, r) => ({ segs: [lead, [`${l}${'─'.repeat(MENU_W)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(MENU_W)}${r}` });
-  const boxed = (inner) => { const segs = [lead, ['│', HUE.blue], ...fitCell(inner, MENU_W), ['│', HUE.blue]]; return { segs: segs.filter(([s]) => s), line: segText(segs) }; };
+  const edge = (l, r) => boxEdge(lead, MENU_W, l, r);
+  const boxed = (inner) => boxRow(lead, fitCell(inner, MENU_W));
   const head = (my) => boxed([[` ${my}`, GREY]]);
   const option = (o, i) => {
     const on = i === m.at;
-    const k = (base) => (!on ? base : base === BOLD ? OPT_BOLD : base === GREY ? OPT_GREY : base === GOOD ? OPT_GOOD : OPT_ON);
+    const k = optHue(on);
     const status = o.bench ? [['', null]] : o.benched ? [['benched', k(GOOD)]] : [["not benched: desk won't run it on tickets", k(GREY)]];
     const inner = [[' ', k(null)], [on ? '› ' : '  ', k(on ? BOLD : null)], ...fitCell([[cut(o.label, 26), k(o.bench || !o.benched ? GREY : on ? BOLD : null)]], 27), ...fitCell(status, 42),
-      [o.current ? '✓' : ' ', k(GOOD)], [' ', k(null)]].map(([s, c]) => [s, c ?? (on ? OPT_ON : null)]);
+      [o.current ? '✓' : ' ', k(GOOD)], [' ', k(null)]].map(optFill(on));
     return { ...boxed(inner), mopt: i };
   };
   const note = m.loading ? [head('Reading the models OpenCode offers…')] : m.error ? [head('Could not read OpenCode\'s model list, so only this one is listed.')] : [];
