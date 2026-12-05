@@ -158,6 +158,9 @@ EOF
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/gh-calls"
+# DS-1246: desk's gh wrapper holding a read for an empty bucket, exit 75: the PR list, or the branch read.
+[ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-held-prs" ] && { echo "desk gh wrapper: this background read was not sent" >&2; exit 75; }
+[ "\$1" = api ] && [ -e "$T/cloud-held-branch" ] && case "\$2" in */branches/*) echo "desk gh wrapper: this background read was not sent" >&2; exit 75 ;; esac
 [ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-prs.json" ] && cat "$T/cloud-prs.json"
 [ "\$1" = api ] && [ -e "$T/cloud-push-fail" ] && case "\$2" in */branches/*) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;; esac
 [ "\$1" = api ] && [ -e "$T/cloud-push" ] && case "\$2" in */branches/*) cat "$T/cloud-push" ;; esac
@@ -230,6 +233,14 @@ check "DS-124 AC2 with no PR yet it stays running, and the pass says so" '[ "$(f
 cl_was=$(field CW-1 cloud)
 q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.started = new Date(Date.now() - 6 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$cl_was")"
 node -e 'const h = 3600e3, n = Date.now(), i = (t) => new Date(t).toISOString(); console.log(JSON.stringify({ key: "CW-1", at: i(n - 6 * h), starts: i(n - 6 * h), ships: i(n - 3 * h), could_run_to: i(n - 2 * h), model: 2 }))' > "$T/state-cl/eta.jsonl"
+# DS-1246 AC5: past its ETA, a held read (exit 75) is unread: neither "no PR" nor "nothing pushed".
+: > "$T/cloud-held-prs"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1246 AC5 a held PR list is unread: the session is neither sent a retry nor flagged, and the pass says why" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-1 cloud.retried_at)" = null ] && ! echo "$out" | grep -q "CW-1: .*possibly stuck" && echo "$out" | grep -q "CW-1: cloud session .*: GitHub.s read of its PRs failed, so it is neither nudged nor flagged this pass"'
+rm -f "$T/cloud-held-prs"; : > "$T/cloud-held-branch"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1246 AC5 a held branch read is never nothing pushed: no retry, no flag" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-1 cloud.retried_at)" = null ] && ! echo "$out" | grep -q "CW-1: .*possibly stuck" && echo "$out" | grep -q "CW-1: cloud session .*, no PR yet"'
+rm -f "$T/cloud-held-branch"
 out=$(node "$B/pass.mjs" 2>&1)
 # issue-1553 comment 1: an errored session looks as quiet as a stuck one, so it is sent one retry follow-up before it is flagged.
 check "issue-1553 a quiet or errored session past its ETA is sent one retry follow-up, not flagged yet" 'echo "$out" | grep -F "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "sent it one retry follow-up, in case it stopped on an error" && ! echo "$out" | grep -q "CW-1: .*possibly stuck" && [ "$(cat "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj|--output-format|json" ] && [ "$(field CW-1 cloud.retried_at)" != null ]'

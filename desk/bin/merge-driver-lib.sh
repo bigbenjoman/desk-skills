@@ -39,8 +39,9 @@ lock_take(){
 }
 
 # signed_out <rc> <gh's stderr file>: whether a gh call failed because gh is signed out (gh's own exit
-# code for it, or a 401).
-signed_out(){ [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }
+# code for it, or a 401). Never a read the gh wrapper held for an empty budget (exit 75, gh-budget.mjs
+# BUDGET_EXIT), which is unread: whatever its message says, it is not a sign-in problem.
+signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }; }
 
 # pause_for <secs>: the wait itself. The sleep runs in the background, since `wait` returns as soon as
 # TERM arrives where a foreground sleep would not.
