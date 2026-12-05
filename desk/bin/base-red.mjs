@@ -526,17 +526,17 @@ export const ETAG_MS = 24 * 60 * 60 * 1000;
 // file's patch); it gives a subset of the body, in the body's own shape. `pick` turns the body into the
 // value returned and kept, keyed by the path and the projection, so a changed projection is never
 // answered with a value kept in the old shape. Null when the read failed, a spawn error (a cut stdout) included.
-// A value kept under another projection is not sent conditionally, so a projection that reads more is read in full.
+// A value kept under another projection is under another key, so a projection that reads more is read in full.
 export const etagKey = (path, jq = null) => `etag:${path}${jq ? `#${jq}` : ''}`;
 export function condGet(path, pick, cache = null, run = ghRun, jq = null) {
-  const key = etagKey(path, jq), kept = cache?.get(key), had = (kept?.jq ?? null) === jq ? kept : null;
+  const key = etagKey(path, jq), had = cache?.get(key);
   const r = run(['api', path, '-i', ...(had?.etag ? ['-H', `If-None-Match: ${had.etag}`] : []), ...(jq ? ['--jq', jq] : [])]);
   if (r?.error) return null;
   const { status, etag, body } = parseHttp(r?.stdout);
   if (status === 304 && had) { cache.set(key, had, { ttl: ETAG_MS }); return had.value; }
   if (status !== 200) return null;
   const v = pick(json(body));
-  if (v != null && etag && cache) cache.set(key, { etag, ...(jq ? { jq } : {}), value: v }, { ttl: ETAG_MS });
+  if (v != null && etag && cache) cache.set(key, { etag, value: v }, { ttl: ETAG_MS });
   return v;
 }
 const SHA = /^[0-9a-f]{40}$/;
