@@ -137,6 +137,15 @@ try {
   t('AC4 once its caller exits, no process is left in the run\'s group', gone ? [] : group().map((r) => r.args), []);
   const again = spawnSync('bash', [script, 'test', '--timeout', '5', '--', 'true'], { env, encoding: 'utf8' });
   t('AC4 the lock is free again', again.status, 0);
+  // A caller that dies before its watch first reads the process table (a loaded machine starts node
+  // slowly): told the parent the run started under, the watch still ends the run.
+  {
+    const s = spawnSync('sh', ['-c', 'sleep 300 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8', detached: true });
+    const late = Number(s.stdout.trim());
+    const w = spawnSync(process.execPath, [join(root, 'desk', 'bin', 'lock-caller-watch.mjs'), String(late), String(s.pid)], { encoding: 'utf8', timeout: 20000 });
+    t('AC4 a caller gone before its watch starts still has its run ended', [w.status, await until(() => !alive(late), 5000)], [0, true]);
+    try { process.kill(late, 'SIGKILL'); } catch { /* ended */ }
+  }
   // A caller that stays: the run ends on its own and the watch with it.
   const ok = spawnSync('bash', [script, 'test', '--', 'sh', '-c', 'echo ran'], { env, encoding: 'utf8' });
   t('a run whose caller stays runs to its end', [ok.status, ok.stdout.trim()], [0, 'ran']);
