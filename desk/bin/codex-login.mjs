@@ -9,7 +9,7 @@
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { benchedUntil, codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
+import { codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
 import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
 import { goFullWindow, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { CLAUDE_REACH } from './bench-endpoint.mjs';
@@ -17,8 +17,8 @@ import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 
-// benchedUntil and codexReading live in codex-usage.mjs (see codexReading there); kept importable here.
-export { benchedUntil, codexReading };
+// codexReading lives in codex-usage.mjs (see the note there); kept importable here.
+export { codexReading };
 
 // A subscription by number, kind and plan, as a review's verdict names it: `#4 Codex Pro`. The plan is
 // its folder's record (logins.mjs planOf), else the plan its newest usage reading logged.

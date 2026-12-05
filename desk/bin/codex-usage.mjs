@@ -137,7 +137,7 @@ const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt }
 
 // When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
 // with none at its limit. A window past its reset is already no reading (readCodexUsage).
-export function benchedUntil(reading) {
+function benchedUntil(reading) {
   const out = ['five_hour', 'seven_day'].map((k) => reading?.[k]).filter((w) => w?.limited).map((w) => w.resetsAt);
   return out.length ? Math.max(...out) : null;
 }
