@@ -487,10 +487,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // times desk has turned the lever off there and whether one more would freeze it, the sample a new test
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
-  // An item on a pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key.
+  // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
+  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
@@ -645,8 +646,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const last = changesBy.get(r.slug).get(lever);
         const tripped = last?.kind === 'trip' && Date.parse(last.at) > Date.parse(e.at) ? last : null;
+        const state = tripped ? tripped.to : e.state ?? null;
+        // The time it went off is its latest change into an off state, never the evaluation that read it later.
+        // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
+        const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;
         return {
-          repo: r.name, state: tripped ? tripped.to : e.state ?? null, ...(tripped ? { turned_off_at: tripped.at } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
+          repo: r.name, state, ...(offAt ? { turned_off_at: offAt } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,
