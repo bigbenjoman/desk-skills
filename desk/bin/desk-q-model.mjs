@@ -400,12 +400,12 @@ import {
   uploadPause,
   uploadQueueFile,
 } from './upload-queue.mjs';
+import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
   usageLimit,
 } from './usage-limit.mjs';
-import { benchedModels } from './usage-files.mjs';
 import {
   WINDOW_LABELS,
   fullWindow,
