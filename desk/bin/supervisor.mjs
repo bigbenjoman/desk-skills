@@ -622,7 +622,8 @@ function intervalRound(named) {
   if (!named) enterBatch(null);
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
-  const intake = [...takePushed(E.stateDir()), ...runIntake()];
+  // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
+  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
   batches.forEach((b, i) => {
@@ -1033,6 +1034,16 @@ function runIntake() {
   const r =spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
     return [`intake: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  }
+}
+
+// Phase gates (phase-gate.mjs step), under config §3b gate-advance: the lines for the report. It reads
+// only files until a gate is decided, when it reads and labels the admit list's tickets in Jira.
+const GATES_TIMEOUT_MS = 15 * 60 * 1000;
+function runGates() {
+  const r = spawnSync(process.execPath, [join(HERE, 'phase-gate.mjs'), 'step', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: GATES_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
+    return [`gates: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
   }
 }
 

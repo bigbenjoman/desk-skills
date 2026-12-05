@@ -117,6 +117,8 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
+//   node gate.mjs decide <gate> [--dry] | undo <gate>   a phase gate, decided or its admit undone
+//     (phase-gate.mjs, which holds that logic)
 //   node gate.mjs offline-record <state dir> <seen file> [--keep] [--replace-base <branch>] [--keep-base <branch>]… [--keep-batch] [--drop <pr>]  write
 //     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
 //     line, each with its `pr` (and the light loop's `base`); none removes the record. --keep, for a loop
@@ -1264,8 +1266,11 @@ if (isMain) {
       const rec = offlineRecord(drop ? seen.filter((o) => String(o.pr) !== drop) : seen);
       if (rec) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, OFFLINE_FILE), `${JSON.stringify(rec)}\n`); }
       else rmSync(join(state, OFFLINE_FILE), { force: true });
+    } else if (cmd === 'decide' || cmd === 'undo') {
+      // Phase gates (phase-gate.mjs): `decide <gate> [--dry]`, `undo <gate>`.
+      process.exitCode = (await import('./phase-gate.mjs')).cli([cmd, ...rest]);
     } else {
-      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs offline-record <state dir> <seen file>');
+      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs offline-record <state dir> <seen file> | gate.mjs decide <gate> [--dry] | gate.mjs undo <gate>');
       process.exit(2);
     }
   } catch (e) {
