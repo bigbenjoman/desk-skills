@@ -1263,28 +1263,40 @@ function stampOf(view) {
   };
 }
 
-// What the Desk window draws around a page's body, as the static page's header words it as of `now`:
-// { age, built (the header's "Built <time>"), banner (the one banner's HTML, `failed` as failureNote words
-// it), levers (the Levers tab's count) }.
-export function deskHead(view, { now, failed = null }) {
+const SUB = 'Ways desk tries to make tickets cheaper, and whether they work.';
+
+// A page's header as of `now`, for the static page and the Desk window alike.
+function headOf(view, { now, failed = null }) {
   const age = pageAge(view.generated_at, now);
   const st = stampOf(view);
-  return { age, built: age.state === 'old' ? st.since : st.clock, banner: bannerHtml(age, esc(st.since), failed, now, st.sups, esc(st.clock)),
-    levers: (view.panels?.board?.levers ?? []).length };
+  const levers = view.panels?.board?.levers ?? [];
+  return {
+    age, st, names: levers.map((l) => l.lever), built: age.state === 'old' ? st.since : st.clock,
+    banner: bannerHtml(age, esc(st.since), failed, now, st.sups, esc(st.clock)),
+    counts: { levers: String(levers.length), changes: '7 days' },
+    stamp_class: age.state === 'old' ? ' s-fail' : age.state === 'stale' ? ' warn' : '',
+  };
+}
+
+// What the Desk window draws around a page's body, as the static page's header words it as of `now`:
+// { age, built (the header's "Built <time>"), banner (the one banner's HTML, `failed` as failureNote words
+// it), levers (the Levers tab's count), counts (each tab's count), stamp_class (the stamp's class after
+// `stamp`), sub (the line beside the title) }.
+export function deskHead(view, { now, failed = null }) {
+  const h = headOf(view, { now, failed });
+  return { age: h.age, built: h.built, banner: h.banner, levers: h.names.length, counts: h.counts, stamp_class: h.stamp_class, sub: SUB };
 }
 
 function shell(view, { page, tab, title, crumb = null, body, now, extraHead = {} }) {
   const tz = view.tz ?? 'UTC';
-  const age = pageAge(view.generated_at, now);
-  const { since: sinceText, clock: clockText, sups } = stampOf(view);
-  const levers = (view.panels?.board?.levers ?? []).map((l) => l.lever);
-  const head = { v: view.v, page, generated_at: view.generated_at, tz, supervisors: sups, levers, ...extraHead };
-  const count = { levers: String(levers.length), changes: '7 days' };
+  const h = headOf(view, { now });
+  const { age, counts: count, stamp_class: stampCls } = h;
+  const { since: sinceText, clock: clockText, sups } = h.st;
+  const head = { v: view.v, page, generated_at: view.generated_at, tz, supervisors: sups, levers: h.names, ...extraHead };
   const tabs = TABS.map(([k, href, label]) => `<a href="${href}"${k === tab ? ' class="on" aria-current="page"' : ''}>${label}${count[k] ? ` <span class="c">${count[k]}</span>` : ''}</a>`).join('');
-  const stampCls = age.state === 'old' ? ' s-fail' : age.state === 'stale' ? ' warn' : '';
   const titleHtml = crumb
     ? `<div class="crumb"><a href="levers.html">Levers</a><span aria-hidden="true">›</span><h1>${esc(crumb.name)}</h1>${crumb.badges}</div>`
-    : '<h1>Levers</h1><span class="sub">Ways desk tries to make tickets cheaper, and whether they work.</span>';
+    : `<h1>Levers</h1><span class="sub">${SUB}</span>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1296,9 +1308,9 @@ function shell(view, { page, tab, title, crumb = null, body, now, extraHead = {}
 </head>
 <body data-age="${age.state}">
 <div class="page">
-<header class="ph">${titleHtml}<div class="end"><span class="stamp${stampCls}" id="stamp" data-clock="${esc(clockText)}" data-since="${esc(sinceText)}">Built <span id="built-at">${esc(age.state === 'old' ? sinceText : clockText)}</span> · <span id="age-words">${esc(age.words)}</span></span></div></header>
+<header class="ph">${titleHtml}<div class="end"><span class="stamp${stampCls}" id="stamp" data-clock="${esc(clockText)}" data-since="${esc(sinceText)}">Built <span id="built-at">${esc(h.built)}</span> · <span id="age-words">${esc(age.words)}</span></span></div></header>
 <nav class="utabs" aria-label="Levers pages">${tabs}</nav>
-<div id="age-banner" data-since="${esc(sinceText)}" data-clock="${esc(clockText)}">${bannerHtml(age, esc(sinceText), null, now, sups, esc(clockText))}</div>
+<div id="age-banner" data-since="${esc(sinceText)}" data-clock="${esc(clockText)}">${h.banner}</div>
 <main id="page-body" class="pb">
 ${body}
 </main>

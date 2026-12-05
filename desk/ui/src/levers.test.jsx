@@ -119,6 +119,22 @@ describe('Levers', () => {
     expect(document.querySelector('.stamp').textContent).toBe('Building for the first time…');
   });
 
+  it('a lever desk doesn’t have, or a slice it can’t read, says so and is not a build in progress', async () => {
+    for (const [path, url, code, message] of [
+      ['/levers/gone', '/api/levers/lever-gone', 'not_found', 'desk has no lever named gone.'],
+      ['/levers/trends', '/api/levers/trends', 'unread', 'trends.json couldn’t be read (Unexpected end of JSON input), and desk has no earlier copy to show.']]) {
+      const go = vi.fn();
+      render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={server({ [url]: () => json({ error: { code, message } }, code === 'not_found' ? 404 : 503) })} />);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+      expect(document.querySelector('[data-skeleton], [aria-busy="true"]')).toBeNull();
+      expect(document.querySelector('.stamp')).toBeNull();
+      const back = screen.queryByText('See every lever');
+      expect(!!back).toBe(code === 'not_found');
+      if (back) { fireEvent.click(back); expect(go).toHaveBeenCalledWith('/levers/levers'); }
+      cleanup();
+    }
+  });
+
   it('AC13 a slice desk can’t read shows the last good copy and says why', async () => {
     const r = answer('trends');
     const get = server({ '/api/levers/trends': () => json({ ...r.json, kept: { reason: 'trends.json isn’t there, so this is the last copy desk read.' } }) });

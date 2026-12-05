@@ -1,7 +1,8 @@
 // desk-ui's Levers reads, running nothing (desk-ui.mjs routes them):
 //   GET /api/levers/<page>   one Levers page, from its slice under ~/.desk-autopilot/levers/view/: <page> is
 //        overview, levers, trends, changes (page 1), changes-<n> or lever-<name>. The body is
-//        { page, kind, slice, tab, title, crumb, body, generated_at, tz, age, built, banner, levers, kept? }:
+//        { page, kind, slice, tab, title, crumb, body, generated_at, tz, age, built, banner, levers, counts,
+//        stamp_class, sub, kept? }:
 //        the slice as written, the page's parts as levers-page.mjs pageParts draws them for the static page
 //        (so the two never disagree), and its header as deskHead words it now. A slice that is missing or
 //        can't be read answers with the last good copy this server read and `kept: { reason }`; with none,
@@ -13,7 +14,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { leversDir } from './levers-view.mjs';
 import { deskHead, failureNote, pageParts } from './levers-page.mjs';
-import { STAGE_NAMES, fmt } from './merge-stages.mjs';
+import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
 
 const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
@@ -89,22 +90,21 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
 
 // Merge time by stage: a row per repo, each stage's median and the time 3 in 4 PRs beat. A stage no PR
 // reached in any repo (an outside reviewer nobody waited on) is left out, and the note says so.
-const MERGE_STAGES = ['desk', 'undraft', 'external_wait', 'external_rereviews', 'merge'];
 const STAGE_HEAD = { desk: 'desk’s work', undraft: 'Out of draft', external_wait: 'Outside review wait', external_rereviews: 'Outside re-reviews', merge: 'Merge' };
 export function mergeFold(panel) {
   const repos = [...(panel?.repos ?? [])].sort((a, b) => b.prs - a.prs);
   if (!repos.length) return null;
-  const stages = MERGE_STAGES.filter((k) => repos.some((r) => r.stages?.[k]?.n));
+  const stages = STAGES.filter((k) => repos.some((r) => r.stages?.[k]?.n));
   const top = repos[0];
   const lead = top.stages?.desk?.n ? `${top.name}: desk’s own work takes ${fmt(top.stages.desk.median)} at the median, over ${plural(top.prs, 'merged PR')}`
     : `${top.name}: ${plural(top.prs, 'merged PR')}, with no stage read yet`;
-  const left = MERGE_STAGES.filter((k) => k.startsWith('external') && !stages.includes(k));
+  const left = STAGES.filter((k) => k.startsWith('external') && !stages.includes(k));
   const outage = repos.reduce((n, r) => n + (r.outage ?? 0), 0);
   const note = ['Each cell is the median, then (in grey) the time 3 in 4 PRs beat.',
     ...(left.length === 2 ? ['No PR waited on an outside reviewer, so that stage is left out.'] : []),
     ...(outage ? [`${plural(outage, 'outside review wait')} inside a reviewer outage ${outage === 1 ? 'is' : 'are'} left out of the medians.`] : [])].join(' ');
   return {
-    line: lead, stages: stages.map((k) => ({ key: k, label: STAGE_HEAD[k] ?? STAGE_NAMES[k] })), note,
+    line: lead, stages: stages.map((k) => ({ key: k, label: STAGE_HEAD[k] })), note,
     rows: repos.map((r) => ({ repo: r.name, prs: r.prs, cells: stages.map((k) => (r.stages?.[k]?.n ? { median: fmt(r.stages[k].median), p75: fmt(r.stages[k].p75) } : null)) })),
   };
 }

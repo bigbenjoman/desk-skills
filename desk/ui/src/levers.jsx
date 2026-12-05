@@ -1,8 +1,10 @@
 // The Levers screen (canvas docs/design/levers-pages, boards 1 to 6): Overview, Levers, one lever, Trends
 // and Changes, under /levers. Each page is read from GET /api/levers/<page>, which serves the page's slice
 // with its body drawn by the static page's own code (desk-ui-levers.mjs), so the two never disagree. The
-// window draws the header, tabs and banner around it, and does what the static page's script does: the
-// range every chart follows (kept for the next visit), the Changes filters, Copy, and links between pages.
+// window draws the header, tabs and banner around it, and does what the static page's script
+// (levers-page.mjs SCRIPT) does, which it must match: the range every chart follows (kept for the next
+// visit), the Changes filters, Copy, and links between pages. The window is built from a copy of desk/ui
+// alone, so it cannot import that script.
 // It reads again on each new Levers build the change stream announces, and every minute, so its age moves.
 import { useEffect, useRef, useState } from 'react';
 import { useRead } from './connection.jsx';
@@ -12,7 +14,6 @@ import './levers.css';
 // The static page's key, so a range chosen in either is the one both open on.
 export const RANGE_KEY = 'desk-levers-range';
 const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes']];
-const SUB = 'Ways desk tries to make tickets cheaper, and whether they work.';
 const MINUTE = 60_000;
 
 const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -83,7 +84,18 @@ function useBody(ref, html, hash) {
 function copyCommand(b) {
   const all = b.closest('.lv')?.querySelectorAll('[data-copy]') ?? [];
   const copied = () => { for (const x of all) { x.textContent = x === b ? 'Copied' : 'Copy'; x.setAttribute('aria-label', x === b ? 'Copied' : x.getAttribute('data-label')); } };
-  navigator.clipboard?.writeText(b.getAttribute('data-copy')).then(copied, () => {});
+  // Where the clipboard refuses, the command is selected to copy by hand, as on the static page.
+  const select = () => {
+    const code = b.parentNode?.querySelector('code');
+    if (!code) return;
+    const r = document.createRange();
+    r.selectNodeContents(code);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(b.getAttribute('data-copy')).then(copied, select);
+  else select();
 }
 
 export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
@@ -119,9 +131,11 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const onChange = (e) => { if (e.target.matches('[data-only-ba]')) setPick((x) => ({ ...x, ba: e.target.checked })); };
 
   const tab = p?.tab ?? (page.startsWith('lever-') ? 'levers' : page.startsWith('changes') ? 'changes' : page);
-  const count = { levers: p ? String(p.levers) : null, changes: '7 days' };
-  const stampCls = p?.age.state === 'old' ? ' s-fail' : p?.age.state === 'stale' ? ' warn' : '';
-  const unbuilt = read?.error && !p;
+  const count = p?.counts ?? {};
+  // Only a build not yet written is a first build in progress; a page desk doesn't have, or a slice it
+  // can't read, says so and is not busy.
+  const unbuilt = read?.error && !p && read.code === 'unbuilt';
+  const failed = read?.error && !p && !unbuilt;
   return (
     <main className="lv flex h-full min-h-0 flex-col overflow-auto" aria-label="Levers" data-age={p?.age.state}>
       <header className="ph">
@@ -130,9 +144,9 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
             <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>Levers</a><span aria-hidden="true">›</span><h1>{p.crumb.name}</h1>
             <span className="flex gap-1.5" dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
           </div>
-        ) : <><h1>Levers</h1><span className="sub">{SUB}</span></>}
+        ) : <><h1>Levers</h1>{p?.sub && <span className="sub">{p.sub}</span>}</>}
         <div className="end">
-          {p ? <span className={`stamp${stampCls}`} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
+          {p ? <span className={`stamp${p.stamp_class}`} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
         </div>
       </header>
       <nav className="utabs" aria-label="Levers pages">
@@ -146,6 +160,12 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {p?.kept && <div role="status" className="inote warn-note mx-6 mt-4"><span>{p.kept.reason}</span></div>}
       {!read && <Skeleton why="Reading the Levers pages…" />}
       {unbuilt && <Skeleton why={read.error} />}
+      {failed && (
+        <div className="pb" data-problem={read.code ?? ''}>
+          <p className="note" role="alert">{read.error}</p>
+          {read.code === 'not_found' && <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>}
+        </div>
+      )}
       {/* The body is the static page's own markup, every value escaped where it is drawn. */}
       {p &&<div ref={ref} className="pb" data-body="" onClick={onClick} onChange={onChange} dangerouslySetInnerHTML={{ __html: p.body }} />}
     </main>
