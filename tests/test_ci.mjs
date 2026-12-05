@@ -234,8 +234,9 @@ t('own workflow lints clean', linted(own), '');
   t('AC3 a failed shared build fails nothing in the plan', step('plan', 'Build bash 3.2 for the shards')?.['continue-on-error']?.value, 'true');
   t('AC3 each bash 3.2 shard still builds or restores its own, on its PATH', jobSteps(job('bash32_shard')).filter((s) => s.uses?.value === './.github/actions/bash32').map((s) => s.with?.block?.length ?? 0).join(), '0');
   const env = mapping(check.env.block);
-  t('AC2 AC5 the check runs on every change, over the chosen shells, parsing only with bash 3.2 shards planned',
-    [check.if?.value, env.SHELLS?.value, env.PARSE?.value], [undefined, '${{ steps.scope.outputs.shells }}', "${{ steps.bash32.outputs.matrix != '' }}"]);
+  t('AC2 the check runs on every change', check.if?.value, undefined);
+  t('AC2 over the chosen shells', env.SHELLS?.value, '${{ steps.scope.outputs.shells }}');
+  t('AC5 parsing in Docker only with bash 3.2 shards planned', env.PARSE?.value, "${{ steps.bash32.outputs.matrix != '' }}");
   t('AC4 the check fails nothing in the plan, and is a plan output', `${check?.['continue-on-error']?.value} ${outputs.bash32_check?.value}`, 'true ${{ steps.bash32_check.outcome }}');
   t('AC4 the aggregate reads it and fails naming it', `${mapping(aggregate.env.block).BASH32?.value} ${/\[ "\$BASH32" = success \][^\n]*bash 3\.2 check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
     '${{ needs.plan.outputs.bash32_check }} true');

@@ -287,7 +287,7 @@ check "DS-1362 AC4 a failed plan fails the tests job naming the plan, not the ch
 # The plan's check step itself: the scan always, and Docker's `bash -n` only with bash 3.2 shards planned.
 chk_body=$(step_body "Shell scripts under bash 3.2")
 mkdir -p "$T/dockerbin"; printf '#!/bin/sh\necho "$@" >> "%s/docker.calls"\n' "$T" > "$T/dockerbin/docker"; chmod +x "$T/dockerbin/docker"
-printf '#!/usr/bin/env bash\nv=Ab\necho "${v,,}"\n' > "$T/b4.sh"
+printf '#!/usr/bin/env bash\nv=Ab\necho "${v,,}"\n' > "$T/b4.sh" # bash32: ok the fixture's bash 4 feature, written on purpose
 chk_run(){ rm -f "$T/docker.calls"; out=$(cd "$S/.." && PATH="$T/dockerbin:$PATH" SHELLS="$T/b4.sh" PARSE=$1 bash -e -c "$chk_body" 2>&1); crc=$?; }
 chk_run false
 check "DS-1362 AC2 AC5 with no bash 3.2 shards planned the check scans, fails naming the script and line, and runs no Docker" \
