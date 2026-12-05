@@ -56,7 +56,8 @@ const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k.startsWith('AUTOPILOT_')) delete process.env[k];
 Object.assign(process.env, env);
 mkdirSync(env.DESK_LOCK_DIR, { recursive: true });
-writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+// Every lease kind on trial, as before DS-919 made an unnamed kind on: the profile is read once a process.
+writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
 
 const BIN = join(env.DESK_HOME, 'bin');
 mkdirSync(BIN, { recursive: true });
@@ -4987,7 +4988,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const dir = join(T, 'leases-trial');
   mkdirSync(dir, { recursive: true });
   const machine = join(T, 'machine-trial.md');
-  writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+  // Every kind on trial: with no lease-kinds row every kind is on (DS-919), so the trial is a row.
+  writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
   const was = { dir: process.env.DESK_LEASE_DIR, machine: process.env.DESK_MACHINE };
   Object.assign(process.env, { DESK_LEASE_DIR: dir, DESK_MACHINE: machine });
   // The trial's clock is the latest local noon, so each clash an hour or two after its day's start

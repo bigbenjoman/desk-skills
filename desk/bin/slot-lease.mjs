@@ -36,7 +36,7 @@ import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
 import { alive, tryLock } from './dir-lock.mjs';
 import { tilde } from './logins.mjs';
 import { callerClass, priorityMode } from './lock-priority.mjs';
-import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
+import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LEASE_TAG, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
 import * as TR from './test-runs.mjs';
 
 // How often a run waiting in `on` tries again: each try reads the process table.
@@ -82,10 +82,14 @@ const enqueue = (cls, pid) => {
     mkdirSync(waitingDir(cls), { recursive: true });
     let start = null;
     try { start = startsOf([pid]).get(pid); } catch { /* unread: the marker holds none */ }
+    // The tag first, so no reader finds the marker without it (leases.mjs olderWaiters).
+    writeFileSync(join(waitingDir(cls), `${pid}${LEASE_TAG}`), '');
     writeFileSync(join(waitingDir(cls), String(pid)), start ?? '');
   } catch { /* the queue is a measurement */ }
 };
-const dequeue = (cls, pid) => { try { unlinkSync(join(waitingDir(cls), String(pid))); } catch { /* not queued */ } };
+const dequeue = (cls, pid) => {
+  for (const f of [String(pid), `${pid}${LEASE_TAG}`]) try { unlinkSync(join(waitingDir(cls), f)); } catch { /* not queued */ }
+};
 // The git worktree this run's command runs in, else its directory.
 function worktree() {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: SAMPLE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || process.cwd(); }

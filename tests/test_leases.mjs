@@ -3,12 +3,12 @@
 // covers: desk/bin/leases.mjs desk/bin/dir-lock.mjs skills/desk-pr/SKILL.md skills/desk-pr/references/opening.md skills/desk-autopilot/references/worker-contract-stage-5.md skills/desk-autopilot/references/merging.md
 // The real CLI against a scratch lease directory, with real child processes as owners. A reused pid is
 // a live owner whose recorded start time is a fixture, and a lease's age is set by rewriting its times.
-// Every kind is on unless a case says otherwise (with no lease-kinds row, every kind is shadow).
+// Every kind is on unless a case says otherwise (with no lease-kinds row, every kind is on: DS-919).
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { advanceRequests, capacities, claudeAncestor, dropRequests, kindMode, leaseCli, listRow, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
+import { advanceRequests, capacities, claudeAncestor, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import { latestPerCheck, normaliseRollup } from '../desk/bin/gate.mjs';
 import { previewLabel, psRows } from '../desk/bin/desk-env.mjs';
@@ -35,7 +35,8 @@ const ALL_ON = 'port=on slot=on preview-build=on merge=on mem=on';
 const ON = machineWith({ 'lease-kinds': ALL_ON });
 const NO_MACHINE = join(S, 'no-machine.md');
 const env = (extra = {}) => {
-  const e = { ...process.env, HOME: S, DESK_MACHINE: ON, DESK_CONFIG: join(S, 'none.md'), ...extra };
+  // A scratch lock directory, so no real lock wrapper waiting on this machine turns the slot kind to shadow.
+  const e = { ...process.env, HOME: S, DESK_MACHINE: ON, DESK_CONFIG: join(S, 'none.md'), DESK_LOCK_DIR: join(S, 'locks'), ...extra };
   delete e.DESK_TEST_LOCK_SLOTS;
   return { ...e, ...extra };
 };
@@ -293,16 +294,55 @@ try {
   };
   const SHADOW_PORT = machineWith({ 'lease-kinds': 'port=shadow' });
 
-  // AC1: with no lease-kinds row, every kind is shadow.
+  // DS-919 AC1: with no lease-kinds row, every kind is on.
   {
     const d = fresh();
     const r = cli(d, ['mode'], { DESK_MACHINE: NO_MACHINE });
-    t('DS-908 AC1: every kind reads as shadow', r.out.split('\n'), ['port\tshadow', 'slot\tshadow', 'preview-build\tshadow', 'merge\tshadow', 'mem\tshadow']);
-    t('DS-908 AC1: one kind asked alone', cli(d, ['mode', 'merge'], { DESK_MACHINE: NO_MACHINE }).out, 'shadow');
-    t('DS-908 AC1: and in-process', kindMode('mem', { machineValue: () => null }).mode, 'shadow');
+    t('DS-919 AC1: with no lease-kinds row every kind reads as on', r.out.split('\n'), ['port\ton', 'slot\ton', 'preview-build\ton', 'merge\ton', 'mem\ton']);
+    t('DS-919 AC1: and nothing is named wrong', r.err, '');
+    t('DS-919 AC1: one kind asked alone', cli(d, ['mode', 'merge'], { DESK_MACHINE: NO_MACHINE }).out, 'on');
+    t('DS-919 AC1: and in-process, for every kind', ['port', 'slot', 'preview-build', 'merge', 'mem'].map((k) => kindMode(k, { machineValue: () => null }).mode), ['on', 'on', 'on', 'on', 'on']);
     const a = owner(); const b = owner();
     cli(d, ['acquire', 'port', '4130', '--ttl', '900', '--pid', String(a.pid)], { DESK_MACHINE: NO_MACHINE });
-    t('DS-908 AC1: so a second holder is granted', cli(d, ['acquire', 'port', '4130', '--ttl', '900', '--pid', String(b.pid)], { DESK_MACHINE: NO_MACHINE }).code, 0);
+    t('DS-919 AC1: so a second holder is refused', cli(d, ['acquire', 'port', '4130', '--ttl', '900', '--pid', String(b.pid)], { DESK_MACHINE: NO_MACHINE }).code, 3);
+  }
+
+  // DS-919 AC2: a row setting merge to shadow leaves merge in shadow and every other kind on.
+  {
+    const d = fresh();
+    const r = cli(d, ['mode'], { DESK_MACHINE: machineWith({ 'lease-kinds': 'merge=shadow' }) });
+    t('DS-919 AC2: merge reads as shadow, every other kind as on', r.out.split('\n'), ['port\ton', 'slot\ton', 'preview-build\ton', 'merge\tshadow', 'mem\ton']);
+    t('DS-919 AC2: and the merge driver\'s own read of it', kindMode('merge', { machineValue: () => 'merge=shadow' }).mode, 'shadow');
+  }
+
+  // DS-919 AC5: while the slot kind is on only by default, a lock wrapper of an older release waiting
+  // on the lock files (its waiting marker carries no .lease tag) keeps it in shadow, named with its pid.
+  {
+    const locks = join(S, `locks-${n++}`); const wdir = join(locks, 'desk-test.waiting');
+    mkdirSync(wdir, { recursive: true });
+    const old = owner(); const mine = owner();
+    writeFileSync(join(wdir, String(old.pid)), '');
+    writeFileSync(join(wdir, `${mine.pid}.lease`), ''); writeFileSync(join(wdir, String(mine.pid)), '');
+    const envOf = (raw) => ({ machineValue: () => raw, lockDir: () => locks });
+    const releaseOf = (pid) => (pid === old.pid ? 'a1b2c3d' : null);
+    const older = olderWaiters({ dir: locks, releaseOf });
+    t('DS-919 AC5: the untagged waiter is named with its release and pid, the tagged one is not', older, [{ pid: old.pid, release: 'a1b2c3d' }]);
+    const m = kindMode('slot', envOf(null), { waiters: older });
+    t('DS-919 AC5: the slot kind stays in shadow while it waits', m.mode, 'shadow');
+    t('DS-919 AC5: and the problem names that release and its pid', m.problem, `\`lease-kinds\` leaves slot on by default, but a lock wrapper waits on the lock files alone (release a1b2c3d, pid ${old.pid}): slot stays in shadow until it is gone`);
+    t('DS-919 AC5: the profile check says the same', profileProblems({ sizing: {} }, { olderWaiters: older }), [m.problem]);
+    t('DS-919 AC5: read from the lock directory in-process too', kindMode('slot', envOf('port=on')).mode, 'shadow');
+    t('DS-919 AC5: every other kind stays on', kindMode('port', envOf(null)).mode, 'on');
+    t('DS-919 AC5: a row that sets slot on itself is not overridden', kindMode('slot', envOf('slot=on')).mode, 'on');
+    t('DS-919 AC5: nor is the profile check', profileProblems({ sizing: { 'lease-kinds': { value: 'slot=on' } } }, { olderWaiters: older }), []);
+    const r = cli(fresh(), ['mode', 'slot'], { DESK_MACHINE: NO_MACHINE, DESK_LOCK_DIR: locks });
+    t('DS-919 AC5: desk-env lease mode slot reads shadow and says why', `${r.out} | ${r.err.includes(`pid ${old.pid}`)}`, 'shadow | true');
+    old.kill(); await exited(old);
+    t('DS-919 AC5: once it has gone the slot kind is on', kindMode('slot', envOf(null)).mode, 'on');
+    t('DS-919 AC5: and its marker is cleared', readdirSync(wdir).sort(), [String(mine.pid), `${mine.pid}.lease`].sort());
+    mine.kill(); await exited(mine);
+    olderWaiters({ dir: locks });
+    t('DS-919 AC5: a tag whose waiter exited is cleared with its marker', readdirSync(wdir), []);
   }
 
   // AC2: in shadow a second holder is granted, and the log records the would-refuse naming both.
@@ -504,14 +544,16 @@ try {
     t('a reset of a store that reads is refused', cli(d, ['reset', '--reason', 'again']).code, 3);
   }
 
-  // AC17: an unknown kind or mode in lease-kinds reads as shadow, and is named.
+  // AC17, and DS-919 AC3: an unknown kind or mode in lease-kinds reads as on, and is named.
   {
     const d = fresh();
-    const bad = machineWith({ 'lease-kinds': 'port=on sockets=on slot=maybe' });
+    const bad = machineWith({ 'lease-kinds': 'port=shadow sockets=on slot=maybe' });
     const r = cli(d, ['mode'], { DESK_MACHINE: bad });
-    t('DS-908 AC17: a kind with an unknown mode reads as shadow, the known entry as set', r.out.split('\n').slice(0, 2), ['port\ton', 'slot\tshadow']);
-    t('a kind set on and also to an unknown mode reads as shadow', kindMode('port', { machineValue: () => 'port=on port=maybe' }).mode, 'shadow');
-    t('and so does one set to a mode that is not a word', kindMode('port', { machineValue: () => 'port=on port=on!' }).mode, 'shadow');
+    t('DS-919 AC3: a kind with an unknown mode reads as on, the known entry as set', r.out.split('\n').slice(0, 2), ['port\tshadow', 'slot\ton']);
+    t('DS-919 AC3: a kind set shadow and also to an unknown mode reads as on', kindMode('port', { machineValue: () => 'port=shadow port=maybe' }).mode, 'on');
+    t('DS-919 AC3: and so does one set to a mode that is not a word', kindMode('port', { machineValue: () => 'port=off port=off!' }).mode, 'on');
+    t('DS-919 AC3: the profile check names the entries and says they read as on', profileProblems({ sizing: { 'lease-kinds': { value: 'port=shadow sockets=on slot=maybe' } } }),
+      ['`lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on']);
     t('DS-908 AC17: the entries it does not know are named', r.err, 'desk-env lease: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on');
   }
 

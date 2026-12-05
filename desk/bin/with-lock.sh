@@ -337,8 +337,11 @@ start_stamp() {
     set -- $s; local IFS=_; printf '%s' "$*"
   fi
 }
-queue() { queued=1; mkdir -p "$wdir" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued; }
-unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" 2>/dev/null; }
+# Beside the marker, `<pid>.lease` says this wrapper reads a slot kind the lease-kinds row does not name
+# as on, so a reader tells it from an older release's wrapper, which waits on the lock files alone
+# (leases.mjs olderWaiters). The tag goes first and comes off last, so no reader finds the marker alone.
+queue() { queued=1; mkdir -p "$wdir" 2>/dev/null && : > "$wdir/$$.lease" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued; }
+unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
 # Headroom admission's look at this run while it waits (admission.mjs watch): in the background, so the
 # wait itself is unchanged. It judges the run once its marker is in the waiting directory, which it is

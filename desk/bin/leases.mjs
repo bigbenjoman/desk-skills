@@ -29,8 +29,9 @@
 // exempt while its owner lives: the lock wrapper execs its command and nothing renews it. A lease
 // with no owner (a preview build, which runs on Vercel after its worker exits) lapses at its expiry.
 //
-// Each kind is off, shadow or on (the machine profile's lease-kinds row; unnamed kinds are shadow):
-// off takes nothing, shadow grants what on would refuse and logs a would-refuse, on refuses.
+// Each kind is off, shadow or on (the machine profile's lease-kinds row; unnamed kinds are on):
+// off takes nothing, shadow grants what on would refuse and logs a would-refuse, on refuses. The slot
+// kind on only by default stays in shadow while a lock wrapper of an older release waits (kindMode).
 //
 // Exit codes: 0 granted (or released, or already gone, or the kind is off), 2 usage, 3 refused,
 // 4 store unreadable, 75 gave up waiting (with-lock.sh's code).
@@ -39,15 +40,15 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsProblem, lockDurableOn, lockOrderMode, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
-import { liveAdmits, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
+import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsProblem, lockDurableOn, lockOrderMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
+import { liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -119,13 +120,61 @@ const offCaps = (caps) => ({ ...caps, mem: caps.mem ?? Infinity });
 
 // A kind's mode from the machine profile's lease-kinds row: off, shadow or on. -> { mode, problem },
 // `problem` naming any entry the row holds that it does not know (null when none).
-export function kindMode(kind, env) {
+// The slot kind on only by default stays in shadow while a lock wrapper of an older release waits
+// (olderWaiters, read where `env` has lockDir, as desk-env's exports do; `waiters` gives them), and
+// the result names each as `older` and in `problem`.
+export function kindMode(kind, env, { waiters = null } = {}) {
   // The prod kind is always on (merge-lease.mjs prod): a production action run twice at once cannot be
   // undone, so no row turns it to shadow or off, and the lease trial never asks about it.
   if (kind === 'prod') return { mode: 'on', problem: null };
   const raw = env.machineValue('lease-kinds');
-  if (raw == null) return { mode: DEFAULT_LEASE_MODE, problem: null };
-  return { mode: parseLeaseKinds(raw).modes[kind] ?? DEFAULT_LEASE_MODE, problem: leaseKindsProblem(raw) };
+  const problem = raw == null ? null : leaseKindsProblem(raw);
+  const mode = (raw == null ? null : parseLeaseKinds(raw).modes[kind]) ?? DEFAULT_LEASE_MODE;
+  if (kind === 'slot' && mode === 'on' && (raw == null || !slotNamed(raw)) && (waiters || typeof env.lockDir === 'function')) {
+    let older = waiters ?? [];
+    if (!waiters) try { older = olderWaiters({ dir: env.lockDir(), psRows: env.psRows }); } catch { /* unread: as on */ }
+    const said = olderWaitersProblem(older);
+    if (said) return { mode: 'shadow', problem: problem ? `${problem}; ${said}` : said, older };
+  }
+  return { mode, problem };
+}
+
+// ---- lock wrappers of an older release (DS-919) ---------------------------------------------------
+// A lock run of this release that waits (with-lock.sh queue, slot-lease.mjs enqueue) writes
+// `<pid>.lease` beside its waiting marker `<pid>`: it reads a slot kind the lease-kinds row does not name
+// as on, so with the kind on it waits for a lease. A wrapper of an older release reads it as shadow and
+// waits on the lock files alone, which the broker's leases do not hold, and its marker has no tag.
+export const LEASE_TAG = '.lease';
+const WAIT_CLASSES = Object.freeze(['test', 'light', 'browser']);
+// The runs waiting for a lock in lock directory `dir` whose marker has no LEASE_TAG, as
+// [{ pid, release }], `release` the name of the release folder its script runs from (releaseOfPid), or
+// null where that does not read. A marker whose run has exited (admit-ledger.mjs liveWaiters, its start
+// time checked where `psRows` is given) is removed, and so is a tag whose run has exited.
+export function olderWaiters({ dir, psRows = null, isAlive = alive, releaseOf = releaseOfPid } = {}) {
+  const out = [];
+  for (const cls of WAIT_CLASSES) {
+    const wdir = lockWaitingDir(cls, dir);
+    const startsOf = psRows ? (pids) => ledgerStarts(pids, psRows) : null;
+    const live = liveWaiters(cls, dir, { isAlive, startsOf });
+    let names = [];
+    try { names = readdirSync(wdir); } catch { continue; }
+    const tagged = new Set(names.filter((n) => /^\d+\.lease$/.test(n)).map((n) => Number(n.slice(0, -LEASE_TAG.length))));
+    for (const pid of live) if (!tagged.has(pid) && !out.some((w) => w.pid === pid)) out.push({ pid, release: releaseOf(pid) });
+    for (const pid of tagged) if (!isAlive(pid)) try { unlinkSync(join(wdir, `${pid}${LEASE_TAG}`)); } catch { /* gone already */ }
+  }
+  return out;
+}
+// The release folder (<desk home>/releases/<name>/bin) the script process `pid` runs from, read from
+// the file bash holds its script open on (descriptor 255): /proc on Linux, else lsof. -> name or null.
+export function releaseOfPid(pid) {
+  let path = null;
+  try { path = readlinkSync(`/proc/${pid}/fd/255`); } catch {
+    try {
+      const out = execFileSync('lsof', ['-a', '-p', String(pid), '-d', '255', '-Fn'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+      path = out.split('\n').find((l) => l.startsWith('n'))?.slice(1) ?? null;
+    } catch { /* no lsof, or no such descriptor */ }
+  }
+  return /\/releases\/([^/]+)\/bin\/[^/]+$/.exec(path ?? '')?.[1] ?? null;
 }
 
 // The pool a lease of `kind` on `key` draws from: { pool, key, capacity, one, many }, `one` naming it
