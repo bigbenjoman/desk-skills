@@ -108,7 +108,12 @@ for (const [prefix, key] of real) {
 const hyphenated = `sk-${['test', 'dummy', 'gateway', 'key', '0001'].join('-')}`;
 t('DS-1378 AC1 an sk- fixture of short lower-case words joined by hyphens gives nothing, in a line too',
   [hyphenated.length - 3 >= 24, keyPrefixesIn(hyphenated), keyPrefixesIn(`const KEY = '${hyphenated}';`)], [true, [], []]);
+t('the fixture ending a question or an exclamation gives nothing',
+  [keyPrefixesIn(`is ${hyphenated}? yes`), keyPrefixesIn(`use ${hyphenated}!`)], [[], []]);
 t('one with a part of 13 still gives sk-', keyPrefixesIn(`sk-test-dummy-${'a'.repeat(13)}-0001`), ['sk-']);
+const hex = '0123456789abcdef';
+t('an sk- body holding a lower-case UUID (sk-lf-<uuid>) still gives sk-',
+  keyPrefixesIn(`sk-lf-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12)}-${hex.slice(0, 4)}-${hex.slice(4)}`), ['sk-']);
 t('a ghs_ key of 35 characters after the prefix gives nothing; one of 36 gives ghs_',
   [keyPrefixesIn(`ghs_${b36.slice(0, 35)}`), keyPrefixesIn(`ghs_${b36}`)], [[], ['ghs_']]);
 
