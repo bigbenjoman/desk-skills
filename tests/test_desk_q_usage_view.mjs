@@ -632,9 +632,9 @@ t('DS-1280 AC3 a subscription a repo pins coding to reads ● 1 repo under CODIN
 await G.pick('ben@x.io');
 before = subsText();
 await G.press('c');
-await sleep(300);
+f = await G.until((x) => said(x).includes('has no key desk can use'));
 t('DS-1280 c on a Go row whose key file others can read says why, the file unchanged',
-  `${subsText() === before} ${said(G.frame()).includes('has no key desk can use')}`, 'true true');
+  `${subsText() === before} ${said(f).includes('has no key desk can use')}`, 'true true');
 G.done();
 // DS-1277 lets desk code on OpenCode Go: with its key file readable only by its owner, c makes the Go
 // row the coding default, and every cell, the headline and c read that, not the Claude default.
@@ -643,18 +643,16 @@ const goDefault = () => /^\| `opencode-go` \| `gmail` \|.*\| `default` \|$/m.tes
 const G2 = await usage();
 await G2.pick('ben@x.io');
 await G2.press('c');
-await sleep(300);
-f = G2.frame();
+f = await G2.until((x) => !x.includes('Saving…') && said(x).includes('✓ Coding now uses #6') && useOf(x, 'ben@x.io') === '◉ all');
 t('DS-1280 AC6 c on the Go row makes it the coding default', `${goDefault()} ${said(f).includes('✓ Coding now uses #6 Go Plus (ben@x.io).')}`, 'true true');
 t('DS-1280 AC3 the Go coding default reads ◉ all under CODING, the Claude default ○', `${useOf(f, 'ben@x.io')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
 t('DS-1280 the headline names the Go row as what codes', headline(f).startsWith('Coding uses #6 Go Plus (ben@x.io). '), true);
 await G2.press('c');
-await sleep(300);
-t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(G2.frame()).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
+f = await G2.until((x) => said(x).includes('Coding already uses #6'));
+t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(f).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
 await G2.pick('me@example.test', '\x1b[A');
 await G2.press('c');
-await sleep(300);
-f = G2.frame();
+f = await G2.until((x) => !x.includes('Saving…') && said(x).includes('✓ Coding now uses #1') && useOf(x, 'me@example.test') === '◉ all');
 t('DS-1280 c on the Claude row moves coding back from Go', `${goDefault()} ${said(f).includes('✓ Coding now uses #1 Claude Ultra (me@example.test).')} ${useOf(f, 'me@example.test')} | ${useOf(f, 'ben@x.io')}`,
   'false true ◉ all | ○');
 G2.done();
@@ -694,8 +692,7 @@ before = subsText();
 await M1.press(DOWN);
 await M1.press(DOWN);
 await M1.press('\r');
-await sleep(300);
-f = M1.frame();
+f = await M1.until((x) => said(x).includes('qwen-4 is not benched'));
 t('DS-1283 AC3 enter on a model not benched changes nothing and says to bench it first',
   `${subsText() === before} ${said(f).includes("qwen-4 is not benched, so desk won't run it on tickets. Bench it first: node ~/.claude/desk/bin/bench.mjs")} ${menuOf(f).length > 0}`, 'true true true');
 // AC2: glm-5 chosen.
@@ -714,8 +711,7 @@ await M1.press('m');
 await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
 for (let i = 0; i < 3; i++) await M1.press(DOWN);
 await M1.press('\r');
-await sleep(100);
-f = M1.frame();
+f = await M1.until((x) => said(x).includes('To bench a model, run'));
 t('DS-1283 AC4 Bench a model… shows the bench command, the menu closed',
   `${said(f).includes('To bench a model, run node ~/.claude/desk/bin/bench.mjs --tasks')} ${menuOf(f).length}`, 'true 0');
 // esc closes it, nothing written.
