@@ -13,9 +13,9 @@
 // bench's own ledger of the model's allowance against its monthly limit in the report's plan table,
 // under the machine's cap and reserve (bench-quota.mjs goGate). A provider with no guard desk can read
 // is never drawn.
-import { readFileSync } from 'node:fs';
 import { GO, accountFor, armVendor, benchLines, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
 import { chooseBaseline, loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
+import { readResults } from './usage-files.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -23,17 +23,8 @@ const pct = (x) => `${Math.round(x * 100)}%`;
 // Whether a lever value names an endpoint model.
 export const isEndpointModel = (v) => typeof v === 'string' && v.indexOf('/') > 0 && !metered(armVendor({ model: v }));
 
-// The results file's lines, oldest first; a line that does not parse is skipped.
-export function readResults(path = resultsPath()) {
-  let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { return []; }
-  const rows = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try { const r = JSON.parse(line); if (r && Array.isArray(r.arms)) rows.push(r); } catch { /* a torn line */ }
-  }
-  return rows.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
-}
+// The results file's lines, oldest first (usage-files.mjs).
+export { readResults };
 
 // An arm's pass rate: accepted of accepted, rejected and failed. A line without the counts keeps the
 // pass_rate it was written with.

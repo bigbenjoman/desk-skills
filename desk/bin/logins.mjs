@@ -1177,19 +1177,6 @@ export function goModelIds(body) {
   if (!Array.isArray(data) || data.some((m) => typeof m?.id !== 'string' || !m.id)) throw new Error('it is not a model list ({"data": [{"id": …}, …]})');
   return data.filter((m) => m.type === undefined || m.type === 'chat').map((m) => `${GO}/${m.id}`);
 }
-// The models any bench report ran (bench-results.jsonl's text, one report a line), lowercased: a model
-// with a bench result, whether or not it passed. Not bench-gate.mjs's readResults: it imports
-// desk-env.mjs, so importing it from the subscription command never settles.
-export function benchedModels(text) {
-  const out = new Set();
-  for (const line of String(text ?? '').split('\n')) {
-    if (!line.trim()) continue;
-    let r = null;
-    try { r = JSON.parse(line); } catch { continue; }
-    for (const a of Array.isArray(r?.arms) ? r.arms : []) if (typeof a?.model === 'string') out.add(a.model.toLowerCase());
-  }
-  return out;
-}
 
 // ---- what the person is shown ----------------------------------------------------------------
 const STATE = { 'signed in': 'signed in', 'signed out': 'signed out', error: 'not checked', 'wrong account': 'wrong account', 'not set up': 'not set up' };

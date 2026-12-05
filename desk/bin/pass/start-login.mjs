@@ -154,6 +154,11 @@ export const reviewPick = (ctx) => (ctx.repoSub?.go || ctx.repoSub?.codex ? ownP
 export const reviewOf = (ctx, pick) => (pick?.go || pick?.codex ? ownPick(ctx) : pick);
 export const reviewVars = (vars) => (vars?.AUTOPILOT_GO_KEY || vars?.AUTOPILOT_CODEX_HOME ? {} : vars);
 export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(ctx));
+// The login a new session starts on (spawn-loop.mjs's `login` step): a Fable escalation try
+// (fix-tries.mjs escalationStep) on its fixed Claude model and effort as a review does (reviewPick), so
+// never on a Go repo's subscription model and key, which would run it on that model while it is counted
+// as Fable; other work that commits and pushes (`task`) on taskPick; anything else on the repo's login.
+export const startPick = (ctx, { task = false, fable = false } = {}) => (fable ? reviewPick(ctx) : task ? taskPick(ctx) : repoLogin(ctx));
 export function noLogin(ctx, why) {
   if (ctx.noLoginWhy) return;
   ctx.noLoginWhy = why;

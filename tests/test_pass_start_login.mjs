@@ -9,6 +9,7 @@ import {
   reviewOf,
   reviewPick,
   reviewVars,
+  startPick,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
@@ -187,6 +188,13 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1277 AC4 its queue field records the subscription, which a resume reads', pick?.row,
     `login=${j({ name: 'own', config_dir: '/own', email: 'ben@x.io', go: { n: 6, name: 'plus', key_file: '/keys/plus.key', model: 'opencode-go/kimi-k3.1-pro', label: '#6 Go Plus' } })}`);
   t('DS-1277 no Claude login is checked, and nothing stalls', `${checked.length} ${stalls.length}`, '0 0');
+
+  // DS-1274: a Fable escalation try runs on its fixed Claude model, so on the Go repo it starts on the
+  // pass's own login, with no Go model or key in its variables; other work starts on the subscription.
+  const fable = startPick(goCtx({}).ctx, { task: true, fable: true });
+  t('DS-1274 a Fable escalation try on a Go repo starts on the pass\'s own Claude login, no Go model or key', j([fable?.login === own, fable?.vars, fable?.go ?? null, fable?.row]), j([true, {}, null, 'login=null']));
+  t('DS-1274 a Fable escalation try waits for no Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true })?.login === own, true);
+  t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
 
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
   t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);

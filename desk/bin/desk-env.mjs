@@ -268,7 +268,7 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
-import { homedir, platform, totalmem, freemem, release } from 'node:os';
+import { platform, totalmem, freemem, release } from 'node:os';
 import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
@@ -291,8 +291,11 @@ import {
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
-export const HOME = process.env.HOME || homedir();
-export const expandHome = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, HOME) : p);
+import { HOME, benchGoKeyFile, expandHome, readResults as readBenchResults } from './usage-files.mjs';
+
+export { HOME, expandHome };
+// The bench's OpenCode Go key file (usage-files.mjs), or null.
+export { benchGoKeyFile };
 // Which files in a screenshot directory upload-images.mjs uploads, and so which mean it has images.
 export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 
@@ -3114,17 +3117,6 @@ function pinSlug() {
   if (p && dirname(dirname(p)) === join(deskConfigRoot(), 'repos')) return basename(dirname(p));
   return currentRepo().slug ?? null;
 }
-// The bench's OpenCode Go key file (bench-providers.json's opencode-go key_file, relative to that file),
-// or null. Read here, not through bench-endpoint.mjs: it imports this module, so importing it from the
-// subscription command never settles.
-export function benchGoKeyFile() {
-  const p = join(usageDirPath(), 'bench-providers.json');
-  try {
-    const f = JSON.parse(readFileSync(p, 'utf8'))?.providers?.['opencode-go']?.key_file;
-    return typeof f === 'string' && f.trim() ? resolvePath(dirname(p), expandHome(f.trim())) : null;
-  } catch { return null; }
-}
-const usageDirPath = () => expandHome(process.env.DESK_USAGE_DIR ?? join(HOME, '.desk-autopilot', 'usage'));
 // subscriptions.md as the subscription commands read it: with the bench's Go key as a subscription.
 // `L` is logins.mjs, which this module imports only when a command needs it.
 export const readSubs =(L, path = subscriptionsPath()) => L.withBenchGo(L.readSubscriptions(path), benchGoKeyFile());
@@ -4406,8 +4398,8 @@ if (isMain) {
           const read = readSubs(L, path);
           const target = said(() => L.subscriptionAt(read, rest[0]));
           if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
-          let benched = new Set();
-          try { benched = L.benchedModels(readFileSync(join(usageDirPath(), 'bench-results.jsonl'), 'utf8')); } catch { /* no bench run yet */ }
+          // The models any bench report ran, lowercased: a model with a bench result, passed or not.
+          const benched = new Set(readBenchResults().flatMap((r) => r.arms.map((a) => a?.model)).filter((m) => typeof m === 'string').map((m) => m.toLowerCase()));
           if (sub === 'model') {
             const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
             if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);

@@ -103,11 +103,14 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE
   return { state: 'error', why: `OpenCode answered HTTP ${r.status}` };
 }
 
-// Why the start gate starts nothing on a Go subscription now, or null: its key refused or missing, or a
-// window at its limit, the one lifting last where several are.
+// Why the start gate starts nothing on a Go subscription now, or null: its key refused or missing, its
+// windows unreadable (a spend never recorded, or its allowance not read), which holds it as the bench
+// gate holds the bench key (bench-quota.mjs goGate), or a window at its limit, the one lifting last
+// where several are.
 export function goStartWhy(reading, now = Date.now()) {
   if (reading.key === 'refused') return `key refused (${reading.keyWhy})`;
   if (reading.key === 'missing') return `no key (${reading.keyWhy})`;
+  if (reading.why) return `unreadable, so held as at its limit (${reading.why})`;
   const k = goFullWindow(reading, now);
   return k ? `at its ${LONG[k]} limit until ${resetText(reading[k].resetsAt)}` : null;
 }

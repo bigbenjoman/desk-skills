@@ -233,8 +233,10 @@ export function* decideSpawn(s) {
   }
   // A new session starts on the repo's subscription, or its fallback while new work runs there, a cloud
   // one too; a resumed one has its own, so it still goes ahead.
-  // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude.
-  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || !!(t.fix && !t.fix.finished) };
+  // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
+  // Fable escalation try runs on its own fixed Claude model, so on a Go or Codex repo it starts on Claude.
+  const fixing = !!(t.fix && !t.fix.finished);
+  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, fable: fixing && t.fix.escalate === 'fable' };
   if (!s.resume && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it

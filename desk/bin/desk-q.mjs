@@ -922,14 +922,16 @@ export function interactive({
     drop = null;
     msg = '';
     if (o.current) return;
-    const was = d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
-    // A pin to an email no login here is signed in to can't be set again, so it can't be undone.
-    const lost = d.sub?.source === 'unknown email';
-    const undoes = lost ? `No undo: ${was} isn't signed in here.` : 'u undoes.';
+    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number; one no row
+    // numbers, or an email no login here is signed in to, can't be set again, so it can't be undone.
+    const pin = d.pin;
+    const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
+    const lost = pin ? pin.n == null : d.sub?.source === 'unknown email';
+    const undoes = !lost ? 'u undoes.' : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
     const said = o.value === 'default'
       ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
       : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
-    const back = lost ? null : { args: ['set', d.slug, was], run: subscriptionWith,
+    const back = lost ? null : pin ? { args: ['set', d.slug, 'coding', String(pin.n)], run: subscriptionWith, said: `${d.name} is pinned to ${was} again.` } : { args: ['set', d.slug, was], run: subscriptionWith,
       said: was === 'default' ? `${d.name} follows the default again.` : `${d.name} is pinned to ${was} again.` };
     saveLogin(['set', d.slug, o.value], said, back, subscriptionWith);
   }
@@ -960,7 +962,7 @@ export function interactive({
     // A found folder with no number goes through its tool's default, which leaves an OpenCode Go coding
     // default in place: it would say coding moved while Go still codes.
     if (coding && s.n == null && was?.tool === GO) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
-    // A count desk does not keep (a Codex or Go row's workers) is left out rather than read as 0.
+    // A count desk does not keep (a Codex row's workers) is left out rather than read as 0.
     const counts = [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
       was?.running != null ? `${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : null].filter(Boolean);
     const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}.${counts.length ? ` ${counts.join('; ')}.` : ''} u undoes.`;

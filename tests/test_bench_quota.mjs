@@ -322,6 +322,13 @@ t('DS-1276 AC5 a window with room starts', G.goStartWhy(readA, now), null);
 t('DS-1276 AC5 the readings row gives the start gate\'s answer', G.goReadingsText([{ login: subB, reading: readB }], now).endsWith(` · starts nothing: at its 5-hour limit until ${resetText(secs(2, 5))}`), true);
 t('a subscription with room has no start refusal on its row', G.goReadingsText([{ login: subA, reading: readA }], now).includes('starts nothing'), false);
 t('a run whose spend was never recorded makes the reading unreadable, as it holds the bench', /has no allowance recorded/.test(G.goReading({ sub: subA, entries: [spent('u', 1, null)], limit: limit15, benchKey: keyA, now }).why), true);
+// DS-1274: one unreadable line holds the subscription, however little its known lines spent, as the
+// bench gate holds the bench key, so no start goes past a cap the ledger cannot read.
+const unread = G.goReading({ sub: subB, entries: [...goLines, spent('u', 1, null, { keyFile: keyB })], limit: limit15, benchKey: keyA, now });
+t('DS-1274 a Go reading with a spend never recorded starts nothing, saying why', /^unreadable, so held as at its limit \(run u .*has no allowance recorded/.test(G.goStartWhy(unread, now) ?? ''), true);
+t('DS-1274 nor does one whose allowance cannot be read', G.goStartWhy(G.goReading({ sub: subA, entries: goLines, limit: { why: 'no row' }, benchKey: keyA, now }), now),
+  'unreadable, so held as at its limit (its allowance cannot be read: no row)');
+t('DS-1274 a refused key still comes first', G.goStartWhy({ ...unread, key: 'refused', keyWhy: 'x' }, now), 'key refused (x)');
 t('a model with no limit says why', G.goReading({ sub: subA, entries: goLines, limit: { why: 'no row' }, benchKey: keyA, now }).why, 'its allowance cannot be read: no row');
 t('a subscription with no model is no data', G.goReading({ sub: { ...subA, model: null }, entries: goLines, limit: limit15, benchKey: keyA, now }).at, null);
 const { spawnSync } = await import('node:child_process');
