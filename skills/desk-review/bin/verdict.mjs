@@ -448,7 +448,9 @@ export function tally(r) {
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
     vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, codex: r.codex ?? null,
-    codexRead: [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran') }
+    // The cold-read seat read the diff whichever subscription ran it: a Claude or Go reviewer's is
+    // same-vendor (DS-1279), but it still read.
+    codexRead: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') }
 }
 
 // Why the verdict refuses a results file, as it prints it, or null when it reads it: the one check the

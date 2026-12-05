@@ -101,11 +101,16 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   // A default of ~/.codex with no other Codex folder found runs as a sole login always has, unchecked.
   if (sub.tool === 'codex' && !sub.configDir && codexLogins().every((l) => l.dir === sub.dir)) return keep;
   const callEnv = sub.tool === 'codex' ? env : claudeOnly(env);
-  const { state, why } = checkLogin(sub, { env: callEnv });
+  const { state, why, email } = checkLogin(sub, { env: callEnv });
   // A Claude login that cannot be checked (claude not found, say) is one the review waits for: a
   // reviewer that is not Codex never falls to another, so nothing else could review it.
   if (state === 'error') return sub.tool === 'codex' ? dead(`is not checked: ${why} (desk-env logins check)`) : wait(`could not be checked: ${why} (desk-env logins check)`);
   if (state !== 'signed in') return wait('is not signed in (desk-env logins check)');
+  // A Claude folder pinned to an account (multi-account mode) reviews only while it is signed in to
+  // that account, as a coding worker starts only then (fallback-login.mjs loginUnusable): a diff is never
+  // sent through another account. An email the check could not read is no other account.
+  const live = sub.tool === 'claude' && typeof email === 'string' ? email.toLowerCase() : null;
+  if (sub.account && live && live !== sub.account) return wait(`is signed in to ${live} instead of ${sub.account} (sign it back in to ${sub.account}; desk-env logins check)`);
   const until = sub.tool === 'codex' ? codexReading(sub, now).until : claudeUntil(sub, now);
   if (until && until * 1000 > now) return wait(`is at its limit until ${new Date(until * 1000).toISOString()}`, until);
   return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, callEnv) };

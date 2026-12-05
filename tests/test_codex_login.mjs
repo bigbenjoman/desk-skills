@@ -238,6 +238,19 @@ newReview();
 r = codex('probe');
 t('DS-1279 AC3 a signed-out Claude reviewer: exit 76 before any call, and codex is not run', [r.status, r.calls, /acme__widgets's reviewer pin, #2 claude rev, is not signed in/.test(r.err)], [76, 0, true]);
 rmSync(join(CL, 'signed-out'));
+// A Claude reviewer pinned to an account (multi-account mode) signed in to another: it waits, and no
+// diff goes through that other account; signed in to its own, it reviews.
+const accountPinned = (acct) => writeFileSync(SUBS, `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | - | default |\n| claude | rev | ${CL} | ${acct} | unused |\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | - | claude rev |\n`);
+newReview();
+accountPinned('other@x.io');
+rmSync(join(T, 'claude-calls'), { force: true });
+r = codex('probe');
+t('DS-1279 AC3 a Claude reviewer signed in to another account than its pin: exit 76, nothing runs on it or on codex',
+  [r.status, r.calls, count('claude-calls'), /is signed in to r@x\.io instead of other@x\.io/.test(r.err)], [76, 0, 0, true]);
+newReview();
+accountPinned('r@x.io');
+r = codex('probe');
+t('DS-1279 AC1 signed in to its own pinned account, it reviews', [r.status, r.out, count('claude-calls')], [0, 'CODEX_OK\n', 1]);
 // DS-1279 AC2: an OpenCode Go reviews default with no model reviews on nothing, not on Codex.
 newReview();
 writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | default |\n| opencode-go | go7 | ${join(H, 'go7.key')} | unused |\n\n| Reviews default |\n|---|\n| opencode-go go7 |\n`);
