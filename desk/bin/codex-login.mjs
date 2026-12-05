@@ -9,7 +9,7 @@
 // `codex`, or `claude` for a Claude login and for an OpenCode Go subscription (claude on OpenCode's
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { codexLogins, readCodexUsage } from './codex-usage.mjs';
+import { benchedUntil, codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
 import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
 import { goFullWindow, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { CLAUDE_REACH } from './bench-endpoint.mjs';
@@ -17,15 +17,8 @@ import { ledgerPath, readLedger } from './bench-quota.mjs';
 import { fullWindow, newestReading } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 
-// A Codex window in a Claude reading's shape.
-const asClaude =(w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
-
-// When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
-// with none at its limit. A window past its reset is already no reading (codex-usage.mjs).
-export function benchedUntil(reading) {
-  const out = ['five_hour', 'seven_day'].map((k) => reading?.[k]).filter((w) => w?.limited).map((w) => w.resetsAt);
-  return out.length ? Math.max(...out) : null;
-}
+// benchedUntil and codexReading live in codex-usage.mjs (see codexReading there); kept importable here.
+export { benchedUntil, codexReading };
 
 // A subscription by number, kind and plan, as a review's verdict names it: `#4 Codex Pro`. The plan is
 // its folder's record (logins.mjs planOf), else the plan its newest usage reading logged.
@@ -114,12 +107,4 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   const until = sub.tool === 'codex' ? codexReading(sub, now).until : claudeUntil(sub, now);
   if (until && until * 1000 > now) return wait(`is at its limit until ${new Date(until * 1000).toISOString()}`, until);
   return { ...keep, runner: sub.tool === 'codex' ? 'codex' : 'claude', login: sub, env: loginEnv(sub, callEnv) };
-}
-
-// A Codex login's newest reading and when its limit lifts. `claude` is the reading in a Claude reading's
-// shape.   -> { login, reading, claude, until }
-export function codexReading(login, now = Date.now()) {
-  const reading = readCodexUsage({ login, now });
-  return { login, reading, until: benchedUntil(reading),
-    claude: { five_hour: asClaude(reading.five_hour), seven_day: asClaude(reading.seven_day), at: reading.at, none: reading.none } };
 }

@@ -81,7 +81,7 @@ t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: 
 t('DS-1278 AC6 a codex seat that died needs no subscription', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'timed out' }], codex: { finder: 'gpt-6.1-sol:medium' } })), 'accepted')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
 // DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
-for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 Go Plus']]) {
+for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {
   const byOther = base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium', refuter: 'opus:low', subscription: sub } })
   t(`DS-1279 AC1 a ${vendor} reviewer's verdict is same-vendor and says it read the diff, naming its subscription`,
     [marker(byOther).includes(' vendor=same-vendor '), heading(byOther).includes('codex did not read'), heading(byOther).endsWith(`same-vendor · codex finder opus at medium, refuter opus at low · reviewed by subscription ${sub}`)], [true, false, true])
