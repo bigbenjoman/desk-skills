@@ -21,7 +21,7 @@
 //   evaluateGate(checks, { required, advisory, runs, untriggered, extra, offline, jobsOf, readyAt, onReady }) -> { state, reasons, failing, pending, succeeded, untriggered, offline, repairState }
 //   draftSkipped(check, readyAt)  a required check skipped in a run from before the PR was marked ready
 //   readReadyAt(repo, n)     when PR n was last marked ready (ISO), or null; throws when unread
-//   runsOnReady(name, workflows)  whether marking a PR ready starts a run reporting that check
+//   runsOnReady(check, workflows)  whether marking a PR ready starts a run reporting that check
 //     checks: normalised { name, status: 'queued'|'in_progress'|'completed', conclusion, runId }
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
@@ -341,15 +341,18 @@ export function untriggeredChecks(required, base, workflows, { branch = null } =
   return out;
 }
 
-// Whether marking a PR ready starts a run that reports check n: a workflow reporting it whose
-// pull_request trigger names ready_for_review in its types (GitHub's default types do not). With no
-// workflow read, or one that does not read, it counts as starting one; a check no workflow read
-// reports (an app's) as not.
-export function runsOnReady(n, workflows) {
+// Whether marking a PR ready starts a run that reports check c (a normalised check): a workflow
+// reporting it whose pull_request trigger names ready_for_review in its types (GitHub's default types
+// do not). With no workflow read, or one that does not read, it counts as starting one, and so does an
+// Actions check (one naming its run) no workflow read reports, since its file is the one left unread;
+// an app's check, with no run, as not.
+export function runsOnReady(c, workflows) {
   let read;
   try { read = readCopy(workflows); } catch { return true; }
   if (!read.length) return true;
-  return ownersOf(read, n).some((w) => !w.on || w.on.events.some((e) => e.unread
+  const own = ownersOf(read, c.name);
+  if (!own.length) return !!c.runId;
+  return own.some((w) => !w.on || w.on.events.some((e) => e.unread
     || ((e.event === 'pull_request' || e.event === 'pull_request_target') && (e.types ?? []).includes('ready_for_review'))));
 }
 
@@ -488,7 +491,7 @@ export const isAdvisory = (c, adv) => {
 // be read. A required check skipped in a run that started before it is a draft's run (CI that skips
 // drafts), not a pass for the ready PR: it is pending, waiting for the run marking it ready starts. One
 // skipped after it (a path filter) passes, and so does one whose workflow marking it ready does not run
-// (onReady(name) false, runsOnReady), since no run would ever come. Unread, every skip waits.
+// (onReady(check) false, runsOnReady), since no run would ever come. Unread, every skip waits.
 const READY_UNREAD = 'unreadable';
 export const draftSkipped = (c, readyAt) => {
   const ready = readyAt === READY_UNREAD ? Infinity : Date.parse(readyAt ?? ''), at = Date.parse(c?.startedAt ?? c?.completedAt ?? '');
@@ -524,7 +527,7 @@ export function evaluateGate(allChecks, { required = [], advisory = [], runs = [
     }
     for (const h of hits) {
       if (h.status !== 'completed') { pending.push(n); running.push({ name: n, runId: h.runId ?? null }); reasons.push(`required check "${n}" is ${h.status}`); }
-      else if (draftSkipped(h, readyAt) && onReady(n)) { pending.push(n); reasons.push(`required check "${n}" was skipped in a run from before it was marked ready (${readyWhen(readyAt)}), waiting for the run marking it ready starts`); }
+      else if (draftSkipped(h, readyAt) && onReady(h)) { pending.push(n); reasons.push(`required check "${n}" was skipped in a run from before it was marked ready (${readyWhen(readyAt)}), waiting for the run marking it ready starts`); }
       else if (!requiredPasses(h)) {
         if (FAILED.has(h.conclusion)) failing.push({ name: n, conclusion: h.conclusion, runId: h.runId });
         reasons.push(`required check "${n}" is ${h.conclusion ?? 'unknown'}`);
@@ -1110,7 +1113,7 @@ if (isMain) {
       if (!pr.isDraft && skippedReq) {
         try { readyAt = readReadyAt(repo, pr.number); } catch { readyAt = READY_UNREAD; }
         const wfs = readWorkflows({ repo, ref: pr.headRefOid, run: gh, cache: workflowsCache(E.cacheDir) });
-        onReady = (name) => runsOnReady(name, wfs);
+        onReady = (c) => runsOnReady(c, wfs);
       }
       let gate = evaluateGate(checks, { required, advisory, runs, extra, offline, jobsOf, readyAt, onReady });
       // A required check that never reported may be one its workflow never runs on this base, or one a

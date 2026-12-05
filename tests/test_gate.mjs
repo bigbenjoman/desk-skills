@@ -51,13 +51,16 @@ for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
   // A workflow marking ready does not run never reports again, so its draft-era skip passes as before.
   t('DS-1368 a draft-era skip whose workflow does not run on ready_for_review passes as before', G(mixed, { readyAt: READY, onReady: () => false }).state, 'pass');
   const wf = (on) => [{ file: '.github/workflows/ci.yml', text: `name: ci\non:\n${on}\njobs:\n  verify:\n    name: ${req[1]}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n` }];
-  const onReadyOf = (on, n = req[1]) => runsOnReady(n, wf(on));
+  const actions = (name) => normaliseRollup([cr(name, 'COMPLETED', 'SKIPPED', 1)])[0];
+  const onReadyOf = (on, c = actions(req[1])) => runsOnReady(c, wf(on));
   t('DS-1368 runsOnReady: pull_request with its default types does not', onReadyOf('  pull_request:\n    branches: [main]'), false);
   t('DS-1368 runsOnReady: types naming ready_for_review (flow list) does', onReadyOf('  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]'), true);
   t('DS-1368 runsOnReady: types naming ready_for_review (block list) does', onReadyOf('  pull_request:\n    types:\n      - synchronize\n      - ready_for_review'), true);
+  t('DS-1368 runsOnReady: types under a quoted key in a flow mapping does', onReadyOf('  pull_request: {"types": [opened, ready_for_review]}'), true);
   t('DS-1368 runsOnReady: a commented-out ready_for_review does not', onReadyOf('  pull_request:\n    types:\n      - synchronize\n      # - ready_for_review'), false);
-  t('DS-1368 runsOnReady: a check no workflow reports does not', onReadyOf('  pull_request:\n    types: [ready_for_review]', 'Vercel'), false);
-  t('DS-1368 runsOnReady: no workflows read counts as running', runsOnReady(req[1], []), true);
+  t('DS-1368 runsOnReady: an app\'s check (no run) no workflow reports does not', onReadyOf('  pull_request:\n    types: [ready_for_review]', normaliseRollup([cr('Vercel', 'COMPLETED', 'SKIPPED')])[0]), false);
+  t('DS-1368 runsOnReady: an Actions check whose workflow file did not read counts as running', onReadyOf('  pull_request:\n    branches: [main]', actions('e2e')), true);
+  t('DS-1368 runsOnReady: no workflows read counts as running', runsOnReady(actions(req[1]), []), true);
 }
 t('every required check skipped, nothing succeeded', G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
 t('every check skipped, none required', evaluateGate(normaliseRollup([cr('a', 'COMPLETED', 'SKIPPED'), cr('b', 'COMPLETED', 'SKIPPED')])).state, 'fail');

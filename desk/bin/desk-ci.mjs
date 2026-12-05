@@ -1438,7 +1438,7 @@ export function branchEvents(on) {
       if (raw == null || hasClass(raw) || !e[field].length) e.unread = true;
       if (flow == null && field === 'branches') e.line = kv.line.n;
     }
-    const tf = flowFilter(k.value, 'types'), tk = keys.types;
+    const tf = /(?:^|[\s{,])["']?types["']?\s*:\s*\[([^\]]*)\]/.exec(k.value)?.[1], tk = keys.types;
     if (tf != null || tk) e.types = tokens((tf != null ? `[${tf}]` : textOf(tk)).replace(/#.*$/gm, ''));
     return e;
   });
