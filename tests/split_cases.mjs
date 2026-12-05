@@ -157,6 +157,10 @@ export const SPLITS = [
       ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
       // auto-merge is armed only through gate.mjs may-arm, never while a §4 Merge extra check is named
       ['DS-1307', "**Arm auto-merge only when GitHub's gate and ours coincide**", 1],
+      // a saved canvas is rendered once per board at its drawn width; other widths only when the ticket names them
+      ['DS-1301', '**Keep the table small.** Match the pairs to the change', 1],
+      ['DS-1301', '### A ticket with a saved canvas: every breakpoint, canvas beside build', 1],
+      ['DS-1301', "- **Rows**: one per width in §5 Breakpoints (`desk-env list breakpoints`; unset is desk-design's default", 1],
     ],
   },
   {
@@ -280,6 +284,10 @@ export const SPLITS = [
         "If the ticket type isn't obvious yet"].map((s) => ['#1308', s, 1]),
       ['#1771', '| 0 | Triage | Read the ticket fully', 1], // Stage 0 checks for existing coverage before the lane
       ['DS-1307', '```bash gh pr ready <n> && gh pr merge <n> --auto', 1], // armed only through gate.mjs may-arm
+      // render draws each board once at its drawn width; other widths only when the ticket names them
+      ['DS-1301', "In a batch the orchestrator's snapshot already records the URL and version", 1],
+      ['DS-1301', '```bash ~/.claude/desk/bin/with-lock.sh browser node ~/.claude/desk/bin/desk-design.mjs render <saved folder> ```', 1],
+      ['DS-1301', 'It writes `screens/<board>@<width>.png` for each width in §5 Breakpoints', 1],
     ],
   },
   {
