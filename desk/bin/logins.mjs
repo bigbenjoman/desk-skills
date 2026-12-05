@@ -209,7 +209,7 @@ export function loginEnv(l, env = process.env) {
 }
 
 // ---- the file --------------------------------------------------------------------------------
-export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
 // The Fees table: each login's plan and monthly fee, as the person entered them in /desk-setup costs.
@@ -1142,14 +1142,23 @@ export function migrateRepoPins(subs, rows) {
   });
   return { text: write(subs, { repos: [...(subs.repos ?? []), ...pins], pinsMigrated: true }), pins };
 }
+// Why `name` cannot name a new OpenCode Go subscription, or null. Names and key files are compared
+// ignoring case, as a case-insensitive disk holds Work.key and work.key as one file.
+export function goNameWhy(subs, name) {
+  if (!NAME.test(String(name ?? ''))) return `"${name}" is not a name: use letters, digits, dots, dashes or underscores`;
+  const low = String(name).toLowerCase(), dir = goKeyPath(name).toLowerCase();
+  const same = (subs.go ?? []).find((g) => g.name.toLowerCase() === low);
+  if (same) return `there is already an OpenCode Go subscription named ${same.name}`;
+  if ((subs.go ?? []).some((g) => g.dir.toLowerCase() === dir)) return `another OpenCode Go subscription already reads ${tilde(goKeyPath(name))}`;
+  return null;
+}
 // The file's text with OpenCode Go subscription `name` added last, its key file goKeyPath(name).
 //   -> { text, row }
 export function addGo(subs, name) {
   noErrors(subs);
-  if (!NAME.test(String(name ?? ''))) throw new Error(`"${name}" is not a name: use letters, digits, dots, dashes or underscores`);
-  if ((subs.go ?? []).some((g) => g.name === name)) throw new Error(`there is already an OpenCode Go subscription named ${name}`);
+  const why = goNameWhy(subs, name);
+  if (why) throw new Error(why);
   const dir = goKeyPath(name);
-  if ((subs.go ?? []).some((g) => g.dir === dir)) throw new Error(`another OpenCode Go subscription already reads ${tilde(dir)}`);
   const row = goRow({ name, dir, source: 'file' });
   return { text: write(subs, { go: [...(subs.go ?? []), row], removed: subs.removed.filter((r) => !(r.tool === GO && r.dir === dir)) }), row };
 }

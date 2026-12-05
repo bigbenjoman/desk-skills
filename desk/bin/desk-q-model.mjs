@@ -3285,12 +3285,10 @@ export function nextNumber() {
   const subs = listedSubs();
   return subs ? numbered(subs).length + 1 : null;
 }
-// Why `name` can't name a new OpenCode Go subscription, or null.
+// Why `name` can't name a new OpenCode Go subscription, or null: logins.mjs goNameWhy, as a sentence.
 export function goNameRefusal(name) {
-  if (!Logins.NAME.test(name)) return `"${name}" can't be a name: use letters, digits, dots, dashes or underscores.`;
-  const dir = Logins.goKeyPath(name);
-  if (listedSubs()?.go?.some((g) => g.name === name || g.dir === dir)) return `There is already an OpenCode Go subscription named ${name}. Choose another name.`;
-  return null;
+  const why = Logins.goNameWhy(listedSubs() ?? {}, name);
+  return why ? `${why[0].toUpperCase()}${why.slice(1)}. Choose another name.` : null;
 }
 // Every row of the one table, in `desk-env subscription list`'s order: each Claude and Codex row given its
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
@@ -3614,13 +3612,15 @@ function pickPanel(p, w) {
     : `Type a name for it, then press enter. ${p.kind === GO ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
   return [...kindLines(p.kind, p.name, true), '', ...leadLines('  ', [[next, GREY]], w)];
 }
+// The command that gives OpenCode Go subscription number `n` the model it codes with (logins.mjs takeRefusal).
+export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} <model>`;
 // A wall-clock time with its seconds, as "Last checked" says it.
 const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
 // How to give the OpenCode Go subscription being added its key, and what the last key check found.
 function goAddPanel(a, w) {
   const path = a.login.folder;
-  const roles = [...(CODES_ON.includes(GO) ? [[' press ', null], ['c', BOLD], [' on it to code with it', null]] : []),
-    ...(REVIEWS_ON.includes(GO) ? [[CODES_ON.includes(GO) ? ', or ' : ' press ', null], ['r', BOLD], [' to review with it', null]] : [])];
+  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
+    ...(REVIEWS_ON.includes(GO) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
   const found = a.checkedAt == null ? null
     : a.key === 'refused' ? `OpenCode refused the key (${a.keyWhy?.replace(/^OpenCode answered /, '') ?? 'not valid'}). Save a new one in the file.`
       : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
@@ -3634,7 +3634,7 @@ function goAddPanel(a, w) {
     ...stepLines('2', [['Save it on its own in this file (press ', null], ['y', BOLD], [' to copy the path):', null]], w),
     { ...segLine([['        ', null], [path, HUE.cyan]]), whole: true },
     ...leadLines('     ', [["Only desk's proxy reads it. desk never shows the key, and workers can't open the file.", GREY]], w),
-    ...stepLines('3', [[`Come back here. Within a minute ${a.label} shows its email, plan and allowance.`, null], ...(roles.length ? [[' Then', null], ...roles, ['.', null]] : [])], w),
+    ...stepLines('3', [[`Come back here. Within 10 seconds desk checks the key with OpenCode and adds ${a.label}, unused.`, null], ...roles], w),
     '',
     ...leadLines('  ', [['Claude and Codex sign in from a terminal instead: press 1 or 2 and desk shows the command to paste.', GREY]], w),
     ...leadLines('  ', [[`Checking for the key every 10 seconds.${found ? ` Last checked ${clockSecs(a.checkedAt)}: ${found}` : ''}`, GREY]], w),

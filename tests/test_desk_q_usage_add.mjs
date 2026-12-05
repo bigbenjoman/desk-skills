@@ -273,7 +273,8 @@ t('DS-1281 AC2 the panel is titled with the number it will get', goN != null, tr
 t('DS-1281 AC2 step 1 is where to copy a key', stepText(f, 1), '1 Copy an API key from opencode.ai/console/go, signed in to the account you want to add.');
 t('DS-1281 AC2 step 2 is the file to save it in, alone', stepText(f, 2),
   "2 Save it on its own in this file (press y to copy the path): ~/.config/desk/opencode-logins/work-kimi.key Only desk's proxy reads it. desk never shows the key, and workers can't open the file.");
-t('DS-1281 AC2 step 3 is to come back', stepText(f, 3), '3 Come back here. Within a minute work-kimi shows its email, plan and allowance. Then press c on it to code with it.');
+t('DS-1281 AC2 step 3 is to come back', stepText(f, 3),
+  `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it.`);
 t('DS-1281 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
 t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith('›'))?.includes('waiting for its key: steps below'), true);
 t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
@@ -300,6 +301,14 @@ t('DS-1281 AC3 its row: name, plan, no model yet, unused for coding and reviews'
 t('DS-1281 AC3 with the number the panel gave it', rowOf(f, 'work-kimi')?.slice(2, 5).trim(), goN);
 t('DS-1281 AC3 selected, and the footer says it is added', `${rowOf(f, 'work-kimi')?.[0]} ${has(f, 'work-kimi is added, unused for coding and reviews.')}`, '› true');
 t('DS-1281 AC3 the wait is over', has(f, 'Add #'), false);
+t('DS-1281 AC3 the line says how to code with it', hasWrapped(f, `To code with it, give it a benched model (desk-env subscription model ${goN} <model>), then press c on it.`), true);
+// A name differing only in case is refused: on a case-insensitive disk it is the same key file.
+await G.press('a', '3', ...'Work-Kimi', '\r');
+t('DS-1281 a name differing only in case is refused', `${has(G.frame(), 'There is already an OpenCode Go subscription named work-kimi. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
+// A lone esc is read as one only once no key follows it within the escape timeout, so wait for it to land.
+await G.press(ESC);
+f = await G.until((x) => !has(x, 'Which kind?'));
+t('DS-1281 esc on the picker selects again the row selected before a', rowOf(f, 'work-kimi')?.[0], '›');
 
 // ---- DS-1281 AC6 and AC7: x asks first, naming the subscription; y removes it and keeps the key file
 await G.press('x');
@@ -321,7 +330,16 @@ f = await G.until((x) => has(x, 'Cancelled:'));
 t('DS-1281 esc stops adding and writes nothing', `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
 // A name that is not one is refused before any wait.
 await G.press('a', '3', ...'bad name', '\r');
-t('DS-1281 a name with a space is refused', `${has(G.frame(), '"bad name" can\'t be a name: use letters, digits, dots, dashes or underscores.')} ${has(G.frame(), 'Add #')}`, 'true false');
+t('DS-1281 a name with a space is refused', `${has(G.frame(), '"bad name" is not a name: use letters, digits, dots, dashes or underscores. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
+await G.press(ESC);
+await G.until((x) => !has(x, 'Which kind?'));
+// Once a kind is chosen, a digit is the name's: 1 starts no Claude sign-in.
+await G.press('a', '3', ...'1-go');
+f = G.frame();
+t('DS-1281 a name may start with 1, 2 or 3 once the kind is chosen', `${squash([f.find((l) => l.startsWith('  Which kind?')) ?? ''])} | ${squash([f.find((l) => l.startsWith('  Name it')) ?? '']).startsWith('Name it 1-go_')}`,
+  'Which kind? 1 Claude 2 Codex [3 OpenCode Go] | true');
+t('DS-1281 and the keys say a name is typed', f.at(-1), 'type a name · enter add · esc cancel');
+await G.press(ESC);
 G.done();
 
 // ---- a save still running holds back the next write: desk-env rewrites the whole subscriptions file

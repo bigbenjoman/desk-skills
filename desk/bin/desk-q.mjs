@@ -133,6 +133,7 @@ import {
   forecastOf,
   forgetLogins,
   freeTextAction,
+  goModelCommand,
   goNameRefusal,
   hhmm,
   isCommand,
@@ -481,8 +482,9 @@ export function interactive({
   let checked = null, checkedAt = null, checking = false, saving = false, saveGen = 0, recheck = false, undo = null;
   // Adding a subscription: `picking` ({ kind, name }) while its kind and name are chosen, then `adding`
   // (as isAdding describes) until the check finds it signed in, or its OpenCode Go key accepted, or esc
-  // stops it, the check rerun by `addTimer`; `goChecking` while a Go key check runs.
-  let picking = null, adding = null, addTimer = null, goChecking = false;
+  // stops it, the check rerun by `addTimer`; `goChecking` while a Go key check runs. `selBeforeAdd`, the
+  // row selected when a was pressed, is selected again when esc cancels the picking.
+  let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
@@ -547,7 +549,7 @@ export function interactive({
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkLogins();
       const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, selected: selId });
       // While a name is typed every printable key is the name's.
-      if (picking) return { badge: '', ...s, keys: `1 2 3 choose a kind · enter add · esc cancel` };
+      if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
       // The digits pick while it is open, so only ←→ change view.
@@ -872,8 +874,8 @@ export function interactive({
   }
   // esc while waiting: the row goes, and so does the folder desk made for it while it holds only its
   // label. A folder the sign-in began is removed from the rules instead, so it is not found again.
-  // An OpenCode Go subscription being added is written only once its key is accepted, so esc leaves
-  // nothing behind, a key file saved meanwhile included.
+  // An OpenCode Go subscription being added is written only once its key is accepted, so esc writes
+  // nothing; a key file saved meanwhile stays on disk, and the line says so.
   function stopWaiting() {
     if (saving) { msg = 'Still saving the last change.'; return; }
     const a = adding;
@@ -889,24 +891,29 @@ export function interactive({
     if (adding) { msg = `Still waiting for ${addingName(adding)}${adding.tool === GO ? '\'s key' : ' to be signed in'}: esc cancels adding it.`; return; }
     if (saving) { msg = 'Still saving the last change.'; return; }
     picking = { kind: null, name: '' };
+    selBeforeAdd = selId;
     selId = 'adding';
     msg = '';
   }
   // A kind picked: Claude starts at once, as it names itself by its email; Codex and OpenCode Go take a
-  // name first. While an OpenCode Go key is awaited, 1 or 2 drops it for that kind.
+  // name first. While an OpenCode Go key is awaited, 1 or 2 drops it for that kind, but not while it saves.
   function chooseKind(kind, name = '') {
-    if (adding?.tool === GO) { if (kind === GO) return; stopAdding(); }
+    if (adding?.tool === GO) {
+      if (kind === GO) return;
+      if (saving) { msg = 'Still saving the last change.'; return; }
+      stopAdding();
+    }
     if (kind === 'claude') { picking = null; return startAdding('claude'); }
     if (name) { picking = null; return kind === GO ? startGo(name) : startAdding('codex', name); }
     picking = { kind, name: '' };
     msg = '';
   }
-  // The keys while the kind and name are chosen: 1 2 3 pick the kind while no name is typed, enter adds,
-  // esc cancels, and anything else printable is the name's.
+  // The keys while the kind and name are chosen: 1 2 3 pick the kind until one is picked, enter adds,
+  // esc cancels, and anything else printable is the name's, a name's leading digit included.
   function pickKey(str, key) {
     const p = picking;
-    if (key.name === 'escape') { picking = null; selId = null; msg = ''; return draw(); }
-    if (/^[123]$/.test(str ?? '') && !p.name) { chooseKind(ADD_KINDS[Number(str) - 1]); return draw(); }
+    if (key.name === 'escape') { picking = null; selId = selBeforeAdd; msg = ''; return draw(); }
+    if (/^[123]$/.test(str ?? '') && !p.kind) { chooseKind(ADD_KINDS[Number(str) - 1]); return draw(); }
     if (key.name === 'return' || key.name === 'enter') {
       const name = p.name.trim();
       if (!p.kind) msg = 'Press 1, 2 or 3 to choose its kind first, or esc to cancel.';
@@ -945,10 +952,10 @@ export function interactive({
     saveStarted();
     msg = 'Saving…';
     subscriptionWith(['add', GO, a.label], (r) => {
-      stopAdding();
+      if (adding?.tool === GO && adding.login.dir === a.login.dir) stopAdding();
       if (r.code === 0) {
         selId = `sub ${GO} ${a.login.dir}`;
-        msg = `${a.label} is added, unused for coding and reviews.${CODES_ON.includes(GO) ? ' Press c on it to code with it.' : ''}`;
+        msg = `${a.label} is added, unused for coding and reviews.${CODES_ON.includes(GO) ? ` To code with it, give it a benched model (${goModelCommand(a.n)}), then press c on it.` : ''}`;
       } else msg = notSaved(r);
       saveEnded();
       if (!done) draw();
