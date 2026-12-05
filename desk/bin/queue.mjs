@@ -44,7 +44,8 @@ import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, a
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
 import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
-import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
+import { SESSION_ID, transcriptOf, claimQuestion, claimLive, claimHours } from './claims.mjs';
+import { readRegister, claimOf } from './not-now.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
@@ -1985,8 +1986,21 @@ switch (cmd) {
     const t = ticket(q, key);
     // A running ticket's worker is in its worktree, so that is left where it is.
     const running = t.state === 'running';
-    // A session that claimed the park after the caller read it keeps its record: checked here, under the lock.
-    if (t.park?.claim?.session) throw new Error(`${key} is claimed by interactive session ${t.park.claim.session}, which is working it: leave it to that session: nothing dropped`);
+    // --if-unclaimed (reconcile's conditional drop): a session that claimed the ticket after reconcile read it
+    // keeps its record, checked here under the lock. Both claims count while live: the queue's park claim
+    // (not one whose changes are uncommitted and transcript gone) and needs-you's register claim.
+    // Every other drop is the caller's decision and is not refused.
+    if (args.includes('--if-unclaimed')) {
+      const pc = t.park?.claim;
+      let who = pc?.session && !pc.dirty_at ? pc.session : null;
+      if (!who) {
+        try {
+          const c = claimOf(readRegister(stateDir()), key);
+          if (c && claimLive(transcriptOf(c.session), c.at, claimHours())) who = c.session;
+        } catch { /* an unreadable register holds no claim */ }
+      }
+      if (who) throw new Error(`${key} is claimed by interactive session ${who}, which is working it: leave it to that session: nothing dropped`);
+    }
     const removed = running ? null : dropWorktree(key, t);
     delete q.tickets[key];
     // The person's step never merges, so a hold behind it here would never release. Dropped, it is held

@@ -3741,7 +3741,7 @@ const RECONCILE_VERBS = {
   set: (a) => { const r = qTry(['set', a.key, ...a.fields]); return r.ok ? null : r.out; },
   drop: (a) => {
     const reg = readRegister(STATE);
-    const r = qRun(['drop', a.key]);
+    const r = qRun(['drop', a.key, '--if-unclaimed']);
     if (!r.ok) return r.out;
     for (const e of reg.ok ? reg.entries.values() : []) if (e.ticket === a.key && e.question) clearPutOff(e.question, STATE);
     return null;
