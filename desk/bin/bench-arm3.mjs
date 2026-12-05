@@ -22,16 +22,14 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armEnv, parseArgs as benchArgs, printBench, promptFor, runBench, runClaude } from './bench.mjs';
-import { execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
+import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
 import { accountFor } from './bench-quota.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
 import { rolloutLogs } from './codex-usage.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
-export const CODEX_MODEL = 'gpt-6.1-sol';
 // Only the checkout is writable: no network, and neither temporary folder codex adds by default.
-export const SANDBOX_CONFIG = Object.freeze(['sandbox_workspace_write.network_access=false',
-  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']);
+export { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict };
 
 // One Codex side: codex in its sandbox in the checkout, workspace-write unless the arm names its own
 // `sandbox` and `config`. -> bench.mjs's runner result.
@@ -51,15 +49,6 @@ export function runCodex(task, arm, wt, _settings, opts, dir, { env = armEnv(), 
   const ran = log ? codexRanAt(text) : { model: null, effort: null, why: 'no Codex session log names the run\'s checkout' };
   return { ...codexVerdict(res, opts.timeout), cost: null, tokens: log ? codexTokens(text) : null, attempts: [], ranAt: ran,
     extra: { runner: 'codex', refusals: log ? sandboxRefusals(text) : [], session_log: log } };
-}
-
-// codex-exec's result -> { ok, why }.
-export function codexVerdict({ code, timedOut, message, tail, error }, timeout) {
-  if (error) return { ok: false, why: `could not run codex: ${error}` };
-  if (timedOut) return { ok: false, why: `timed out after ${timeout}s` };
-  if (code !== 0) return { ok: false, why: `codex exited ${code}: ${String(tail ?? '').trim().split('\n').slice(-3).join(' | ') || 'no error text'}` };
-  if (!String(message ?? '').trim()) return { ok: false, why: 'codex wrote no final message' };
-  return { ok: true, why: null };
 }
 
 const events = (text) => String(text).split('\n').flatMap((l) => { try { const e = JSON.parse(l); return e && typeof e === 'object' ? [e] : []; } catch { return []; } });

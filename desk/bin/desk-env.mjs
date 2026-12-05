@@ -4437,6 +4437,13 @@ if (isMain) {
             else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['KEY_FILE', s.keyFile], ['MODEL', s.model], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
             break;
           }
+          if (r.codex) {
+            // No Claude login: its workers run codex exec on this Codex login's folder.
+            const s = { email: r.email, source: r.source, kind: 'codex', name: r.codex.name, folder: r.codex.folder };
+            if (json) console.log(JSON.stringify(s, null, 2));
+            else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['FOLDER', s.folder], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
+            break;
+          }
           if (!r.login) {
             throw new DeskConfigError(`desk-env subscription: ${r.from} names ${r.email ?? r.pin}, which is not one of this computer's subscriptions, so this repo has none (it never falls back to the default): sign that account in and add it in desk-q view 6 (Usage), or change ${r.fix}`);
           }

@@ -305,6 +305,7 @@ import {
   writerMade,
   writerSaid,
 } from './cloud-worker.mjs';
+import { withCodexSessions } from './codex-worker.mjs';
 import { ALIAS } from './config-schema.mjs';
 import {
   conflictTimes,
@@ -906,6 +907,7 @@ import {
   reviewPick,
   reviewVars,
   signedOut,
+  taskPick,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -1160,6 +1162,7 @@ import {
   verdictHeld,
 } from './ticket-ledger.mjs';
 import { criteria as ticketCriteria } from './ticket-refresh.mjs';
+import { ticketText } from './ticket-text.mjs';
 import {
   settledLines as tmpfsSettled,
   tmpfsStep,
@@ -1506,7 +1509,7 @@ function exitCodeOf(key, sid) {
 // The session registry, read once a pass for every phase's snapshot (pass/shared.mjs registryView): a
 // failed read is unread, never empty, and leaves `live` null. It covers every Claude
 // login (claude-logins.mjs), and one login's failed read fails it.
-const REGISTRY = registryView(readRegistry());
+const REGISTRY = registryView(withCodexSessions(readRegistry()));
 const { read: registryOk, sessions: live } = REGISTRY;
 
 const Q = CTX.Q;
@@ -6462,10 +6465,13 @@ function preflightStart(t, wt, workerEnv, base) {
   let pinned = null;
   try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
   const armModel = pinned ? (leverDrew || 'default') : null;
-  if (workerEnv.AUTOPILOT_GO_KEY && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
-    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  // A start on its Codex subscription is the same: codex exec runs Codex's model, never a Claude one.
+  const codex = !!workerEnv.AUTOPILOT_CODEX_HOME;
+  if ((workerEnv.AUTOPILOT_GO_KEY || codex) && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'this repo codes on its Codex subscription, whose codex exec runs instead'
+      : `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
   }
-  let drawn = !workerEnv.AUTOPILOT_GO_KEY && drew !== base && drew === leverDrew;
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && !codex && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
@@ -6538,13 +6544,7 @@ function reviewRun() {
 // that fails parks with the CLI's error, and one that does not answer with the one-time command to run
 // on that login: it is never run locally instead without asking, but for a first session the fallback
 // failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
-function cloudTicketText(key) {
-  if (E.ticketKind(key).kind !== 'tracker') return readFileSync(join(STATE, 'tickets', `${key}.md`), 'utf8');
-  const got = shOut('desk-jira', ['get', key]);
-  if (!got.ok) throw new Error(`desk-jira get ${key}: ${got.out.split('\n').pop()}`);
-  const comments = shOut('desk-jira', ['comments', key]);
-  return `${got.out}\n\n## Comments\n\n${comments.ok ? comments.out : `(not read: ${comments.out.split('\n').pop()})`}`;
-}
+function cloudTicketText(key) { return ticketText(STATE, key, (args) => shOut('desk-jira', args)); }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
 // §1 row is left out, as a local worker refuses it, and the repo's config is not read in its place.
@@ -6999,7 +6999,7 @@ async function spawnBaseFix({ wt, fix: asked }) {
   if (takeLockRoom(['test', 'light'])) { out.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { out.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
-  const pick = repoLogin(CTX);
+  const pick = taskPick(CTX);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -7469,7 +7469,7 @@ const SPAWN_HANDLERS = {
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
   login: (a) => {
-    const pick = repoLogin(CTX);
+    const pick = a.task ? taskPick(CTX) : repoLogin(CTX);
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7715,6 +7715,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
   const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
+  // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
+  if (pick.codex && resumed.stage) pick = reviewOf(CTX, pick);
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
