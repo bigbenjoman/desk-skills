@@ -104,6 +104,7 @@ function put(name, r) {
     `| Plan-first wait before needs-you (hours) | \`4\` | \`${r.planFirstWait ?? 0}\` |\n` +
     (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
+    (r.dependabot ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Dependabot merge | \`${r.dependabot}\` |\n` : '') +
     (r.holds ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Merge holds | ${r.holds.map((h) => `\`${h}\``).join(', ')} |\n` : '') +
     (r.gateReviewers ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Gate reviewers | \`${r.gateReviewers}\` |\n` : '') +
     (r.evidence ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Evidence workflow | \`${r.evidence}\` |\n` : '') +
@@ -4878,7 +4879,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1156 desk-q\'s count reads no gh', readFileSync(GH_LOG, 'utf8').includes('pr list'), false);
   writeFileSync(GH_LOG, '');
   N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: N.READS.othersPrs } });
-  t('DS-1156 listing reads the open PRs on every base', readFileSync(GH_LOG, 'utf8').includes('pr list --repo acme/oth1156 --state open --limit 200 --json number,author,createdAt,reviewDecision,mergeStateStatus'), true);
+  t('DS-1156 listing reads the open PRs on every base', readFileSync(GH_LOG, 'utf8').includes('pr list --repo acme/oth1156 --state open --limit 200 --json number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'), true);
   const done = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'done', reads });
   t('DS-1156 done records nothing', `${done.ok} ${items().length}`, 'true 1');
   const off = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'not-now', reads });
@@ -4894,6 +4895,12 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const full = Array.from({ length: 200 }, (_, n) => pr(100 + n, 'zed', 'BLOCKED', 'REVIEW_REQUIRED', 60));
   t('DS-1156 a read cut at 200 PRs says so even when none of them is listed', N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => full } }).items.filter((i) => i.kind === 'others-prs').map((i) => ['none among those read; only 200 open PRs were read, so there may be more'].every((s) => i.need.includes(s))).join(),
     'true');
+  // Dependabot PRs the merge driver tries are left out; one it only logs is listed.
+  put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', rows: { 'read-others': 'yes' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  const dep = (number, title, base = 'main') => ({ ...pr(number, 'app/dependabot', 'CLEAN', 'APPROVED', 60), title, baseRefName: base });
+  const depOpen = [dep(21, 'Bump x from 1.2.3 to 1.2.4'), dep(22, 'Bump y from 1.2.3 to 2.0.0'), dep(23, 'Bump z from 1.2.3 to 1.3.0'), dep(24, 'Bump w from 1.2.3 to 1.2.4', 'release')];
+  t('DS-1156 AC3 a Dependabot PR the row admits is left out; a major bump, a minor at patch and one on another base are listed',
+    N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => depOpen } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#2\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#22,#23,#24');
 }
 
 // ---- #756: a base red under the batch's PRs is one item, naming the checks, the PRs held and the last merges

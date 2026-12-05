@@ -177,6 +177,7 @@ import {
   removeAsk,
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
+import { admits as dependabotAdmits, bumpLevel as dependabotLevel } from './dependabot.mjs';
 import { makeBaseReads } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
@@ -710,7 +711,7 @@ export const READS = {
   // The repo's open PRs, on every base, with what GitHub says of each one's review and merge state:
   // at most OTHERS_PRS_MAX, none when unread.
   othersPrs: (r) => {
-    try { return JSON.parse(execFileSync('gh', ['pr', 'list', '--repo', ghRepoOf(r), '--state', 'open', '--limit', String(OTHERS_PRS_MAX), '--json', 'number,author,createdAt,reviewDecision,mergeStateStatus'], { ...quiet, timeout: 60000, maxBuffer: 64 << 20 })); }
+    try { return JSON.parse(execFileSync('gh', ['pr', 'list', '--repo', ghRepoOf(r), '--state', 'open', '--limit', String(OTHERS_PRS_MAX), '--json', 'number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'], { ...quiet, timeout: 60000, maxBuffer: 64 << 20 })); }
     catch { return []; }
   },
 };
@@ -2496,10 +2497,13 @@ function othersListed(r, read, now) {
     handle = String(repoConfigValue(r.slug, 'github-handle') ?? '').trim().replace(/^@/, '').toLowerCase();
   } catch { return []; /* an unreadable config grants no read */ }
   if (!handle) return [];
-  // The merge driver acts on a Dependabot PR where §4 Dependabot merge admits it, so it is not left untouched.
-  let dependabotActs = false;
-  try { dependabotActs = ['patch', 'minor'].includes(String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase()); } catch { /* unread: listed as before */ }
-  const dependabot = (p) => dependabotActs && /^(app\/)?dependabot(\[bot\])?$/i.test(p.author.login);
+  // The merge driver tries a Dependabot PR only into its own base and only where §4 Dependabot merge admits
+  // its bump level, so only such a PR is not left untouched; any other is listed.
+  let row = '';
+  let base = '';
+  try { row = String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase(); base = defaultOf(r); } catch { /* unread: listed as before */ }
+  const dependabot = (p) => /^(app\/)?dependabot(\[bot\])?$/i.test(p.author.login) && base !== '' && p.baseRefName === base
+    && dependabotAdmits(row, dependabotLevel(p.title));
   const prs = read(r) ?? [];
   const listed = prs.filter((p) => p.author?.login && p.author.login.toLowerCase() !== handle && !dependabot(p) && readyOrStuck(p))
     .sort((a, b) => a.number - b.number)
