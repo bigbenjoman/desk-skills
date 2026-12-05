@@ -530,10 +530,11 @@ const withPeers = (env, keys, { fills = false, base = null, free = false } = {})
   else delete out.DESK_TRIAGE_FREE_ON_BASE;
   return out;
 };
-// The base of live named batch `name`, or null where it is not live or names none.
+// The base of live named batch `name`, as joinFeature reads it (the default branch where its queue names
+// none), or null where it is not live or its queue cannot be read.
 function featureBase(name) {
   const b = name ? liveFeatureBatches().find((x) => x.name === name) : null;
-  try { return b ? readQueueAt(b.queue).base ?? null : null; } catch { return null; }
+  try { return b ? readQueueAt(b.queue).base ?? (E.configValue('default-branch') || 'main') : null; } catch { return null; }
 }
 // Run triage.sh for one ticket, in the batch `env` names, and wait for it.
 const triage = (key, state, env = process.env) =>

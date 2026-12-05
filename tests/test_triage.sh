@@ -354,11 +354,11 @@ check "DS-1136 AC5: at on, an admission into a named batch's base is held on an 
 # that base with no PR of it left open (holdsFor's freeOnBase): one not there is held with no model call,
 # one whose reading fails settles nothing, and an epic is never read so.
 rv(){ node -e '
-import(process.argv[1]).then(({ rulesVerdict }) => {
-  const [type, on] = process.argv.slice(2); const asked = [];
+import(process.argv[2]).then(({ rulesVerdict }) => {
+  const [type, on] = process.argv.slice(3); const asked = [];
   const v = rulesVerdict({ blockers: [{ key: "X-1", category: "new", type }] }, { ontoBase: true, onBase: (k) => { asked.push(k); return JSON.parse(on); } });
   console.log(`${v?.verdict ?? "none"} ${(v?.until ?? []).join(",")} asked=${asked.join(",")}`);
-});' "$B/triage-rules.mjs" "$1" "$2"; }
+});' rv "$B/triage-rules.mjs" "$1" "$2"; }
 check "DS-1136 AC5: onto a named base, an open blocker not on it is held by the rule, no model needed" '[ "$(rv Task false)" = "hold X-1 asked=X-1" ]'
 check "DS-1136 AC5: onto a named base, an open blocker whose code is already on it holds nothing" '[ "$(rv Task true)" = "none  asked=X-1" ]'
 check "DS-1136 AC5: onto a named base, an open blocker whose landing cannot be read settles nothing" '[ "$(rv Task null)" = "none  asked=X-1" ]'

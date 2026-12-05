@@ -848,16 +848,17 @@ out=$(admit Z-9 --by pass --into X-1); rc=$?
 check "DS-569: admit --into joins the named live batch, wherever the ticket's record would place it" \
   '[ $rc -eq 0 ] && [ "$(qget tickets.Z-9)" = undefined ] && [ "$(nget tickets.Z-9.admitted_by)" = pass ] && grep -q "^admitted Z-9 by pass into feature batch X-1 (lane A, size S)" <<< "$out"'
 check "DS-1136: admit --into triages its rules on the named batch's base, not the standing base, freeing no open blocker (only --base does)" \
-  '[ "$(nget base)" != undefined ] && grep -qx "Z-9 standing base=$(nget base) free=0" "$T/triage.base"'
-# A rule hold read on the standing base would refuse Z-2 before it joins: --into reads its blocker's landing
-# on X-1's base, where it has landed, so the ticket is placed there, not held.
-rec Z-2 A '"blockers":[{"key":"H-1","category":"done"}]'
-printf '{"ticket":"Z-2","mode":"on","verdict":"hold","why":"blocked by H-1, outside any batch, not yet landed: held until it lands","until":["H-1"],"base":"main","settles":true,"hard_lane":null,"model_calls":0}\n' > "$T/recs/Z-2.standingrules.json"
-out=$(admit Z-2 --by pass --into X-1); rc=$?
+  'grep -E "^Z-9 standing base=[^ ]+ free=0$" "$T/triage.base" | grep -qv "base=none"'
+# A rule hold read on the standing base would refuse ZD-1 before it joins: --into reads its blocker's
+# landing on X-1's base (feat/X-1 here), where it has landed, so the ticket is placed there, not held.
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); q.base="feat/X-1"; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
+rec ZD-1 A '"blockers":[{"key":"H-1","category":"done"}]'
+printf '{"ticket":"ZD-1","mode":"on","verdict":"hold","why":"blocked by H-1, outside any batch, not yet landed: held until it lands","until":["H-1"],"base":"main","settles":true,"hard_lane":null,"model_calls":0}\n' > "$T/recs/ZD-1.standingrules.json"
+out=$(admit ZD-1 --by pass --into X-1); rc=$?
 check "DS-1136: admit --into a batch whose base holds a Done blocker is placed there, not held on the standing base" \
-  '[ $rc -eq 0 ] && [ "$(nget tickets.Z-2.admitted_by)" = pass ] && ! grep -q "Z-2.*blocked by H-1" <<< "$out" && grep -qx "Z-2 standing base=$(nget base) free=0" "$T/triage.base"'
-rm -f "$T/recs/Z-2.standingrules.json"
-node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["Z-2"]; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
+  '[ $rc -eq 0 ] && [ "$(nget tickets.ZD-1.admitted_by)" = pass ] && ! grep -q "blocked by H-1" <<< "$out" && grep -qx "ZD-1 standing base=feat/X-1 free=0" "$T/triage.base"'
+rm -f "$T/recs/ZD-1.standingrules.json"
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["ZD-1"]; delete q.base; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
 node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["Z-9"]; f.writeFileSync(p,JSON.stringify(q))' "$NQ"
 rec E-2 A '"type":"Epic"'
 config ask; out=$(admit E-2); rc=$?; config yes
