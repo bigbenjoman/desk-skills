@@ -6,7 +6,7 @@
 // logBreaks's once-a-day desk finding. Nothing touches your real ~/.claude, ~/.config/desk or state.
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
@@ -224,6 +224,38 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('issue-1855 groupsNow groups running tickets with a session as running', `${g.status} ${((o) => o && Object.values(o).every((v) => v === 'running') && Object.keys(o).length)(JSON.parse(g.stdout || 'null'))}`, '0 7');
 }
 
+// ---- DS-1369: a worker that starts or stops between a pass and the render is no pass-running break
+{
+  const out = (r) => `${r.code} ${r.out.trim()}`;
+  const two = { 'SH-1': RUNNING, 'SH-2': { ...RUNNING, session_id: 'sid-2' } };
+  const agents = [...LIVE, { sessionId: 'sid-2', pid: 4243 }];
+  // The last pass counted 1 running; a later pass, still under way (it holds orchestrator.lock), has
+  // started SH-2 since, so the view shows 2.
+  const W = world({ tickets: two, line: { held_by: {}, cap: CAP, running: 1 }, agents });
+  t('DS-1369 with no pass under way, a count unlike the last pass\'s still breaks pass-running', out(W.run('audit', 'shop')),
+    '1 pass-running: shop shows 2 local workers running, but its last pass counted 1 running');
+  const pass = spawn('sleep', ['60'], { stdio: 'ignore' });
+  try {
+    writeFileSync(join(W.state, 'orchestrator.lock'), JSON.stringify({ pid: pass.pid, since: minsAgo(0) }));
+    t('DS-1369 AC3 a worker started by a pass under way is no break, and the audit says the pass figure is older', out(W.run('audit', 'shop')),
+      '0 desk-q audit: shop clean (pass-running not checked for shop: a pass is under way, so its last pass\'s 1 running is older than the 2 shown)');
+    t('DS-1369 AC3 so with no repo named', W.run('audit').code, 0);
+  } finally { pass.kill(); }
+  // A lock its holder left behind on dying is no pass under way.
+  writeFileSync(join(W.state, 'orchestrator.lock'), JSON.stringify({ pid: 2 ** 22 + 7, since: minsAgo(5) }));
+  t('DS-1369 a lock whose holder is gone still holds the view to the last pass', W.run('audit', 'shop').code, 1);
+  // AC2: once that pass completes, its line counts SH-2 and the audit is clean.
+  writeFileSync(join(W.state, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(0.5), repo: 'acme__shop', batch: null, held_by: {}, cap: CAP, running: 2 })}\n`);
+  t('DS-1369 AC2 once the next pass has completed, the audit is clean', out(W.run('audit', 'shop')), '0 desk-q audit: shop clean');
+  // A worker queue.mjs stop parked after the pass wrote its line was counted by that pass.
+  const stopped = (since) => ({ ...RUNNING, state: 'parked', session_id: null, park: { question: `stopped by queue.mjs stop at ${since}`, since, kind: 'stopped' } });
+  const S = world({ tickets: { 'SH-1': RUNNING, 'SH-2': stopped(minsAgo(0.5)) }, line: { held_by: {}, cap: CAP, running: 2, duration_ms: 5000 }, agents: LIVE });
+  t('DS-1369 AC1 a worker stopped since the last pass wrote its line is no break', out(S.run('audit', 'shop')), '0 desk-q audit: shop clean');
+  const B = world({ tickets: { 'SH-1': RUNNING, 'SH-2': stopped(minsAgo(3)) }, line: { held_by: {}, cap: CAP, running: 2, duration_ms: 5000 }, agents: LIVE });
+  t('DS-1369 one stopped before that pass began still breaks pass-running', out(B.run('audit', 'shop')),
+    '1 pass-running: shop shows 1 local worker running, but its last pass counted 2 running');
+}
+
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
 {
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'memory' }, cap: CAP }, agents: LIVE });
@@ -360,6 +392,8 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   const pl = base();
   pl.passRunning = [{ name: 'shop', pass: null, shown: 4 }];
   t('issue-1855 AC3 pass-running is skipped for a pass line without running', auditViews(pl).length, 0);
+  pl.passRunning = [{ name: 'shop', pass: 1, shown: 2, older: true }];
+  t('DS-1369 pass-running is skipped for a batch whose last pass is older than the count shown', auditViews(pl).length, 0);
 }
 // needs: the header, the sum of the NEEDS YOU cells and the key line are one figure.
 {
