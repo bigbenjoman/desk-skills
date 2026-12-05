@@ -41,9 +41,10 @@ import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
+import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
@@ -971,6 +972,8 @@ export function permission(id) {
 }
 // Another repo's §3 row, by slug, read as permission() reads this repo's: no config is a `no`.
 export const repoPermission = (slug, id, root = deskConfigRoot()) => permissionIn(parseConfigFile(join(root, 'repos', slug, 'config.md')), id);
+// Another repo's §3 row as permissionOrUnset reads this repo's: null unset, and with no config.
+export const repoPermissionOrUnset = (slug, id, root = deskConfigRoot()) => permissionOrUnset(id, parseConfigFile(join(root, 'repos', slug, 'config.md')));
 // Whether a §3 row is absent from a config that exists: never asked, so it reads as `no`, and
 // /desk-update asks it (drift names it MISSING). A blank or TODO row is present: /desk-setup's to set.
 const rowMissing = (parsed, id) => parsed.exists && !parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[id] ?? id)];
@@ -1026,22 +1029,46 @@ export function mergeDriverHolder(state, lock = 'merge-driver.lock.d') {
 // merged. `queue` is how the caller names queue.mjs.
 export const releaseCommand = (key, queue = 'queue.mjs') => `${queue} set ${key} state=triaged park=null held_by=null, then ${queue} front ${key}`;
 
-// Whether a batch's green PRs merge without the person: config §3 autopilot-merge and pr-merge-green
-// both `yes`, or each `yes` or `ask` with the batch's Stage 3 approval (the queue's approved.merge).
-// The approval lasts one batch: queue.mjs init starts the next without it. `why` names the rows, and
-// how the batch answered where they are `ask`. `perm` reads the rows: another repo's for desk-q.
+// A standing class's answer (standing.mjs answerOf): its config §3 standing-<class> row, else the rows
+// it read before. `parsed` is a config read (parseConfig): another repo's for desk-q.
+//   -> { answer: yes|tap|ask|no, by: row|legacy|default, why }
+export function standingAnswer(cls, parsed = parseConfig()) {
+  const raw = (id) => parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[id])]?.value;
+  return standingAnswerOf(cls, { orUnset: (id) => permissionOrUnset(id, parsed), refused: (id) => !unset(raw(id)) && !!permRefused(PERMISSION_KEYS[id], raw(id)) });
+}
+// The class's answer as a reader of its older §3 row takes it: yes, ask or no (tap reads as ask).
+export const classPerm = (cls, parsed) => standingPermOf(standingAnswer(cls, parsed));
+// The §3 key that decides the class, for a message naming it: its standing row where set, else the
+// row it read before (the first, for merge).
+export const classKey = (cls, parsed) => {
+  const c = STANDING_CLASSES[cls];
+  return permissionKey(standingAnswer(cls, parsed).by === 'row' || !c.legacy ? c.row : c.legacy[0]);
+};
+// Another repo's, by slug.
+export const repoClassPerm = (slug, cls, root = deskConfigRoot()) => classPerm(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoClassKey = (slug, cls, root = deskConfigRoot()) => classKey(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoStandingAnswer = (slug, cls, root = deskConfigRoot()) => standingAnswer(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+
+// Whether a batch's green PRs merge without the person: the merge class's standing answer.
+//   yes  `config`: config §3 standing-merge is yes, or, unset, autopilot-merge and pr-merge-green are both yes
+//   tap  `batch`: the merge driver runs, and merges a PR only at the head and into the target the batch's
+//        tap approved (standing.mjs approvalCovers); one it does not cover is put to the person as one
+//        item for the batch. Unset, both rows `yes` or `ask` with merging approved at Stage 3 reads so:
+//        that approval named no head, so the first ready PRs are asked once with their heads shown.
+//   ask, no  null: the person merges.
+// The approval lasts one batch: queue.mjs init starts the next without it. `why` names the rows, and how
+// the batch answered. `orUnset` reads a row as permissionOrUnset does: another repo's for desk-q.
 //   -> { by: 'config' | 'batch' | null, why }
-const MERGE_GRANT_ROWS = ['autopilot-merge', 'pr-merge-green'];
-export function mergeGrant(q = readQueueOrNull(), perm = permission) {
-  const rows = MERGE_GRANT_ROWS.map((id) => ({ key: permissionKey(id), v: perm(id) }));
-  const said = (list) => `config §3 ${list.map((r) => `${r.key} is "${r.v}"`).join(' and ')}`;
-  if (rows.every((r) => r.v === 'yes')) return { by: 'config', why: said(rows) };
-  const off = rows.filter((r) => r.v !== 'yes' && r.v !== 'ask');
-  if (off.length) return { by: null, why: said(off) };
-  const asked = said(rows.filter((r) => r.v === 'ask'));
-  const a = q?.approved?.merge;
-  if (a === true) return { by: 'batch', why: `${asked}, and merging was approved for this batch at Stage 3` };
-  return { by: null, why: `${asked}${a === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
+export function mergeGrant(q = readQueueOrNull(), orUnset = (id) => permissionOrUnset(id)) {
+  const a = standingAnswerOf('merge', { orUnset });
+  const pinned = ' (each PR at the head and into the target the batch\'s tap approved)';
+  if (a.answer === 'yes') return { by: 'config', why: a.why };
+  if (a.answer === 'tap') return { by: 'batch', why: `${a.why}${pinned}` };
+  if (a.answer === 'no' || a.by === 'row') return { by: null, why: a.why };
+  const asked = a.why;
+  const m = q?.approved?.merge;
+  if (m === true || (m && typeof m === 'object')) return { by: 'batch', why: `${asked}, and merging was approved for this batch${pinned}` };
+  return { by: null, why: `${asked}${m === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
 }
 
 // The value a row's reader here falls back to when the row is unset: its schema entry's default.
@@ -1467,7 +1494,7 @@ export const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 // read, not only when set-batch writes it: production only ever takes promotion PRs.
 export const PRODUCTION_BRANCH = /^(production|prod|release)$/i;
 // The queue as it stands, or null when there is none or it does not parse.
-function readQueueOrNull() {
+export function readQueueOrNull() {
   try { return JSON.parse(readFileSync(queueFile(), 'utf8')); } catch { return null; }
 }
 export function batchBase() {
@@ -1525,9 +1552,13 @@ export const isBaseRedKey = (k, branch) => {
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
 // AUTOPILOT_BASE_PUSH_APPROVED=1. The pass, the base gate and the worker's settings all read it here.
+// Config §3 standing-base-push, where set, decides instead (standing.mjs): its tap is that same one
+// approval, asked as the batch's base-push item.
 export function basePushGrant() {
-  const perm = permissionOrUnset('batch-base-push') ?? 'ask';
-  return { perm, key: permissionKey('batch-base-push'), ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED) };
+  const a = standingAnswer('base-push');
+  const perm = standingPermOf(a);
+  const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
+  return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');

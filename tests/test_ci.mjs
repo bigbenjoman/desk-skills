@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
-import { parseWorkflow, mapping, checkNameOf, unquote, keyOf, blockAfter, jobSteps } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps, keyOf, blockAfter } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -215,7 +215,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@31 shard=self-hosted@123 bash32_shard=self-hosted@189 tests=self-hosted@238 record=self-hosted@295');
+t('own workflow classifies', placed(own), 'plan=self-hosted@32 shard=self-hosted@126 bash32_shard=self-hosted@192 tests=self-hosted@241 record=self-hosted@298');
 t('own workflow lints clean', linted(own), '');
 
 // The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
@@ -254,6 +254,18 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
   const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
+  // The plan's scope step, its script run with a stub node that prints the command it was given.
+  const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
+  const scope = steps.find((s) => s.id?.value === 'scope');
+  const stub = scratch('desk-ci-stub-');
+  writeFileSync(join(stub, 'node'), '#!/bin/sh\necho "node $*"\n', { mode: 0o755 });
+  const planFor = (REF) => execFileSync('bash', ['-c', scope.run.block.map((l) => l.text).join('\n')], { env: { ...process.env, PATH: `${stub}:${process.env.PATH}`, EVENT: 'push', REF }, encoding: 'utf8' }).trim();
+  t('DS-1364 a push plans its suites with --push and the pushed ref', planFor('refs/heads/feat/x'), 'node tests/scope_sections.mjs --push refs/heads/feat/x --github-output');
+  t('DS-1364 the scope step is given the pushed ref', mapping(scope.env.block).REF?.value, '${{ github.ref }}');
+  // The checkout's fetch-depth expression, evaluated for a pull request, a push to main and one to a feature base.
+  const depth = mapping(steps.find((s) => unquote(s.uses?.value ?? '').startsWith('actions/checkout')).with.block)['fetch-depth'].value;
+  const depthFor = (event, ref) => new Function(`return (${depth.replace(/^\$\{\{|\}\}$/g, '').replace(/github\.event_name/g, JSON.stringify(event)).replace(/github\.ref/g, JSON.stringify(ref))});`)();
+  t('DS-1364 a push to a feature base checks out full history, others two commits', [['pull_request', 'refs/pull/1/merge'], ['push', 'refs/heads/main'], ['push', 'refs/heads/feat/x']].map(([e, r]) => depthFor(e, r)).join(' '), '2 2 0');
   // GitHub keeps one run going and one pending per concurrency group, a newer push replacing
   // the pending one; cancel-in-progress false lets the started one finish.
   const group = base.concurrency && mapping(base.concurrency.block);

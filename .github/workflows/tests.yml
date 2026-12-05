@@ -25,7 +25,8 @@ concurrency:
 
 jobs:
   # A pull request runs the suites its change reaches (tests/scope_sections.mjs, which runs every suite
-  # when it cannot place a changed file); a push to main runs every suite. tests/plan_shards.mjs splits
+  # when it cannot place a changed file); a push to main runs every suite; a push to a feature base
+  # (base-tests.yml) runs the suites its change from main reaches, by the same rules. tests/plan_shards.mjs splits
   # them into parallel shards by the durations main's latest push run recorded, else the committed
   # tests/suite_durations.json.
   plan:
@@ -43,8 +44,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # A pull request checks out its merge commit, whose first parent is the base it merges into.
-          fetch-depth: 2
+          # A pull request checks out its merge commit, whose first parent is the base it merges into. A
+          # push to a feature base fetches every branch's history, for its merge base with origin/main.
+          fetch-depth: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && '0' || '2' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -70,12 +72,13 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             git diff --name-status -M HEAD^1...HEAD
             node tests/scope_sections.mjs --base HEAD^1 --head HEAD --github-output
           else
-            node tests/scope_sections.mjs --full --github-output
+            node tests/scope_sections.mjs --push "$REF" --github-output
           fi
       - name: Fetch main's durations
         env:
