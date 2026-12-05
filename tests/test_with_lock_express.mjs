@@ -97,9 +97,8 @@ try {
     t(`DS-980 AC4 ${path} path: a small run holds the lane beside the full pool`, holding(c), [1, 'express']);
     t(`DS-980 ${path} path: the pass and a waiting run see the lane's holder as holding the light lock`, JSON.parse(seenHolders(c) || '[]').includes(lane.c.pid), true);
     const second = await hold(c.small, ['light'], { ms: 3000 });
-    // The waiting line follows several node calls (queue, watch_admission, slot-lease holders), which
-    // can take past 3 s on a loaded runner: wait for it, holding the pool and the lane all the while.
-    for (let i = 0; i < 200 && !/all 1 slots and the express lane held/.test(second.err()); i++) await sleep(50);
+    // Its waiting line comes after several node starts, which a loaded CI runner can push past 3 s.
+    for (let i = 0; i < 300 && !/all 1 slots and the express lane held/.test(second.err()); i++) await sleep(50);
     t(`DS-980 AC4 ${path} path: a second small run waits while the pool and the lane are held`, [second.started(), /all 1 slots and the express lane held/.test(second.err())], [false, true]);
     full.release(); await full.done;
     for (let i = 0; i < 100 && !second.started(); i++) await sleep(50);
