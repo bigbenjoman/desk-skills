@@ -920,9 +920,9 @@ function failedWhy(read, now) {
 // Read every due supplier, one at a time per supplier however many callers race: each takes its
 // supplier's lock and checks it is still due under it. Another supplier may be read meanwhile, so
 // the reading goes into the cache as it is on disk then, under the cache's own lock. `only` reads that
-// one supplier and no other. A reading a source did not answer is still written, keeping the last good
-// figures, and says so.
-//   -> { github: 'read' | "didn't answer: <why>" | why not, … }
+// one supplier and no other, and says where a source did not answer (the reading is still written,
+// keeping the last good figures), which Try again on the Bills tab shows.
+//   -> { github: 'read' | "didn't answer: <why>" (with `only`) | why not, … }
 export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = readCosts(E.costsPath()), gh = ghApi, vercel = vercelGet, aws = awsCli, neon = neonGet, now = Date.now(), force = false, only = null } = {}) {
   const out = {};
   if (!costs.exists) return out;
@@ -937,7 +937,7 @@ export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = 
       const write = await takeBorrowLock({ dir: lockDir, name: 'desk-cost-cache.lock.d', waitMs: 10000 });
       if (!write.ok) { out[supplier] = 'the cache stayed locked'; continue; }
       try { writeCache({ ...(readCache(dir) ?? { v: 1 }), [supplier]: read }, dir); } finally { write.release(); }
-      const why = failedWhy(read, now);
+      const why = only ? failedWhy(read, now) : null;
       out[supplier] = why == null ? 'read' : `didn't answer: ${why}`;
     } finally { lock.release(); }
   }

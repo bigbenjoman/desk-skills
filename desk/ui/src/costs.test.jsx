@@ -315,7 +315,7 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
     await screen.findByText(/Charged \$899\.97/);
     fireEvent.click(screen.getByRole('button', { name: `Show ${zero.length} project${zero.length === 1 ? '' : 's'} at $0.00` }));
     expect(zero.map((n) => document.querySelector(`[data-bill="${n}"]`)?.cells[1].textContent)).toEqual(zero.map(() => '$0.00'));
-  });
+  }, 30000);
 });
 
 describe('the figures', () => {

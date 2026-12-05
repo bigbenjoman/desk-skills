@@ -164,7 +164,11 @@ const CC = await import('../desk/bin/cost-cache.mjs');
 const { readCosts } = await import('../desk/bin/costs.mjs');
 const RETRY = join(T, 'retry');
 mkdirSync(RETRY, { recursive: true });
-copyFileSync(join(FIX, 'cache.json'), join(RETRY, 'cache.json'));
+// The October cache with its Vercel teams under costs.md's team ids, as a real reading keys them.
+const seeded = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+const TEAM_IDS = { team_ben: 'team_KOo6OJNsSYLcB49QcY3hNJCc', team_prninja: 'team_YoeHAE4DdusnGIPLdmBGVmxh', team_voicepa: 'team_WgS8cmiltn5LhpHyiyBLNRxm' };
+seeded.vercel.teams = Object.fromEntries(Object.entries(seeded.vercel.teams).map(([id, team]) => [TEAM_IDS[id] ?? id, team]));
+writeFileSync(join(RETRY, 'cache.json'), JSON.stringify(seeded));
 const NEXT_DAY = FIXED + 86400e3;
 const others = [];
 const tried = await CC.refresh({ dir: RETRY, costs: readCosts(join(FIX, 'costs.md')), now: NEXT_DAY, force: true, only: 'vercel',
