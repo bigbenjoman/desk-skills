@@ -1198,3 +1198,81 @@ describe('a grant for a whole batch', () => {
     expect([dialog(), s.posts, document.activeElement === opener]).toEqual([null, [], true]);
   });
 });
+
+describe('the Inbox\'s ways to other screens (DS-1044)', () => {
+  const ROUTES = { inbox: Inbox, workers: () => null, decisions: () => null, conversations: () => null };
+  const PLAN = { folder: '~/studia/studia-web/.worktrees/SV-3844', copy: false, parked: true, worker: false };
+  // The Inbox's server, which also answers the Start sheet's read of where a conversation runs.
+  const withPlan = (s) => (url, o) => {
+    if (!url.startsWith('/api/sessions/start')) return s.get(url, o);
+    s.starts = [...(s.starts ?? []), url];
+    return Promise.resolve(json(PLAN));
+  };
+  const mount = ({ list = listOf(ITEMS), snap = snapshot(), path = '/inbox', routes = ROUTES } = {}) => {
+    const s = server(list);
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={withPlan(s)} snapshot={snap} go={go} path={path} routes={routes} />);
+    return { s, go };
+  };
+
+  it('AC1 with nothing needing Ben, the empty state links See workers, which opens Workers', async () => {
+    const { go } = mount({ list: listOf([]), snap: snapshot({ decisions: { count: 12 } }) });
+    fireEvent.click(await screen.findByRole('button', { name: 'See workers' }));
+    expect(go).toHaveBeenCalledWith('/workers');
+  });
+
+  it('AC2 with nothing needing Ben, the empty state links See decisions taken (12), which opens Decisions', async () => {
+    const { go } = mount({ list: listOf([]), snap: snapshot({ decisions: { count: 12 } }) });
+    fireEvent.click(await screen.findByRole('button', { name: 'See decisions taken (12)' }));
+    expect(go).toHaveBeenCalledWith('/decisions');
+  });
+
+  it('the empty state draws neither link until Workers and Decisions exist', async () => {
+    mount({ list: listOf([]), routes: {} });
+    await screen.findByRole('heading', { name: 'Nothing needs you' });
+    expect(document.querySelector('[data-empty-links]')).toBeNull();
+  });
+
+  it('AC3 /inbox/repo/desk-skills opens the Inbox filtered to desk-skills, then the route goes back to the Inbox', async () => {
+    const { go } = mount({ path: '/inbox/repo/desk-skills' });
+    await waitFor(() => expect(rows().length).toBe(1));
+    expect(row('DS-651')).toBeTruthy();
+    expect(screen.getByLabelText('Repo').value).toBe('desk-skills');
+    expect(go).toHaveBeenCalledWith('/inbox');
+  });
+
+  it('AC5 o on SV-3844\'s detail opens the Start sheet in a side panel, and the item\'s question stays visible', async () => {
+    const { s } = mount();
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    key('o');
+    const panel = document.querySelector('[data-start-panel]');
+    expect(within(panel).getByRole('heading', { name: 'Start a conversation about SV-3844' })).toBeTruthy();
+    expect(detail().querySelector('[data-question]').textContent).toBe(Q3844);
+    await waitFor(() => expect(s.starts).toEqual(['/api/sessions/start?repo=acme__studia-web&ticket=SV-3844']));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Keep reading' }));
+    expect(document.querySelector('[data-start-panel]')).toBeNull();
+    expect(detail().querySelector('[data-question]').textContent).toBe(Q3844);
+  });
+
+  it('the detail\'s Open conversation opens the same sheet, and Esc closes it with the item still open', async () => {
+    mount();
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    fireEvent.click(within(detail()).getByRole('button', { name: /^Open conversation/ }));
+    expect(screen.getByRole('heading', { name: 'Start a conversation about SV-3844' })).toBeTruthy();
+    key('Escape');
+    expect(document.querySelector('[data-start-panel]')).toBeNull();
+    expect(screen.getByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
+  });
+
+  it('o does nothing, and the detail draws no Open conversation, until Conversations exists', async () => {
+    mount({ routes: {} });
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    key('o');
+    expect(document.querySelector('[data-start-panel]')).toBeNull();
+    expect(within(detail()).queryByRole('button', { name: /^Open conversation/ })).toBeNull();
+  });
+});

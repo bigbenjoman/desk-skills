@@ -65,7 +65,12 @@ function State({ x }) {
 }
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
-const Key = ({ x, browse }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} /> : <span className="font-mono text-xs">{x.key}</span>);
+// A GitHub issue or slug ticket's key has no Jira page, so only opens its ticket page.
+const Key = ({ x, browse, open = null }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} open={open} />
+  : open ? <TicketLink ticket={x.key} browse={null} open={open} /> : <span className="font-mono text-xs">{x.key}</span>);
+// What clicking a row does: a ticket's row, whatever its key's kind, opens its ticket page once that route
+// exists; a step, an ask or a check (a row with a `kind`) opens nothing.
+const pageOf = (x, open) => (open && !x.kind ? () => open(x.key) : null);
 
 // The groups in the list's order: id, heading, the state whose glyph and colour it takes, what an empty
 // one says, and whether it is drawn only when it has rows. For a session (the checks after merge a
@@ -113,22 +118,26 @@ function Group({ id, label, state, empty, rows, extra, shut, toggle, row }) {
   );
 }
 
-function List({ q, name, open, known }) {
+function List({ q, name, open, known, page }) {
   const [toggled, setToggled] = useState({});
   const by = (g) => q.rows.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
   const noSlot = q.figures?.workers?.ready_no_place ?? 0;
-  const row = (x, i) => (
-    <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} className="border-b border-faint align-top hover:bg-muted">
-      <td className="w-10 px-2 py-2 text-right font-mono text-xs text-muted-fg tabular-nums">{x.pos ?? '–'}</td>
-      <td className="px-3 py-2 whitespace-nowrap"><Key x={x} browse={q.jira_browse} /></td>
-      <td className="px-3 py-2"><State x={x} /></td>
-      <td className="max-w-[44ch] px-3 py-2" data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
-      <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.starts}</td>
-      <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.ships}</td>
-      <td className="max-w-0 truncate px-3 py-2 text-muted-fg" title={x.title ?? ''}>{x.title ?? ''}</td>
-    </tr>
-  );
+  const row = (x, i) => {
+    const click = pageOf(x, page);
+    return (
+      <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} onClick={click ?? undefined} className={`border-b border-faint align-top hover:bg-muted ${click ? 'cursor-pointer' : ''}`}>
+        <td className="w-10 px-2 py-2 text-right font-mono text-xs text-muted-fg tabular-nums">{x.pos ?? '–'}</td>
+        {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
+        <td className="px-3 py-2 whitespace-nowrap"><span onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
+        <td className="px-3 py-2"><State x={x} /></td>
+        <td className="max-w-[44ch] px-3 py-2" data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
+        <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.starts}</td>
+        <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.ships}</td>
+        <td className="max-w-0 truncate px-3 py-2 text-muted-fg" title={x.title ?? ''}>{x.title ?? ''}</td>
+      </tr>
+    );
+  };
   return (
     <table className="w-full border-collapse text-[13px]">
       <thead className="sticky top-0 z-10 bg-background">
@@ -148,7 +157,7 @@ function List({ q, name, open, known }) {
   );
 }
 
-function Board({ q, open, known }) {
+function Board({ q, open, known, page }) {
   const done = q.rows.filter((x) => x.group === 'done').length;
   return (
     <div className="flex min-w-0 flex-col gap-3 p-5">
@@ -165,7 +174,7 @@ function Board({ q, open, known }) {
               {rows.map((x, i) => (
                 <article key={rowKey(x, i)} data-kind={x.kind} className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px]">
                   <span className="flex items-center gap-2">
-                    <Key x={x} browse={q.jira_browse} />
+                    <Key x={x} browse={q.jira_browse} open={pageOf(x, page)} />
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
                   {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
@@ -220,7 +229,7 @@ function Header({ q, name, view, setView, go, now }) {
 }
 
 // /repos/<id>: <id> is the snapshot's repos[].id, or a named batch's <slug>:<batch>.
-export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = Date.now() }) {
+export function Queue({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), now = Date.now() }) {
   const raw = path.slice('/repos/'.length);
   let id = raw;
   try { id = decodeURIComponent(raw); } catch { /* keep it as it came */ }
@@ -240,6 +249,8 @@ export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = D
   if (read.error) return <p role="alert" className="p-5 text-sm">{read.error}</p>;
   if (q.error) return <p role="alert" className="p-5 text-sm">desk can't read {name}'s queue: {q.error}</p>;
   const open = (key) => go(ticketPath(q.repo, key));
+  // A row's own ticket page, drawn only once the ticket route exists (§1.9).
+  const page = routes.ticket ? open : null;
   const known = new Set(q.rows.flatMap((x) => [x.key, ...(x.behind ?? []), ...(x.holders ?? [])]));
   return (
     <div className="flex min-h-full flex-col">
@@ -256,7 +267,7 @@ export function Queue({ path, go, snapshot, get = (u, o) => fetch(u, o), now = D
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {view === 'board' ? <Board q={q} open={open} known={known} /> : <List q={q} name={name} open={open} known={known} />}
+      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List q={q} name={name} open={open} known={known} page={page} />}
     </div>
   );
 }
