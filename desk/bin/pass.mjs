@@ -31,21 +31,10 @@ import {
 } from './asks.mjs';
 import {
   FIX_TRIES_MAX,
-  START_TRIES_MAX,
-  baseFixBrief,
-  baseFixTask,
-  baseFixTicket,
   cleanedTry,
-  epicReviewBrief,
   epicReviewCall,
-  epicReviewTask,
-  epicReviewTicket,
-  mergeTry,
   notStarted,
-  promotionChecksBrief,
   promotionChecksCall,
-  promotionChecksTask,
-  promotionChecksTicket,
   startDue,
 } from './base-fix.mjs';
 import {
@@ -75,7 +64,6 @@ import {
   keepUnpushed,
   mergedTreeCheck,
   openingCommit,
-  startFromKept,
   syncBase,
 } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
@@ -305,7 +293,6 @@ import {
   loweredBy,
   readConflicts,
   recentCount,
-  recordConflicts,
 } from './conflict-record.mjs';
 import {
   answered,
@@ -865,12 +852,17 @@ import {
   trustPinClearHolds,
   trustPinReason,
   trustPinned,
-  tryNo,
   tryWhat,
   unpushedIn,
   verdictHandle,
 } from './pass/shared.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
+import {
+  baseFixer,
+  noteConflict,
+  resumeBaseFix,
+  spawnBaseFix,
+} from './pass/start-basefix.mjs';
 import {
   abandonCloud,
   cloudAuthor,
@@ -893,13 +885,11 @@ import {
 } from './pass/start-local.mjs';
 import {
   limitPreflight,
-  loginVars,
   preflight,
   preflightHitLimit,
   preflightNote,
   refusedOf,
   repoLogin,
-  signedOut,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -1761,6 +1751,37 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get cloudOn() { return cloudOn; },
   get keepMergedPr() { return keepMergedPr; },
   get cloudKeys() { return cloudKeys; },
+}));
+// What pass/start-basefix.mjs reads off the context besides, each read at the call, as this pass declares
+// them later; `bf`, `attempts` and `borrowLock` it sets too.
+Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
+  get bf() { return bf; },
+  set bf(v) { bf = v; },
+  get attempts() { return attempts; },
+  set attempts(v) { attempts = v; },
+  get borrowLock() { return borrowLock; },
+  set borrowLock(v) { borrowLock = v; },
+  get lockWhy() { return lockWhy; },
+  get out() { return out; },
+  get mainGit() { return mainGit; },
+  get importOnlyIn() { return importOnlyIn; },
+  get CONFLICTS_FILE() { return CONFLICTS_FILE; },
+  get QUEUE_FILE() { return QUEUE_FILE; },
+  get SLOTS_SNAP() { return SLOTS_SNAP; },
+  get BORROW() { return BORROW; },
+  get MACHINE_CAP() { return MACHINE_CAP; },
+  get SIBLINGS() { return SIBLINGS; },
+  get REPO_SLUG() { return REPO_SLUG; },
+  get repoSideOf() { return repoSideOf; },
+  get repoSidesOf() { return repoSidesOf; },
+  get LOCK_QUEUE() { return LOCK_QUEUE; },
+  get takeLockRoom() { return takeLockRoom; },
+  get BASE() { return BASE; },
+  get SOURCE() { return SOURCE; },
+  get baseLines() { return baseLines; },
+  get BASE_FIX_KEY() { return BASE_FIX_KEY; },
+  get endTry() { return endTry; },
+  get recordBaseStopRow() { return recordBaseStopRow; },
 }));
 const uploadPerm = E.classPerm('upload');
 
@@ -4746,23 +4767,6 @@ const stuckWaits = [];
 // are all on the base already (each file it changed reads the same there), is closed and recorded done
 // by the PR that fixed the base, so no worker is spawned to find that out and park on it.
 const mainGit = (args) => shOut('git', ['-C', MAIN, ...args]);
-const MERGE_PR = /^Merge pull request #(\d+)\b|\(#(\d+)\)\s*$/;
-// The PR that fixed the base, from one commit only, so an unrelated merge is never named: with `files`,
-// the newest first-parent commit on the base since the repair began that touched them; without, the
-// only first-parent commit between then and the green read `until`, where there is exactly one. Its PR
-// is read from its merge subject, else as GitHub links it. -> { pr, at } | null, null too where the
-// history cannot be read or the commit has no PR: the base is fixed either way, and none is named.
-function baseFixer(since, files, until = null) {
-  const log = mainGit(['log', '--first-parent', '--format=%H%x09%cI%x09%s', `--since=${since}`, ...(until ? [`--until=${until}`] : []),
-    `origin/${DEFAULT_BRANCH}`, ...(files.length ? ['--', ...files] : [])]);
-  if (!log.ok) return null;
-  const commits = log.out.split('\n').filter(Boolean);
-  if (!commits.length || (!files.length && commits.length !== 1)) return null;
-  const [sha, at, subject] = commits[0].split('\t');
-  const m = MERGE_PR.exec(subject ?? '');
-  const pr = m ? Number(m[1] ?? m[2]) : Number(shOut('gh', ['api', `repos/${GH_REPO}/commits/${sha}/pulls`, '--jq', '.[0].number // empty']).out.trim()) || null;
-  return pr ? { pr, at } : null;
-}
 const REPAIR_HANDLERS = {
   ...PHASE_HANDLERS,
   superseded: (a, s) => {
@@ -4801,7 +4805,7 @@ const REPAIR_HANDLERS = {
     // a newer tip whose checks skip would leave a failure on the fix itself reading as below it.
     const tip = mainGit(['log', '-1', '--first-parent', '--format=%H', `origin/${DEFAULT_BRANCH}`, ...(onBase && files.length ? ['--', ...files] : [])]);
     // Its own files, where it has any, name the commit that fixed it in either case.
-    return { why: onBase ? 'on-base' : 'green', by: baseFixer(since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }),
+    return { why: onBase ? 'on-base' : 'green', by: baseFixer(CTX, since, files, onBase || files.length ? null : new Date(greenAt).toISOString()), ...(onBase ? {} : { mark }),
       ...(tip.ok && /^[0-9a-f]{40}$/.test(tip.out.trim()) ? { tip: tip.out.trim() } : {}) };
   },
   'pr-close': (a) => shOut('gh', ['pr', 'close', a.pr, '--repo', GH_REPO, '--comment', a.comment]),
@@ -5356,16 +5360,6 @@ const CONFLICTS_FILE = conflictsPath(STATE);
 const conflictRecord = readConflicts(CONFLICTS_FILE);
 const conflictsBy = conflictRecord.bad ? new Map() : conflictTimes(conflictRecord.entries);
 const PASS_MS = Date.parse(PASS_AT);
-// Records a merge-time conflict's files for `what` (a PR, or a base sync) -> a line for the report
-// when nothing could be recorded, else null. A PR's `branch` marks the files it conflicts on in
-// import lines only, which lower no file's places. A dry run records nothing.
-function noteConflict(what, { files, ...entry }, branch = null) {
-  if (DRY) return null;
-  if (!files?.length) return `conflicts: ${what} is in conflict, but its files could not be worked out, so none went on the conflict record`;
-  const imports = branch ? importOnlyIn(branch, files) : [];
-  const r = recordConflicts(CONFLICTS_FILE, { files, imports, ...entry, at: PASS_AT });
-  return r.error ? `conflicts: ${what}'s conflicting files did not go on the conflict record: ${r.error}` : null;
-}
 const placesFor = (f) => {
   const k = configuredPlaces(f);
   return conflictsBy.has(f) ? k - loweredBy(conflictsBy.get(f), k, PASS_MS) : k;
@@ -6154,7 +6148,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       sync: (a) => (PR_READS.clear(), refsMoved++, syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
         slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) })),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
-      'note-conflict': (a) => noteConflict(a.what, a.entry),
+      'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
       synced: (a) => { ({ bf, baseHold, baseLag, baseNotSynced, baseSlotWait, baseWt, baseFix, baseFixLive, baseFixResume, gateConflict } = a.state); },
       baseline: (a) => recordBaseline(a.path),
@@ -6658,126 +6652,6 @@ function abandonedPushed(e, head, t, ended = new Map()) {
   return Date.now() - seen > CLOUD_CLAIM_GRACE_MS ? { pushed: true, head } : { unclaimed: { head, at: new Date(seen).toISOString() } };
 }
 
-// A base conflict fix try: a task worker in the base worktree, on the base, under BASE_FIX_KEY, which
-// reads its ticket file. A review or check try is recorded however the spawn goes, so one that could
-// not start counts as one made at this head, and the next pass at the same head puts it to the person.
-// A merge try that does not start spends no try: it goes on base_fix.start (base-fix.mjs notStarted),
-// and the next pass tries again until START_TRIES_MAX spawns have failed or been refused.
-//
-// sharedRoom takes the lock the slots were counted without and counts them again under it, with the
-// other queues read afresh, for one base worker: why none may start, or null where one may.
-async function sharedRoom() {
-  const l = await takeBorrowLock();
-  if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
-  borrowLock = l;
-  process.on('exit', l.release);
-  const queues = otherQueues({ self: QUEUE_FILE });
-  // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
-  // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
-  const [again] = decideSlots({
-    ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
-    repoCaps: MACHINE_CAP == null ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
-    repoSides: repoSidesOf(queues),
-    repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
-  });
-  return again.machine.room <= 0 ? again.machine.line : again.baseRepo.room <= 0 ? again.baseRepo.line
-    : again.priorityRoom <= 0 ? again.priorityLine : null;
-}
-async function spawnBaseFix({ wt, fix: asked }) {
-  let fix = asked;
-  const review = !mergeTry(fix);
-  const texts = fix.kind === 'checks' ? { ticket: promotionChecksTicket, brief: promotionChecksBrief, task: promotionChecksTask }
-    : review ? { ticket: epicReviewTicket, brief: epicReviewBrief, task: epicReviewTask }
-      : { ticket: baseFixTicket, brief: baseFixBrief, task: baseFixTask };
-  const waited = (why, failed = false) => {
-    if (review || DRY) return;
-    bf = notStarted(bf, asked, why, { failed, at: PASS_AT });
-    q('set-batch', `base_fix=${JSON.stringify(bf)}`);
-  };
-  // A conflict the sync met with nothing else wanting the lock was counted against the shared budgets
-  // without it, so two passes could each take the same last slot: take it now and count again under it.
-  if (!review && !DRY && !borrowLock && lockWhy == null && (BORROW.on || MACHINE_CAP != null || SIBLINGS)) {
-    const none = await sharedRoom();
-    if (none) { out.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
-  }
-  // A base try runs suites as a ticket's worker does, so it takes a unit of the test lock gate's room
-  // first: with room for one, a pass starts the base try or a ticket, not both.
-  if (takeLockRoom(['test', 'light'])) { out.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
-  if (DRY) { out.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
-  // No login to start on: no try is spent, and the next pass looks again.
-  const pick = repoLogin(CTX);
-  if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
-  const key = BASE_FIX_KEY;
-  // The last merge try's kept merge is where this one starts, while origin's base and source are still
-  // what it holds; otherwise it starts from the base, and the try says why the kept merge was not used.
-  const prev = review ? null : [...(bf?.tries ?? [])].reverse().find(mergeTry);
-  let start = {};
-  if (prev?.kept?.sha) {
-    const where = `${prev.kept.ref ?? 'no ref'} at ${String(prev.kept.sha).slice(0, 12)}`;
-    const stale = startFromKept({ path: wt, base: BASE, branch: SOURCE, kept: prev.kept });
-    if (stale) {
-      start = { kept_stale: `${where}: ${stale}` };
-      baseLines.push(`base ${tryWhat(fix)}: try ${prev.try}'s kept merge (${where}) is stale, since ${stale}, so try ${fix.try} starts from ${BASE}`);
-    } else {
-      fix = { ...fix, from: { try: prev.try, ref: prev.kept.ref ?? null, sha: prev.kept.sha } };
-      start = { from: fix.from };
-      baseLines.push(`base ${tryWhat(fix)}: try ${fix.try} starts from try ${prev.try}'s kept merge (${where}), not resolving it again`);
-    }
-  }
-  // A try that does not start leaves the worktree at origin's base for the next sync, and one that
-  // started from a kept merge passes it on.
-  const unstart = () => { if (fix.from) dropUnpushed({ path: wt, base: BASE }); };
-  const ctx = { base: BASE, source: SOURCE, epic: fresh.epic, fix };
-  mkdirSync(join(STATE, 'tickets'), { recursive: true });
-  writeFileSync(join(STATE, 'tickets', `${key}.md`), texts.ticket({ key, ...ctx }));
-  const made = [...(bf?.tries ?? []), review ? { kind: fix.kind, try: fix.try, head: fix.head, pr: fix.pr, ...(fix.failing ? { failing: fix.failing } : {}), at: PASS_AT }
-    : { try: fix.try, head: fix.head, source: fix.source, files: fix.files, check: fix.check, ...start, at: PASS_AT }];
-  // A review or check try keeps the merge try's start; a merge try that starts drops it.
-  const kept = review && bf?.start ? { start: bf.start } : {};
-  const record = (rest) => q('set-batch', `base_fix=${JSON.stringify({ tries: made, running: null, port: null, ...kept, ...rest })}`);
-  const failed = (outcome, line) => {
-    if (!review) {
-      unstart();
-      waited(`${outcome}: ${String(line).split('\n').map((l) => l.trim()).filter(Boolean).slice(-1)[0] ?? 'no reason given'}`, true);
-      report.failed.push(`${key}: ${line}; ${bf.start.failed} of ${START_TRIES_MAX} failed starts, so ${bf.start.failed < START_TRIES_MAX ? 'the next pass tries again' : 'it goes to the person'}`);
-      return;
-    }
-    made[made.length - 1].outcome = outcome;
-    if (fix.from) made[made.length - 1].kept = { ref: fix.from.ref, sha: fix.from.sha };
-    unstart();
-    record({});
-    report.failed.push(`${key}: ${line}`);
-  };
-  attempts += 1;
-  const model = models.off ? '' : models[tierFor({ key })];
-  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
-  const briefPath = writeBrief(CTX, { key }, wt, texts.brief(ctx), { notes: true });
-  const pre = preflight(CTX,key, wt, workerEnv);
-  // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { unstart(); preflightHitLimit(CTX,{ key }, pre.cost, pick.login); return; }
-  if (pre.failure) { logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
-  // No room under the memory ceiling: no try is spent, as at the usage limit, and the next pass looks again.
-  const memWhy = memHeld(key);
-  if (memWhy) { unstart(); logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; the ${tryWhat(fix)} try waits for the next pass`); waited(memWhy); return; }
-  const sid = E.uuid();
-  const port = await freePort();
-  E.rotateRound(key);
-  const logBytes = logPreflight(key, pre.cost);
-  // Each try is a fresh session: an earlier try's handoff briefing or resume file must not stand in for it.
-  for (const p of [handoffPath(STATE, key), workerResumePath(STATE, key)]) if (existsSync(p)) renameSync(p, `${p}.old`);
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, briefPath], {
-    cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(ctx) },
-  });
-  const refused = spawnRefusal(spawned.out);
-  if (refused) { failed('could not be spawned', refused); return; }
-  leaseToWorker(key, port, spawned.out);
-  made[made.length - 1].session = sid;
-  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0 });
-  // In the file now, as a ticket's running write is, so a pass that ends early never loses the session.
-  flushQueue();
-  report.spawned.push(`${key} port=${port} model=${model || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
-}
 // The rows below are used only after the spawns, but read here, before the first: a row that cannot be
 // read stops the pass before it starts a worker rather than after, and still lets it record what the
 // running workers finished, the tickets' above and a base fix try's in the base sync.
@@ -6794,57 +6668,12 @@ const stateRow = parseStateChecks(E.configValues('state-checks'));
 // §4 Known flaky checks, for the fix tries and the draft path (waivedAt).
 const flakyRow = parseFlaky(E.configValues('flaky-checks'));
 const spawnedBefore = localSpawned();
-if (baseFix) await spawnBaseFix(baseFix);
+// A base conflict fix try this pass starts (pass/start-basefix.mjs).
+if (baseFix) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
-// resumed in its own session, worktree and log, as resumeKilled resumes a ticket's: the same try, not a
-// new one. `clear` is what the resume settles on base_fix. One that cannot be resumed ends its try,
-// and the next conflict at this head goes to the person with that reason.
-async function resumeBaseFix({ wt, why, ended, clear }) {
-  const key = BASE_FIX_KEY;
-  const sid = bf.running;
-  if (DRY) { out.push(`base conflict fix (dry run): would resume session ${sid} on ${BASE}, which ${ended}`); return; }
-  const fail = (reason) => {
-    const outcome = `could not be resumed after it ${ended}: ${reason}`;
-    endTry(outcome, wt);
-    recordBaseStopRow(key, sid, { outcome, killed: true });
-    report.failed.push(`${key}: ${ended}, and ${outcome}`);
-  };
-  if (!wt) return fail(why ?? 'the base worktree is gone');
-  const loginDir = loginDirOf({ key, login: bf.login });
-  const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(CTX, login);
-  if (signedOutWhy) return fail(signedOutWhy);
-  const model = models.off ? '' : models[tierFor({ key })];
-  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...loginVars(CTX, loginDir) };
-  const pre = preflight(CTX,key, wt, workerEnv);
-  // Refused at the usage limit: the try stays running, paused, and the batch holds, as a ticket's does.
-  if (pre.limit) {
-    if (preflightHitLimit(CTX,{ key }, pre.cost, login)) report.paused.push(`${key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
-    return undefined;
-  }
-  if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
-  const memWhy = memHeld(key);
-  if (memWhy) { logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }
-  const port = await freePort();
-  const briefPath = join(STATE, 'briefings', `${key}.md`);
-  const prompt = `Your previous run of this session ended (${ended}). Carry on with your base ${tryWhat(bf.tries[bf.tries.length - 1])} on ${BASE} from where you stopped, in your worktree ${wt}. ` +
-    'A command may have been cut off part way: check git status, git log and any suite you had running before you go on, and redo only what did not finish. ' +
-    `Your dev-server port is ${port} — never use ${E.configValue('dev-port') ?? 'the user\'s own port'}. The worker contract in your system prompt still binds.`;
-  const logBytes = logPreflight(key, pre.cost);
-  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, ...(existsSync(briefPath) ? [briefPath] : [])], {
-    cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_RESUME: prompt, AUTOPILOT_NO_HANDOFF: '1' },
-  });
-  const refused = spawnRefusal(spawned.out);
-  if (refused) return fail(refused);
-  leaseToWorker(key, port, spawned.out);
-  bf = { ...bf, port, log_bytes: logBytes, idle_passes: 0, ...clear };
-  q('set-batch', `base_fix=${JSON.stringify(bf)}`);
-  flushQueue();
-  report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);
-}
-if (baseFixResume) await resumeBaseFix(baseFixResume);
+// resumed in its own session, worktree and log: the same try, not a new one.
+if (baseFixResume) await resumeBaseFix(CTX, baseFixResume);
 
 // Why a ticket's worktree must not get a worker now, or null. A worktree another process works in (a
 // session fixing the branch by hand) would have the worker reset or push over its work, and the pass
@@ -9189,7 +9018,7 @@ const cleanNow = new Set();
     handlers: {
       ...OUT_HANDLERS,
       'conflict-files': (a) => conflictFiles(a.branch),
-      'note-conflict': (a) => noteConflict(a.what, a.entry, a.branch),
+      'note-conflict': (a) => noteConflict(CTX, a.what, a.entry, a.branch),
       'gate-hold': (a) => { const { t, s } = fixTicket(a.key); markGateHold(t, s, a.on); },
       'human-seen': (a) => humanSeen(a.pr),
       reads: (a) => { const { t, s } = fixTicket(a.key); return fixReads(t, s, a.dirty, a.dirtyFiles); },
@@ -10082,7 +9911,7 @@ async function promotionChecksStep(qx) {
 // its own.
 async function startBaseTry(fix) {
   const [s0, f0, l0] = [report.spawned.length, report.failed.length, portLeaseLines.size];
-  await spawnBaseFix({ wt: baseWt, fix });
+  await spawnBaseFix(CTX, { wt: baseWt, fix });
   // The report's port lines were printed before this try picked its port.
   for (const l of [...portLeaseLines].slice(l0)) out.push(l);
   // A preflight refused at the usage limit held the batch after the save.
