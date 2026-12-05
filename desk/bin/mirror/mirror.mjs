@@ -32,7 +32,9 @@
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
 // its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
 // profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
-// code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs).
+// code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs), and each answer's
+// rate-limit headers become the machine's budget figure for the token identity that answered it
+// (gh-budget.mjs): the App installation's for a repo read as the App, else the gh login's.
 //
 // Each repo is read as its owner's GitHub App installation where the daemon has the App (app-token.mjs),
 // else on the gh login, and each identity's rate-limit buckets are kept apart. A read answered 401 on an
@@ -43,7 +45,8 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { ghCallPath, httpHeader, splitHttp } from '../gh-calls.mjs';
+import { ghCallPath, httpHeader, identityOf, splitHttp } from '../gh-calls.mjs';
+import { headersOf, readingOf, record as recordBudget } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
@@ -61,18 +64,16 @@ const tooHeavy = (a) => a.status >= 500 || (a.json?.errors ?? []).some((e) => /t
 const ghRun = (args, env) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
 const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
 
-// What `gh api -i` printed, read: { status, etag, json, rate, err }, `rate` the answer's rate-limit
-// headers ({ resource, limit, remaining, reset }) or null where it carried none.
+// What `gh api -i` printed, read: { status, etag, json, rate, err, head, body }, `rate` the answer's
+// rate-limit headers ({ resource, limit, remaining, reset }) or null where it carried none.
 export function answerOf(r) {
   const { status, head, body } = splitHttp(r?.stdout);
-  const h = (name) => httpHeader(head, name);
-  const etag = h('etag');
-  const num = (v) => (v == null ? null : Number(v));
-  const rate = h('x-ratelimit-remaining') == null ? null
-    : { resource: h('x-ratelimit-resource'), limit: num(h('x-ratelimit-limit')), remaining: num(h('x-ratelimit-remaining')), reset: num(h('x-ratelimit-reset')) };
+  const etag = httpHeader(head, 'etag');
+  const h = headersOf(head);
+  const rate = h.remaining == null ? null : { resource: h.resource, limit: h.limit, remaining: h.remaining, reset: h.reset };
   let json = null;
   try { json = body.trim() ? JSON.parse(body) : null; } catch { /* not JSON */ }
-  return { status, etag, json, rate, err: String(r?.stderr ?? '').trim() };
+  return { status, etag, json, rate, err: String(r?.stderr ?? '').trim(), head, body };
 }
 
 const lit = JSON.stringify;
@@ -129,8 +130,14 @@ export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.co
 // The bucket a resource's reads spend for the repo being read: the gh login's is the resource's own
 // name, an App installation's `<resource>@<owner>`, as each installation has its own.
 const bucketKey = (ctx, resource) => S.bucketName(resource, ctx.as?.app ? ctx.as.owner : null);
-// Records an answer's rate-limit headers as its bucket's figures.
-function noteRate(ctx, rate, resource) {
+// Records an answer's rate-limit headers as its bucket's figures, and as a reading for the machine's
+// budget (gh-budget.mjs) under the identity that answered (the App installation's while the repo reads
+// as the App, else the gh login's), dated when the answer came, so the figure is that call's from then on.
+function noteRate(ctx, a, resource) {
+  const got = readingOf(a.head, { status: a.status, body: a.body, resource, source: 'mirror', now: ctx.clock() });
+  const identity = ctx.as?.app ? ctx.as.identity : ctx.identity;
+  if (got) store(ctx, () => { for (const l of recordBudget(identity, { answers: [got], root: ctx.root, now: ctx.clock() })) ctx.log(l); });
+  const rate = a.rate;
   if (!rate) return;
   ctx.buckets[bucketKey(ctx, rate.resource || resource)] = { limit: rate.limit, remaining: rate.remaining, reset: rate.reset, at: new Date(ctx.now).toISOString() };
   ctx.bucketsDirty = true;
@@ -181,7 +188,7 @@ function moreThreads(owner, name, number, cursor, ctx) {
     if (!bucketOpen(ctx, 'graphql')) return { unresolved, complete: false, calls };
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]);
     calls++;
-    noteRate(ctx, a.rate, 'graphql');
+    noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequest?.reviewThreads;
     if (a.status !== 200 || a.json?.errors?.length || !conn) {
       ctx.log(`${owner}/${name}#${number}: the rest of its review threads could not be read: ${failure(a)}`);
@@ -208,7 +215,7 @@ export function snapshot(owner, name, ctx, page = PAGE) {
     if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page, unanswered: true };
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name, page)}`, ...(after ? ['-f', `after=${after}`] : [])]);
     calls++;
-    noteRate(ctx, a.rate, 'graphql');
+    noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequests;
     const ok = a.status === 200 && !a.json?.errors?.length && conn;
     if (!ok && tooHeavy(a) && page > MIN_PAGE) {
@@ -249,7 +256,7 @@ export function fetchPrs(owner, name, numbers, ctx) {
     if (!bucketOpen(ctx, 'graphql')) break;
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]);
     calls++;
-    noteRate(ctx, a.rate, 'graphql');
+    noteRate(ctx, a, 'graphql');
     const repo = a.json?.data?.repository;
     if (a.status !== 200 || !repo) { ctx.log(`${owner}/${name}: PRs ${chunk.join(', ')} could not be read: ${failure(a)}`); continue; }
     for (const n of chunk) {
@@ -319,7 +326,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   if (bucketOpen(ctx, 'core')) {
     list = gh(ctx, ['api', '-i', `repos/${ghRepo}/pulls?state=open&sort=updated&direction=desc&per_page=${PAGE}`,
       ...(repo.etag ? ['-H', `If-None-Match: ${repo.etag}`] : []), '--jq', 'length']);
-    noteRate(ctx, list.rate, 'core');
+    noteRate(ctx, list, 'core');
     repo.list_at = at;
     repo.list_status = list.status;
     if (list.status !== 200 && list.status !== 304) ctx.log(`${ghRepo}: the open-PR list read failed: ${failure(list)}`);
@@ -390,8 +397,14 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   if (asked.length) serveRequests({ slug, ghRepo }, asked, ctx);
 }
 
-const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null }) => ({ root, now, run, auth, as: null, log, rand, startedAt: startedAt ?? new Date(now).toISOString(),
-  cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) });
+// A cycle's (or serve's) state. `clock` runs on from `now` as real time passes, so a budget reading is
+// dated when its answer came; `identity` is whose token gh used on the gh login (gh-budget.mjs), a repo
+// read as the App answering as its installation's identity instead.
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity }) => {
+  const began = Date.now();
+  return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
+    cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+};
 function finish(ctx) {
   if (ctx.bucketsDirty) store(ctx, () => S.writeBuckets(ctx.buckets, ctx.root));
   if (ctx.failed.length) ctx.log(`the mirror's store under ${ctx.root} could not be written (${ctx.failed.length} write${ctx.failed.length === 1 ? '' : 's'} this cycle): ${ctx.failed[0].message}`);
@@ -405,8 +418,8 @@ function dropStray(repos, ctx) {
 // Serves waiting requests between cycles, for `repos` at `now` (cycle's arguments), the current cycle
 // having begun at `cycleAt` (ms; a PR fetched on request since then waits for the next), each repo read
 // as its owner's identity from `auth`, as in cycle. -> as cycle, without reads
-export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, cycleAt = null }) {
-  const ctx = context({ root, now, run, auth, log, rand, cycleAt });
+export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, cycleAt = null, identity = identityOf() }) {
+  const ctx = context({ root, now, run, auth, log, rand, cycleAt, identity });
   for (const r of repos) {
     const asked = ctx.requests.filter((q) => q.slug === r.slug);
     if (!asked.length) continue;
@@ -427,11 +440,13 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 // identity (app-token.mjs appAuth; null reads every repo on the gh login and records no app.json),
 // `rand` gives the bucket wait's jitter, and `log` takes a line. A write the store refuses is logged
 // once for the whole cycle, and leaves the file it would have replaced whole. Waiting requests are
-// served after each repo's snapshot, as the same identity.
+// served after each repo's snapshot, as the same identity. Every answer's rate-limit headers go to the
+// machine's budget under the identity that answered: `identity`, whose token gh used, on the gh login,
+// or the App installation's (gh-budget.mjs).
 //   -> { snapshots: [{ repo, calls, cost, error }], fetches: [{ repo, numbers, calls }], failed,
 //        reads: { <owner/name>: readAs } }
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt }) {
-  const ctx = context({ root, now, run, auth, log, rand, startedAt });
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf() }) {
+  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity });
   const reads = {};
   for (const r of repos) {
     ctx.as = null;
