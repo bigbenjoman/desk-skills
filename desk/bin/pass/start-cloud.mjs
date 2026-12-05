@@ -1,0 +1,408 @@
+// Starting and steering a cloud worker: a ticket's first cloud session, a fix try sent to its session or
+// started in a new one, and giving up on a session. pass.mjs calls these from its spawn loop and its
+// cloud PR steps. Each takes the pass context (pass/ctx.mjs) first and reads from it, at the call, the
+// pass's state and helpers by their pass.mjs names (STATE, DRY and MAIN as its state, dry and main).
+import { readTriage } from '../batch-state.mjs';
+import {
+  CLOUD_NO_EFFORT,
+  carryGone,
+  cloudFixMsg,
+  cloudFixPrompt,
+  cloudFixWait,
+  cloudName,
+  cloudNeeds,
+  cloudPrompt,
+  cloudSendEnded,
+  cloudSetupRows,
+  cloudStartMode,
+  deskReviewEnabled,
+  handOver,
+  readEnded,
+  readPending,
+  relayFor,
+  sendCloud,
+  shotsRef,
+  startCloud,
+  writerId,
+} from '../cloud-worker.mjs';
+import {
+  branchCommits,
+  readHandoff,
+  renderHandoff,
+} from '../handoff.mjs';
+import {
+  cloudStartPark,
+  loginEnv,
+} from '../logins.mjs';
+import { ticketText } from '../ticket-text.mjs';
+import { wallTime } from '../worker-cost.mjs';
+import {
+  toHandoff,
+  toResume,
+} from './eligibility.mjs';
+import { tryLabel } from './fix-tries.mjs';
+import {
+  cloudPrHere,
+  reviewOnlyTry,
+} from './shared.mjs';
+import {
+  refreshDelivered,
+  refreshTicketFile,
+} from './start-local.mjs';
+import { onSubscription } from './start-login.mjs';
+import {
+  existsSync,
+  readFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+// A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
+// preflight or local worker. The session reads nothing from this computer, the tracker included, so
+// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin, the
+// fallback too while new work runs there), named in the spawn line and kept in `cloud.login`. A start
+// that fails parks with the CLI's error, and one that does not answer with the one-time command to run
+// on that login: it is never run locally instead without asking, but for a first session the fallback
+// failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
+export function cloudTicketText(ctx, key) {
+  const { state: STATE, shOut } = ctx;
+  return ticketText(STATE, key, (args) => shOut('desk-jira', args));
+}
+// The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
+// repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
+// §1 row is left out, as a local worker refuses it, and the repo's config is not read in its place.
+export function cloudAuthor(ctx) {
+  const { E, sh, main: MAIN } = ctx;
+  try {
+    const a = E.gitAuthor();
+    if (a) return a;
+  } catch { return null; }
+  const get = (k) => sh('git', ['-C', MAIN, 'config', '--get', k], { tolerant: true }).trim();
+  const name = get('user.name');
+  const email = get('user.email');
+  return name && email ? { name, email } : null;
+}
+// The repo's §1 and §5 commit and PR rules a cloud session is told (cloud-worker.mjs cloudPrompt): it reads
+// no config. A row unset, `none` or unreadable is left out.
+function cloudRules(ctx) {
+  const { E } = ctx;
+  const set = (v) => (v == null || E.isNone(v) ? null : String(v).trim() || null);
+  let prBody = null;
+  try { prBody = set(E.declaredValue('pr-body')); } catch { /* unread */ }
+  return {
+    author: cloudAuthor(ctx),
+    prTitle: set(E.configValue('pr-title')),
+    prBody,
+    mergeMethod: set(E.configValue('merge-method')),
+    noAttribution: E.attributionForbidden(E.configValue('ai-attribution')),
+  };
+}
+// The review rows a cloud session's desk-review reads from DESK_CONFIG_FILE (desk-review's own
+// `desk-env get` and `list` calls), each as this repo's config holds it; a row unset or unreadable is
+// left out, and reads as unset there. The review account is not passed: it names a login on this
+// computer, and the session posts as its own.
+const CLOUD_REVIEW_VALUES = ['review-bar', 'review-asks', 'clean-verdict', 'tracker', 'ticket-pattern'];
+const CLOUD_REVIEW_LISTS = ['review-experts', 'required-checks', 'work-id-patterns'];
+function cloudReviewRows(ctx) {
+  const { E } = ctx;
+  const out = {};
+  const read = (id, f) => { try { const v = f(id); if (v != null && !(Array.isArray(v) && !v.length)) out[id] = v; } catch { /* unread */ } };
+  for (const id of CLOUD_REVIEW_VALUES) read(id, E.configValue);
+  for (const id of CLOUD_REVIEW_LISTS) read(id, E.configValues);
+  return out;
+}
+// The review a cloud session runs at its pushed head (cloud-worker.mjs cloudPrompt's `review`):
+// set where the base branch the session clones enables the desk plugin in `.claude/settings.json`,
+// else null, and the brief is as before. `post` is this repo's §3 `pr-self-review-comment` read as
+// `yes`: DESK_CONFIG_FILE carries no §3 row, so the brief tells the session whether to post. `ask` reads
+// as no, since nobody answers a cloud session.
+// The default branch's committed `.claude/settings.json`, as a cloud session clones it ('' with none).
+// A missing file is an answer (self-review off), so git's does-not-exist error is not printed;
+// any other failure still prints git's error, and reads as off.
+export function cloudSettings(ctx) {
+  const { shOut, main: MAIN, DEFAULT_BRANCH } = ctx;
+  const r = shOut('git', ['-C', MAIN, 'show', `origin/${DEFAULT_BRANCH}:.claude/settings.json`]);
+  if (r.ok) return r.out;
+  if (!/does not exist in|exists on disk, but not in/.test(r.out)) process.stderr.write(`${r.out}\n`);
+  return '';
+}
+function cloudReview(ctx) {
+  const { E } = ctx;
+  if (!deskReviewEnabled(cloudSettings(ctx))) return null;
+  let post = false;
+  try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
+  return { config: cloudReviewRows(ctx), post };
+}
+// A first cloud session the fallback login failed to start: the ticket is not parked, and
+// not started in the cloud on the default, which is past its switch share. It goes back to waiting,
+// placed on this computer (start_place local, so placement never sends it to the cloud again), where a
+// local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
+// too (cloudGap).
+function fallbackCloudLocal(ctx, t, login, why) {
+  const { q, report } = ctx;
+  const at = new Date().toISOString();
+  ctx.fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
+  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
+    `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
+  report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
+}
+// With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
+// out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.
+export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
+  const { E, state: STATE, dry: DRY, main: MAIN, DEFAULT_BRANCH, GH_REPO, PASS_AT, q, report, leverFor, handoffStart, sayWait, recordRunning, keepMergedPr, lateCloudPush, fixStarted, runningKeys, cloudKeys, reviewKeys, actedOn } = ctx;
+  // Its first words are what the cloud cap reads as a failed start (cloud-cap.mjs START_FAILED).
+  const park = (why) => {
+    const line = `cloud worker did not start — ${why}. It is not run here instead: requeue it to try the cloud again (queue.mjs requeue ${t.key}), ` +
+      `or run it on this computer with queue.mjs local ${t.key}, then queue.mjs requeue ${t.key}`;
+    q('park', t.key, line);
+    report.parked.push(`${t.key}: ${line}`);
+  };
+  // Placed before the effort lever went on for it, or with a malformed row: the plan keeps these local
+  // now. The lever is the ticket's pin's (leverFor).
+  if (leverFor('effort', t)) {
+    try { E.parseWorkerEffort(E.configValues('worker-effort')); } catch (e) { park(e.message); return; }
+    park(CLOUD_NO_EFFORT); return;
+  }
+  // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
+  let handedOn = null;
+  if (handoff) {
+    const { stage, refused } = handoffStart(t);
+    if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
+    handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
+      commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
+  }
+  const refreshed = refreshTicketFile(ctx, t);
+  let text;
+  try { text = cloudTicketText(ctx, t.key); } catch (e) { park(`its ticket text could not be read (${e.message})`); return; }
+  // Config §3b "Cloud environment": with one, the session checks it runs there, and starts what its
+  // triage record says verifying it needs (cloud-worker.mjs servicesSection).
+  let cloudEnvRow;
+  try { cloudEnvRow = E.cloudEnvironment(); } catch (e) { park(e.message); return; }
+  let needs = null;
+  try { needs = cloudEnvRow ? cloudNeeds(readTriage(STATE, t.key)) : null; } catch { needs = cloudNeeds(null); }
+  if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); ctx.cloudSpawned += 1; return; }
+  const { login, email } = pick;
+  const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
+  const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
+  const tests = E.configValues('test-cmd') ?? [];
+  const started = new Date().toISOString();
+  // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
+  // branch, and the ticket keeps pr_at, so it stays on that PR, with the try out to it in `cloud.fix`.
+  const f = cloudPrHere(t) && t.fix && !t.fix.finished ? t.fix : null;
+  const head = f ? cloudFixHead(ctx, f.pr) : null;
+  if (head && !head.head) {
+    sayWait('rerun', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
+    return;
+  }
+  // A new session has heard nothing, so its brief relays every answer and note on the ticket.
+  const relay = f ? cloudRelay(ctx, t, null, started) : null;
+  // A new session on the PR writes as the login that opened it, so its PR comments count as replies to
+  // its try (cloudFixReply) as the session it replaces did.
+  // A session it replaces may still push: the new one leases its pushes against the head it starts from,
+  // and claims each naming `claim`, its own id, while the ids of the sessions given up on before it are
+  // carried on (`gone_claims`), so a claim one of those posts later is no writer's (abandonedPushed).
+  const claim = f && t.cloud?.abandoned_at ? writerId() : null;
+  const gone = f ? carryGone(t.cloud) : [];
+  const onPr = f ? { pr_at: t.cloud?.pr_at ?? PASS_AT, fix: cloudFixOut(f, started, head.head), relayed: relay.relayed, ...(t.cloud?.opener ? { opener: t.cloud.opener } : {}),
+    ...(t.cloud?.local_pr ? { local_pr: true } : {}),
+    ...(claim ? { claim } : {}), ...(gone.length ? { gone_claims: gone } : {}) } : {};
+  // Recorded running before the session starts, which cannot be taken back. A start that fails parks,
+  // which moves it off running. `cloud` holds `started` from here, so a refused write of the session
+  // below still leaves a running ticket the pass watches for its PR (advanceCloud) rather than skips.
+  // A first session's screenshots arrive on shotsRef and go to the default screenshot directory
+  // (fetchCloudShots), so what an earlier round recorded of its upload is cleared, as a local spawn
+  // clears it. A fix try keeps its PR's: it is done on its push, with no screenshots fetched.
+  if (!recordRunning(t.key, ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
+    ...(handoff ? ['handoff=null'] : []),
+    ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])],
+    'no cloud session was started')) return;
+  const name = cloudName(GH_REPO, t.key);
+  // As spawn-worker.sh does with AUTOPILOT_LOGIN_DIR: unset, the pass is on that login already.
+  const env = 'AUTOPILOT_LOGIN_DIR' in pick.vars ? loginEnv(login) : process.env;
+  const shots = shotsRef(t.branch, started);
+  const setup = cloudEnvRow ? cloudSetupRows() : null;
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
+    : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
+      env: cloudEnvRow, needs, setup, shots, handoff: handedOn });
+  const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+  const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
+  if (s.error) {
+    q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
+    const why = cloudStartPark(s, { who, login, checkout: MAIN });
+    // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
+    // fallback's local start would begin the ticket afresh from Stage 0.
+    if (pick.fallback && !f && !handoff) { fallbackCloudLocal(ctx, t, login, why); return; }
+    park(why);
+    return;
+  }
+  // Only once the new writer runs, so a start that failed or was refused keeps the head the session it
+  // replaces was given up at for the next try. `t.cloud` is still that session's here, and the write
+  // below records the new one without it.
+  if (f) lateCloudPush(t, head.head, { strip: false, writer: { kind: 'cloud', session: s.session, pr: f.pr, started, ...(claim ? { claim } : {}) } });
+  // config_dir is kept so the retry follow-up (advanceCloud) reaches the session on the same login.
+  // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
+  // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
+  // which a stall report names.
+  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null, ...(pick.fallback ? { fallback: true } : {}) },
+    ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
+  if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
+  refreshDelivered(ctx, t, refreshed);
+  const what = f ? ` (${tryLabel(f)} on PR #${f.pr}, ${t.cloud?.local_pr ? 'from its pushed branch' : 'its own session gone'}${relayLabel(relay)})`
+    : handoff ? ` (its handoff, from its pushed branch ${t.branch})` : '';
+  report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${what}${refreshed.line}`);
+  ctx.cloudSpawned += 1;
+  runningKeys.add(t.key);
+  cloudKeys.add(t.key);
+  if (reviewOnlyTry(t)) reviewKeys.add(t.key);
+  actedOn(t);
+}
+
+// The record of fix try `f` out to a cloud session (`cloud.fix`), sent at `at`: advanceCloud reads its PR
+// for a head past `head`, the PR's head read just before the send (cloudFixHead), so only a push after
+// it counts as the session's.
+function cloudFixOut(f, at, head) {
+  return { try: f.try ?? null, of: f.of ?? null, kind: f.kind, pr: f.pr, head, sent_at: at };
+}
+
+// Whether ticket `t`'s PR branch has an abandoned session still on watch (lateCloudPush), so whoever
+// writes it now must lease and claim its pushes (cloud-worker.mjs cloudFixMsg `lease`).
+function guardedBranch(ctx, t) {
+  const { state: STATE } = ctx;
+  try { return [...readEnded(STATE).values()].some((e) => e.key === t.key && e.writer && !e.pushed_at && !e.error); } catch { return true; }
+}
+
+// What a fix try sent to ticket `t`'s cloud session at `at` relays (cloud-worker.mjs relayFor): the answers in
+// its briefing and the batch notes on it, since `relayed`, what earlier sends carried (null: everything).
+// A file that cannot be read relays nothing from it.
+function cloudRelay(ctx, t, relayed, at) {
+  const { state: STATE } = ctx;
+  const read = (p) => { try { return existsSync(p) ? readFileSync(p, 'utf8') : ''; } catch { return ''; } };
+  return relayFor({ brief: read(join(STATE, 'briefings', `${t.key}.md`)), notesTxt: read(join(STATE, 'batch-notes.md')), key: t.key, relayed, now: at });
+}
+// ", with N answers and M notes recorded since", for the report, or ''.
+const relayLabel = (r) => {
+  const parts = [r?.answers?.length && `${r.answers.length} answer(s)`, r?.notes?.length && `${r.notes.length} note(s)`].filter(Boolean);
+  return parts.length ? `, with ${parts.join(' and ')} recorded for it` : '';
+};
+
+// PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
+// Neither the try's own head (drafted when its findings were read) nor a later read can stand in for it:
+// a push between the two would be taken for the session's, or missed.
+export function cloudFixHead(ctx, pr) {
+  const { shOut, GH_REPO } = ctx;
+  const got = shOut('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid'], { fresh: true });
+  let head = null;
+  try { head = got.ok ? JSON.parse(got.out)?.headRefOid ?? null : null; } catch { head = null; }
+  return head ? { head } : { why: got.ok ? 'no head in its reply' : (got.out.split('\n').pop() || 'gh failed') };
+}
+
+// Records ticket `t`'s cloud session abandoned (`cloud.abandoned_at`, and `why` as `send_error` where a
+// send failed), with no fix try out to it, and hands it to the repo's finished-session list, where
+// needs-you asks the person to archive it: nothing here can end a cloud session (queue.mjs stopCloud).
+// `sets` go in the same write. `head`, given where the session was sent a fix try first (its window
+// passed, or the send failed), is its PR's head as it was given up on (`abandoned_head`), which a new
+// writer's start reads it against (lateCloudPush), and marks it `abandoned_after_send`, which lets a
+// conflict try start elsewhere without the archive (pass/shared.mjs cloudArchiveWait).
+//   -> what was done, for the report
+export function abandonCloud(ctx, t, why, sets = [], head = null) {
+  const { q } = ctx;
+  const c = t.cloud ?? {};
+  const at = new Date().toISOString();
+  const { fix: _f, ...rest } = c;
+  const cloud = { ...rest, abandoned_at: at, ...(why ? { send_error: why } : {}), ...(head ? { abandoned_head: head, abandoned_after_send: true } : {}) };
+  q('set', t.key, `cloud=${JSON.stringify(cloud)}`, ...sets);
+  t.cloud = cloud;
+  return listForArchive(ctx, t, at);
+}
+
+// Puts ticket `t`'s abandoned cloud session on the repo's finished-session list, where needs-you asks the
+// person to archive it (cloud-worker.mjs handOver, which keeps each session once). Run on every pass a fix
+// try waits on that session, so a hand-over that failed is tried again: the wait clears only once the
+// person archives it from that list. -> what was done, for the report
+export function listForArchive(ctx, t, at = new Date().toISOString()) {
+  const { state: STATE } = ctx;
+  const c = t.cloud ?? {};
+  const where = c.url ?? c.session ?? '(its session URL was not recorded)';
+  if (!c.session || !c.url) return `its cloud session ${where} is recorded abandoned`;
+  try {
+    if (!readPending(STATE).some((d) => d.session === c.session)) handOver(STATE, [{ key: t.key, session: c.session, name: c.name ?? null, url: c.url, at }]);
+    return `its cloud session ${where} is recorded abandoned, and needs-you asks you to archive it`;
+  } catch (e) {
+    return `its cloud session ${where} is recorded abandoned, but could not be put on needs-you's archive list (${e.message}); the next pass tries again`;
+  }
+}
+
+// A fix try on a cloud PR sent to the ticket's own session (cloudFixRoute 'send'): the try is recorded
+// running in the cloud, out to that session (`cloud.fix`), and advanceCloud reads its PR for the push.
+// A send that says the session has ended (cloud-worker.mjs cloudSendEnded), or that keeps failing past a
+// sent try's window, records the session abandoned, and the ticket stays queued, so the next pass routes
+// the try to a new cloud session, or to a local worker as placement says. Any other failed send leaves
+// the try queued for the next pass to send again.
+export function sendCloudFix(ctx, t) {
+  const { dry: DRY, REPO_LOGIN, q, report, sayWait, recordRunning, keepMergedPr, cloudEnv, cloudOn, cloudLoginPast, cloudEtaOf, fixStarted, runningKeys, cloudKeys, actedOn } = ctx;
+  const c = t.cloud ?? {};
+  const f = t.fix;
+  const where = c.url ?? c.session;
+  if (DRY) { report.spawned.push(`${t.key} (dry run: its ${tryLabel(f)} on PR #${f.pr} not sent to cloud session ${where})`); return; }
+  // A session on a login past its switch share, while new work runs on another, is sent nothing
+  // (issue-1965): it is recorded abandoned, so the try goes to a new writer on the login new work starts
+  // on, once the person archives it, as with any session given up on before a send.
+  const past = cloudLoginPast(c);
+  if (past) {
+    const done = abandonCloud(ctx, t, null);
+    sayWait('step', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not sent to its cloud session ${where}, since its ${past} and new work starts on login ${REPO_LOGIN.name}: ${done}. ` +
+      `A new writer on login ${REPO_LOGIN.name} takes the try once that session is archived`);
+    return;
+  }
+  // Recorded running before the send, which cannot be taken back: a refused write sends nothing. What
+  // the session's first round left (a scrub, an unfinished PR's follow-ups, a retry) does not carry over.
+  const head = cloudFixHead(ctx, f.pr);
+  if (!head.head) {
+    sayWait('rerun', `${t.key}: its ${tryLabel(f)} was not sent to cloud session ${where}, since PR #${f.pr}'s head could not be read (${head.why}), and a push is told from it. It stays queued; the next pass tries again`);
+    return;
+  }
+  const at = new Date().toISOString();
+  // Where an abandoned session on this PR is still watched (lateCloudPush), the session claims its pushes
+  // naming its own id (writerId), kept on its record from the first send that names one, so its claims
+  // are told from a session given up on (abandonedPushed), and are no writer's once it is given up on too.
+  const claim = guardedBranch(ctx, t) ? (c.claim ??= writerId()) : null;
+  const { scrubbed: _s, unfinished: _u, retried_at: _r, send_failed_at: _sf, send_error: _se, ...round } = c;
+  // What was recorded for the ticket and not yet sent goes with the try, and is recorded with it; a send that
+  // fails puts `cloud` back as it was, so what it carried goes again on the next.
+  const relay = cloudRelay(ctx, t, c.relayed ?? null, at);
+  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
+    `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
+  // There, the session is told again to lease against the head read now and claim its pushes, so a later
+  // try's push is not taken for that one's.
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim }), { env: cloudEnv(c) });
+  if (sent.error) {
+    // Back to queued as it was, its try unstarted.
+    const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
+    // Only a send that says the session is gone, or one failing past the window a sent try is given
+    // (cloudFixWait) from the first failure, counts the session abandoned. Any other failure (no answer
+    // in time, a CLI that did not run) may have reached a live session, which would then race a new
+    // writer: the try stays queued, unsent, and the next pass sends it again.
+    const first = c.send_failed_at ?? at;
+    const given = cloudFixWait(cloudEtaOf(t));
+    const failing = Date.now() - Date.parse(first);
+    if (!cloudSendEnded(sent.error) && !(failing > given)) {
+      q('set', t.key, ...back, `cloud=${JSON.stringify({ ...c, send_failed_at: first, send_error: sent.error })}`);
+      t.cloud = { ...c, send_failed_at: first, send_error: sent.error };
+      sayWait('rerun', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session ${where}${cloudOn(c)} (${sent.error}), which does not say the session has ended. It stays queued and is sent again next pass; ` +
+        `sends failing for ${wallTime(given)} from the first (${first}) count the session gone`);
+      return;
+    }
+    const why = cloudSendEnded(sent.error) ? sent.error : `${sent.error}; sends have failed for ${wallTime(failing)}, past the ${wallTime(given)} a sent fix is given`;
+    const done = abandonCloud(ctx, t, why, back, head.head);
+    sayWait('rerun', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} could not be sent to its cloud session${cloudOn(c)} (${why}): ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
+    return;
+  }
+  if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
+  // A conflict try is sent to its live session even as a resume or handoff (cloudFixRoute): the session
+  // is its writer now, so the local round it would have resumed is not started after it.
+  const local = [...(toResume(t) ? ['resume=null'] : []), ...(toHandoff(t) ? ['handoff=null'] : [])];
+  if (local.length) q('set', t.key, ...local);
+  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${cloudOn(c)}${relayLabel(relay)}`);
+  runningKeys.add(t.key);
+  cloudKeys.add(t.key);
+  actedOn(t);
+}

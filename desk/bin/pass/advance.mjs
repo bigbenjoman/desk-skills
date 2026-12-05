@@ -397,6 +397,8 @@ export function* decideAdvance(s) {
       : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
+    // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs).
+    if (!wedged) yield { type: 'ask-gate', key: t.key, question, recommends };
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
     // The report carries the whole text, so Stage 6c relays it from there rather than the log.
     const approval = yield { type: 'approval', key: t.key, question };

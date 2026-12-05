@@ -11,6 +11,7 @@ import { parseDecision } from './decisions.mjs';
 import { refusedStep, keyPattern } from './batch-state.mjs';
 import { acceptCall } from './accept-gaps.mjs';
 import { ruleParked } from './push-retry.mjs';
+import { MERGED_WINDOW } from './desk-q-eta.mjs';
 
 export const RECOMMENDS_MARK = 'AUTOPILOT_PARK_RECOMMENDS';
 
@@ -59,19 +60,31 @@ export function prNames(key) {
   return (p) => re.test(String(p?.title ?? '')) || re.test(String(p?.headRefName ?? ''));
 }
 
+// The number of the one open PR in `prs` (an open-PR list, such as the pass's shared one) whose title or
+// head branch names `key`, whose head is `branch`, and that is not from a fork; null with none or several.
+// handoff.mjs openPrOf's unrecorded match, read from a list already sent rather than a list of its own.
+export function ownOpenNaming(prs, key, branch) {
+  const names = prNames(key);
+  const own = (Array.isArray(prs) ? prs : []).filter((p) => names(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)));
+  return own.length === 1 && branch && own[0].headRefName === branch ? Number(own[0].number) : null;
+}
+
 // The merged PR whose title or head branch names `key`, or null.
 export function mergedNaming(key, prs) {
   return (Array.isArray(prs) ? prs : []).find(prNames(key)) ?? null;
 }
 
 // The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null) whose branch names `key`,
-// or with `inTitle` its title too. `search` narrows the list by GitHub's text search first, which reads
-// titles and bodies but never a branch; without it every PR in that state is read, and a list `limit`
-// long may be cut short, so it throws.
-export function prsNaming(repo, state, key, { fields, inTitle = false, search = true, limit = 30, cwd } = {}) {
-  const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, ...(search ? ['--search', key] : []), '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) }) || '[]');
+// or with `inTitle` its title too. Every PR in that state is listed and the key matched here, never by a
+// GitHub search (--search), whose limit is far tighter than ordinary reads. An open list OPEN_LIMIT long
+// may be cut short, so it throws; a merged or closed one is the newest MERGED_WINDOW created (gh lists
+// newest first), so a PR older than those is not seen.
+const OPEN_LIMIT = 500;
+export function prsNaming(repo, state, key, { fields, inTitle = false, cwd } = {}) {
+  const limit = state === 'open' ? OPEN_LIMIT : MERGED_WINDOW;
+  const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...(cwd ? { cwd } : {}) }) || '[]');
   const list = Array.isArray(prs) ? prs : [];
-  if (!search && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
+  if (state === 'open' && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
   const names = prNames(key);
   return list.filter((x) => Number.isFinite(Number(x?.number)) && names(inTitle ? x : { headRefName: x?.headRefName }));
 }
