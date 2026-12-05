@@ -24,7 +24,8 @@
 // repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
 // says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS. A
 // snapshot page GitHub fails with a 5xx or a timeout is asked again at half the size, down to MIN_PAGE,
-// and the repo's next snapshot starts at the size this one ended at. A snapshot GitHub fails is not tried
+// and the repo's next snapshot starts at the size this one ended at; after PAGE_GROW_AFTER snapshots in a
+// row succeed at a reduced size without stepping down, the size doubles, up to 100. A snapshot GitHub fails is not tried
 // again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
 // snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with
 // nothing running and no change waiting for a snapshot counts every
@@ -57,8 +58,9 @@ export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
 const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
-// as many PRs, down to MIN_PAGE.
-const MIN_PAGE = 10;
+// as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
+// no step-down, the next one asks for twice as many, up to PAGE.
+const MIN_PAGE = 10, PAGE_GROW_AFTER = 5;
 const tooHeavy = (a) => a.status >= 500 || (a.json?.errors ?? []).some((e) => /time(d)? ?out/i.test(e.message ?? ''));
 
 const ghRun = (args, env) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
@@ -343,11 +345,24 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
   if (due && !backingOff && bucketOpen(ctx, 'graphql')) {
-    const snap = snapshot(owner, name, ctx, repo.page ?? PAGE);
+    const size = repo.page ?? PAGE;
+    const snap = snapshot(owner, name, ctx, size);
     ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null });
     // The next snapshot starts at the size this one ended at, so a run of failures does not ask for every
     // size again each time.
-    if (snap.page !== (repo.page ?? PAGE)) repo.page = snap.page;
+    if (snap.page !== size) repo.page = snap.page;
+    // A reduced size grows back once it has answered PAGE_GROW_AFTER snapshots in a row; a step-down, or
+    // a failure GitHub answered, starts the count again.
+    if (snap.page !== size || (snap.error && !snap.unanswered)) delete repo.page_successes;
+    else if (!snap.error && size < PAGE) {
+      repo.page_successes = (repo.page_successes ?? 0) + 1;
+      if (repo.page_successes >= PAGE_GROW_AFTER) {
+        const grown = Math.min(PAGE, size * 2);
+        ctx.log(`${ghRepo}: ${repo.page_successes} snapshots in a row answered at ${size} PRs a page, so the next asks for ${grown}`);
+        if (grown === PAGE) delete repo.page; else repo.page = grown;
+        delete repo.page_successes;
+      }
+    }
     if (snap.error) ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
     if (snap.error && !snap.unanswered) {
       const n = (repo.snapshot_failures ?? 0) + 1;
