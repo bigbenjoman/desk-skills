@@ -240,7 +240,8 @@ export function notRequired(id) {
     return t === 'jira' ? null : `§4 Tracker is "${t || 'unset'}"`;
   }
   if (id === 'codex' && off('codex-review')) return `config §3 ${E.permissionKey('codex-review')} is "${E.permission('codex-review')}"`;
-  if (id === 'browser' && off('pr-images')) return `config §3 ${E.permissionKey('pr-images')} is "${E.permission('pr-images')}"`;
+  // The upload class decides it (standing.mjs): its standing row where set, else pr-images.
+  if (id === 'browser' && E.classPerm('upload') === 'no') return `config §3 ${E.classKey('upload')} is "${E.standingAnswer('upload').answer}"`;
   return null;
 }
 
