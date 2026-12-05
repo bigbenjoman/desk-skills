@@ -350,7 +350,7 @@ export function cloudArchiveWait(t, archived) {
 // has no API, so only the person can do it, and an away person would otherwise stall the try for good.
 export const ARCHIVE_WAIT_LOCAL_MS = 30 * 60 * 1000;
 // When ticket `t`'s archive wait began, in ms, or null where nothing says: the later of its session's
-// recorded abandon (the wait abandons a live session on its first pass, pass.mjs abandonCloud; queue.mjs
+// recorded abandon (the wait abandons a live session on its first pass, pass/start-cloud.mjs abandonCloud; queue.mjs
 // stopCloud abandons one too) and its fix try's queueing (`fix.at`), since a session abandoned long
 // before this try was queued held nothing until then.
 export function archiveWaitSince(t) {
