@@ -13,6 +13,8 @@ export const QUEUE_COMMANDS = Object.freeze({
   set: ['--unless', '--merged'],
   local: ['--reason'],
   'set-batch': [],
+  'tap-merge': [],
+  'approve-batch': ['--shown'],
   park: ['--claimed-by'],
   'clears-when': ['--check'],
   requeue: ['--fresh', '--end-paused'],
