@@ -406,7 +406,7 @@ const NN = await import('../desk/bin/not-now.mjs');
 const { pushList } = await import('../desk/bin/needs-you-contract.mjs');
 const thetaState = join(env.HOME, '.desk-autopilot', 'acme__theta');
 // A put-off under the outside question's triage key, with its start-anyway need and no blocker input.
-NN.addPutOff(NN.putOffEntry({ question: 'H-2 triage', ticket: 'H-2', inputs: { ticket: 'H-2', need: 'held by X-9, outside this batch: start anyway?' } }), thetaState);
+NN.addPutOff(NN.putOffEntry({ question: 'H-2 triage', ticket: 'H-2', cause: 'triage', subject: '', inputs: { ticket: 'H-2', need: 'held by X-9, outside this batch: start anyway?' } }), thetaState);
 // A blocker another batch of the repo holds: something works it, so there is nothing to admit.
 const yq = join(env.DESK_HOME, 'repos', 'acme__theta', 'batches', 'Y-B', 'queue.json');
 mkdirSync(dirname(yq), { recursive: true });
@@ -1897,7 +1897,7 @@ const omegaState = join(env.HOME, '.desk-autopilot', 'acme__omega');
 // M-3 put off offering resume and not-now; M-2 by answer.mjs before entries recorded actions, so with
 // none; M-5 since, with none either, as an entry whose item no batch listed when it was put off.
 NN.addPutOff(NN.putOffEntry({ question: 'this one too', ticket: 'M-3', inputs: {}, actions: ['resume', 'not-now'] }), omegaState);
-NN.addPutOff(NN.putOffEntry({ question: 'the file is on the feature branch', ticket: 'M-2', inputs: {}, at: '2026-10-31T16:54:00.000Z' }), omegaState);
+NN.addPutOff(NN.putOffEntry({ question: 'the file is on the feature branch', ticket: 'M-2', inputs: {}, at: '2026-10-31T16:54:00.000Z', days: 3650 }), omegaState);
 NN.addPutOff(NN.putOffEntry({ question: 'and this one', ticket: 'M-5', inputs: {} }), omegaState);
 const omega = () => Object.fromEntries(N.collect({ word: 'omega' }).items.map((i) => [i.t.key, i]));
 t('DS-401 AC1 an item put off offering resume and not-now is listed again once it offers move, saying so',
@@ -1909,9 +1909,9 @@ t('DS-401 AC4 a put-off written since with no actions stays put off in the list 
   `${'M-5' in omega()} ${N.needsCount(loadRepos().find((r) => r.name === 'omega')).rows.some((x) => x.t.key === 'M-5')}`, 'false false');
 N.record({ word: 'omega', ticket: 'M-3', action: 'not-now' });
 N.record({ word: 'omega', ticket: 'M-2', action: 'not-now' });
-const m3Entry = NN.readRegister(omegaState).entries.get(NN.questionKey('this one too'));
+const m3Entry = NN.readRegister(omegaState).entries.get(NN.entryKey({ ticket: 'M-3', question: 'this one too' }));
 t('DS-401 a park put off again records the actions it offers', m3Entry?.actions?.join(), 'resume,drop,not-now,move');
-t('DS-401 the actions are no input: the pass and the digest read the park as put off', NN.lookup(NN.readRegister(omegaState), { question: 'this one too', inputs: {} }).status, 'put_off');
+t('DS-401 the actions are no input: the pass and the digest read the park as put off', NN.lookup(NN.readRegister(omegaState), { ticket: 'M-3', question: 'this one too', inputs: {} }).status, 'put_off');
 t('DS-401 AC4 with its question, inputs and actions unchanged, it stays put off, on this run and a later one',
   `${'M-3' in omega()} ${'M-2' in omega()} ${N.collect({ word: 'omega', repos: loadRepos(NOW + 86400000) }).items.some((i) => ['M-2', 'M-3'].includes(i.t.key))}`, 'false false false');
 // A park put off straight through answer.mjs (the orchestrator, the digest) or not-now.mjs add records
@@ -1922,14 +1922,14 @@ oq.tickets['M-7'] = { key: 'M-7', ...parked('A', 6, 'which copy for M-7?') };
 writeFileSync(omegaQ, JSON.stringify(oq));
 const runIn = (script, ...args) => spawnSync(process.execPath, [join(REAL_BIN, script), ...args], { encoding: 'utf8', cwd: T, env: { ...process.env, DESK_AUTOPILOT_STATE: omegaState, DESK_QUEUE: omegaQ } });
 const ans6 = runIn('answer.mjs', 'M-6', 'not now');
-const entryOf = (q) => NN.readRegister(omegaState).entries.get(NN.questionKey(q));
-t('DS-401 AC1 a park put off through answer.mjs records the actions it offers', `${ans6.status} ${entryOf('which copy for M-6?')?.actions?.join()}`, '0 resume,drop,not-now,move');
+const entryOf = (ticket, q) => NN.readRegister(omegaState).entries.get(NN.entryKey({ ticket, question: q }));
+t('DS-401 AC1 a park put off through answer.mjs records the actions it offers', `${ans6.status} ${entryOf('M-6', 'which copy for M-6?')?.actions?.join()}`, '0 resume,drop,not-now,move');
 const add7 = runIn('not-now.mjs', 'add', 'M-7', 'which copy for M-7?');
-t('DS-401 AC1 a park put off through not-now.mjs add records them too', `${add7.status} ${entryOf('which copy for M-7?')?.actions?.join()}`, '0 resume,drop,not-now,move');
+t('DS-401 AC1 a park put off through not-now.mjs add records them too', `${add7.status} ${entryOf('M-7', 'which copy for M-7?')?.actions?.join()}`, '0 resume,drop,not-now,move');
 t('DS-401 AC4 and both stay put off', `${'M-6' in omega()} ${'M-7' in omega()}`, 'false false');
 NN.addPutOff(NN.putOffEntry({ question: 'this one too', ticket: 'M-3', inputs: {}, actions: ['resume', 'not-now'] }), omegaState);
 runIn('not-now.mjs', 'add', 'M-3', 'some other question');
-t('DS-401 a put-off of another question never stamps the item\'s own older entry, which still comes back', `${entryOf('this one too')?.actions?.join()} ${'M-3' in omega()}`, 'resume,not-now true');
+t('DS-401 a put-off of another question never stamps the item\'s own older entry, which still comes back', `${entryOf('M-3', 'this one too')?.actions?.join()} ${'M-3' in omega()}`, 'resume,not-now true');
 // ---- DS-390: an approved force-push becomes a one-off grant on the ticket; a step no worker is ever
 // allowed is a session item, never a requeue.
 const grWt = join(T, 'grantee-wt');
@@ -2595,6 +2595,23 @@ t('a base-push item for a merged, deleted base asks to recreate it',
   `${bpGone?.need} | ${bpGone?.actions[0][1]}`,
   'feat/x is missing on origin (merged into main, then deleted), and config §3 batch-base-push is "ask", so no pass recreates it: approve it once for this batch | it is only code: the next pass pushes main\'s head back as feat/x, and every later sync in this batch runs without asking');
 t('DS-403 AC1 it has waited since the pass first asked',Math.round((NOW - bp[0]?.since) / 60000), 40);
+// DS-1158 AC2/AC4: green PRs the merge driver holds for the batch's tap are one item, with one action,
+// listing only the heads the approval does not cover (#122's approved head is not asked again).
+put('tap1158', { port: 3858, beat: 1, supervised: true, merge: 'ask', rows: { 'standing-merge': 'tap' },
+  batch: { merge_tap: { since: minsAgo(30), target: 'main', heads: { 121: 'a'.repeat(40), 122: 'b'.repeat(40) } }, approved: { merge: { target: 'main', heads: { 122: 'b'.repeat(40) } } } },
+  tickets: { 'R-1': { state: 'done', lane: 'A' } } });
+const tap = N.collect({ word: 'tap1158' }).items.filter((i) => i.kind === 'approve-batch');
+t('DS-1158 AC2 one approve-batch item for the batch, with one action', tap.map((i) => `${i.t.key.replace(/:[0-9a-f]{8}$/, ':<pin>')} ${i.actions.map((a) => a[0]).join()}`).join('|'), 'approve-batch:<pin> approve');
+t('DS-1158 AC4 it shows the head and target to approve, and not a head already approved', `${/into main/.test(tap[0]?.need)} ${/#121 at aaaaaaaaa/.test(tap[0]?.need)} ${/#122/.test(tap[0]?.need)} ${tap[0]?.shown}`, `true true false main:121@${'a'.repeat(40)}`);
+// The item's key pins what it showed: an approve naming the key read before #121's head moved finds no
+// item and approves nothing, and the item asks again under a new key.
+put('tap1158', { port: 3858, beat: 1, supervised: true, merge: 'ask', rows: { 'standing-merge': 'tap' },
+  batch: { merge_tap: { since: minsAgo(30), target: 'main', heads: { 121: 'c'.repeat(40), 122: 'b'.repeat(40) } }, approved: { merge: { target: 'main', heads: { 122: 'b'.repeat(40) } } } },
+  tickets: { 'R-1': { state: 'done', lane: 'A' } } });
+const stale = N.record({ word: 'tap1158', ticket: tap[0]?.t.key ?? 'none', action: 'approve' });
+const tapAgain = N.collect({ word: 'tap1158' }).items.filter((i) => i.kind === 'approve-batch');
+t('DS-1158 AC4 an approve of the item read before a head moved approves nothing, and one item asks again at the new head',
+  `${stale.ok} ${Object.keys(queueOf('tap1158').approved?.merge?.heads ?? {}).join()} ${tapAgain.length} ${tapAgain[0]?.t.key !== tap[0]?.t.key} ${tapAgain[0]?.shown}`, `false 122 1 true main:121@${'c'.repeat(40)}`);
 const rho2Count = () => N.needsCount(loadRepos().find((r) => r.name === 'rho2')).shown;
 t('DS-403 AC1 desk-q counts it as needing you, since it never lifts by itself', rho2Count(), 1);
 const bpOk = N.record({ word: 'rho2', ticket: 'base-push', action: 'approve' });
@@ -2949,6 +2966,19 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   const pushHeld = () => N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, repo().q)('K-1');
   t('DS-1131 AC4 a push for a ticket a live session claimed is left out of the push list',
     `${pushHeld()} ${pushList([{ key: 'urgent:acme__kappa1745:K-1', text: 'K-1: PRODUCTION BROKEN' }], N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, repo().q)).left.map((l) => l.session).join()}`, 'sess-1745 sess-1745');
+  // DS-1110: handed a read-only register (a dry-run pass's), pushClaim reads the claim from it and writes
+  // nothing: a register still holding real legacy lines (scrubbed) is left byte for byte, no legacy copy made.
+  {
+    const kReg = join(kappaDigest.state, 'not-now.jsonl');
+    const kQ = repo().q;
+    const kWas = readFileSync(kReg, 'utf8');
+    const kText = kWas + readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'not-now-legacy-real.jsonl'), 'utf8');
+    writeFileSync(kReg, kText);
+    const roHeld = N.pushClaim({ slug: kappaDigest.slug, stateDir: kappaDigest.state }, kQ, NN.readRegister(kappaDigest.state, { write: false }))('K-1');
+    t('DS-1110 pushClaim handed a read-only register finds the claim and writes no migration',
+      `${roHeld} ${readFileSync(kReg, 'utf8') === kText} ${existsSync(join(kappaDigest.state, 'not-now.legacy.json'))}`, 'sess-1745 true false');
+    writeFileSync(kReg, kWas);
+  }
   // Parked again after the claim (a fresh park.since), it is the person's again.
   put('kappa1745', { port: 4745, beat: 1, supervised: true, tickets: { 'K-1': parked('A', -60, 'Which price?') } });
   t('issue-1745 AC2 a park after the claim needs the person again', `${N.needsCount(repo()).shown} ${groupOfK1()}`, '1 Needs you');
@@ -4220,7 +4250,7 @@ const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
   const iota = () => Object.fromEntries(N.collect({ word: 'iota' }).items.map((i) => [i.t.key, i]));
   const setQ = (f) => { const q = JSON.parse(readFileSync(iq, 'utf8')); f(q.tickets); writeFileSync(iq, JSON.stringify(q)); };
   // An entry written before blockers were settled: each blocker recorded by its batch stage.
-  NN.addPutOff(NN.putOffEntry({ question: 'I-4 triage', ticket: 'I-4', at: new Date(NOW).toISOString(), actions: ['answer', 'not-now'],
+  NN.addPutOff(NN.putOffEntry({ question: 'I-4 triage', ticket: 'I-4', cause: 'triage', subject: '', at: new Date(NOW).toISOString(), actions: ['answer', 'not-now'],
     inputs: { ticket: 'I-4', need: 'Which colour?', blockers: 'I-1:parked' } }), iotaState);
   const i0 = iota();
   t('needs-you a held ticket\'s triage item names its question, not a count', `${i0['I-2']?.kind} | ${i0['I-2']?.need}`,
@@ -4245,7 +4275,7 @@ const keysIn = (name) => N.collect({ word: name }).items.map((i) => i.t.key);
   t('needs-you a blocker done brings it back', /blockers I-1:open → I-1:done\.\)$/.test(iota()['I-2']?.need ?? ''), true);
   t('needs-you the old-style entry comes back too once its blocker is done, in the settled form', /blockers I-1:open → I-1:done\.\)$/.test(iota()['I-4']?.need ?? ''), true);
   setQ((ts) => { ts['I-1'].state = 'running'; });
-  NN.addPutOff(NN.putOffEntry({ question: 'I-4 triage', ticket: 'I-4', at: new Date(NOW).toISOString(), actions: ['answer', 'not-now'],
+  NN.addPutOff(NN.putOffEntry({ question: 'I-4 triage', ticket: 'I-4', cause: 'triage', subject: '', at: new Date(NOW).toISOString(), actions: ['answer', 'not-now'],
     inputs: { ticket: 'I-4', need: 'Which colour?', blockers: 'I-1:running,I-9:parked' } }), iotaState);
   t('needs-you an old-style entry whose blocker set differs is asked again', iota()['I-4'] != null, true);
 }
@@ -4642,7 +4672,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     t('#1380 AC1 and its not-now holds: it does not come back to the list', asks().some((i) => i.need.startsWith('gate reviewer down')), false);
     // A not-now recorded while an ask's text was one of its inputs still holds once the text changes.
     const legacy = add(S, 'config drift: desk abc added a config row this repo\'s config lacks that need you: §4 Staging. Run /desk-setup', Date.now(), { settles: 'drift', rows: ['§4 Staging'] });
-    addPutOff(putOffEntry({ question: `ask:${legacy.id} ask`, ticket: `ask:${legacy.id}`, inputs: { ticket: `ask:${legacy.id}`, need: 'config drift: an older wording' } }), S);
+    addPutOff(putOffEntry({ question: `ask:${legacy.id} ask`, ticket: `ask:${legacy.id}`, cause: 'ask', subject: '', inputs: { ticket: `ask:${legacy.id}`, need: 'config drift: an older wording' } }), S);
     t('#1380 AC1 a drift ask put off under its older text stays put off', asks().some((i) => i.t.key === `ask:${legacy.id}`), false);
     // The reviewer reviews again, then goes quiet past its threshold before the next pass: a new outage.
     GR.reviewerStep(S, { seen: [{ login: bot, pr: 3, head: 'h3', reviewedAtHead: true, last: iso(95) }], waits: [w(4), w(5)], now: at(200), repo: 'acme/ask811' });

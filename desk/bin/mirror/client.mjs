@@ -14,10 +14,10 @@ export const touch = (slug, number, { root = S.mirrorRoot(), now = Date.now(), w
 
 // Why the daemon cannot serve a request before `deadline` (ms), or null when it may.
 function unservable(slug, { root, now, deadline, live }) {
-  const down = S.daemonDown(S.readMirror(root), { now, live });
+  const down = S.mirrorDown({ root, now, live });
   if (down) return down;
   if (!S.readRepo(slug, root)) return `the mirror does not keep ${slug}`;
-  const resume = S.bucketResume(S.readBuckets(root).graphql);
+  const resume = S.bucketResume(S.readBuckets(root)[S.repoBucket(slug, 'graphql', root)]);
   if (resume > deadline) return `the graphql rate-limit bucket is empty until ${iso(resume)}, past this request's timeout`;
   return null;
 }

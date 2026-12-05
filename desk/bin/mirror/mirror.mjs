@@ -22,44 +22,58 @@
 // 304 when nothing changed and does not count; then, when due, one snapshot, the batched GraphQL query
 // for every open PR, 100 to a page. A snapshot is due on the daemon's first cycle (it reconciles the
 // repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
-// says it changed, and otherwise every SNAPSHOT_IDLE_MS. A 304 with nothing running counts every
+// says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS. A
+// snapshot page GitHub fails with a 5xx or a timeout is asked again at half the size, down to MIN_PAGE,
+// and the repo's next snapshot starts at the size this one ended at. A snapshot GitHub fails is not tried
+// again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
+// snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with
+// nothing running and no change waiting for a snapshot counts every
 // stored PR as fetched then. A snapshot that changes any stored PR, or the open set, bumps the repo's
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
 // its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
 // profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
-// code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs).
+// code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs), and each answer's
+// rate-limit headers become the machine's budget figure for the token identity that answered it
+// (gh-budget.mjs): the App installation's for a repo read as the App, else the gh login's.
+//
+// Each repo is read as its owner's GitHub App installation where the daemon has the App (app-token.mjs),
+// else on the gh login, and each identity's rate-limit buckets are kept apart. A read answered 401 on an
+// installation token mints a new one and is tried once more; a second 401 reads it on the gh login and
+// leaves that owner there for app-token.mjs RETRY_MS. Each cycle records who read each repo, and why
+// any read on the gh login, in the store's app.json, which health.mjs names.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { ghCallPath } from '../gh-calls.mjs';
-import { parseHttp } from '../base-red.mjs';
+import { ghCallPath, httpHeader, identityOf, splitHttp } from '../gh-calls.mjs';
+import { headersOf, readingOf, record as recordBudget } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
 import { install } from './service.mjs';
+import { appAuth } from './app-token.mjs';
 
 export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
 const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
+// A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
+// as many PRs, down to MIN_PAGE.
+const MIN_PAGE = 10;
+const tooHeavy = (a) => a.status >= 500 || (a.json?.errors ?? []).some((e) => /time(d)? ?out/i.test(e.message ?? ''));
 
-const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const ghRun = (args, env) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
 const say = (line) => console.log(`${new Date().toISOString()} ${line}`);
 
-// What `gh api -i` printed, read: { status, etag, json, rate, err }, `rate` the answer's rate-limit
-// headers ({ resource, limit, remaining, reset }) or null where it carried none.
+// What `gh api -i` printed, read: { status, etag, json, rate, err, head, body }, `rate` the answer's
+// rate-limit headers ({ resource, limit, remaining, reset }) or null where it carried none.
 export function answerOf(r) {
-  const out = String(r?.stdout ?? '');
-  const { status, etag, body } = parseHttp(out);
-  const cut = /\r?\n\r?\n/.exec(out);
-  const head = cut ? out.slice(0, cut.index) : out;
-  const h = (name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(head)?.[1] ?? null;
-  const num = (v) => (v == null ? null : Number(v));
-  const rate = h('x-ratelimit-remaining') == null ? null
-    : { resource: h('x-ratelimit-resource'), limit: num(h('x-ratelimit-limit')), remaining: num(h('x-ratelimit-remaining')), reset: num(h('x-ratelimit-reset')) };
+  const { status, head, body } = splitHttp(r?.stdout);
+  const etag = httpHeader(head, 'etag');
+  const h = headersOf(head);
+  const rate = h.remaining == null ? null : { resource: h.resource, limit: h.limit, remaining: h.remaining, reset: h.reset };
   let json = null;
   try { json = body.trim() ? JSON.parse(body) : null; } catch { /* not JSON */ }
-  return { status, etag, json, rate, err: String(r?.stderr ?? '').trim() };
+  return { status, etag, json, rate, err: String(r?.stderr ?? '').trim(), head, body };
 }
 
 const lit = JSON.stringify;
@@ -70,11 +84,12 @@ const PR_FIELDS = `number title state mergedAt closedAt isDraft author { login }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage }
     nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl }
       ... on StatusContext { context state targetUrl createdAt } } } } } } }`;
-// The snapshot: a page of a repo's open PRs, oldest first, with what the gate and the merge driver read
-// of each. The repo is written into the query, not passed as a variable, so the call log can name it.
-export const snapshotQuery = (owner, name) => `query($after: String) { rateLimit { cost remaining resetAt }
+// The snapshot: a page of a repo's open PRs (`page` of them), oldest first, with what the gate and the
+// merge driver read of each. The repo is written into the query, not passed as a variable, so the call
+// log can name it.
+export const snapshotQuery = (owner, name, page = PAGE) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) {
-    pullRequests(states: OPEN, first: ${PAGE}, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
+    pullRequests(states: OPEN, first: ${Number(page)}, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
       pageInfo { hasNextPage endCursor } nodes { ${PR_FIELDS} } } } }`;
 // A PR's review threads past those the snapshot carried.
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
@@ -112,15 +127,25 @@ export function prOf(n, more = null) {
 // Whether any of a PR's checks is still queued or running.
 export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.contexts ?? []).some((c) => c.status !== 'COMPLETED');
 
-// Records an answer's rate-limit headers as its bucket's figures.
-function noteRate(ctx, rate, resource) {
+// The bucket a resource's reads spend for the repo being read: the gh login's is the resource's own
+// name, an App installation's `<resource>@<owner>`, as each installation has its own.
+const bucketKey = (ctx, resource) => S.bucketName(resource, ctx.as?.app ? ctx.as.owner : null);
+// Records an answer's rate-limit headers as its bucket's figures, and as a reading for the machine's
+// budget (gh-budget.mjs) under the identity that answered (the App installation's while the repo reads
+// as the App, else the gh login's), dated when the answer came, so the figure is that call's from then on.
+function noteRate(ctx, a, resource) {
+  const got = readingOf(a.head, { status: a.status, body: a.body, resource, source: 'mirror', now: ctx.clock() });
+  const identity = ctx.as?.app ? ctx.as.identity : ctx.identity;
+  if (got) store(ctx, () => { for (const l of recordBudget(identity, { answers: [got], root: ctx.root, now: ctx.clock() })) ctx.log(l); });
+  const rate = a.rate;
   if (!rate) return;
-  ctx.buckets[rate.resource || resource] = { limit: rate.limit, remaining: rate.remaining, reset: rate.reset, at: new Date(ctx.now).toISOString() };
+  ctx.buckets[bucketKey(ctx, rate.resource || resource)] = { limit: rate.limit, remaining: rate.remaining, reset: rate.reset, at: new Date(ctx.now).toISOString() };
   ctx.bucketsDirty = true;
 }
 // Whether a read from `resource` may go now. A bucket last seen at 0 remaining waits until its reset
 // plus a random 0 to JITTER_MS, chosen once and logged once.
-export function bucketOpen(ctx, resource) {
+export function bucketOpen(ctx, kind) {
+  const resource = bucketKey(ctx, kind);
   const b = ctx.buckets[resource];
   if (!b || b.remaining !== 0 || !Number.isFinite(b.reset)) return true;
   if (!b.resume_at) {
@@ -134,14 +159,36 @@ export function bucketOpen(ctx, resource) {
 
 const failure = (a) => (a.json?.errors?.length ? a.json.errors.map((e) => e.message).join('; ') : `HTTP ${a.status ?? '?'}${a.err ? `: ${a.err}` : ''}`);
 
+// The environment gh reads as `as`: an installation's token in GH_TOKEN, which gh takes before its own
+// login, and its name for the call log; undefined, the daemon's own, for the gh login.
+const envOf = (as) => (as?.app ? { ...process.env, GH_TOKEN: as.token, DESK_GH_IDENTITY: as.identity } : undefined);
+// One gh read for the repo being cycled, as ctx.as. An installation token answered 401 is minted again
+// and the read tried once more; a second 401, or no token to try, reads it on the gh login, where the
+// owner stays for RETRY_MS (app-token.mjs).
+function gh(ctx, args) {
+  const a = answerOf(ctx.run(args, envOf(ctx.as)));
+  if (a.status !== 401 || !ctx.as?.app) return a;
+  const { owner } = ctx.as;
+  ctx.log(`${owner}: GitHub refused the App installation token (HTTP 401), so a new one is minted and the read tried once more`);
+  ctx.as = ctx.auth.renew(owner, ctx.now);
+  if (ctx.as.app) {
+    const b = answerOf(ctx.run(args, envOf(ctx.as)));
+    if (b.status !== 401) return b;
+    ctx.auth.refuse(owner, 'its App installation token was refused twice (HTTP 401)', ctx.now);
+    ctx.as = { app: false, owner, why: 'its App installation token was refused twice (HTTP 401)' };
+  }
+  ctx.log(`${owner}: ${ctx.as.why}, so its repos read on the gh login`);
+  return answerOf(ctx.run(args, envOf(ctx.as)));
+}
+
 // The rest of one PR's review threads, after `cursor`. -> { unresolved, complete, calls }
 function moreThreads(owner, name, number, cursor, ctx) {
   let unresolved = 0, calls = 0;
   for (let after = cursor; after;) {
     if (!bucketOpen(ctx, 'graphql')) return { unresolved, complete: false, calls };
-    const a = answerOf(ctx.run(['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]));
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]);
     calls++;
-    noteRate(ctx, a.rate, 'graphql');
+    noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequest?.reviewThreads;
     if (a.status !== 200 || a.json?.errors?.length || !conn) {
       ctx.log(`${owner}/${name}#${number}: the rest of its review threads could not be read: ${failure(a)}`);
@@ -153,24 +200,38 @@ function moreThreads(owner, name, number, cursor, ctx) {
   return { unresolved, complete: true, calls };
 }
 
-// One snapshot of a repo's open PRs, every request held to the graphql bucket. -> { prs, calls, cost } | { error }
-export function snapshot(owner, name, ctx) {
+// One snapshot of a repo's open PRs, `page` to a query, every request held to the graphql bucket. A page
+// GitHub fails with a 5xx or a timeout is asked again from the same cursor at half the size, down to
+// MIN_PAGE, and the rest of the snapshot keeps the size that answered. `page` in the answer is the size
+// the snapshot ended at, and `calls` counts every request sent, failed ones too.
+//   -> { prs, calls, cost, page } | { error, calls, cost, page, slow, unanswered }: `slow` when GitHub
+//      failed it with a 5xx or a timeout at MIN_PAGE; `unanswered` when GitHub did not fail it: the
+//      graphql bucket stopped it, or no HTTP answer came back
+export function snapshot(owner, name, ctx, page = PAGE) {
   const nodes = [];
   let calls = 0, cost = 0;
-  for (let after = null, first = true; first || after; first = false) {
+  for (let after = null; ;) {
     // A page that empties the bucket stops the snapshot: a part of the open PRs is never stored.
-    if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost };
-    const a = answerOf(ctx.run(['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name)}`, ...(after ? ['-f', `after=${after}`] : [])]));
+    if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page, unanswered: true };
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name, page)}`, ...(after ? ['-f', `after=${after}`] : [])]);
     calls++;
-    noteRate(ctx, a.rate, 'graphql');
+    noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequests;
-    if (a.status !== 200 || a.json?.errors?.length || !conn) return { error: failure(a) };
+    const ok = a.status === 200 && !a.json?.errors?.length && conn;
+    if (!ok && tooHeavy(a) && page > MIN_PAGE) {
+      const half = Math.max(MIN_PAGE, Math.floor(page / 2));
+      ctx.log(`${owner}/${name}: the snapshot at ${page} PRs a page was answered ${failure(a)}, so it is asked again at ${half}`);
+      page = half;
+      continue;
+    }
+    if (!ok) return { error: failure(a), calls, cost, page, slow: tooHeavy(a), unanswered: a.status == null };
     cost += a.json.data.rateLimit?.cost ?? 0;
     nodes.push(...(conn.nodes ?? []));
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
+    if (!after) break;
   }
   const done = withThreads(owner, name, nodes, ctx);
-  return { prs: done.prs, calls: calls + done.calls, cost };
+  return { prs: done.prs, calls: calls + done.calls, cost, page };
 }
 
 // PR nodes as the store keeps them, each with the rest of its review threads read. -> { prs, calls }
@@ -193,9 +254,9 @@ export function fetchPrs(owner, name, numbers, ctx) {
   for (let i = 0; i < numbers.length; i += PAGE) {
     const chunk = numbers.slice(i, i + PAGE);
     if (!bucketOpen(ctx, 'graphql')) break;
-    const a = answerOf(ctx.run(['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]));
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]);
     calls++;
-    noteRate(ctx, a.rate, 'graphql');
+    noteRate(ctx, a, 'graphql');
     const repo = a.json?.data?.repository;
     if (a.status !== 200 || !repo) { ctx.log(`${owner}/${name}: PRs ${chunk.join(', ')} could not be read: ${failure(a)}`); continue; }
     for (const n of chunk) {
@@ -260,24 +321,44 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   const [owner, name] = ghRepo.split('/');
   const repo = { ...(S.readRepo(slug, root) ?? {}), repo: ghRepo };
   const had = S.readPrs(slug, root);
+  ctx.as = ctx.auth ? ctx.auth.as(owner, now) : null;
   let list = null;
   if (bucketOpen(ctx, 'core')) {
-    list = answerOf(ctx.run(['api', '-i', `repos/${ghRepo}/pulls?state=open&sort=updated&direction=desc&per_page=${PAGE}`,
-      ...(repo.etag ? ['-H', `If-None-Match: ${repo.etag}`] : []), '--jq', 'length']));
-    noteRate(ctx, list.rate, 'core');
+    list = gh(ctx, ['api', '-i', `repos/${ghRepo}/pulls?state=open&sort=updated&direction=desc&per_page=${PAGE}`,
+      ...(repo.etag ? ['-H', `If-None-Match: ${repo.etag}`] : []), '--jq', 'length']);
+    noteRate(ctx, list, 'core');
     repo.list_at = at;
     repo.list_status = list.status;
     if (list.status !== 200 && list.status !== 304) ctx.log(`${ghRepo}: the open-PR list read failed: ${failure(list)}`);
+    // A changed list is kept as read, so the next read of it costs a 304, and stays pending until a
+    // snapshot has read what changed.
+    if (list.status === 200) {
+      if (list.etag) repo.etag = list.etag;
+      repo.list_pending = true;
+    }
   }
   const last = repo.snapshot_at ? Date.parse(repo.snapshot_at) : 0;
-  const due = !had || last < Date.parse(ctx.startedAt) || repo.running || now - last >= S.SNAPSHOT_IDLE_MS || list?.status === 200;
+  const due = !had || last < Date.parse(ctx.startedAt) || repo.running || now - last >= S.SNAPSHOT_IDLE_MS || !!repo.list_pending;
+  // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
+  const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
-  if (due && bucketOpen(ctx, 'graphql')) {
-    const snap = snapshot(owner, name, ctx);
+  if (due && !backingOff && bucketOpen(ctx, 'graphql')) {
+    const snap = snapshot(owner, name, ctx, repo.page ?? PAGE);
     ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null });
-    if (snap.error) {
-      ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
-    } else {
+    // The next snapshot starts at the size this one ended at, so a run of failures does not ask for every
+    // size again each time.
+    if (snap.page !== (repo.page ?? PAGE)) repo.page = snap.page;
+    if (snap.error) ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
+    if (snap.error && !snap.unanswered) {
+      const n = (repo.snapshot_failures ?? 0) + 1;
+      repo.snapshot_failures = n;
+      repo.snapshot_failed_since ??= at;
+      repo.snapshot_error = snap.error;
+      repo.backoff_ms = S.snapshotBackoffMs(n);
+      repo.backoff_until = new Date(now + repo.backoff_ms).toISOString();
+      const why = snap.slow ? `the snapshot fails at ${snap.page} PRs a page too` : `the snapshot failed ${n} time${n === 1 ? '' : 's'} in a row`;
+      ctx.log(`${ghRepo}: ${why}, so the repo is backing off: no snapshot until ${repo.backoff_until} (${repo.backoff_ms / 60000} minutes)`);
+    } else if (!snap.error) {
       const prs = {};
       for (const pr of snap.prs) prs[pr.number] = { value: pr, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(pr) };
       const next = { at, prs };
@@ -297,14 +378,14 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       repo.snapshot_cost = snap.cost;
       repo.snapshot_calls = snap.calls;
       repo.running = snap.prs.some(running);
-      // The list's new ETag is kept only once a snapshot has read what changed.
-      if (list?.status === 200 && list.etag) repo.etag = list.etag;
+      for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'backoff_ms', 'backoff_until']) delete repo[k];
     }
   }
-  // An unchanged list with no check running: every stored PR is as it was, so it counts as fetched now,
-  // except one a process has asked to fetch again (a write the list does not show, such as a review).
+  // An unchanged list with no check running, and none changed since the last snapshot: every stored PR
+  // is as it was, so it counts as fetched now, except one a process has asked to fetch again (a write
+  // the list does not show, such as a review).
   const asked = ctx.requests.filter((q) => q.slug === slug);
-  if (!snapped && list?.status === 304 && !repo.running && had) {
+  if (!snapped && list?.status === 304 && !repo.running && !repo.list_pending && had) {
     for (const [n, p] of Object.entries(had.prs ?? {})) {
       if (S.asksPast(asked.find((q) => String(q.number) === n), p)) continue;
       p.fetched_at = at; p.source = 'list 304';
@@ -316,8 +397,14 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   if (asked.length) serveRequests({ slug, ghRepo }, asked, ctx);
 }
 
-const context = ({ root, now, run, log, rand, startedAt, cycleAt = null }) => ({ root, now, run, log, rand, startedAt: startedAt ?? new Date(now).toISOString(),
-  cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) });
+// A cycle's (or serve's) state. `clock` runs on from `now` as real time passes, so a budget reading is
+// dated when its answer came; `identity` is whose token gh used on the gh login (gh-budget.mjs), a repo
+// read as the App answering as its installation's identity instead.
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity }) => {
+  const began = Date.now();
+  return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
+    cycleAt, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+};
 function finish(ctx) {
   if (ctx.bucketsDirty) store(ctx, () => S.writeBuckets(ctx.buckets, ctx.root));
   if (ctx.failed.length) ctx.log(`the mirror's store under ${ctx.root} could not be written (${ctx.failed.length} write${ctx.failed.length === 1 ? '' : 's'} this cycle): ${ctx.failed[0].message}`);
@@ -329,29 +416,46 @@ function dropStray(repos, ctx) {
 }
 
 // Serves waiting requests between cycles, for `repos` at `now` (cycle's arguments), the current cycle
-// having begun at `cycleAt` (ms; a PR fetched on request since then waits for the next). -> as cycle
-export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, log = say, rand = Math.random, cycleAt = null }) {
-  const ctx = context({ root, now, run, log, rand, cycleAt });
+// having begun at `cycleAt` (ms; a PR fetched on request since then waits for the next), each repo read
+// as its owner's identity from `auth`, as in cycle. -> as cycle, without reads
+export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, cycleAt = null, identity = identityOf() }) {
+  const ctx = context({ root, now, run, auth, log, rand, cycleAt, identity });
   for (const r of repos) {
     const asked = ctx.requests.filter((q) => q.slug === r.slug);
-    if (asked.length) try { serveRequests(r, asked, ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
+    if (!asked.length) continue;
+    try {
+      ctx.as = auth ? auth.as(r.ghRepo.split('/')[0], now) : null;
+      serveRequests(r, asked, ctx);
+    } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
   }
   dropStray(repos, ctx);
   return finish(ctx);
 }
 
+// Who read the repo this cycle, for app.json: { via: 'app', installation } or { via: 'login', why }.
+const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } : { via: 'login', why: as?.why ?? null });
+
 // One cycle over `repos` ([{ slug, ghRepo }]) at `now`, for the daemon started at `startedAt`. `run`
-// runs gh with its arguments ({ status, stdout, stderr }), `rand` gives the bucket wait's jitter, and
-// `log` takes a line. A write the store refuses is logged once for the whole cycle, and leaves the file
-// it would have replaced whole. Waiting requests are served after each repo's snapshot.
-//   -> { snapshots: [{ repo, calls, cost, error }], fetches: [{ repo, numbers, calls }], failed }
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, log = say, rand = Math.random, startedAt }) {
-  const ctx = context({ root, now, run, log, rand, startedAt });
+// runs gh with its arguments and environment ({ status, stdout, stderr }), `auth` gives each owner's
+// identity (app-token.mjs appAuth; null reads every repo on the gh login and records no app.json),
+// `rand` gives the bucket wait's jitter, and `log` takes a line. A write the store refuses is logged
+// once for the whole cycle, and leaves the file it would have replaced whole. Waiting requests are
+// served after each repo's snapshot, as the same identity. Every answer's rate-limit headers go to the
+// machine's budget under the identity that answered: `identity`, whose token gh used, on the gh login,
+// or the App installation's (gh-budget.mjs).
+//   -> { snapshots: [{ repo, calls, cost, error }], fetches: [{ repo, numbers, calls }], failed,
+//        reads: { <owner/name>: readAs } }
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf() }) {
+  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity });
+  const reads = {};
   for (const r of repos) {
+    ctx.as = null;
     try { cycleRepo(r, ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
+    reads[r.ghRepo] = readAs(ctx.as);
   }
   dropStray(repos, ctx);
-  return finish(ctx);
+  if (auth) store(ctx, () => S.writeApp({ at: new Date(now).toISOString(), ...auth.status(), repos: reads }, root));
+  return { ...finish(ctx), reads };
 }
 
 // The daemon: a cycle every CYCLE_MS over every configured repo while the machine profile's row is on,
@@ -359,8 +463,9 @@ export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 // also wakes for one asked while the daemon was busy), or until the graphql bucket reopens while a request
 // waits, and serves the waiting requests then rather than at the next cycle. Exits 0 once desk's
 // installed commit moves (the service starts it again on the new code), and 1 when another daemon is
-// already running. `once` stops after one cycle (tests).
-export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
+// already running. `once` stops after one cycle (tests). `auth` is the App's identities
+// (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the gh login.
+export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
   on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
@@ -379,13 +484,15 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, ra
       const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
       try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
       if (live) {
-        process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
-        cycle({ repos: kept(), root, now, run, log, rand, startedAt });
+        process.env.PATH = ghCallPath(process.env.PATH);
+        cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt });
       }
-    } else if (live) serve({ repos: kept(), root, now, run, log, rand, cycleAt: next - S.CYCLE_MS });
+    } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS });
     if (once) return 0;
-    // A bucket that reopens after this pass began (during it, too) serves the waiting requests then.
-    const reopens = S.readRequests(root).length ? S.bucketResume(S.readBuckets(root).graphql) : NaN;
+    // A bucket that reopens after this pass began (during it, too) serves the waiting requests then: the
+    // first to reopen of the buckets the waiting requests' repos read on (an installation's or the login's).
+    const buckets = S.readBuckets(root);
+    const reopens = Math.min(...S.readRequests(root).map((q) => S.bucketResume(buckets[S.repoBucket(q.slug, 'graphql', root)])).filter((t) => t > now));
     await sleep(Math.max(1000, (reopens > now && reopens < next ? reopens : next) - clock()), now);
   }
 }
@@ -402,7 +509,7 @@ if (isMain) {
   // --timeout in seconds, 60 when absent; anything but a number of seconds is a usage error.
   const timeoutMs = rest.includes('--timeout') && !/^\d+(\.\d+)?$/.test(flag('--timeout') ?? '') ? NaN : Number(flag('--timeout') ?? 60) * 1000;
   try {
-    if (cmd === 'run') process.exitCode = await daemon();
+    if (cmd === 'run') process.exitCode = await daemon({ auth: appAuth({ root: S.mirrorRoot(), log: say }) });
     else if (Number.isNaN(timeoutMs)) {
       console.error('mirror: --timeout takes a number of seconds');
       process.exitCode = 2;

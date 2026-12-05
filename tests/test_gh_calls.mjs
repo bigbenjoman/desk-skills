@@ -5,10 +5,10 @@
 // the top callers for an hour, REST and GraphQL apart, then by role and token identity. Scratch
 // directory only.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, apiOf, callerIn, callerOf, commandOf, ghCallPath, identityOf, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
@@ -26,6 +26,7 @@ mkdirSync(STUB);
 // STUB_PIPE ends it by SIGPIPE, as a gh writing to a closed pipe ends.
 writeFileSync(join(STUB, 'gh'), `#!/bin/sh
 if [ -n "$STUB_PIPE" ]; then kill -PIPE $$; fi
+if [ -n "$STUB_ENTRY" ]; then if [ -e "$STUB_ENTRY" ]; then echo "entry: kept"; else echo "entry: gone"; fi; fi
 if [ "$1" = api ] && [ "$3" = -i ]; then printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: "x"\\r\\n\\r\\n'; exit 1; fi
 echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
 `);
@@ -111,19 +112,68 @@ t('AC5 no real gh: exit 127 naming the missing gh', [r.status, /the real gh was 
 r = run(['pr', 'list'], { DESK_REAL_GH: join(T, 'nope') });
 t('AC5 DESK_REAL_GH not executable: named', [r.status, r.stderr.includes(join(T, 'nope'))], [127, true]);
 
-// AC6: off in the machine profile, PATH has no wrapper folder, so the real gh runs directly; and a
-// process started while it was on stops logging once it is set off.
-const off = () => ({ value: 'off' }), on = () => ({ value: 'on' });
-t('AC6 on puts the wrapper first', ghCallPath('/opt/homebrew/bin:/usr/bin', on), `${SHIM_DIR}:/opt/homebrew/bin:/usr/bin`);
-t('AC6 on twice adds it once', ghCallPath(ghCallPath('/usr/bin', on), on), `${SHIM_DIR}:/usr/bin`);
-t('AC6 off removes any release\'s wrapper folder', ghCallPath(`/x/releases/abc/bin/gh-shim:/usr/bin:${SHIM_DIR}`, off), '/usr/bin');
-t('AC6 an unreadable profile leaves PATH alone', ghCallPath('/usr/bin', () => { throw new Error('bad'); }), '/usr/bin');
+// AC6: a process desk starts has this release's wrapper first on PATH, the log on or off, since the
+// wrapper also drops gh's cached rate-limit answers; off only stops the logging, read after each call.
+t('AC6 the wrapper goes first', ghCallPath('/opt/homebrew/bin:/usr/bin'), `${SHIM_DIR}:/opt/homebrew/bin:/usr/bin`);
+t('AC6 twice adds it once', ghCallPath(ghCallPath('/usr/bin')), `${SHIM_DIR}:/usr/bin`);
+t('AC6 another release\'s wrapper folder gives way to this one', ghCallPath(`/x/releases/abc/bin/gh-shim:/usr/bin:${SHIM_DIR}`), `${SHIM_DIR}:/usr/bin`);
 const n = lines().length;
 r = run(['pr', 'list'], { DESK_MACHINE: OFF, STUB_EXIT: '2' });
 t('AC6 set off while the wrapper is on PATH: gh runs as ever, nothing logged', [r.status, r.stdout, lines().length], [2, 'stub: pr list\n', n]);
 const row = behaviourOf('gh-call-log');
 t('AC6 the behaviour is a machine row, off unless set on', [row?.where, row?.default], ['machine', 'off']);
 t('AC6 the registry still reads', registryProblems(BEHAVIOURS), []);
+
+// A rate-limit refusal gh cached is deleted before the next call that reaches the API, so gh asks
+// GitHub again; any other cached answer stays for gh to serve. A fake cache folder, as gh lays it out.
+const CACHE = join(T, 'xdg-cache');
+const http = (status, headers, body) => `HTTP/2.0 ${status}\r\n${headers.map((h) => `${h}\r\n`).join('')}\r\n${body}`;
+const LIMITED = http('403 Forbidden', ['Content-Type: application/json', 'X-Ratelimit-Remaining: 0', 'X-Ratelimit-Reset: 1764900000'],
+  '{"message":"API rate limit exceeded for user ID 1."}');
+const OK = http('200 OK', ['Content-Type: application/json', 'X-Ratelimit-Remaining: 4999'], '{"id":1}');
+const entry = (key, text) => { const f = join(CACHE, 'gh', key.slice(0, 2), key.slice(2, 4), key.slice(4)); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); return f; };
+const limitedAt = entry('ab12cdef01', LIMITED);
+const okAt = entry('cd34ef0123', OK);
+const before1351 = lines().length;
+r = run(['api', 'repos/acme/widgets', '--cache', '1h'], { XDG_CACHE_HOME: CACHE, STUB_ENTRY: limitedAt });
+t('AC1 the cached refusal is gone before gh runs, so gh asks GitHub', [r.status, r.stdout.split('\n')[0], existsSync(limitedAt)], [0, 'entry: gone', false]);
+t('AC2 an answer GitHub gave normally stays cached for gh to serve', existsSync(okAt), true);
+t('AC3 the call\'s line names the path deleted', lines().slice(before1351).map((x) => x.cacheRemoved), [[limitedAt]]);
+const again = entry('ab12cdef01', LIMITED);
+const before1351off = lines().length;
+r = run(['pr', 'list'], { XDG_CACHE_HOME: CACHE, DESK_MACHINE: OFF });
+t('AC1 with the call log off, a cached refusal is still deleted, and nothing logged', [r.status, existsSync(again), lines().length], [0, false, before1351off]);
+const untouched = entry('ab12cdef01', LIMITED);
+run(['version'], { XDG_CACHE_HOME: CACHE });
+t('a gh command that makes no API call leaves the cache alone', existsSync(untouched), true);
+run(['pr', 'list'], { XDG_CACHE_HOME: CACHE }); // deletes the entry the call above left
+run(['pr', 'list'], { XDG_CACHE_HOME: CACHE });
+t('a call with nothing to delete logs no cacheRemoved', 'cacheRemoved' in lines().at(-1), false);
+
+const SWEEP = join(T, 'sweep');
+const sweepEntry = (key, text, mtime) => { const f = join(SWEEP, key.slice(0, 2), key.slice(2, 4), key.slice(4)); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); if (mtime) utimesSync(f, mtime / 1000, mtime / 1000); return f; };
+const fresh = sweepEntry('0011aa', LIMITED);
+const runLog = join(SWEEP, 'run-log-1-2.zip');
+writeFileSync(runLog, LIMITED);
+const now1351 = Date.now();
+t('dropRateLimitAnswers deletes a refusal and returns its path, outside the entry layout nothing', [dropRateLimitAnswers(SWEEP, now1351), existsSync(runLog)], [[fresh], true]);
+t('dropRateLimitAnswers stamps when its sweep began', readFileSync(join(SWEEP, SWEPT_FILE), 'utf8'), String(now1351));
+const old = sweepEntry('0022bb', LIMITED, now1351 - 60000);
+const later = sweepEntry('0033cc', LIMITED, now1351 + 1000);
+t('dropRateLimitAnswers reads only what was written since the last sweep began', [dropRateLimitAnswers(SWEEP, now1351 + 2000), existsSync(old)], [[later], true]);
+t('dropRateLimitAnswers: no cache folder deletes nothing', dropRateLimitAnswers(join(T, 'no-cache')), []);
+t('ghCacheDir: XDG_CACHE_HOME, else ~/.cache, as gh finds it; GH_CACHE_DIR is not gh\'s', [ghCacheDir({ GH_CACHE_DIR: '/g', XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ HOME: '/h' })], ['/x/gh', '/x/gh', '/h/.cache/gh']);
+t('rateLimitAnswer', [
+  LIMITED, OK,
+  http('429 Too Many Requests', ['Retry-After: 60'], '{}'),
+  http('403 Forbidden', ['X-Ratelimit-Remaining: 4000'], '{"message":"You have exceeded a secondary rate limit."}'),
+  http('403 Forbidden', ['Retry-After: 60'], '{}'),
+  http('403 Forbidden', ['X-Ratelimit-Remaining: 4000'], '{"message":"Resource not accessible by integration"}'),
+  http('200 OK', ['X-Ratelimit-Remaining: 0'], '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}'),
+  http('200 OK', ['X-Ratelimit-Remaining: 0'], '{"data":{"viewer":{"login":"octo"}}}'),
+  http('404 Not Found', ['X-Ratelimit-Remaining: 0'], '{"message":"Not Found"}'),
+  '',
+].map(rateLimitAnswer), [true, false, true, true, true, false, true, false, false, false]);
 
 // AC7: a gh outside desk is untouched: a PATH desk did not set resolves the person's own gh, desk/bin
 // holds no gh, and the wrapper lives only in its own folder, committed executable.

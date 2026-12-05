@@ -103,6 +103,7 @@ import {
   NOT_NOW,
   clearPutOff,
   lookup,
+  questionKey as notNowQuestionKey,
   readRegister,
 } from './not-now.mjs';
 import {
@@ -128,6 +129,7 @@ import {
   attachArchive,
   everyTicket,
 } from './queue-store.mjs';
+import { readTaken } from './standing.mjs';
 import {
   compare as compareStops,
   readStopRows,
@@ -225,7 +227,7 @@ export { readDecisions };
 // Is this ticket's park a question the person put off, with the same inputs? An unreadable register
 // puts nothing off.
 const parkPutOff = (register, t) => (t.park?.question
-  ? lookup(register, { question: t.park.question, inputs: t.park.inputs ?? {} })
+  ? lookup(register, { ticket: t.key, question: t.park.question, inputs: t.park.inputs ?? {} })
   : { status: 'ask' });
 
 // One repo's put-off questions, each once however many parked tickets ask it: {question, at, by, tickets}.
@@ -236,13 +238,19 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
     if (t.state !== 'parked' || isHeld(t) || planFirst(t) || sessionClaim(t)) continue;
     const l = parkPutOff(register, t);
     if (l.status !== 'put_off') continue;
-    const o = out.get(l.entry.key) ?? { question: l.entry.question, at: l.entry.at, by: l.entry.by ?? null, tickets: [] };
+    // Each ticket has an entry of its own; tickets put off on the same words are listed as one question.
+    const k = notNowQuestionKey(l.entry.question);
+    // Each one is asked again on its own, so each has its own date and ask-again.
+    const o = out.get(k) ?? { question: l.entry.question, at: l.entry.at, by: l.entry.by ?? null, tickets: [], each: [] };
     o.tickets.push(t.key);
-    out.set(l.entry.key, o);
+    o.each.push({ ticket: t.key, at: l.entry.at, by: l.entry.by ?? null });
+    out.set(k, o);
   }
   const pf = planFirstAsk(r, q, register);
   if (pf?.l.status === 'put_off') out.set(pf.l.entry.key, { question: pf.lead, at: pf.l.entry.at, by: pf.l.entry.by ?? null, tickets: [...pf.keys] });
-  return [...out.values()].map((o) => ({ ...o, tickets: o.tickets.sort() })).sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
+  const byTicket = (a, b) => a.ticket.localeCompare(b.ticket);
+  return [...out.values()].map((o) => ({ ...o, tickets: o.tickets.sort(), ...(o.each ? { each: o.each.sort(byTicket) } : {}) }))
+    .sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
 }
 
 // A key `key in (...)` can take: anything else a queue holds (a work id, an issue slug) is not asked about.
@@ -494,11 +502,12 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nf = groups.reduce((n, g) => n + (g.follows?.length ?? 0), 0);
   const nb = groups.filter((g) => g.base).length;
   const nst = groups.filter((g) => g.stops).length;
-  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst) {
+  const ntk = groups.reduce((n, g) => n + (g.takenForYou?.length ?? 0), 0);
+  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst && !ntk) {
     lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '', ...spendSection(spend));
     return footer();
   }
-  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}.`, '');
+  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}${ntk ? `; ${ntk} action(s) taken for you` : ''}.`, '');
   if (nm) {
     lines.push('## Maintenance', '');
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
@@ -510,7 +519,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
     lines.push('', `open: ${leversPage}`, '');
   }
-  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops)) {
+  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops || x.takenForYou?.length)) {
     lines.push(batchHeading(g), '');
     const jl = jiraLine(g.slug, g.jira);
     if (jl) lines.push(jl, '');
@@ -554,6 +563,12 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       }
       lines.push('');
     }
+    // What a class's config §3 standing-<class> row at yes let desk do (standing.mjs taken.jsonl).
+    if (g.takenForYou?.length) {
+      lines.push('### Taken for you', '');
+      for (const k of g.takenForYou) lines.push(`- ${k.ticket ? `\`${k.ticket}\` ` : ''}${k.class}: ${k.what} · ${k.at}`);
+      lines.push('');
+    }
     if (g.checks?.length) {
       lines.push('### Checked instead of asking', '');
       for (const c of g.checks) lines.push(`- \`${c.ticket}\`: ${c.question} Checked ${c.checked}: ${c.showed}${c.pr ? ` [PR](${c.pr})` : ''}`);
@@ -593,8 +608,10 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     if (g.putOff?.length) {
       lines.push('### Put off', '');
       for (const p of g.putOff) {
-        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}: ${p.question} Put off on ${p.at.slice(0, 10)}${p.by ? ` by ${p.by}` : ''}; asked again when its inputs change.`);
-        lines.push(`  ask it now: \`node ${cmd} ask-again ${g.slug} ${p.tickets[0]}\``);
+        const each = p.each?.length > 1 ? p.each : null;
+        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}: ${p.question}${each ? '' : ` Put off on ${p.at.slice(0, 10)}${p.by ? ` by ${p.by}` : ''};`} asked again when its inputs change.`);
+        if (!each) lines.push(`  ask it now: \`node ${cmd} ask-again ${g.slug} ${p.tickets[0]}\``);
+        else for (const e of each) lines.push(`  \`${e.ticket}\`, put off on ${String(e.at).slice(0, 10)}${e.by ? ` by ${e.by}` : ''}; ask it now: \`node ${cmd} ask-again ${g.slug} ${e.ticket}\``);
       }
       lines.push('');
     }
@@ -682,7 +699,8 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         // A lever's adopt or revert is listed with its evidence under Levers instead.
         decisions: taken.filter((d) => inWindow(d) && !overridden.has(d.id) && !d.lever),
         checks: checks.filter(inWindow),
-        putOff: putOffQuestions(r, register).map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)) })).filter((p) => p.tickets.length),
+        takenForYou: readTaken(r.state).filter(inWindow),
+        putOff: putOffQuestions(r, register).map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) })).filter((p) => p.tickets.length),
         promotion: promotionOf(r),
         jira,
         stalled: stalledPrs(r, now),
@@ -896,10 +914,10 @@ export function askAgain({ slug, ticket, list = repos() }) {
   const r = batchFor(list, slug, ticket);
   if (!r) return { ok: false, why: `no repo ${slug} in the digest (it has no queue and no decision log)` };
   const t = readJson(r.queue, null)?.tickets?.[ticket];
-  if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]).question, r.state);
+  if (planFirst(t)) return clearPutOff(planFirstPutOff([ticket]), r.state);
   const question = t?.park?.question;
   if (!question) return { ok: false, why: `${ticket} has no parked question in ${slug}` };
-  return clearPutOff(question, r.state);
+  return clearPutOff({ ticket, question }, r.state);
 }
 
 const isMain = (() => {
