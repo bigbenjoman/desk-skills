@@ -6339,7 +6339,7 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
     return { key: t.key, group: groupOf(gk(x)), state: gk(x) === PUT_OFF ? PUT_OFF : x.k, pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
       holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
       starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
-      lane: rowLane(b, t), size: tr.size ?? null };
+      lane: rowLane(b, t), size: tr.size ?? null, batch: b.batch ?? null };
   };
   // The tickets the header's done figure counts (doneToday): done today, archived ones included.
   const done = bs.flatMap((b) => (b.q ? doneTodayEntries(b.q, now) : []).map(([key, t]) => {

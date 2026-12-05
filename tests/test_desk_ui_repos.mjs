@@ -118,7 +118,7 @@ t('AC9 the waiting group', byGroup('waiting'), ['DS-673']);
 t('AC9 the done group, newest merge first', byGroup('done'), ['DS-591', 'DS-590']);
 t('AC9 every unfinished row has its spawn position, state, need, starts and ships',
   q.rows.filter((r) => r.group !== 'done' && !r.kind).every((r) => Number.isInteger(r.pos) && r.state && typeof r.need === 'string' && typeof r.starts === 'string' && typeof r.ships === 'string'), true);
-t('a row carries only the fields the Queue draws', [...new Set(q.rows.flatMap((r) => Object.keys(r)))].filter((k) => !['key', 'kind', 'group', 'state', 'pos', 'need', 'holders', 'behind', 'starts', 'ships', 'title', 'lane', 'size'].includes(k)), []);
+t('a row carries only the fields the Queue draws', [...new Set(q.rows.flatMap((r) => Object.keys(r)))].filter((k) => !['key', 'kind', 'group', 'state', 'pos', 'need', 'holders', 'behind', 'starts', 'ships', 'title', 'lane', 'size', 'batch'].includes(k)), []);
 const webQ = (await get('/api/repos/acme__studia-web')).body;
 t("the Queue's Needs you rows are as many as its header's count", [webQ.rows.filter((r) => r.group === 'needs').length, webQ.figures.needs_you], [3, 3]);
 const r615 = q.rows.find((r) => r.key === 'DS-615');
