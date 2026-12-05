@@ -1,5 +1,5 @@
 // suite: pass start cloud: a ticket's cloud session start, a fix try sent to its session, and giving a session up
-// layer: L1
+// layer: L2
 import {
   cloudFixMsg,
   cloudPrompt,
