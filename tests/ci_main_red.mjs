@@ -269,14 +269,10 @@ function alarm(env, now) {
   if (issue != null && tests.some((r) => FAILED.has(r.conclusion) && r.databaseId !== trigger?.databaseId)) {
     const seen = gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`, '--paginate', '--jq', '.[].body']);
     for (const r of unrecorded(tests, `${row.body ?? ''}\n${seen}`, row.created_at, trigger?.databaseId)) {
-      // A comment that fails to post leaves the run unrecorded for the next alarm run, and the current trigger is still handled.
-      try {
-        gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
-        console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
-      } catch (e) {
-        console.log(`could not record the earlier failed run ${r.url} on #${issue}: ${String(e.message).split('\n')[0]}`);
-        process.exitCode = 1;
-      }
+      // A comment that fails to post fails the alarm before the trigger's own comment: that comment would name a
+      // newer run and move the cutoff past this one, so the next alarm run records both.
+      gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
+      console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
     }
   }
   const d = decide({ lanes, issue, trigger, replaced });

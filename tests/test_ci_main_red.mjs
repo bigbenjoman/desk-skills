@@ -311,14 +311,17 @@ exit 0
   put('runs-tests.yml.json', [{ databaseId: 32, conclusion: 'success', event: 'push', url: 'u32', headSha: '3232323', createdAt: live(0.5) }, fail, { databaseId: 30, conclusion: 'success', event: 'push', url: 'u30', headSha: '3030303', createdAt: live(2) }]);
   put('issues.json', [{ number: 9, body: 'opened: u30', created_at: live(0.8) }]);
   t('DS-1385 AC3 a run that failed after the run the issue names but before it opened is recorded', cli(['alarm']).gh.join('\n').match(late) !== null, true);
-  // One comment that cannot be posted does not stop the alarm handling the run that triggered it.
+  // A comment that cannot be posted fails the alarm before the trigger's comment, which would name a newer run and hide this one.
   put('runs-tests.yml.json', [fail, { databaseId: 29, conclusion: 'failure', event: 'push', url: 'u29', headSha: '2929292', createdAt: live(1.5) }, { databaseId: 28, conclusion: 'success', event: 'push', url: 'u28', headSha: '2828282', createdAt: live(3) }]);
   put('issues.json', [{ number: 9, body: 'opened: u28', created_at: live(5) }]);
   writeFileSync(join(T, 'comment-fails'), '');
   writeFileSync(LOG, '');
   const unposted = raw(trig);
   rmSync(join(T, 'comment-fails'));
-  t('DS-1385 AC3 a comment that fails to post still lets the triggering run be recorded', [unposted.status, /could not record the earlier failed run u29/.test(unposted.stdout), /^issue comment 9 --body \*\*tests\*\* finished \*\*failure\*\* on main at 3131313: u31\n(?!\nRecorded)/m.test(readFileSync(LOG, 'utf8'))].join(), '1,true,true');
+  t('DS-1385 AC3 a comment that fails to post fails the alarm and leaves the trigger\'s comment for the next run', [unposted.status, /^issue comment 9 --body \*\*tests\*\* finished \*\*failure\*\* on main at 3131313: u31\n(?!\nRecorded)/m.test(readFileSync(LOG, 'utf8'))].join(), '1,false');
+  put('issues.json', [{ number: 9, body: 'opened: u28', created_at: live(5) }]);
+  const again = cli(['alarm'], trig).gh.join('\n');
+  t('DS-1385 AC3 the next alarm run then records both', [again.includes(': u29\n\nRecorded late'), again.includes('on main at 3131313: u31\n\nRed now')].join(), 'true,true');
   put('runs-tests.yml.json', [fail, { databaseId: 30, conclusion: 'failure', event: 'push', url: 'u30', headSha: '3030303', createdAt: live(9) }]);
   put('issues.json', [{ number: 9, body: 'opened: u31', created_at: live(5) }]);
   t('DS-1385 AC3 a run older than the one the issue names is not recorded', cli(['alarm']).gh.some((l) => /Recorded late/.test(l)), false);
