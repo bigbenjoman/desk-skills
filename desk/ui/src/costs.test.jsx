@@ -93,13 +93,30 @@ const BILLS = { state: 'ok', header: 'Charged $676.23 in November, 1-14 · AWS $
   total_note: 'includes 14 bills from 3 days ago',
   stale: [{ supplier: 'vercel', figures: 14, days: 3, text: "Vercel hasn't answered since 12 Nov, so 14 figures are 3 days old." }] };
 
-function openUsage({ path = '/usage', empty = false, down = () => false } = {}) {
-  const get = vi.fn(async (url) => {
+// The token window's days with each round's model group (token-log.mjs byDay), and the callers read
+// (cache-report.mjs callerView) and the budget rows (desk-ui.mjs budgetRows) beside them.
+const MODELS = (days) => DAYS(days, { 2: R1, 5: R2 }).map((d, i) => ({ ...d, models: i === 2 ? { opus: d.total - 1000000, sonnet: 1000000 } : i === 5 ? { haiku: d.total } : {} }));
+const CALLER_DAYS = (n) => Array.from({ length: n + 1 }, (_, i) => {
+  const callers = i === 3 ? { worker: 7100000, triage: 500000, decider: 300000, probe: 100000, interactive: 800000, subagent: 1200000 } : { worker: 0, triage: 0, decider: 0, probe: 0, interactive: 0, subagent: 0 };
+  return { day: `2026-11-${String(15 - n + i).padStart(2, '0')}`, callers, total: Object.values(callers).reduce((a, b) => a + b, 0), hit: i === 3 ? 0.9 : null };
+});
+const caller = (name, t, hit, share) => ({ caller: name, tokens: tokens(0, 0, 0, 0), total: t, hit, share });
+const CALLERS = (days) => ({ days, by_day: CALLER_DAYS(days), total: 10000000, callers: [caller('worker', 7100000, 0.91, 71), caller('triage', 500000, 0.88, 5),
+  caller('decider', 300000, 0.93, 3), caller('probe', 100000, null, 1), caller('interactive', 800000, 0.79, 8), caller('subagent', 1200000, 0.84, 12)] });
+const BUDGETS = [{ slug: SLUG, name: 'desk-skills', batch: 'DS-691', budget_usd: 400, spent_usd: 244, used: 61 },
+  { slug: 'acme__ai-agents', name: 'ai-agents', batch: 'A-1', budget_usd: 250, spent_usd: 210, used: 84 },
+  { slug: 'acme__studia-web', name: 'studia-web', budget_usd: null }];
+
+function openUsage({ path = '/usage', empty = false, down = () => false, bills = () => BILLS, refresh = () => json({ exit: 0, stdout: '{"vercel":"read"}', stderr: '', result: 'read', at: '2026-11-15T10:12:00Z' }) } = {}) {
+  const get = vi.fn(async (url, opts) => {
     const u = new URL(url, 'http://desk');
     if (down(u)) throw new TypeError('Failed to fetch');
+    if (u.pathname === '/api/costs/refresh' && opts?.method === 'POST') return refresh(JSON.parse(opts.body));
+    if (u.pathname === '/api/costs/callers') return json(CALLERS(Number(u.searchParams.get('days'))));
     if (u.pathname !== '/api/costs') return json({ error: { code: 'not_found' } }, 404);
     const days = Number(u.searchParams.get('days'));
-    return json({ tokens: empty ? { ...WINDOW(days, null), empty: true, top: [], total: total([]) } : WINDOW(days, u.searchParams.get('repo')), infra: BILLS });
+    const w = WINDOW(days, u.searchParams.get('repo'));
+    return json({ tokens: empty ? { ...w, empty: true, top: [], total: total([]) } : { ...w, by_day: MODELS(days) }, infra: bills(), budgets: BUDGETS });
   });
   const go = vi.fn();
   render(<Usage snapshot={{ ...SNAP, subscriptions: null }} path={path} get={get} go={go} />);
@@ -134,7 +151,8 @@ describe('Usage: tokens by day and top tickets', () => {
     openUsage({ down: (u) => u.searchParams.get('repo') === SLUG });
     await screen.findByText(/Tokens 10\.3M/);
     fireEvent.change(screen.getByLabelText('Repo'), { target: { value: SLUG } });
-    expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read.");
+    const tokensCard = screen.getByRole('region', { name: 'Tokens by day' });
+    expect((await within(tokensCard).findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read.");
     expect(document.querySelector('[data-tokens-total]')).toBeNull();
     expect(screen.queryByText('Top tickets by tokens')).toBeNull();
   });
@@ -156,10 +174,9 @@ describe('the Bills tab', () => {
       ['shared', '$106.45', 'Vercel Pro plan $87.10 · Additional Team Seats $19.35'], ['total', '$676.23', 'includes 14 bills from 3 days ago']]);
   });
 
-  it('AC8: a supplier that stopped answering says since when, with no Try again yet', async () => {
+  it('AC8: a supplier that stopped answering says since when', async () => {
     openUsage({ path: '/usage/bills' });
     expect((await screen.findByText(/hasn't answered/)).textContent).toBe("Vercel hasn't answered since 12 Nov, so 14 figures are 3 days old.");
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   it('the tabs move between Usage and Bills', async () => {
@@ -168,6 +185,117 @@ describe('the Bills tab', () => {
     expect(screen.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
     expect(go).toHaveBeenCalledWith('/usage');
+  });
+});
+
+// Each stack's height in a day's bar, by its fill, for the bar drawn for `day`.
+const stacks = (day) => [...document.querySelectorAll(`[data-chart] [data-day="${day}"] rect`)].filter((r) => Number(r.getAttribute('height')) > 0).map((r) => r.getAttribute('fill'));
+const legend = () => [...document.querySelectorAll('[data-legend] > span')].map((s) => s.textContent);
+
+describe('Usage: tokens by caller and by model, and budgets', () => {
+  it('AC1: the Caller split stacks each day\'s bar by worker, triage, decider, probe, interactive and subagent', async () => {
+    const { get } = openUsage();
+    await screen.findByText(/Tokens 10\.3M/);
+    fireEvent.click(screen.getByRole('radio', { name: 'Caller' }));
+    expect(get).toHaveBeenCalledWith('/api/costs/callers?days=14');
+    await screen.findByText(/every caller/);
+    expect(legend()).toEqual(['worker', 'triage', 'decider', 'probe', 'interactive', 'subagent', 'cache hit % (right axis)']);
+    expect(stacks('2026-11-04')).toEqual(['var(--c4)', 'var(--c1)', 'var(--muted-fg)', 'var(--border)', 'var(--c2)', 'var(--c3)']);
+    expect(screen.getByText('· last 14 days · all repos')).toBeTruthy();
+    expect(screen.queryByLabelText('Repo')).toBeNull();
+  });
+
+  it('AC2: the Model split stacks each day\'s bar by the models its rounds ran on', async () => {
+    openUsage();
+    await screen.findByText(/Tokens 10\.3M/);
+    fireEvent.click(screen.getByRole('radio', { name: 'Model' }));
+    expect(legend()).toEqual(['opus', 'sonnet', 'haiku', 'cache hit % (right axis)']);
+    expect(stacks('2026-11-03')).toEqual(['var(--c4)', 'var(--c3)']);
+    expect(stacks('2026-11-06')).toEqual(['var(--c2)']);
+  });
+
+  it('AC3: By caller lists the six callers with tokens, cache hit and shares that add to 100%', async () => {
+    openUsage();
+    const table = await screen.findByRole('region', { name: 'By caller' });
+    await within(table).findByText('worker');
+    const rows = [...table.querySelectorAll('[data-caller]')].map((r) => [...r.cells].map((c) => c.textContent));
+    expect(rows).toEqual([['worker', '7.1M', '71%', 'hit 91%'], ['triage', '0.50M', '5%', 'hit 88%'], ['decider', '0.30M', '3%', 'hit 93%'],
+      ['probe', '0.10M', '1%', 'hit —'], ['interactive', '0.80M', '8%', 'hit 79%'], ['subagent', '1.2M', '12%', 'hit 84%']]);
+    expect(rows.reduce((n, r) => n + Number.parseInt(r[2], 10), 0)).toBe(100);
+  });
+
+  it('AC4: a repo with a batch budget reads its budget and how much its batch has used', async () => {
+    openUsage();
+    const row = await screen.findByText((_, el) => el?.getAttribute?.('data-budget') === 'desk-skills');
+    expect(row.querySelector('span').textContent).toBe('desk-skills · per batch $400 · used 61%');
+    expect(row.querySelector('[role="meter"]').getAttribute('aria-valuenow')).toBe('61');
+    const ai = document.querySelector('[data-budget="ai-agents"]');
+    expect(ai.querySelector('.text-needs').textContent).toBe('used 84%');
+  });
+
+  it('AC5: a repo with no budget says how to add one and draws no bar', async () => {
+    openUsage();
+    const row = await screen.findByText((_, el) => el?.getAttribute?.('data-budget') === 'studia-web');
+    expect(row.textContent).toBe('studia-web · No budget set. Add one with /desk-setup.');
+    expect(row.querySelector('[role="meter"]')).toBeNull();
+  });
+});
+
+describe('the Bills tab: Try again and the $0.00 rows', () => {
+  const read = { ...BILLS, stale: [], suppliers: [{ supplier: 'aws', label: 'AWS', total: 441.24 }, { supplier: 'vercel', label: 'Vercel', total: 234.99 }],
+    rows: BILLS.rows.map((r) => (r.name === 'studia-web' ? { ...r, total: 112.4, note: null, stale: false } : r)), total_note: null };
+  const stillStale = () => ({ ...BILLS, suppliers: read.suppliers, stale: [{ ...BILLS.stale[0], tried_at: '2026-11-15T10:12:00Z' }] });
+
+  it('AC6: Try again runs the refresh for Vercel, then shows the new figures with their time', async () => {
+    let answered = false;
+    const { get } = openUsage({ path: '/usage/bills', bills: () => (answered ? read : { ...BILLS, suppliers: read.suppliers }), refresh: (body) => { answered = true; return json({ exit: 0, stdout: '', stderr: '', result: 'read', at: '2026-11-15T10:12:00Z', body }); } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(get).toHaveBeenCalledWith('/api/costs/refresh', expect.objectContaining({ method: 'POST', body: JSON.stringify({ supplier: 'vercel' }) }));
+    const done = await screen.findByText(/Vercel read at/);
+    expect(done.textContent).toBe(`Vercel read at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. The figures below are its new ones.`);
+    expect(document.querySelector('[data-stale]')).toBeNull();
+    expect([...document.querySelector('[data-bill="studia-web"]').cells].map((c) => c.textContent)).toEqual(['studia-web', '$112.40', '']);
+  });
+
+  it('AC7: with Vercel still not answering, the alert stays with the attempt\'s time and the last good figures stay', async () => {
+    let tried = false;
+    openUsage({ path: '/usage/bills', bills: () => (tried ? stillStale() : { ...BILLS, suppliers: read.suppliers }), refresh: () => { tried = true; return json({ exit: 0, stdout: '', stderr: '', result: 'read', at: '2026-11-15T10:12:00Z' }); } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    const line = await screen.findByText(/Tried again at/);
+    expect(line.textContent).toBe(`Tried again at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. Vercel still didn't answer, so the figures below are the last good ones.`);
+    expect(document.querySelector('[data-stale="vercel"]')).toBeTruthy();
+    expect([...document.querySelector('[data-bill="studia-web"]').cells][1].textContent).toBe('$109.60');
+  });
+
+  it('a Try again the server could not run says so, and the alert stays', async () => {
+    openUsage({ path: '/usage/bills', bills: () => ({ ...BILLS, suppliers: read.suppliers }), refresh: () => json({ exit: 1, stdout: '', stderr: 'cost-cache: boom' }, 500) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect((await screen.findByText(/couldn't run the reading/)).textContent).toMatch(/Desk couldn't run the reading: cost-cache: boom$/);
+  });
+
+  it('AC8: 11 projects charged $0.00 fold into one row that lists them when pressed', async () => {
+    const zero = Array.from({ length: 11 }, (_, i) => ({ name: `idle-${i + 1}`, total: 0, note: null, stale: false }));
+    openUsage({ path: '/usage/bills', bills: () => ({ ...read, rows: [...read.rows, ...zero] }) });
+    const toggle = await screen.findByRole('button', { name: 'Show 11 projects at $0.00' });
+    expect(document.querySelector('[data-bill="idle-1"]')).toBeNull();
+    fireEvent.click(toggle);
+    expect([...document.querySelectorAll('[data-bill^="idle-"]')].map((r) => r.cells[1].textContent)).toEqual(Array(11).fill('$0.00'));
+    expect(screen.getByRole('button', { name: 'Hide 11 projects at $0.00' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('AC8: over the October cost cache, its rows at $0.00 fold the same way', async () => {
+    const { billsJson } = await import('../../bin/desk-q-model.mjs');
+    const { readCosts } = await import('../../bin/costs.mjs');
+    const { readFileSync } = await import('node:fs');
+    const fix = new URL('../../../tests/fixtures/costs-october/', import.meta.url);
+    const october = billsJson({ now: new Date(2026, 9, 27, 11, 5).getTime(), costs: readCosts(new URL('costs.md', fix).pathname), cache: JSON.parse(readFileSync(new URL('cache.json', fix), 'utf8')) });
+    const zero = october.rows.filter((r) => r.total === 0 && r.name !== 'shared').map((r) => r.name);
+    openUsage({ path: '/usage/bills', bills: () => october });
+    await screen.findByText(/Charged \$899\.97/);
+    if (zero.length) {
+      expect(screen.getByRole('button', { name: `Show ${zero.length} project${zero.length === 1 ? '' : 's'} at $0.00` })).toBeTruthy();
+      expect(zero.every((n) => !document.querySelector(`[data-bill="${n}"]`))).toBe(true);
+    } else expect(screen.queryByRole('button', { name: /at \$0\.00/ })).toBeNull();
   });
 });
 

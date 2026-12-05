@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
-import { logUsage, logTokens, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
+import { logUsage, logTokens, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const tokenLogPath = (dir = costDir()) => join(dir, 'tokens.jsonl');
@@ -131,15 +131,18 @@ export function ticketRounds(rounds, { repo, ticket }) {
   };
 }
 
-// Each local day from the one `since` falls in to the one `now` does, with its tokens by kind, cache
-// hit and rounds. A window of whole 24-hour days from a time of day spans one day more than it has
-// days, its first and last only in part.
+// A round's model as Usage & costs groups them (opus, sonnet, haiku), or `other` for one with none.
+export const modelGroup = (model) => modelFamily(model) ?? 'other';
+
+// Each local day from the one `since` falls in to the one `now` does, with its tokens by kind and by
+// model group, cache hit and rounds. A window of whole 24-hour days from a time of day spans one day
+// more than it has days, its first and last only in part.
 export function byDay(rounds, { since, now = Date.now() }) {
   const out = [];
   const d = new Date(since);
   d.setHours(12, 0, 0, 0);
   for (const last = E.localDay(now); out.length < 400; d.setDate(d.getDate() + 1)) {
-    out.push({ day: E.localDay(d.getTime()), tokens: noTokens(), rounds: 0, unknown: 0 });
+    out.push({ day: E.localDay(d.getTime()), tokens: noTokens(), models: {}, rounds: 0, unknown: 0 });
     if (out.at(-1).day === last) break;
   }
   const at = new Map(out.map((d) => [d.day, d]));
@@ -149,6 +152,8 @@ export function byDay(rounds, { since, now = Date.now() }) {
     d.rounds += 1;
     if (!r.tokens) { d.unknown += 1; continue; }
     for (const k of KINDS) d.tokens[k] += Number(r.tokens[k]) || 0;
+    const m = modelGroup(r.model);
+    d.models[m] = (d.models[m] ?? 0) + tokenSum(r.tokens);
   }
   return out.map((d) => ({ ...d, total: tokenSum(d.tokens), hit: cacheHit(d.tokens) }));
 }

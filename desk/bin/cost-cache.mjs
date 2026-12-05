@@ -15,6 +15,8 @@
 //
 //   node cost-cache.mjs refresh [--force]   read every supplier that is due, under its lock, then this
 //                                           month's Claude and Codex use at list prices when due
+//   node cost-cache.mjs refresh [--force] --supplier <github|vercel|aws|neon>
+//                                           read that one supplier, and not the use
 //   node cost-cache.mjs show                print the cache
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -907,13 +909,14 @@ const READERS = { github: readGithub, vercel: readVercel, aws: readAws, neon: re
 
 // Read every due supplier, one at a time per supplier however many callers race: each takes its
 // supplier's lock and checks it is still due under it. Another supplier may be read meanwhile, so
-// the reading goes into the cache as it is on disk then, under the cache's own lock.
+// the reading goes into the cache as it is on disk then, under the cache's own lock. `only` reads that
+// one supplier and no other.
 //   -> { github: 'read' | why not, … }
-export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = readCosts(E.costsPath()), gh = ghApi, vercel = vercelGet, aws = awsCli, neon = neonGet, now = Date.now(), force = false } = {}) {
+export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = readCosts(E.costsPath()), gh = ghApi, vercel = vercelGet, aws = awsCli, neon = neonGet, now = Date.now(), force = false, only = null } = {}) {
   const out = {};
   if (!costs.exists) return out;
   for (const [supplier, sources] of Object.entries(sourcesOf(costs))) {
-    if (!sources.length) continue;
+    if (!sources.length || (only && supplier !== only)) continue;
     const lock = await takeBorrowLock({ dir: lockDir, name: `desk-cost-${supplier}.lock.d`, waitMs: 0 });
     if (!lock.ok) { out[supplier] = 'another reading is running'; continue; }
     try {
@@ -972,10 +975,12 @@ const isMain = (() => {
 })();
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'refresh') {
+  const i = rest.indexOf('--supplier');
+  const only = i < 0 ? null : rest[i + 1];
+  if (cmd === 'refresh' && (only === null || Object.hasOwn(READERS, only))) {
     const force = rest.includes('--force');
-    console.log(JSON.stringify({ ...(await refresh({ force })), use: await refreshUse({ force }) }));
+    console.log(JSON.stringify(only ? await refresh({ force, only }) : { ...(await refresh({ force })), use: await refreshUse({ force }) }));
   }
   else if (cmd === 'show') console.log(JSON.stringify(forCosts(readCache(), readCosts(E.costsPath())), null, 2));
-  else { console.error('usage: cost-cache.mjs refresh [--force] | show'); process.exit(2); }
+  else { console.error(`usage: cost-cache.mjs refresh [--force] [--supplier ${Object.keys(READERS).join('|')}] | show`); process.exit(2); }
 }
