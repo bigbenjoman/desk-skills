@@ -16,12 +16,13 @@ import { readSubscriptions, tilde } from './logins.mjs';
 const short = (sha) => String(sha ?? '').slice(0, 8);
 const yes = (v) => /^yes\b/i.test(String(v ?? '').trim());
 
-// What §3 pr-merge-green does, as desk-env mergeGrant reads it with autopilot-merge. `perm(id)` reads
-// the repo's §3 rows. Settings has no batch, so mergeGrant is asked with no batch and with one that
-// approved merging at Stage 3, and the second is said, not read.
-export function mergeMeaning(v, perm) {
-  if (E.mergeGrant(null, perm).by === 'config') return 'Workers merge a PR once its checks pass.';
-  if (E.mergeGrant({ approved: { merge: true } }, perm).by === 'batch') {
+// What §3 pr-merge-green does, as desk-env mergeGrant reads it with autopilot-merge (and standing-merge,
+// where set). `orUnset(id)` reads the repo's §3 rows as permissionOrUnset does: null unset. Settings has
+// no batch, so mergeGrant is asked with no batch and with one that approved merging at Stage 3, and the
+// second is said, not read.
+export function mergeMeaning(v, orUnset) {
+  if (E.mergeGrant(null, orUnset).by === 'config') return 'Workers merge a PR once its checks pass.';
+  if (E.mergeGrant({ approved: { merge: true } }, orUnset).by === 'batch') {
     return `Workers merge on green only in a batch you approve merging for at Stage 3${v === 'ask' ? '; otherwise desk asks you before each merge' : ''}.`;
   }
   if (v === 'yes') return "A PR merges once its checks pass, in a session you run; workers leave theirs for you (autopilot-merge isn't yes).";
@@ -34,11 +35,11 @@ export function mergeMeaning(v, perm) {
 export const NOT_SET = "Desk can't use this until it's set.";
 const nonzero = (v) => /[1-9]/.test(String(v ?? ''));
 const dollars = (v) => (/^\d+(\.\d+)?$/.test(String(v)) ? `$${v}` : String(v));
-// The rows Settings shows, in §9.3's groups. `meaning(value, values, perm)` says what the set value
-// does; `perm(id)` reads another §3 row of the same repo.
+// The rows Settings shows, in §9.3's groups. `meaning(value, values, perm, orUnset)` says what the set
+// value does; `perm(id)` reads another §3 row of the same repo, `orUnset(id)` the same with null unset.
 export const REPO_ROWS = [
   // §3's rows are permissions (permissionOrUnset), the rest config rows (repoConfigValue).
-  { group: 'Autonomy (§3)', id: 'pr-merge-green', label: 'Merge on green', perm: true, meaning: (v, _, perm) => mergeMeaning(v, perm) },
+  { group: 'Autonomy (§3)', id: 'pr-merge-green', label: 'Merge on green', perm: true, meaning: (v, _, __, orUnset) => mergeMeaning(v, orUnset) },
   { group: 'Autonomy (§3)', id: 'pr-ready', label: 'Undraft PRs', perm: true,
     meaning: (v) => (yes(v) ? 'Workers take PRs out of draft when checks pass.' : 'PRs stay in draft until a person undrafts them.') },
   { group: 'Autonomy (§3)', id: 'autopilot-judgement', label: 'Take judgement calls', perm: true,
@@ -66,12 +67,13 @@ export function repoSettings(slug, root = E.deskConfigRoot()) {
     return { slug, name, error: `Can't read ${name}'s desk setup (desk-config.md missing). Run /desk-setup to create it.` };
   }
   const perm = (id) => E.repoPermission(slug, id, root);
+  const orUnset = (id) => E.repoPermissionOrUnset(slug, id, root);
   const rows = REPO_ROWS.map((r) => {
     const values = r.list ? (E.repoConfigValues(slug, r.id, root) ?? []) : null;
     const raw = r.list ? (values.length ? values.join(', ') : null)
       : r.perm ? E.repoPermissionOrUnset(slug, r.id, root) : E.repoConfigValue(slug, r.id, root);
     if (raw == null || raw === '') return { group: r.group, id: r.id, label: r.label, value: 'Not set', meaning: NOT_SET, set: false };
-    return { group: r.group, id: r.id, label: r.label, value: r.value ? r.value(raw) : String(raw), meaning: r.meaning(raw, values, perm), set: true };
+    return { group: r.group, id: r.id, label: r.label, value: r.value ? r.value(raw) : String(raw), meaning: r.meaning(raw, values, perm, orUnset), set: true };
   });
   return { slug, name, rows };
 }
