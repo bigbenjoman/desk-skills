@@ -259,7 +259,7 @@ const grantsBatch = (item, action) => item.kind === 'base-push' && action === 'a
 // 'ask' where a batch grant would let them, 'off' where the config never does.
 // `why` is the config's reason, as mergeGrant gives it.
 function mergeGrantState(r) {
-  const perm = (id) => E.repoPermission(r.slug, id);
+  const perm = (id) => E.repoPermissionOrUnset(r.slug, id);
   const now = E.mergeGrant(r.q, perm);
   if (now.by) return { state: now.by, why: now.why };
   return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, perm).by ? 'ask' : 'off', why: now.why };
