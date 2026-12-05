@@ -737,19 +737,31 @@ function triesByKind(done) {
 // tries of other kinds (a check no worker can clear, a review) never leave it none. The reason ends
 // with what the last try reported (its AUTOPILOT_DONE line, kept by pass.mjs as result.summary) when
 // that try was a conflict try whose worker has finished.
-// A try records where its head stood (`at`: { base_sha, merge_base }). It worked when the next read of
-// the PR, the next try's record or `now`, shows a new head holding a newer base, and a base that has
-// moved on since: the PR went back into conflict through a later merge, so the try is not counted. A
-// try with either read missing counts. CONFLICT_REPAIRS_MAX bounds every try, worked or not.
+// A try records where its head stood (`at`: { base_sha, merge_base }; the pass fills a pair missing
+// from a try later, conflictReadsMissing). It worked when the next read of the PR, the next try with
+// both reads or `now`, shows a new head holding a newer base, and a base that has moved on since: the PR
+// went back into conflict through a later merge. A try with a read still missing is judged on `now`
+// alone: it worked when `now` is at another head whose merge base was committed after the try was made
+// (`merge_base_at`). A try that worked is not counted, nor is any before it, so the count starts again;
+// a try at `now`'s own head always counts. CONFLICT_REPAIRS_MAX bounds every try, worked or not.
 const CONFLICT_REPAIRS_MAX = 5;
 const conflictTry = (base, files, draft, at) => ({ kind: 'conflict', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft ' : ''}conflicts with ${base}`, base, files: files ?? null, ...(at ?? {}) });
 const conflictTries = (done) => (done ?? []).filter((x) => !x.extra && !x.withdrawn && !x.refunded && x.kind === 'conflict');
-const repairWorked = (x, next) => !!(x.base_sha && x.merge_base && next?.base_sha && next.merge_base
-  && next.head !== x.head && next.merge_base !== x.merge_base && next.base_sha !== x.base_sha);
+const readsBase = (x) => !!(x?.base_sha && x.merge_base);
+const laterThan = (a, b) => Number.isFinite(Date.parse(a)) && Number.isFinite(Date.parse(b)) && Date.parse(a) > Date.parse(b);
+const repairWorked = (x, next) => {
+  if (!next?.head || next.head === x.head) return false;
+  if (!readsBase(x)) return laterThan(next.merge_base_at, x.at);
+  return readsBase(next) && next.merge_base !== x.merge_base && next.base_sha !== x.base_sha;
+};
 export const conflictTriesMade = (done, now) => {
   const all = conflictTries(done);
-  return all.filter((x, i) => !repairWorked(x, all[i + 1] ?? now)).length;
+  const nextRead = (i) => (readsBase(all[i]) ? all.slice(i + 1).find(readsBase) ?? now : now);
+  return all.reduce((n, x, i) => (repairWorked(x, nextRead(i)) ? 0 : n + 1), 0);
 };
+// The conflict tries of `done` with a base read still missing, which the pass fills from the try's own
+// head and the time it was made: [{ i (its index in done), head, at }].
+export const conflictReadsMissing = (done) => (done ?? []).flatMap((x, i) => (x?.kind === 'conflict' && !readsBase(x) && x.head && x.at ? [{ i, head: x.head, at: x.at }] : []));
 const repairsCapped = (done) => conflictTries(done).length >= CONFLICT_REPAIRS_MAX;
 // Exported for desk-q audit, which picks spent PRs by the pass's own test.
 export const conflictSpent = (done, head, now) => repairsCapped(done) || conflictTriesMade(done, now) >= FIX_TRIES_MAX || conflictTries(done).some((x) => x.head === head);
@@ -815,18 +827,21 @@ export const stageSevenConflictPark = (t) => t?.state === 'parked' && String(t.p
 // recorded since its last park. -> null where Stage 7 goes ahead (the PR not open, or neither in
 // conflict nor named so), else fixCall's conflict answer: a requeue with the try, or stuck once the
 // PR's conflict tries are spent; `why` says which of the two sent it, and `noted` that the note did.
-export function resumeConflict(t, s, { base, files, notes }) {
+// baseAt: where the head stands, { base_sha, merge_base } as fixCall's ctx.baseAt reads it, or null.
+export function resumeConflict(t, s, { base, files, notes, baseAt = null }) {
   if (s?.state !== 'OPEN' || !s.head) return null;
   const dirty = prInConflict(s);
   const noted = !dirty && notesConflict(notes);
   if (!dirty && !noted) return null;
   const why = dirty ? `PR #${s.pr} conflicts with ${base}` : `its requeue note names a conflict with ${base}`;
   const done = t.fix_tries ?? [];
+  const now = baseAt ? { head: s.head, ...baseAt } : undefined;
+  const fix = conflictTry(base, files, s.isDraft !== false, baseAt);
   // Under the budget a stalled conflict try is followed by its rebuild here too (conflictEscalation).
-  const esc = conflictEscalation(t, done, { pr: s.pr, head: s.head, fix: conflictTry(base, files, s.isDraft !== false, null), now: undefined, stuck: `${why}, and it is ${stillInConflict(t, done, base, null)}` });
+  const esc = conflictEscalation(t, done, { pr: s.pr, head: s.head, fix, now, stuck: `${why}, and it is ${stillInConflict(t, done, base, null, now)}` });
   if (esc) return { ...esc, why: esc.call === 'stuck' ? esc.why : why, noted };
-  if (conflictSpent(done, s.head)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null)}${budgetNamed(t, done)}`, noted };
-  return { ...nextConflictTry(done, s.pr, s.head, conflictTry(base, files, s.isDraft !== false, null)), why, noted };
+  if (conflictSpent(done, s.head, now)) return { call: 'stuck', why: `${why}, and it is ${stillInConflict(t, done, base, null, now)}${budgetNamed(t, done)}`, noted };
+  return { ...nextConflictTry(done, s.pr, s.head, fix, now), why, noted };
 }
 // A merged-tree failure goes the conflict's way, as a base's does (base-fix.mjs), with the check's output.
 const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), what: `fails §4 Merged-tree check merged into ${base}`, check: { command: held.command, output: held.output } });
