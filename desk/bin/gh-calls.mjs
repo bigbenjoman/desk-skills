@@ -24,6 +24,12 @@
 //
 // Beside each call the wrapper reads the machine's GitHub budget figure for the bucket it spends from,
 // and keeps a `gh api -i` answer's rate-limit headers as a reading for it (gh-budget.mjs).
+//
+// Before a call, a read (isRead) by a worker or a background process (DESK_GH_ROLE) whose bucket the
+// budget reads empty is not sent: it fails at once with exit 75 (gh-budget.mjs BUDGET_EXIT) and a line
+// naming the reset, and is logged `held: budget`, not counted (gh-budget.mjs readHold). A write, a read
+// marked DESK_GH_CONFIRM=1 (the merge driver's and a pass's one live read before a write), the mirror's
+// and the person's own calls, and any call with no figure, go out as ever.
 import { spawn } from 'node:child_process';
 import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
@@ -194,6 +200,39 @@ export function bucketOf(args) {
   return args[0] === 'api' && /^\/?search\//.test(String(apiParts(args.slice(1)).endpoint ?? '')) ? 'search' : 'core';
 }
 
+// The gh porcelain commands that only read, by command and subcommand (`*` any subcommand). Anything not
+// named here counts as a write, so the budget never holds it.
+const READS = {
+  pr: ['view', 'list', 'status', 'checks', 'diff'], issue: ['view', 'list', 'status'], run: ['view', 'list', 'watch', 'download'],
+  workflow: ['view', 'list'], release: ['view', 'list', 'download'], repo: ['view', 'list'], search: ['*'], status: ['*'],
+  label: ['list'], cache: ['list'], ruleset: ['view', 'list', 'check'], gist: ['view', 'list'], secret: ['list'], variable: ['list', 'get'],
+};
+const FIELD_FLAGS = /^(-f|--raw-field|-F|--field)$/;
+// Whether a gh call only reads, so an empty bucket may hold it (gh-budget.mjs readHold): a read-only
+// porcelain command (READS), or `gh api` as a GET (no method, and no field or input that would make gh
+// send it as a POST) or a GraphQL query that is not a mutation. A call it cannot tell is not a read.
+export function isRead(args) {
+  if (args[0] !== 'api') {
+    const [cmd, sub] = commandOf(args).split(' ');
+    return !!READS[cmd] && (READS[cmd].includes('*') || READS[cmd].includes(sub));
+  }
+  const rest = args.slice(1);
+  let method = null, fields = false, input = false;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i], eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    const flag = eq > 0 ? a.slice(0, eq) : a, value = eq > 0 ? a.slice(eq + 1) : rest[i + 1];
+    if (flag === '-X' || flag === '--method') method = String(value ?? '').toUpperCase();
+    else if (FIELD_FLAGS.test(flag)) fields = true;
+    else if (flag === '--input') input = true;
+    if (eq < 0 && API_VALUE_FLAGS.has(flag)) i++;
+  }
+  const { endpoint, query } = apiParts(rest);
+  // A query read from a file (`-F query=@file`) is one it cannot see, so not a read.
+  if (endpoint === 'graphql') return !input && query != null && !query.startsWith('@') && !/^\s*(mutation|subscription)\b/.test(query) && (method == null || method === 'POST');
+  if (method != null) return method === 'GET' || method === 'HEAD';
+  return !fields && !input;
+}
+
 // The owner/name a call is about: its --repo, its api path or GraphQL repository, GH_REPO, else
 // `gitRemote(cwd)`, the repo the process works in (wrap passes desk-env.mjs currentRepo). '' when none says.
 export function repoOf(args, env = process.env, cwd = process.cwd(), gitRemote = () => null) {
@@ -272,12 +311,14 @@ export function identityOf(env = process.env) {
 }
 
 // A log record for one call.
-export function record({ args, exit, status = null, cacheRemoved = [], at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
+// `held` is 'budget' for a read the wrapper did not send (readHold), which GitHub never saw.
+export function record({ args, exit, status = null, cacheRemoved = [], held = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
   const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
     role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), cmd: commandOf(args), api, exit };
   if (status != null) rec.status = status;
-  rec.counted = api !== 'none' && status !== 304;
+  if (held) rec.held = held;
+  rec.counted = api !== 'none' && status !== 304 && !held;
   if (cacheRemoved.length) rec.cacheRemoved = cacheRemoved;
   return rec;
 }
@@ -302,15 +343,30 @@ function prune(dir, now) {
 
 // Adds one call's line, unless the machine profile turns the log off (one it cannot read leaves it
 // on). desk-env.mjs, for that and for the repo a call names nowhere, loads only now, after gh has run.
-async function logCall(args, { exit, head, cacheRemoved, env }) {
+async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }) {
   const E = await import('./desk-env.mjs');
   let on = true;
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
   if (!on) return;
   const status = head == null ? null : parseHttp(head).status;
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
-  appendRecord(record({ args, exit, status, cacheRemoved, env, gitRemote }));
+  appendRecord(record({ args, exit, status, cacheRemoved, held, env, gitRemote }));
 }
+
+// Whether the machine's budget holds this call (gh-budget.mjs readHold): a read (isRead) by a worker or
+// a background process, unless DESK_GH_CONFIRM=1 marks it the one read that confirms a write. Read from
+// the budget file as it stands, never refreshed, so it adds no wait. -> { resource, until, reset, B }
+// or null. Never throws: a budget it cannot read holds nothing.
+async function heldFor(args, env) {
+  const role = env.DESK_GH_ROLE;
+  if ((role !== 'worker' && role !== 'background') || env.DESK_GH_CONFIRM === '1' || !isRead(args)) return null;
+  try {
+    const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
+    const hold = B.readHold({ budget: B.readBudget(S.mirrorRoot(env)), identity: identityOf(env), resource: bucketOf(args), role });
+    return hold && { ...hold, B };
+  } catch { return null; }
+}
+const hhmmss = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
 
 const BUDGET = join(HERE, 'gh-budget.mjs');
 // The machine's budget figure for the bucket a call spends from (gh-budget.mjs ensure), read beside the
@@ -351,14 +407,26 @@ const HEAD_MAX = 64 * 1024;
 // Runs the real gh with `args` as gh-shim/gh's process, once gh's cached rate-limit answers are gone
 // for a call that reaches the API (dropRateLimitAnswers), then logs it (logCall). -> resolves when gh is
 // done, with process.exitCode gh's exit code, or for a gh ended by a signal the shell's 128 + its
-// number, the signal raised on this process too where Node would not ignore it.
-export function wrap(args, env = process.env) {
+// number, the signal raised on this process too where Node would not ignore it. A read the machine's
+// budget holds (heldFor) is not sent: it fails at once with gh-budget.mjs BUDGET_EXIT, saying until when,
+// and is logged as held.
+export async function wrap(args, env = process.env) {
   const gh = realGh(env);
   if (!gh) {
     const where = env.DESK_REAL_GH ? `DESK_REAL_GH (${env.DESK_REAL_GH}) is not an executable file` : 'no executable gh is on PATH outside the wrapper\'s folder';
     process.stderr.write(`desk gh wrapper (${join(SHIM_DIR, 'gh')}): the real gh was not found: ${where}. Install the GitHub CLI, or set DESK_REAL_GH to its path.\n`);
     process.exitCode = 127;
-    return Promise.resolve();
+    return;
+  }
+  const hold = await heldFor(args, env);
+  if (hold) {
+    const code = hold.B.BUDGET_EXIT;
+    process.stderr.write(`desk gh wrapper: this ${env.DESK_GH_ROLE} read was not sent: the GitHub ${hold.resource} budget for ${identityOf(env)} is empty until it resets at ${new Date(hold.reset * 1000).toISOString()}`
+      + `${hold.until > hold.reset * 1000 ? `, and this process reads again from ${new Date(hold.until).toISOString()}` : ''} (${hhmmss(hold.until)} local time). `
+      + `It ends at once with exit ${code}, the budget exit code, rather than wait: the read is unread, not refused. Writes are still sent.\n`);
+    try { await logCall(args, { exit: code, head: null, held: 'budget', env }); } catch { /* the hold stands */ }
+    process.exitCode = code;
+    return;
   }
   const include = args[0] === 'api' && apiParts(args.slice(1)).include;
   const cacheRemoved = apiOf(args) === 'none' ? [] : dropRateLimitAnswers(ghCacheDir(env));

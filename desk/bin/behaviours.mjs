@@ -59,6 +59,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'every gh a desk-started process runs is logged by desk\'s gh wrapper, with its caller, role and token identity, to the machine\'s GitHub call log (desk-gh calls); off still runs gh through the wrapper, unlogged' },
   { name: 'github-mirror', where: 'machine', shipped: '2026-12-03', default: 'off', isNew: false,
     what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
+  { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: true,
+    what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;
