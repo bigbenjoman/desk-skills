@@ -1055,7 +1055,8 @@ hm 30
 check "DS-1268 AC2 a confirmed sign-out is checked again on every run" '[ "$(gcalls "auth status")" = 3 ] && ! grep -q "GitHub login checked" <<< "$out"'
 mode gh ok; hm 40
 check "DS-1268 AC2 signing gh in again as the same login shows on the next run" '[ "$(gcalls "auth status")" = 4 ] && grep -q "recovered: gh" <<< "$out"'
-GH_ID="login u" hm 50
+# 16 minutes on, past the 15-minute reuse of a passing run, still inside the login check's hour.
+GH_ID="login u" hm 56
 check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 5 ]'
 # A run that never reached GitHub checked nothing, so the next run checks again: no connection, no gh.
 mode gh net; fresh; hm 0; mode gh ok; hm 20
