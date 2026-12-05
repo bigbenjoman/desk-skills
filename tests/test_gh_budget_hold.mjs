@@ -45,7 +45,9 @@ t('isRead: a GraphQL query is a read, a mutation or a query it cannot see is not
   ['api', 'graphql', '-f', 'query=query { viewer { login } }'], ['api', 'graphql', '-f', 'query={ viewer { login } }'],
   ['api', 'graphql', '-f', 'query=mutation { mergePullRequest(input: {}) { clientMutationId } }'], ['api', 'graphql', '-F', 'query=@q.graphql'],
   ['api', 'graphql', '--input', 'q.json'],
-].map(isRead), [true, true, false, false, false]);
+  ['api', 'graphql', '-f', 'query=# a comment first\nmutation { mergePullRequest(input: {}) { clientMutationId } }'],
+  ['api', 'graphql', '-f', 'query=\n  subscription { x }'],
+].map(isRead), [true, true, false, false, false, false, false]);
 t('isRead: a local command or one it does not know is not a read', [['version'], ['auth', 'token'], ['extension', 'list'], ['codespace', 'list']].map(isRead), [false, false, false, false]);
 
 // ---- the hold rules --------------------------------------------------------------------------------
@@ -126,6 +128,15 @@ r = gh(['pr', 'view', '12'], {});
 t('the person\'s own read is sent', [r.status, sent(r)], [0, true]);
 r = gh(['api', 'repos/acme/widgets/pulls'], { DESK_GH_ROLE: 'worker' });
 t('a read from a bucket that is not empty (core) is sent', [r.status, sent(r)], [0, true]);
+r = gh(['api', 'graphql', '-f', 'query=# refresh\nmutation { addComment(input: {}) { clientMutationId } }'], { DESK_GH_ROLE: 'worker' });
+t('AC3 a GraphQL mutation after a leading comment is a write, sent on an empty bucket', [r.status, sent(r)], [0, true]);
+writeFileSync(B.budgetFile(WROOT), JSON.stringify({ [ID]: { core: { readings: [reading(0, reset, { refused: true })] } } }));
+r = gh(['api', 'repos/acme/widgets/pulls'], { DESK_GH_ROLE: 'worker' });
+t('a worker\'s core read of an empty core bucket is held', [r.status, sent(r)], [B.BUDGET_EXIT, false]);
+r = gh(['api', 'rate_limit'], { DESK_GH_ROLE: 'worker' });
+t('gh api rate_limit, which GitHub answers on an empty bucket and does not count, is sent', [r.status, sent(r)], [0, true]);
+r = gh(['api', 'rate_limit'], { DESK_GH_ROLE: 'background' });
+t('and from a background process too', [r.status, sent(r)], [0, true]);
 r = gh(['pr', 'view', '12'], { DESK_GH_ROLE: 'worker', DESK_MIRROR_DIR: join(T, 'no-budget') });
 t('AC6 with no budget figure the read is sent as today', [r.status, sent(r)], [0, true]);
 writeFileSync(B.budgetFile(WROOT), '{ not json');
@@ -240,15 +251,17 @@ was = M.logReserve(was, { 'acme/widgets': { resource: 'graphql', identity: ID, r
 M.logReserve(was, {}, 0.15, (l) => lines.push(l));
 t('AC1 going below the reserve and back above are each logged once', [lines.length, /below the reserve \(500 of 5000 left, 15% is 750\)/.test(lines[0]), /above the reserve again/.test(lines[1])], [2, true, true]);
 const row = behaviourOf('github-reserve');
-t('AC1 the reserve is a machine row, off unless set on', [row?.where, row?.default, row?.isNew], ['machine', 'off', true]);
+t('AC1 the reserve is a machine row, off unless set on, an early machine included', [row?.where, row?.default, row?.isNew], ['machine', 'off', false]);
 t('the registry still reads', registryProblems(BEHAVIOURS), []);
 
 // ---- AC8: the first 5 minutes after a reset --------------------------------------------------------
 // A bucket that has just reset (limit 5000), three repos with 40 open PRs each and checks running, 60
-// refreshes queued while it was empty, and 20 background processes each holding a queued read, tried
-// every 30 seconds as a pass tick or a merge-driver loop does. Over 5 minutes on a fake clock the
-// mirror cycles every minute and serves requests between; a background read goes only once readHold
-// lets it. Together they send at most 10% of the limit.
+// refreshes queued while it was empty, and 20 background processes each reading every 30 seconds as a
+// pass tick or a merge-driver loop does. Over 5 minutes on a fake clock the mirror cycles every minute
+// and serves requests between; a background process's read goes only once readHold lets it, and from
+// then on it reads on every tick. The load counted is every stub GitHub call the mirror made plus
+// every background read sent, so it moves with the mirror's cadence and with each process's release
+// time: together they send at most 10% of the limit.
 {
   const root = join(T, 'mirror-ac8');
   const repos = ['a/one', 'a/two', 'a/three'].map((g) => ({ slug: g.replace('/', '__'), ghRepo: g }));
@@ -260,6 +273,7 @@ t('the registry still reads', registryProblems(BEHAVIOURS), []);
   S.writeMirror({ pid: process.pid, started_at: iso(T0), cycle_at: iso(T0), on: true }, root);
   for (const r0 of repos) for (let n = 100; n < 120; n++) S.writeRequest(r0.slug, n, { at: iso(T0 - 30000), why: 'queued while empty' }, root);
   const pending = Array.from({ length: 20 }, (_, i) => 7000 + i);
+  const released = new Set();
   let background = 0, atReset = null;
   for (let s = 0; s <= 300; s += 15) {
     const now = T0 + s * 1000;
@@ -268,16 +282,17 @@ t('the registry still reads', registryProblems(BEHAVIOURS), []);
     if (s % 30 === 0) {
       for (const p of [...pending]) {
         if (B.readHold({ budget: B.readBudget(root), identity: ID, resource: 'graphql', role: 'background', now, seed: p })) continue;
-        background++;
+        released.add(p);
         pending.splice(pending.indexOf(p), 1);
       }
+      background += released.size;
       atReset ??= background;
     }
   }
   const total = calls.length + background;
-  t('AC8 every queued refresh and background read was served in the 5 minutes', [S.readRequests(root).length, pending.length], [0, 0]);
-  t('AC8 the mirror and background processes sent at most 10% of the limit in the first 5 minutes', [total <= 500, total], [true, total]);
-  t('AC8 no background read went the moment the bucket reset: each waits its share of the jitter', [atReset, background], [0, 20]);
+  t('AC8 every queued refresh was served and every background process released in the 5 minutes', [S.readRequests(root).length, pending.length, released.size], [0, 0, 20]);
+  t(`AC8 the mirror (${calls.length} calls) and background processes (${background} reads) sent at most 10% of the limit in the first 5 minutes`, total <= 500, true);
+  t('AC8 no background read went the moment the bucket reset: each waits its share of the jitter', atReset, 0);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

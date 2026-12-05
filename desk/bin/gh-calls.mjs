@@ -207,30 +207,70 @@ const READS = {
   workflow: ['view', 'list'], release: ['view', 'list', 'download'], repo: ['view', 'list'], search: ['*'], status: ['*'],
   label: ['list'], cache: ['list'], ruleset: ['view', 'list', 'check'], gist: ['view', 'list'], secret: ['list'], variable: ['list', 'get'],
 };
-const FIELD_FLAGS = /^(-f|--raw-field|-F|--field)$/;
 // Whether a gh call only reads, so an empty bucket may hold it (gh-budget.mjs readHold): a read-only
-// porcelain command (READS), or `gh api` as a GET (no method, and no field or input that would make gh
-// send it as a POST) or a GraphQL query that is not a mutation. A call it cannot tell is not a read.
+// porcelain command (READS), or a `gh api` call `refusal` passes. A call it cannot tell is not a read.
 export function isRead(args) {
-  if (args[0] !== 'api') {
-    const [cmd, sub] = commandOf(args).split(' ');
-    return !!READS[cmd] && (READS[cmd].includes('*') || READS[cmd].includes(sub));
+  if (args[0] === 'api') return refusal(args.slice(1)) == null;
+  const [cmd, sub] = commandOf(args).split(' ');
+  return !!READS[cmd] && (READS[cmd].includes('*') || READS[cmd].includes(sub));
+}
+
+// gh api's flags that cannot write, and whether each takes a value.
+const FLAGS = {
+  '-X': true, '--method': true, '-f': true, '--raw-field': true, '-F': true, '--field': true,
+  '-H': true, '--header': true, '-q': true, '--jq': true, '-t': true, '--template': true,
+  '-p': true, '--preview': true, '--cache': true, '--hostname': true,
+  '-i': false, '--include': false, '--paginate': false, '--slurp': false, '--silent': false,
+};
+const FIELD = new Set(['-f', '--raw-field', '-F', '--field']);
+
+// A GraphQL write is only ever spelled with the keyword `mutation` or `subscription`, so a query that
+// holds either word anywhere is refused, inside a string or a comment too. No lexing: a scanner that
+// ends a comment or a string where GitHub's parser does not would let a write through.
+// -> the keyword, or null.
+export function writeKeyword(query) {
+  return /(?<![_A-Za-z])(mutation|subscription)(?![_0-9A-Za-z])/.exec(String(query))?.[1] ?? null;
+}
+
+// -> null when `gh api <args>` only reads, else why not (desk-gh.mjs read refuses it with that reason).
+export function refusal(args) {
+  let endpoint = null;
+  let method = null;
+  const fields = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!a.startsWith('-') || a === '-') {
+      if (endpoint != null) return `a second endpoint "${a}"`;
+      endpoint = a;
+      continue;
+    }
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    const flag = eq > 0 ? a.slice(0, eq) : a;
+    if (!(flag in FLAGS)) return `${flag} is not a read-only gh api flag`;
+    if (!FLAGS[flag]) { if (eq > 0) return `${flag} takes no value`; continue; }
+    const value = eq > 0 ? a.slice(eq + 1) : args[++i];
+    if (value == null) return `${flag} needs a value`;
+    if (flag === '-X' || flag === '--method') method = value.toUpperCase();
+    else if (flag === '-H' || flag === '--header') { if (/^\s*x-http-method-override\s*:/i.test(value)) return 'a method-override header'; }
+    else if (FIELD.has(flag)) {
+      const k = value.indexOf('=');
+      if (k < 1) return `${flag} "${value}" is not key=value`;
+      if ((flag === '-F' || flag === '--field') && value.slice(k + 1).startsWith('@')) return `${flag} reads a file`;
+      fields.push([value.slice(0, k), value.slice(k + 1)]);
+    }
   }
-  const rest = args.slice(1);
-  let method = null, fields = false, input = false;
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i], eq = a.startsWith('--') ? a.indexOf('=') : -1;
-    const flag = eq > 0 ? a.slice(0, eq) : a, value = eq > 0 ? a.slice(eq + 1) : rest[i + 1];
-    if (flag === '-X' || flag === '--method') method = String(value ?? '').toUpperCase();
-    else if (FIELD_FLAGS.test(flag)) fields = true;
-    else if (flag === '--input') input = true;
-    if (eq < 0 && API_VALUE_FLAGS.has(flag)) i++;
+  if (!endpoint) return 'no endpoint';
+  if (method && method !== 'GET') return `method ${method}`;
+  if (/graphql/i.test(endpoint)) {
+    if (endpoint !== 'graphql') return `endpoint "${endpoint}": write it as graphql`;
+    if (method) return 'a method for graphql';
+    const query = fields.filter(([k]) => k === 'query');
+    if (query.length !== 1) return 'graphql needs exactly one query field';
+    const write = writeKeyword(query[0][1]);
+    return write ? `the word "${write}" (a GraphQL write)` : null;
   }
-  const { endpoint, query } = apiParts(rest);
-  // A query read from a file (`-F query=@file`) is one it cannot see, so not a read.
-  if (endpoint === 'graphql') return !input && query != null && !query.startsWith('@') && !/^\s*(mutation|subscription)\b/.test(query) && (method == null || method === 'POST');
-  if (method != null) return method === 'GET' || method === 'HEAD';
-  return !fields && !input;
+  if (fields.length && method !== 'GET') return 'fields without -X GET (gh would POST them)';
+  return null;
 }
 
 // The owner/name a call is about: its --repo, its api path or GraphQL repository, GH_REPO, else
@@ -354,12 +394,13 @@ async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }
 }
 
 // Whether the machine's budget holds this call (gh-budget.mjs readHold): a read (isRead) by a worker or
-// a background process, unless DESK_GH_CONFIRM=1 marks it the one read that confirms a write. Read from
-// the budget file as it stands, never refreshed, so it adds no wait. -> { resource, until, reset, B }
-// or null. Never throws: a budget it cannot read holds nothing.
+// a background process, unless DESK_GH_CONFIRM=1 marks it the one read that confirms a write, or it is
+// `gh api rate_limit`, which GitHub does not count and answers on an empty bucket. Read from the budget
+// file as it stands, never refreshed, so it adds no wait. -> { resource, until, reset, B } or null.
+// Never throws: a budget it cannot read holds nothing.
 async function heldFor(args, env) {
   const role = env.DESK_GH_ROLE;
-  if ((role !== 'worker' && role !== 'background') || env.DESK_GH_CONFIRM === '1' || !isRead(args)) return null;
+  if ((role !== 'worker' && role !== 'background') || env.DESK_GH_CONFIRM === '1' || !isRead(args) || commandOf(args) === 'api rate_limit') return null;
   try {
     const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
     const hold = B.readHold({ budget: B.readBudget(S.mirrorRoot(env)), identity: identityOf(env), resource: bucketOf(args), role });
