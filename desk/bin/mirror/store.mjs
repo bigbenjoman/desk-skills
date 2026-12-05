@@ -15,12 +15,10 @@
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
 //                                    snapshot_cost, snapshot_calls, running, synced_at, page,
-//                                    page_successes, snapshot_failures, snapshot_failed_since,
-//                                    snapshot_error, backoff_ms, backoff_until }: list_pending while a
-//                                  changed list has not been snapshotted; `page` the snapshot's page size
-//                                  where a 5xx or a timeout cut it (mirror.mjs MIN_PAGE), and
-//                                  page_successes the snapshots in a row it has answered since (mirror.mjs
-//                                  PAGE_GROW_AFTER); the snapshot_failures and
+//                                    snapshot_failures, snapshot_failed_since, snapshot_error,
+//                                    backoff_ms, backoff_until }: list_pending while a changed list has
+//                                  not been snapshotted; `page` the snapshot's page size where a 5xx or a
+//                                  timeout cut it (mirror.mjs MIN_PAGE); the snapshot_failures and
 //                                  backoff_* fields while its snapshot is failing (snapshotBackoffMs),
 //                                  gone on the first success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
