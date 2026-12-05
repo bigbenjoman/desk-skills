@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -42,8 +42,24 @@ for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
   const flakyRed = [...normaliseRollup(mixed), ...normaliseRollup([cr('e2e', 'COMPLETED', 'FAILURE', 9)])];
   const waive = (readyAt) => flakyWaiver(flakyRed, { required: req, flaky: [{ name: 'e2e', paths: ['nope/**'] }], files: [], readyAt })?.applies;
   t('DS-1368 a known-flaky waiver does not merge past a draft-era skip (it would without one)', `${waive(READY)} ${waive(null)}`, 'false true');
+  // An unread ready time holds the skip, marked unreadable so the driver keeps no verdict.
+  const unread = G(mixed, { readyAt: 'unreadable' });
+  t('DS-1368 AC4 a ready time that could not be read: waiting, not merged', `${unread.state} ${unread.reasons.some((r) => r.includes('(unreadable)'))}`, 'pending true');
+  let threw = false;
+  try { readyAtOf({ errors: [{ message: 'rate limited' }] }); } catch { threw = true; }
+  t('DS-1368 readyAtOf: an answer with no timeline throws, never reads as opened ready', threw, true);
+  // A workflow marking ready does not run never reports again, so its draft-era skip passes as before.
+  t('DS-1368 a draft-era skip whose workflow does not run on ready_for_review passes as before', G(mixed, { readyAt: READY, onReady: () => false }).state, 'pass');
+  const wf = (on) => [{ file: '.github/workflows/ci.yml', text: `name: ci\non:\n${on}\njobs:\n  verify:\n    name: ${req[1]}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n` }];
+  const onReadyOf = (on, n = req[1]) => runsOnReady(n, wf(on));
+  t('DS-1368 runsOnReady: pull_request with its default types does not', onReadyOf('  pull_request:\n    branches: [main]'), false);
+  t('DS-1368 runsOnReady: types naming ready_for_review (flow list) does', onReadyOf('  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]'), true);
+  t('DS-1368 runsOnReady: types naming ready_for_review (block list) does', onReadyOf('  pull_request:\n    types:\n      - synchronize\n      - ready_for_review'), true);
+  t('DS-1368 runsOnReady: a commented-out ready_for_review does not', onReadyOf('  pull_request:\n    types:\n      - synchronize\n      # - ready_for_review'), false);
+  t('DS-1368 runsOnReady: a check no workflow reports does not', onReadyOf('  pull_request:\n    types: [ready_for_review]', 'Vercel'), false);
+  t('DS-1368 runsOnReady: no workflows read counts as running', runsOnReady(req[1], []), true);
 }
-t('every required check skipped, nothing succeeded',G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
+t('every required check skipped, nothing succeeded', G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
 t('every check skipped, none required', evaluateGate(normaliseRollup([cr('a', 'COMPLETED', 'SKIPPED'), cr('b', 'COMPLETED', 'SKIPPED')])).state, 'fail');
 t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 'SUCCESS')]).state, 'absent');
 t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');

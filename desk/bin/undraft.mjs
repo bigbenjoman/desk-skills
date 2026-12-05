@@ -1020,10 +1020,9 @@ export function undraftCall(t, pr, cfg) {
   // those as a draft waiting on its cells, and this one waits only on the person's undraft.
   const cells = !shots ? '' : shots.queued ? `; the images in its cells wait in desk's upload queue while its uploader is broken (${shots.queued.why}), named in its body`
     : `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges`;
-  // Skipped on a draft, it leaves draft as a green one does where §3 pr-ready lets it: the undraft
-  // starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
-  const may = cfg.perm === 'yes' || (cfg.perm === 'ask' && cfg.approved);
-  if (skipped && !may) return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
+  // Skipped on a draft, the pass undrafts it only where §3 pr-ready is yes, and the person otherwise:
+  // the undraft starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
+  if (skipped && cfg.perm !== 'yes') return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {

@@ -111,7 +111,7 @@ const sk = withChecks(allSkipped, [review(marker(ALL_ZERO))]);
 t('DS-1368 AC1 a clean draft whose every check was skipped is undrafted under pr-ready yes', `${sk?.call} ${sk?.verdict?.sha === HEAD}`, 'ready true');
 const askd = withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', permKey: 'pr-ready' });
 t('DS-1368 AC2 under pr-ready ask it is the person\'s to undraft, worded as before', `${askd?.call} | ${askd?.why} | ${askd?.action}`, 'person | CI does not run on a draft, so its checks were skipped | undraft #701');
-t('DS-1368 AC2 under pr-ready ask with the batch\'s approval it is undrafted', withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', approved: true, permKey: 'pr-ready' })?.call, 'ready');
+t('DS-1368 AC2 under pr-ready ask it is the person\'s even with the batch\'s approval', withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', approved: true, permKey: 'pr-ready' })?.call, 'person');
 t('DS-1368 AC1 one with a conflict is not undrafted', undraftCall(tk, { number: 701, head: HEAD, mergeable: 'CONFLICTING', mergeState: 'DIRTY', body: '', reviews: [review(marker(ALL_ZERO))], checks: allSkipped },
   { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], conflictUnreviewed: 'yes' })?.call, 'conflict');
 t('DS-1368 AC3 one with no verdict at its head goes to a review worker', withChecks(allSkipped, [review(marker(ALL_ZERO, OLD), OLD)])?.call, 'review');
