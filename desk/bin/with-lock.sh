@@ -409,36 +409,39 @@ granted() {
   if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --mode shadow --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
   note grant
 }
-# How many commands may hold this lock at once. Read before any lease is taken, so a run granted one
-# starts its command at once. The pool may grow while a run waits for its lease, so the lock file a
-# granted run also holds is not bounded by what is read here (below).
-slots=1
-if [ "$name" = test ] || [ "$name" = tsc ]; then
-  want="${DESK_TEST_LOCK_SLOTS:-}"
-  # desk-env reads the profile as every other caller does; with no profile, row or node it prints
-  # nothing and the lock keeps one slot.
-  [ -n "$want" ] || want="$(node "$here/desk-env.mjs" machine get test-lock-slots 2>/dev/null)"
-  case "$want" in ''|*[!0-9]*|0) ;; *) slots="$want" ;; esac
-fi
-# Headroom admission on (admission.mjs pool prints `on <floor> <ceiling>`): `slots` is the floor, and
-# the slots from there to `ceiling` are taken only on an admit. A ceiling at the floor has no slot to
-# admit to, so the lock is today's. Anything else leaves it off.
-admit_on=""; ceiling="$slots"
-case "$name" in
-  test|tsc|light)
-    read -r amode afloor aceil <<<"$(node "$here/admission.mjs" pool "$name" 2>/dev/null)"
-    case "${afloor:-}${aceil:-}" in ''|*[!0-9]*) ;; *)
-      if [ "$afloor" -ge 1 ] && [ "$aceil" -ge "$afloor" ]; then
-        if [ "${amode:-}" = on ]; then
-          slots="$afloor"; ceiling="$aceil"
-          [ "$aceil" -gt "$afloor" ] && admit_on=1
-        elif [ "$name" = light ]; then
-          # The light floor is desk-env lightLockSlots whatever the admission mode.
-          slots="$afloor"; ceiling="$afloor"
-        fi
-      fi ;;
-    esac ;;
-esac
+# How many commands may hold this lock at once: sets slots, ceiling and admit_on. Read before any lease
+# is taken, so a run granted one starts its command at once; the pool may grow while it waits, so a
+# granted run reads it again where every lock file up to the ceiling read here is held (below).
+read_pool() {
+  slots=1
+  if [ "$name" = test ] || [ "$name" = tsc ]; then
+    want="${DESK_TEST_LOCK_SLOTS:-}"
+    # desk-env reads the profile as every other caller does; with no profile, row or node it prints
+    # nothing and the lock keeps one slot.
+    [ -n "$want" ] || want="$(node "$here/desk-env.mjs" machine get test-lock-slots 2>/dev/null)"
+    case "$want" in ''|*[!0-9]*|0) ;; *) slots="$want" ;; esac
+  fi
+  # Headroom admission on (admission.mjs pool prints `on <floor> <ceiling>`): `slots` is the floor, and
+  # the slots from there to `ceiling` are taken only on an admit. A ceiling at the floor has no slot to
+  # admit to, so the lock is today's. Anything else leaves it off.
+  admit_on=""; ceiling="$slots"
+  case "$name" in
+    test|tsc|light)
+      read -r amode afloor aceil <<<"$(node "$here/admission.mjs" pool "$name" 2>/dev/null)"
+      case "${afloor:-}${aceil:-}" in ''|*[!0-9]*) ;; *)
+        if [ "$afloor" -ge 1 ] && [ "$aceil" -ge "$afloor" ]; then
+          if [ "${amode:-}" = on ]; then
+            slots="$afloor"; ceiling="$aceil"
+            [ "$aceil" -gt "$afloor" ] && admit_on=1
+          elif [ "$name" = light ]; then
+            # The light floor is desk-env lightLockSlots whatever the admission mode.
+            slots="$afloor"; ceiling="$afloor"
+          fi
+        fi ;;
+      esac ;;
+  esac
+}
+read_pool
 t0=$SECONDS
 if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
@@ -502,31 +505,38 @@ held_text() { if [ -n "$express" ]; then echo "all $slots slots and the express 
 
 # A run granted its lease with the slot kind on also takes the first free lock file of its lock, without
 # waiting, and holds it while the command runs, so a wrapper of an older release, which waits on the lock
-# files alone, queues behind it rather than taking the same slot. The pool can have grown past `ceiling`
-# while the run waited, so the scan has no ceiling: each busy file has a live holder, so it ends at a free
-# one, and a file past the pool held by a lease owner is no slot to any reader (suite-wait.mjs
-# lockFileRuns). It stops early only where a file cannot be made: the lease alone.
-if [ -n "${on_granted:-}" ]; then
+# files alone, queues behind it rather than taking the same slot. None free: the lease alone.
+# take_free <from> <to>: takes the first free lock file of slots from..to; 1 when none is free.
+take_free() {
+  local i="$1" d p x live
   if command -v flock >/dev/null 2>&1; then
-    i=1
-    while exec 9>>"$(slot_path "$i")"; do
-      flock -n 9 && { holder "$i"; break; }
-      exec 9>&-
+    while [ "$i" -le "$2" ]; do
+      if exec 9>>"$(slot_path "$i")"; then
+        flock -n 9 && { holder "$i"; return 0; }
+        exec 9>&-
+      fi
       i=$((i + 1))
     done
   elif [ -d "$dir" ] && [ -w "$dir" ]; then
-    i=1
-    while :; do
+    while [ "$i" -le "$2" ]; do
       d="$(slot_path "$i").d"
       # A directory whose holders have all exited is taken over, as the mkdir path below does.
       if [ -d "$d" ] && p="$(cat "$d/pid" 2>/dev/null)" && [ -n "$p" ]; then
         live=""; for x in $p; do kill -0 "$x" 2>/dev/null && live=1; done
         [ -n "$live" ] || { mv "$d" "$d.stale.$$" 2>/dev/null && rm -rf "$d.stale.$$" 2>/dev/null; }
       fi
-      mkdir "$d" 2>/dev/null && { echo "$$" > "$d/pid"; break; }
-      [ -d "$d" ] || break
+      mkdir "$d" 2>/dev/null && { echo "$$" > "$d/pid"; return 0; }
       i=$((i + 1))
     done
+  fi
+  return 1
+}
+if [ -n "${on_granted:-}" ]; then
+  # The pool can have grown while the run waited for its lease (the light floor follows free memory):
+  # with every file up to the ceiling read before the wait held, it is read again and the new slots tried.
+  if ! take_free 1 "$ceiling"; then
+    was="$ceiling"; read_pool
+    [ "$ceiling" -le "$was" ] || take_free "$((was + 1))" "$ceiling" || true
   fi
   export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$on_granted"; watch_caller; run_cmd "$@"
 fi
