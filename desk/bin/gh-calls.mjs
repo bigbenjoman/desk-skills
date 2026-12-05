@@ -403,10 +403,13 @@ export function wrap(args, env = process.env) {
 
 // ---- the report --------------------------------------------------------------------------------------
 
-// Every record in `dir` with `from` <= at < `to`, reading the day files those times fall on.
+// Every record in `dir` with `from` <= at < `to`, reading the day files those times fall on. The days
+// step by calendar date, not by 24 hours, so a 23-hour clock-change day is not stepped over.
 export function readCalls(dir, from, to) {
   const days = new Set();
-  for (let t = from.getTime() - 86400000; t <= to.getTime() + 86400000; t += 86400000) days.add(localDay(new Date(t)));
+  const d = new Date(from.getTime() - 86400000);
+  d.setHours(12, 0, 0, 0);
+  for (const end = to.getTime() + 86400000; d.getTime() <= end; d.setDate(d.getDate() + 1)) days.add(localDay(d));
   const out = [];
   for (const day of [...days].sort()) {
     let text;

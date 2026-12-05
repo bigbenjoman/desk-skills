@@ -1096,8 +1096,14 @@ if (isMain) {
       const { E, required, advisory, extra, holds } = await loadConfigLists();
       const ri = rest.indexOf('--repo');
       const repo = ri >= 0 ? rest[ri + 1] : E.ghRepo();
+      // The mirror in shadow (mirror/shadow.mjs): this read compared with the mirror's copy and logged.
+      // The gate still decides on the live read alone. While a mirror runs the read also asks for the
+      // head's commits and the reviews, whose times say whether the mirror's age explains a mismatch.
+      const SH = await import('./mirror/shadow.mjs').catch(() => null);
+      const shadowing = !!SH?.shadowActive();
       const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json',
-        'number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup']));
+        `number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup${shadowing ? ',commits,latestReviews' : ''}`]));
+      if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup });
       const checks = normaliseRollup(pr.statusCheckRollup);
       let runs = [];
       try { runs = readRuns(repo, pr.headRefOid); }
@@ -1211,6 +1217,8 @@ if (isMain) {
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
       const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', 'headRefOid,baseRefName']));
+      // In shadow, as gate.mjs pr's read is.
+      (await import('./mirror/shadow.mjs').catch(() => null))?.shadowRead({ repo, n, reader: 'gate', view: pr });
       const defaultBranch = defaultOf(E);
       let held = [];
       if (pr.baseRefName === defaultBranch && holds.length) {
