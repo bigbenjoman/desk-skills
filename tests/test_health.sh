@@ -991,6 +991,7 @@ case "\$1 \$2" in
       limit) echo "- Error: HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
       out) echo "You are not logged into any GitHub hosts." >&2; exit 1 ;;
       net) echo "error connecting to api.github.com" >&2; exit 1 ;;
+      missing) exit 127 ;;
     esac; exit 0 ;;
   "api user") echo agent-pullbot; exit 0 ;;
   "api rate_limit") echo 1795000000; exit 0 ;;
@@ -1043,18 +1044,23 @@ hm 20
 check "DS-1268 AC2 20 minutes on, the login is not checked again" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
 hm 60
 check "DS-1268 AC2 an hour on, it is checked again"              '[ "$(gcalls "auth status")" = 2 ]'
-# Whatever the check found is kept for the hour: a used-up limit, and a sign-out.
+# A used-up limit is kept for the hour too, and a sign-out once a second run has confirmed it.
 mode gh limit; fresh; hm 0; hm 20
 check "DS-1268 AC2 a used-up limit is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "the GitHub API rate limit is used up" <<< "$out"'
 mode gh ok; figure none; hm 70
 check "DS-1268 AC2 past the hour it is checked again, and passes" '[ "$(gcalls "auth status")" = 2 ] && grep -q "recovered: gh" <<< "$out"'
 mode gh out; fresh; hm 0; hm 20
-check "DS-1268 AC2 a sign-out is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
-mode gh ok; GH_ID="login u" hm 30
-check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 2 ] && grep -q "recovered: gh" <<< "$out"'
-# A run that never reached GitHub checked nothing, so the next run checks again.
+check "DS-1268 AC2 a first sign-out is checked again before it is told" '[ "$(gcalls "auth status")" = 2 ]'
+hm 30
+check "DS-1268 AC2 a confirmed sign-out is not checked again within the hour" '[ "$(gcalls "auth status")" = 2 ] && grep -qF "GitHub login checked 10 min ago, kept for up to an hour" <<< "$out"'
+mode gh ok; GH_ID="login u" hm 40
+check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 3 ] && grep -q "recovered: gh" <<< "$out"'
+# A run that never reached GitHub checked nothing, so the next run checks again: no connection, no gh.
 mode gh net; fresh; hm 0; mode gh ok; hm 20
 check "DS-1268 AC2 a check that did not reach GitHub is run again"  '[ "$(gcalls "auth status")" = 3 ]'
+mode gh missing; fresh; hm 0; hm 20; hm 30
+check "DS-1268 AC2 a missing gh is never kept"                     '[ "$(gcalls "auth status")" = 3 ]'
+mode gh ok
 figure 4200
 
 # AC3: a reviewer login read today is not read again that day.
