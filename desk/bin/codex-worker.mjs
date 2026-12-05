@@ -31,7 +31,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
-import { codexReading } from './codex-login.mjs';
+import { codexReading } from './codex-usage.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
 import { ticketText } from './ticket-text.mjs';

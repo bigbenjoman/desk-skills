@@ -80,6 +80,13 @@ t('DS-1278 AC6 a codex seat that ran through desk-codex with no subscription is 
 t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: { refuter: 'gpt-6.1-sol:low' } })), NEEDS_SUB)
 t('DS-1278 AC6 a codex seat that died needs no subscription', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'timed out' }], codex: { finder: 'gpt-6.1-sol:medium' } })), 'accepted')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
+// DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
+for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {
+  const byOther = base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium', refuter: 'opus:low', subscription: sub } })
+  t(`DS-1279 AC1 a ${vendor} reviewer's verdict is same-vendor and says it read the diff, naming its subscription`,
+    [marker(byOther).includes(' vendor=same-vendor '), heading(byOther).includes('codex did not read'), heading(byOther).endsWith(`same-vendor · codex finder opus at medium, refuter opus at low · reviewed by subscription ${sub}`)].join(), 'true,false,true')
+  t(`DS-1279 AC1 a ${vendor} reviewer's seat still needs its subscription`, refused(base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium' } })), NEEDS_SUB)
+}
 const ACCEPT = { gap: 'AC3', by: 'bigbenjoman', at: '2026-12-01', url: 'https://github.com/o/r/pull/1#issuecomment-1' }
 const SAVED = { codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low' } }
 t('DS-1278 AC6 a fresh round carrying an accepted gap still needs its subscription', refused(base({ ...SAVED, accepted: [ACCEPT] })), NEEDS_SUB)
@@ -341,7 +348,7 @@ want('refuses a finding from an unknown seat', base({ findings: [f({ seat: 'nadi
 want('refuses a finding from a dead seat', base({ seats: [seat('correctness'), seat('nadia', 'claude', 'died')], findings: [f({ seat: 'nadia' })] }), 'died, so it raised nothing')
 want('refuses a finding with no result', base({ findings: [f({ result: undefined })] }), 'result must be one of')
 want('refuses a refuted finding with no refuter', base({ findings: [f({ refuted_by: undefined })] }), 'refuted_by must be')
-want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), 'refuted_by must be the refuter\'s vendor, claude or codex, not its agent ("ada-devils-advocate")')
+want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), 'refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("ada-devils-advocate")')
 {
   const doc = readFileSync(join(ROOT, 'skills', 'desk-review', 'SKILL.md'), 'utf8')
   const example = JSON.parse(doc.match(/desk-review-results-<run>\.json`[\s\S]*?```json\n([\s\S]*?)```/)[1].replace('<full reviewed SHA>', SHA))
@@ -349,7 +356,7 @@ want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ 
   t('DS-845 AC2 the example refutes each seat\'s finding by the other vendor',
     example.findings.map((x) => `${x.seat}:${x.refuted_by}`).join(), 'correctness:codex,codex:claude')
   t('DS-845 AC1 the field description names the vendor, not an agent',
-    /`refuted_by`: `claude` or `codex`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
+    /`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
 }
 want('refuses an UNREFUTED finding naming a refuter', base({ findings: [f({ result: 'UNREFUTED' })] }), 'has no refuted_by')
 want('refuses P3', base({ findings: [f({ severity: 'P3' })] }), 'severity must be')
@@ -386,7 +393,7 @@ t('CLI with no file refuses', none.status, 2)
 {
   const agentRefuter = base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] })
   writeFileSync(join(T, 'agent.json'), JSON.stringify(agentRefuter))
-  const AGENT = 'finding F1: refuted_by must be the refuter\'s vendor, claude or codex, not its agent ("ada-devils-advocate")'
+  const AGENT = 'finding F1: refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("ada-devils-advocate")'
   const r = spawnSync('node', [SCRIPT, join(T, 'agent.json')], { encoding: 'utf8' })
   t('DS-882 AC1 an agent as refuter is refused with the same message and exit code', JSON.stringify([r.status, r.stdout, r.stderr]), JSON.stringify([2, '', `verdict.mjs: ${AGENT}\n`]))
   t('DS-882 AC2 the results validator returns the message the verdict printed', validateResults(agentRefuter), r.stderr.replace(/^verdict\.mjs: /, '').trimEnd())

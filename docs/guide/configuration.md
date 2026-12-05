@@ -142,12 +142,12 @@ desk-q does the same in view 6: press `a` to add a login, then choose the defaul
 `desk-env subscription list` numbers every Claude, Codex and OpenCode Go subscription from 1, in the
 order of `~/.config/desk/subscriptions.md`; a new one is numbered after the last, so no number moves.
 One subscription is the coding default (the Claude default, or an OpenCode Go subscription made the
-coding default) and one the reviews default (the Codex default), and a repo can be pinned to another
-for either role:
+coding default) and one the reviews default (the Codex default, or a Claude or OpenCode Go
+subscription made the reviews default), and a repo can be pinned to another for either role:
 
 ```bash
 desk-env subscription default coding 3          # a Claude or OpenCode Go subscription; the previous default loses it
-desk-env subscription default reviews 5         # a Codex subscription
+desk-env subscription default reviews 5         # any subscription; a Claude login stays the coding default if it was
 desk-env subscription set studia-web coding 1   # pin one repo; `default` removes the pin
 desk-env subscription add opencode-go work-kimi # prints the key file it reads
 desk-env subscription models 6                  # the models OpenCode offers, benched or not
@@ -155,8 +155,16 @@ desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
 ```
 
-Until desk can code on Codex and review on Claude or OpenCode Go, those choices are refused, as is a
-subscription that is off or signed out, and an OpenCode Go subscription with no model or no key.
+Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
+and an OpenCode Go subscription with no model or no key.
+
+A review runs on the repo's reviews subscription, and only there. On a Claude login its finder and
+refuter calls are `claude -p` with read-only tools (Read, Grep, Glob) under that login's folder, at
+`opus` and the efforts config §3b Codex review gives each role; on an OpenCode Go subscription they are
+`claude -p` on OpenCode's endpoint with that subscription's model and its own key, its spend on that
+subscription's ledger. A reviewer that cannot start (signed out, at its limit, a key OpenCode refuses)
+makes the review wait: desk reviews the PR on no other subscription, Codex included. The verdict
+records the reviewer's vendor, so a Claude reviewer's verdict reads `same-vendor`.
 
 The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an
 OpenCode Go subscription, claude on OpenCode's endpoint with that subscription's model and its own key

@@ -245,6 +245,9 @@ const intervalsFile = (S, rows) => writeFileSync(join(S, 'stuck-intervals.jsonl'
     `PR #2167's review waits for subscription #4 Codex Pro, at its limit until ${RESET}; desk reviews it on no other subscription, and a pass requeues it at the reset`);
   t('DS-1278 AC5 signed out asks for a sign-in', reviewWaitText(reviewWaitOf({ question: signedOut })),
     'review waits for subscription #5 Codex Plus, signed out: sign it in (desk-env logins check); desk reviews it on no other subscription');
+  const wrongAccount = reviewWaitQuestion('#2 Claude Ultra', "acme__widgets's reviewer pin, #2 claude rev, is signed in to r@x.io instead of other@x.io (sign it back in to other@x.io; desk-env logins check)");
+  t('DS-1279 a Claude reviewer on another account says so, not signed out', reviewWaitText(reviewWaitOf({ question: wrongAccount })),
+    'review waits for subscription #2 Claude Ultra, is signed in to r@x.io instead of other@x.io (sign it back in to other@x.io; desk-env logins check); desk reviews it on no other subscription');
   const segs = reviewWaitSegs(reviewWaitOf({ question: limited }), 2167);
   t('DS-1278 AC5 the desk-q row leads with the PR', segs[0][0], '#2167');
   t('DS-1278 AC5 and names the subscription and its reset', /review waits for subscription #4 Codex Pro, at its limit until \d\d:\d\d; desk reviews it on no other subscription/.test(segs.at(-1)[0]), true);
