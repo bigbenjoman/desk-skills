@@ -136,6 +136,7 @@ import { sleepSync } from './dir-lock.mjs';
 import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
 import { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS, parseHolds, CHECK_MARK, NO_REASON } from './config-schema.mjs';
 import { REGISTRY, holdCheckIds } from './host-actions.mjs';
+import { ghTime } from './gh-time.mjs';
 
 export const FAILED = new Set(['failure', 'error', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 // A preview deploy's check, by its name, matched case-insensitively: rerun.sh takes a preview-build unit
@@ -228,8 +229,8 @@ export function latestPerCheck(checks) {
   return [...keep, ...best.values()];
 }
 
-// gh writes a time GitHub has not set as the zero time, 0001-01-01.
-export const ghTime = (s) => (s && !String(s).startsWith('0001-') ? s : null);
+// gh writes a time GitHub has not set as the zero time, 0001-01-01 (gh-time.mjs, shared with mirror/shadow.mjs).
+export { ghTime };
 // A PR's statusCheckRollup as its pr_status keeps the checks (pass.mjs readPrStatus): the latest run of each.
 export const statusChecks = (rollup) => latestPerCheck(normaliseRollup(rollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion,
   started: ghTime(c.startedAt), completed: ghTime(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null,
