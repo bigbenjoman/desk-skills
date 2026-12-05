@@ -4,7 +4,8 @@
 import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, routeOf, alwaysAsk, effectiveMode, unreviewed, recordReview, wouldNotAsk, gateNow, LOG, REVIEWS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, routeOf, alwaysAsk, effectiveMode, unreviewed, recordReview, wouldNotAsk, onOf, LOG, REVIEWS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { settlesByScript } from '../desk/bin/batch-state.mjs';
 import { createRegistry } from '../desk/bin/host-actions.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
@@ -185,12 +186,16 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
   t('AC4 alwaysAsk names nothing for an ordinary park', alwaysAsk({ question: 'Which helper should the product spec use?', fields: {} }, L, { registry: reg }), null);
   t('AC4 "product" is not "prod"', alwaysAsk({ question: 'Deploy notes for the product page?', fields: {} }, L, { registry: reg }), null);
 
-  // A recorded route stands at the mode the pass runs at now: an always-ask class at every mode, any
-  // other only while the gate is on.
-  const acRoute = on('Every option breaks AC2 as worded. Which?', { capability: 'ac-change' });
-  const buyRoute = on(call('top-up', 1));
-  t('a recorded on route lapses once the gate is no longer on', [gateNow(acRoute, 'on')?.asked, gateNow(acRoute, 'shadow'), gateNow(money, 'off')], [true, null, null]);
-  t('an always-ask route stands at every mode', ['off', 'shadow', 'on'].map((m) => gateNow(buyRoute, m)?.asked), [true, true, true]);
+  // Word order and wording the always-ask words must still read.
+  t('AC4 a production db push is asked whichever word comes first', [alwaysAsk({ question: 'Run production Prisma db push?', fields: {} }, L, { registry: reg })?.cls, alwaysAsk({ question: 'Run the db push on production?', fields: {} }, L, { registry: reg })?.cls], ['production-migration', 'production-migration']);
+  t('AC4 creating a paid subscription is a purchase', alwaysAsk({ question: 'Create the paid subscription?', fields: {} }, L, { registry: reg })?.cls, 'purchase');
+  t('subscribing to webhook events is no purchase', alwaysAsk({ question: 'Should we subscribe to Stripe webhook events in the local fixture?', fields: {} }, L, { registry: reg }), null);
+  t('a plan for the work is no purchase', alwaysAsk({ question: 'Create a plan for the refactor, or start the business logic first?', fields: {} }, L, { registry: reg }), null);
+
+  // A park the gate asks on is the person's, whatever its clears-when: the pass, digest and needs-you
+  // never read it as one a pass settles.
+  const waitingPark = (gate) => ({ state: 'parked', park: { question: 'q', clears_when: { kind: 'pr-merged', pr: 8 }, ...(gate ? { gate } : {}) } });
+  t('a park the gate asks on is not settled by a script', [settlesByScript(waitingPark(null)), settlesByScript(waitingPark({ asked: true, cls: 'purchase' })), settlesByScript(waitingPark({ asked: false }))], [true, false, true]);
 
   // The shadow line records what on would do.
   const q = 'The smoke call costs $0.006. Run it?';
@@ -201,6 +206,8 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
     [wouldNotAsk({ today: BEN, gate: BEN, question: 'This test costs about $0.006. Run it?' }), wouldNotAsk({ today: BEN, gate: BEN, question: 'Deploy it to production?' }), wouldNotAsk({ today: NOT_BEN, gate: NOT_BEN, question: 'Which helper?' })],
     [true, false, false]);
   t('a line logged while the gate was on is not a disagreement', wouldNotAsk({ ...line, mode: 'on' }), false);
+  const legacy = onOf({ today: BEN, gate: BEN, why: 'old', question: 'This test costs about $0.006. Run it?' });
+  t('a line read again shows what on would do and why, not its old reading', [legacy.on, /^read again from its question: it names no host action/.test(legacy.why)], [NOT_BEN, true]);
   t('the shadow line records the mode the pass ran at', shadowLine({ at: 'T', ticket: 'X', question: q, fields: {}, result: gateOf({ question: q, fields: {} }, L), route: on(q), mode: 'on' }).mode, 'on');
 
   // AC5: on is refused while a would-not-ask disagreement has no review.

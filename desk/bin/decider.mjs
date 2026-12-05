@@ -42,7 +42,6 @@ import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
-import { gateNow } from './ask-gate.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -121,13 +120,15 @@ export function samePark(a, b, ticket = '') {
 // whole question.
 // The base sync line carries `baseSha`, origin's head of the batch base, as its `base`: one handed on
 // is dropped once that moves (pruneHanded), so a new base gets one new session.
-// `askGate` is the mode §3b "Ask gate" runs at now (ask-gate.mjs effectiveMode): a park's recorded
-// route is carried only where it still stands at that mode (gateNow).
+// `askGate` is the mode §3b "Ask gate" runs at now (ask-gate.mjs effectiveMode). A park's recorded
+// route (park.gate) that asks is carried at every mode, so a mode change never drops an ask; one that
+// does not ask only while the gate is on.
 export function deciderItems(v, q = {}, state = null, { baseSha = null, askGate = null } = {}) {
   const tickets = q.tickets ?? {};
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
-    const gate = gateNow(tickets[p.key]?.park?.gate, askGate);
+    const recorded = tickets[p.key]?.park?.gate;
+    const gate = recorded && (recorded.asked || askGate === 'on') ? recorded : null;
     const subject = subjectOf(p.question, p.key);
     const plain = `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`;
     return {

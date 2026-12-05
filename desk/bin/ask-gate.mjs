@@ -118,10 +118,13 @@ export function gateOf({ question, fields = {} }, limits = {}) {
 const PROD = '(?:production|prod|live (?:account|database|db|data|site|system|environment|env|server|app)s?)\\b';
 const NEAR = '[^.?!\\n]{0,60}?';
 const SHIP = '(?:deploy\\w*|redeploy\\w*|releas\\w*|promot\\w*|ship\\w*|push\\w*|roll\\w* out|rollout)';
+const MIGRATE = '(?:migrat\\w*|db push|schema change\\w*|backfill\\w*)';
+// A paid plan or subscription, as a purchase names it: never a bare "subscribe to" (webhook events).
+const PAID = '(?:(?:paid|pro|premium)(?: \\w+)?|(?:\\w+ )?(?:subscription|licen[cs]e)s?)';
 const ALWAYS_TERMS = [
   ['production-deploy', new RegExp(`\\b${SHIP}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:deploy\\w*|redeploy\\w*|release|rollout)\\b|\\bgo(?:es|ing)? live\\b`, 'i')],
-  ['production-migration', new RegExp(`\\b(?:migrat\\w*|migrate deploy|db push|schema change\\w*|backfill\\w*)\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:migrat\\w*|backfill\\w*|schema change\\w*)`, 'i')],
-  ['purchase', /\b(?:purchas\w*|buy|buying|bought|subscrib\w* to|sign(?:ing)? up for (?:a |the )?(?:paid|pro|premium)|upgrad\w* (?:to|the) (?:a |the )?(?:paid|pro|premium)|order(?:ing)? (?:a |the )?(?:domain|licen[cs]e|seat|plan)s?)\b/i],
+  ['production-migration', new RegExp(`\\b${MIGRATE}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b${MIGRATE}`, 'i')],
+  ['purchase', new RegExp(`\\b(?:purchas\\w*|buy|buying|bought|(?:subscrib\\w*|sign(?:ing)? up|upgrad\\w*) (?:to|for) (?:a |an |the |our )?${PAID}|(?:creat\\w*|start\\w*|renew\\w*|order\\w*|pay\\w* for) (?:a |an |the |our )?${PAID}|order(?:ing)? (?:a |the )?(?:domain|licen[cs]e|seat)s?)\\b`, 'i')],
   ['over-budget', /\b(?:over|past|exceed\w*|beyond|above|outside)\s+(?:the |its |a |this |that |our |your )?(?:[\w-]+ ){0,2}(?:budget|spend (?:cap|limit|ceiling)|per-call limit)\b|\bbudget\w* (?:is |was |has been )?(?:spent|exhausted|used up|reached)\b|\bstopped on the spend budget\b/i],
 ];
 const CAPABILITY_CLASS = { deploy: 'production-deploy', 'production-migration': 'production-migration' };
@@ -191,10 +194,6 @@ export function routeOf({ question, fields = {} }, limits = {}, mode = 'shadow',
   return route(false, 'it names no host action handler with a gated capability');
 }
 
-// A park's recorded route (park.gate) as it stands at the mode the pass runs at now, or null: an
-// always-ask class stands at every mode, any other route only while the gate is on.
-export const gateNow = (gate, mode) => (gate && (gate.cls || mode === 'on') ? gate : null);
-
 // ---- turning it on -------------------------------------------------------------------------------
 export const LOG = 'ask-gate.jsonl';
 export const REVIEWS = 'ask-gate-reviews.jsonl';
@@ -212,10 +211,15 @@ const reviewKey = (at, ticket) => `${at}\0${ticket}`;
 const NO_LIMITS = Object.freeze({ perCallUsd: 1e9, monthlyUsd: 1e9, spentUsd: 0 });
 // What `on` would do with a logged line: its own `on`, or for a line logged before `on` was kept
 // beside it, routeOf on its question and fields.
-const onOf = (line) => line.on ?? (routeOf({ question: line.question, fields: { capability: line.capability, usd: line.usd } }, NO_LIMITS, 'on').asked ? BEN : NOT_BEN);
+// -> { on, why }
+export function onOf(line) {
+  if (line.on) return { on: line.on, why: line.on_why ?? null };
+  const r = routeOf({ question: line.question, fields: { capability: line.capability, usd: line.usd } }, NO_LIMITS, 'on');
+  return { on: r.asked ? BEN : NOT_BEN, why: `read again from its question: ${r.why}` };
+}
 // A shadow line where the gate would not have asked and today's routing did: the disagreements the
 // person reviews before `on`. A line logged while the gate was on is the gate's own routing, not one.
-export const wouldNotAsk = (line) => line?.today === BEN && line.mode !== 'on' && onOf(line) === NOT_BEN;
+export const wouldNotAsk = (line) => line?.today === BEN && line.mode !== 'on' && onOf(line).on === NOT_BEN;
 
 // The would-not-ask lines in `state`'s shadow log with no review recorded against their at and ticket.
 export function unreviewed(state) {
@@ -276,7 +280,7 @@ if (isMain) {
   try {
     if (cmd === 'unreviewed') {
       const open = unreviewed(state);
-      for (const l of open) console.log(`${l.at} ${l.ticket}: ${l.question}\n  today: ${l.today}; on: ${l.on ?? l.gate} (${l.on_why ?? l.why})`);
+      for (const l of open) { const o = onOf(l); console.log(`${l.at} ${l.ticket}: ${l.question}\n  today: ${l.today}; on: ${o.on} (${o.why ?? 'no reason logged'})`); }
       console.log(open.length ? `${open.length} unreviewed: record each with \`node ask-gate.mjs review <at> <ticket> yes|no [note]\`` : 'none unreviewed');
     } else if (cmd === 'review' && at && ticket && verdict) {
       const r = recordReview(state, { at, ticket, verdict, note: note.join(' ') || null });

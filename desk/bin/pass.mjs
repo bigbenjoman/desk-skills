@@ -9,7 +9,6 @@ import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
   effectiveMode,
-  gateNow,
   gateOf,
   limitsOf,
   parkFields,
@@ -3831,7 +3830,7 @@ const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, askGate: askGateNow().mode, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
       answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
@@ -4127,7 +4126,7 @@ function takeRecommended(t) {
   const d = parseDecision(JSON.stringify(t.park?.recommends ?? null));
   if (!d.ok) return false;
   // The ask gate asks the person on it (ask-gate.mjs routeOf, recorded when it parked): never taken.
-  if (gateNow(t.park.gate, askGateNow().mode)?.asked) return false;
+  if (t.park.gate?.asked) return false;
   const byDefault = !takeable(d.decision, E.permission('autopilot-judgement'));
   if (byDefault && !defaultsAtCheckin(t, d.decision, { times: checkinTimesNow(), presented: listedByDigest })) return false;
   // An answer since it parked is the decider's to act on; the same park after an earlier take is the person's.
@@ -10478,7 +10477,7 @@ const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
-  clearsWhenMaxMs: clearsWhenMaxMs(), askGate: askGateNow().mode,
+  clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
 const lines = [];
