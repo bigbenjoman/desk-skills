@@ -679,12 +679,14 @@ export function decideClaimRelease(s) {
   if (!stale.size) return out;
   const hours = (k) => Math.floor((s.now - since(s.tickets[k])) / 3600e3);
   const containers = s.containers ?? {};
-  // A ticket whose triage record does not read (none, mid-triage: triage.sh sets it aside for the run,
-  // and a failed run leaves none), or reads its links as unread (facts_error, or blockers not a list),
-  // has Jira blockers this cannot see, so it keeps every claim on it. -> Set of keys, or null unread.
+  // A ticket's Jira blockers read only from a record ticket-facts.mjs wrote them into: a `blockers`
+  // list, or `links: 'n/a'` for a key no tracker holds. Any other record (none, mid-triage, the model's
+  // own record a failed triage.sh run left before ticket-facts.mjs ran, or facts_error) has blockers
+  // this cannot see, so its ticket keeps every claim on it. -> Set of keys, or null unread.
   const jiraOf = (k) => {
     const rec = s.triage?.[k];
-    if (!rec || typeof rec !== 'object' || rec.facts_error || (Object.hasOwn(rec, 'blockers') && !Array.isArray(rec.blockers))) return null;
+    if (!rec || typeof rec !== 'object' || rec.facts_error) return null;
+    if (!Array.isArray(rec.blockers) && rec.links !== 'n/a') return null;
     const own = Array.isArray(rec.blockers) ? rec.blockers : [];
     return new Set(inheritedBlockers(k, own, containers).flatMap((b) => [b?.key, ...containerSubtasks(containers, b?.key)]));
   };

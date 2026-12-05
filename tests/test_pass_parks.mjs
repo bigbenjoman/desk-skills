@@ -571,6 +571,11 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('DS-1161 AC1 a ticket whose triage record does not read (mid-triage, or a failed run) keeps its claims', keyed(run(snap(holder(13), { triage: { B: null, C: null } }))), '[]');
   t('DS-1161 AC1 so does one whose record has no blocker list read', keyed(run(snap(holder(13), { triage: { B: { facts_error: 'jira 503' }, C: { blockers: 'unread' } } }))), '[]');
   t('DS-1161 AC1 only the ticket whose record does not read keeps them', keyed(run(snap(holder(13), { triage: { C: null } }))), '["B"]');
+  // triage.sh's model writes the record with no `blockers` key; ticket-facts.mjs adds it later, so a run
+  // failing between them leaves a record whose Jira blockers were never read.
+  const modelOnly = run(snap(holder(13), { triage: { B: { lane: 'A', blocker_needs: {} } } }));
+  t('DS-1161 AC1 so does one whose record the model wrote and ticket-facts never read, its merge order kept', keyed(modelOnly), '["C"]');
+  t('DS-1161 AC1 a key no tracker holds (links n/a) has no Jira blockers, so its claims are freed', keyed(run(snap(holder(13), { triage: { B: { links: 'n/a' } } }))), '["B","C"]');
   const heldGuard = old.find((a) => a.type === 'set' && a.key === 'C')?.when;
   const setZ = { ...releasedC, held_by: 'P|Z' };
   t('DS-1161 AC1 a person\'s set held_by=P|Z landing meanwhile keeps the release from being written', heldGuard(setZ, cur(setZ)), false);
