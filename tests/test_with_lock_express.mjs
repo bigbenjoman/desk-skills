@@ -97,6 +97,9 @@ try {
     t(`DS-980 AC4 ${path} path: a small run holds the lane beside the full pool`, holding(c), [1, 'express']);
     t(`DS-980 ${path} path: the pass and a waiting run see the lane's holder as holding the light lock`, JSON.parse(seenHolders(c) || '[]').includes(lane.c.pid), true);
     const second = await hold(c.small, ['light'], { ms: 3000 });
+    // The wait line comes after a node call that names the holders, so on a loaded runner it can land
+    // after the 3 s above: wait for it (up to 20 s) rather than read stderr at one instant.
+    for (let i = 0; i < 400 && !/all 1 slots and the express lane held/.test(second.err()) && !second.started(); i++) await sleep(50);
     t(`DS-980 AC4 ${path} path: a second small run waits while the pool and the lane are held`, [second.started(), /all 1 slots and the express lane held/.test(second.err())], [false, true]);
     full.release(); await full.done;
     for (let i = 0; i < 100 && !second.started(); i++) await sleep(50);
