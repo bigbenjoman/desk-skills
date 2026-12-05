@@ -848,6 +848,12 @@ export const ROWS = Object.freeze([
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
   v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('auto-reconcile', '3b', 'Reconcile typed waits', 'off-shadow-on', 'shadow', dflt('off')),
+  v('reconcile-done-merged', '3b', 'Reconcile: Done and merged', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-person-step', '3b', 'Reconcile: your finished steps', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-landed-hold', '3b', 'Reconcile: landed blockers', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-typed-clears', '3b', 'Reconcile: prose waits on one ticket', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-retry', '3b', 'Reconcile: retry failed tickets', 'off-shadow-on', 'on', dflt('on')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
