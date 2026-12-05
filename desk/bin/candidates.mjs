@@ -12,7 +12,7 @@
 // A Task is self-contained with no open "is blocked by" link and, unless it is the person's own, no
 // parent epic whose feature batch is live: the person's own child of such an epic is offered to join
 // that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
-// assigned after its plan (DS-1386). A ticket already in a live batch, or whose summary or labels read as a decision or as access,
+// assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
 // key or infrastructure work outside the repo, is left out. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:

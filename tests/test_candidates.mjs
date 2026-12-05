@@ -400,8 +400,11 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   {
     // DS-1386: the supervisor's idle free-slot pass admits the person's own child of a live epic, through
     // the admit that places it into the epic's feature batch.
+    // The entry listCandidates offers, so the case fails with the child left out or flagged.
     const S = scratch('candidates-admit-epic-child-');
-    const r = runWith(S, [cand('SV-4159', { own: true, epic: 'SV-4153' })]);
+    const kid = issue('SV-4159', 'Task', 'P1', { parent: { key: 'SV-4153' }, assignee: { accountId: ME } });
+    const offered = list(readsOf({ issues: [kid], desc: { 'SV-4159': CLEAN }, liveEpics: ['SV-4153'] })).offered;
+    const r = runWith(S, offered);
     t('DS-1386 AC1 the free-slot pass admits the person\'s own child of a live epic', [r.calls.admit, r.lines], [['SV-4159'], ['free slot: admitted SV-4159']]);
   }
   {
