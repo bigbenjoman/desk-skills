@@ -78,6 +78,10 @@
 // desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
 // GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
+// GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
+//
+// Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra }: the token log's window
+// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
 //
 // The Repos screen: GET /api/repos is { repos, no_batch, not_set_up }: desk-q's home view's rows with
 // --all, the repos set up with no batch, and each folder under the config root's repos/ with no config.md
@@ -1291,6 +1295,46 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return passes.length ? new Date(Math.min(...passes)).toISOString() : null;
   };
 
+  // GET /api/costs?days=7|14&repo=<slug>: Usage & costs' tokens, from the token log for the `days`
+  // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), for one repo
+  // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
+  async function costsRead(res, params) {
+    const days = Number(params.get('days') ?? 14);
+    if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
+    const repo = params.get('repo') || null;
+    if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
+    try {
+      const [{ tokensView }, { billsJson }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs')]);
+      const now = clock();
+      const tokens = tokensView({ repo, days, now });
+      tokens.top = await withPages(tokens.top);
+      return send(res, 200, { tokens, infra: billsJson({ now }) });
+    } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+
+  // Each top ticket with `open`: whether its ticket page resolves (holding, as ticketRead finds it).
+  // A ticket whose batch was archived, or a snapshot that cannot be read, has none.
+  async function withPages(top) {
+    try {
+      const { all } = await loadAll();
+      return await Promise.all(top.map(async (t) => ({ ...t, open: Boolean((await holding(all, t.repo, t.ticket)).r) })));
+    } catch (e) {
+      console.error(`desk-ui: costs: which tickets have a page: ${e.message}`);
+      return top.map((t) => ({ ...t, open: false }));
+    }
+  }
+
+  // GET /api/repos/<slug>/tickets/<KEY>/cost: the ticket's Cost tab, its rounds in the token log.
+  async function ticketCostRead(res, slugPart, keyPart) {
+    let slug, key;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
+    if (!E.SAFE_ID.test(key) || key.includes('..') || !E.SAFE_ID.test(slug)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    try {
+      const { readTokenLog, ticketRounds } = await import('./token-log.mjs');
+      return send(res, 200, { key, ...ticketRounds(readTokenLog(), { repo: slug, ticket: key }) });
+    } catch (e) { console.error(`desk-ui: cost: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+
   async function workersList(res) {
     try {
       const { Q, all } = await loadAll();
@@ -1434,6 +1478,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (lg) return logRead(res, lg[1], lg[2], new URLSearchParams(query));
       const rd = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/rounds\/(\d{1,6})$/);
       if (rd) return roundRead(res, rd[1], rd[2], rd[3]);
+      const ct = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/cost$/);
+      if (ct) return ticketCostRead(res, ct[1], ct[2]);
+      if (path === '/api/costs') return costsRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
